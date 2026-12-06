@@ -239,6 +239,16 @@ type ControllerConfig struct {
 	SystemAccountID    string `json:"system_account_id" toml:"system_account_id"`
 	OperatorID         string `json:"operator_id" toml:"operator_id"`
 	InsecureSkipVerify bool   `json:"insecure_skip_verify" toml:"insecure_skip_verify"`
+	// JetStream turns on JetStream in the embedded controller; off by
+	// default. StoreDir is where it keeps streams (a host may default it
+	// under app.root_path). JetStreamMaxMemory and JetStreamMaxStore are
+	// byte caps over all streams; 0 lets the server choose. JetStreamDomain
+	// names the server's JetStream domain; empty is the default domain.
+	JetStream          bool   `json:"jetstream" toml:"jetstream"`
+	StoreDir           string `json:"store_dir" toml:"store_dir"`
+	JetStreamMaxMemory int64  `json:"jetstream_max_memory" toml:"jetstream_max_memory"`
+	JetStreamMaxStore  int64  `json:"jetstream_max_store" toml:"jetstream_max_store"`
+	JetStreamDomain    string `json:"jetstream_domain" toml:"jetstream_domain"`
 }
 
 type MessengerConfig struct {

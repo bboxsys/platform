@@ -2,8 +2,8 @@
 
 The API contract and integration recipes for `github.com/bboxsys/platform`
 (go 1.26). A typical product imports `admin/client`, `server`, `config`,
-`logger`, `messenger`, `job`, `worker`, `queue`, `supervisor`, `controller`,
-`host`, `pki`, `storemetrics`, `logentry`, `letsencrypt`, and root `admin`
+`logger`, `messenger`, `job`, `worker`, `queue`, `workqueue`, `supervisor`,
+`controller`, `host`, `pki`, `storemetrics`, `logentry`, `letsencrypt`, and root `admin`
 only from the command that hosts the admin server; a process that only
 serves a SPA needs just `server` for SPAHandler.
 
@@ -16,13 +16,14 @@ Contents:
 6. [Config (config)](#6-config)
 7. [Logging and telemetry (logger, logentry, storemetrics)](#7-logging-and-telemetry)
 8. [NATS client (messenger)](#8-nats-client-messenger)
-9. [Asynchronous jobs (job, worker, queue)](#9-asynchronous-jobs)
+9. [Asynchronous jobs (job, worker, queue, workqueue)](#9-asynchronous-jobs)
 10. [PKI and Let's Encrypt (pki, letsencrypt)](#10-pki-and-lets-encrypt)
 11. [SPA dev servers (@bboxsys/ui/vite)](#11-spa-dev-servers)
 12. [The API over NATS (natsapi)](#12-the-api-over-nats)
 13. [AI assistant (ai)](#13-ai-assistant-ai)
 14. [Embedded documentation (docsite, ai/docsearch)](#14-embedded-documentation-docsite-aidocsearch)
-15. [Gotchas](#15-gotchas)
+15. [Keyword search (search/bm25)](#15-keyword-search-searchbm25)
+16. [Gotchas](#16-gotchas)
 
 ---
 
@@ -231,6 +232,19 @@ First boot creates operator, the ADMIN account, the default admin user
 (role `administrator`), and the SYS account, persisting
 `InitializerData{OperatorID, AdminAccountID}`. Super-admin == membership
 in the ADMIN account.
+
+Every account the admin issues carries JetStream limits,
+`user.JetStreamLimits()`, except SYS, where NATS refuses JetStream
+(`AccountConfig.NoJetStream`). The limits are unlimited: the controller's
+`JetStreamMaxMemory` and `JetStreamMaxStore` bound what all accounts store
+together. Every start signs again, with the operator key, any stored
+account whose JWT has no JetStream limits and saves it, so the resolver
+serves the new JWT (`Store.EnableAccountsJetStream`; a second start changes
+nothing). A controller that has already loaded such an account keeps the
+old JWT, because the URL resolver does not fetch it again, so
+`StartCollectors` sends the new ones on its SYS connection to
+`$SYS.REQ.ACCOUNT.{id}.CLAIMS.UPDATE` (`PushAccountClaims`, which a host
+without collectors can call itself).
 
 Host-process integration methods you will actually call:
 `Store()`, `GetBaseStore()`, `AdminAccountID()`, `OperatorID()`,
@@ -443,9 +457,30 @@ controller.NewController(controller.ControllerConfig{
     Port, MonitorPort, OperatorJWT, SystemAccountID,
     ResolverURL, ResolverServerName,        // ServerName = SNI through a TCP proxy
     KeyFile, CertFile, CAFile, InsecureSkipVerify,
+    JetStream, StoreDir,                    // off by default; StoreDir required when on
+    JetStreamMaxMemory, JetStreamMaxStore,  // bytes over all streams; 0 lets the server choose
+    JetStreamDomain,                        // empty is the default domain
 })
 // Start() blocks until ReadyForConnections (Fatal on 10s timeout); Close()
 ```
+
+The server runs with `NoSigs`: it leaves SIGINT and SIGTERM to the hosting
+process, which must call `Close` in its own shutdown order. `cmd/admin`
+closes the collectors, the queue server, the admin server and then the
+controller.
+
+JetStream is off unless `JetStream` is set, so a product that does not ask
+for it runs as before. Its config keys are `controller.jetstream`,
+`controller.store_dir` (`cmd/admin` defaults it to
+`{app.root_path}/jetstream`), `controller.jetstream_max_memory` and
+`controller.jetstream_max_store` (bytes; 0 is three quarters of system
+memory and the disk space available), and `controller.jetstream_domain`.
+Streams live in `{StoreDir}/jetstream` and survive a restart on the same
+directory. A client in a tenant account uses JetStream with its own user
+JWT; with a domain set it addresses `$JS.{domain}.API` (for example
+`jetstream.NewWithDomain`). `controller/jetstream_test.go` runs the whole
+path: admin server as URL resolver, a tenant's work-queue stream across a
+controller restart, and an account migrated while the controller runs.
 
 The resolver connection trusts the system roots plus `CAFile`, so an admin
 server with a private or self-signed certificate verifies as long as that
@@ -485,7 +520,7 @@ configured) the admin API is also served over NATS as `admin_service` on
 those same per-account connections (section 12).
 `logging.level` from the config is applied at startup. `admin -init`
 writes the controller section into a development profile on the two ports
-after the admin port and keeps `security.ca_file` pointed at `trust.pem`,
+after the admin port, with JetStream on, and keeps `security.ca_file` pointed at `trust.pem`,
 a bundle of the localhost certificate plus the dev root and intermediate
 CA, so the controller accepts agent certificates and agents trust it.
 
@@ -586,7 +621,7 @@ Sections: app (name, root_path, per-service URLs, account credentials),
 admin_server (port, admin email/temp password, OAuth, SMTP, invites),
 ui/proxy_server/queue_server/host_server/blackbox_server/media_server
 (ports + per-service options), controller (NATS ports, account server,
-operator), security (browser + internal cert/key/ca files), lets_encrypt
+operator, JetStream), security (browser + internal cert/key/ca files), lets_encrypt
 (provider, domains, challenge type, dns credentials, cert cache,
 apply_to list), proxy (SNI routes), logging, metrics.
 
@@ -709,6 +744,83 @@ itself. No endpoint published answers 503; an unreachable queue answers 502.
   `nats-server` and wrap the connection with `messenger.NewClientFromConn`;
   the queue tests build a `QueueServer` around that client and a temp store
   without TLS.
+
+### Work queues on JetStream (workqueue)
+
+`job` and `worker` ride core NATS: a job published while no worker listens
+is gone. `workqueue` is the durable form, on a JetStream work-queue stream
+(work-queue retention, file storage). A message stays in the stream until a
+consumer acknowledges it, waits there while no consumer runs, and is
+delivered again with backoff when a handler fails or stops answering. It
+needs JetStream on the server and on the account. Like the job bus it knows
+only subjects, message ids and bytes; what the work means is the product's.
+
+```go
+q, err := workqueue.New(ctx, nc, workqueue.Config{   // nc: a *nats.Conn, e.g. mc.Client.Conn
+    Stream:   "MEDIA_WORK",
+    Subjects: []string{"media.work.>"},
+    // Duplicates (15m), MaxAge, MaxMsgs, MaxBytes, Replicas, Domain, Logger
+})
+dup, err := q.Publish(ctx, workqueue.Item{Subject: "media.work.thumb", MsgID: id + ":" + hash, Data: b})
+
+c, err := q.Consume(ctx, workqueue.ConsumerConfig{
+    Name:     "thumb",                // durable; processes with the same name share the work
+    Subject:  "media.work.thumb",     // one consumer per kind of work
+    OnFailed: func(ctx context.Context, f workqueue.Failure) { markFailed(f.MsgID, f.Err) },
+    // Concurrency (1), AckWait (30s), MaxDeliveries (5), Backoff (1s 5s 30s 2m), FetchWait (5s)
+}, func(ctx context.Context, m workqueue.Message) error {
+    return render(ctx, m.Data)        // nil acks; an error retries; workqueue.Permanent(err) fails at once
+})
+st, _ := c.Stats(ctx)                 // Pending, InProgress, Redelivered, Completed, Failed
+c.Stop(stopCtx)                       // or cancel ctx
+
+r := q.StartReconciler(ctx, outstanding, 5*time.Minute)   // Reconcile(ctx, fn) for one pass
+r.Stop()
+```
+
+- `New` is idempotent: it creates the stream, updates one whose subjects,
+  duplicate window or limits changed, and returns `ErrIncompatibleStream`
+  for a stream of that name with other retention or storage. A full stream
+  refuses new messages (`DiscardNew`) rather than dropping old work.
+- `Publish` needs a message id (`ErrNoMsgID`) and sends it as
+  `Nats-Msg-Id`; JetStream drops a repeat within the duplicate window and
+  `Publish` reports it as `duplicate`, not as an error. Make the id name the
+  work, such as a record id and a content hash, not the attempt.
+- The consumer fetches only as many messages as it has free handler slots,
+  so none waits in the client while its ack timer runs. While a handler
+  runs it sends an in-progress note every `AckWait/3`, so long work does
+  not expire. A handler panic is an error like any other.
+- An error is retried with `NakWithDelay` after `Backoff[attempt-1]` (the
+  last value repeats). After `MaxDeliveries` attempts, or at once for an
+  error wrapped with `Permanent`, the item fails: `OnFailed` runs, then the
+  message is terminated, which removes it from the stream. Failure is
+  detected in the consumer, not from the server's max-deliveries advisory:
+  the advisory is a core NATS message lost when nobody listens, carries
+  only a sequence number, and leaves the message in the stream. The
+  server's `MaxDeliver` is one more than `MaxDeliveries`, so a last attempt
+  that never answered (its process died) comes back once and fails with
+  `ErrExhausted` without running the handler. `OnFailed` can run twice for
+  one item if the process stops between it and the terminate; record
+  failures idempotently. `Stats.Failed` counts this process only; the
+  product's record of a failure is what `OnFailed` writes.
+- `Stop(ctx)` and cancelling the `Consume` context stop fetching and wait
+  for running handlers. Handlers get the context's values but not its
+  cancellation; if `Stop`'s own context ends first, the handlers' context
+  is cancelled, `Stop` returns its error, and their items go back to the
+  stream at once. Anything else not acknowledged is delivered again after
+  `AckWait`. `Done()` closes when every handler has returned.
+- The reconciler covers what a publish cannot: being in the same
+  transaction as the product's write. `Outstanding(ctx)` returns what the
+  product's own store says is still owed, and the reconciler publishes it
+  at start and on each interval; the duplicate window makes the repeats
+  free. Keep the interval shorter than the window. An item still waiting
+  after its id left the window is queued twice, so a handler first checks
+  that its work is still outstanding.
+- Handlers must be idempotent: an ack that does not reach the server, a
+  reconciled repeat, or a stop past its deadline delivers an item again.
+- Tests run against an embedded `nats-server` with `JetStream: true` and a
+  `t.TempDir()` `StoreDir` (`workqueue/natstest_test.go`); a restart on the
+  same directory keeps the stream, its messages and its duplicate window.
 
 ---
 
@@ -1078,9 +1190,62 @@ citable sections. The Go half is `docsite` (load, keyword search, gated
 handler) and `ai/docsearch` (corpus, vectors, tools); the browser and
 Starlight half is `@bboxsys/ui` (`docsSite`, `DocsGate`,
 `openDocsSession`). `docs/DOCSITE.md` is the reference, with the
-checklist for a new product.
+checklist for a new product. The keyword search is `search/bm25`
+(section 15).
 
-## 15. Gotchas
+## 15. Keyword search (search/bm25)
+
+`search/bm25` is an in-memory BM25 index over generic records: an id and
+weighted text fields. It never knows what a record stands for; the caller
+keeps its own map from id to its data and narrows a search with a filter.
+
+```go
+ix := bm25.New(bm25.Options{})    // Tokenizer (bm25.Tokenize), K1 (1.2), B (0.75)
+err := ix.Add(bm25.Record{ID: id, Fields: []bm25.Field{
+    {Text: title, Weight: 3}, {Text: headingPath, Weight: 2}, {Text: body, Weight: 1},
+}})                                // replaces a record with the same id
+ix.Remove(id)
+res := ix.Search(ix.Parse(`rotate "signing key" -staging`), bm25.SearchOptions{
+    Limit: 50, Filter: inScope, ExpandBelow: 10, // Match: AllFirst (default), All, Any
+})
+// res.Hits: ID, Score, All; res.Total before the limit; res.Expanded
+```
+
+- A field's weight multiplies its term counts and its length, as if the
+  field were written that many times. Positions are kept per field, so a
+  phrase never spans two fields.
+- `Parse` reads the syntax of PostgreSQL's `websearch_to_tsquery`: every
+  word is required, `"quoted words"` are a phrase, `-word` and
+  `-"a phrase"` exclude, and `or` between two items makes them
+  alternatives. A word that gives several terms (`ai.allow_writes`) is a
+  phrase of them. `Query`, `Clause` and `Phrase` are exported, so a caller
+  can build a query in code; `bm25.Terms(...)` makes one clause per term.
+  A query of exclusions only matches nothing.
+- `Match`: `AllFirst` ranks records that match every positive clause
+  ahead of records that match some, each group by score, ties by id;
+  `All` drops partial matches; `Any` is plain BM25. `Hit.All` says which
+  group a hit is in.
+- With `ExpandBelow` set, a search that finds fewer records than that and
+  excludes nothing runs again with each plain term of four runes or more
+  widened to the vocabulary words within `MaxEdits` (one edit up to seven
+  runes, two from eight; a transposition is one edit), at most eight per
+  term, scored at `1/(1+edits)`. `Result.Expanded` lists the words added.
+  The vocabulary is bucketed by length with a rune-mask prefilter; a
+  lookup over 300,000 words takes well under a millisecond.
+- `Filter` is asked once per matching record, under the read lock, so it
+  must not call the index. Searches run in parallel; `Add` and `Remove`
+  wait for them, and `Add` tokenizes before it takes the lock.
+- `Tokenize` lowercases, splits Unicode letters and digits, folds simple
+  plurals, and indexes a compound identifier whole and by its parts, with
+  the parts at consecutive positions. `WithoutStopWords(t,
+  bm25.EnglishStopWords)` drops PostgreSQL's English stop words and keeps
+  their positions. There is no stemmer beyond plurals.
+- `Stats` and `DocFreq` are exact after every change. A removed record
+  leaves dead postings until its lists are half dead, and slots are
+  renumbered once dead records outnumber live ones. 100,000 records of 50
+  words take about a second to index and about 50 MB.
+
+## 16. Gotchas
 
 - `ID.Middleware` before `auth.*` -- always (401s everywhere otherwise).
 - Over NATS the account is the connection's: `natsapi` refuses a request

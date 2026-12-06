@@ -68,8 +68,20 @@ wiring a new service or changing any exported surface.
   is the unbranded build. Keep the agent free of product imports. The agent
   publishes its logs on `sys.log.agent` inside its tenant account; the
   admin collects per account (`StartCollectors`), never from SYS alone.
-- Fatal-on-error paths that exit the process: `controller.NewController`,
+- Fatal-on-error paths that exit the process: `controller.NewController`
+  (also when `JetStream` is on without `StoreDir`),
   `messenger.Client.Connect`, `supervisor.Get` on a missing name.
+- The embedded NATS server runs with `NoSigs`: the hosting process owns
+  SIGINT and SIGTERM and must close the controller itself, as `cmd/admin`
+  does. JetStream is off unless `ControllerConfig.JetStream` is set.
+- Every account the admin issues carries `user.JetStreamLimits()` except
+  SYS (`AccountConfig.NoJetStream`; NATS refuses JetStream there). Each
+  admin start signs again any stored account without limits
+  (`Store.EnableAccountsJetStream`) and `StartCollectors` pushes those JWTs
+  to a running controller on `$SYS.REQ.ACCOUNT.{id}.CLAIMS.UPDATE`
+  (`PushAccountClaims`). Re-sign an account through the operator key and
+  push it the same way; the URL resolver does not fetch an account again
+  once it has loaded it.
 - Admin list routes answer the complete sorted array unless the request
   names `limit` or `offset`, which turns the body into an
   `apicontract.Page` plus `items` (`admin/paging.go`, `writeList`). Keep
@@ -108,6 +120,13 @@ wiring a new service or changing any exported surface.
   (`openDocsSession`, `DocsGate`) are in `@bboxsys/ui`; the product owns
   content, mount path, access policy and build steps. `docs/DOCSITE.md`
   is the reference.
+- `search/bm25` is the keyword index (`docs/DEVELOPER.md` section 15):
+  records of an id and weighted fields, positions, websearch-style
+  queries, all-terms-first ranking, misspelling expansion. It stays
+  product-free: it never knows what a record stands for, and callers
+  narrow with `SearchOptions.Filter` rather than teaching it scopes.
+  `docsite` uses it with `bm25.Any` and plain terms; keep that ranking
+  unchanged unless the docs search is meant to change.
 - `job/` and `worker/` are the async job bus over NATS: `job.New` +
   `Dispatch` (to `job.request.*`, for a queue relay) or `Enqueue` (straight
   to `job.queue.{service}.{name}`), `worker.New(...).Run(handler)` takes
@@ -117,6 +136,14 @@ wiring a new service or changing any exported surface.
   forwards requests to the workers, and serves `GET/POST /api/v1/queue`.
   All three stay product-free. Tests run against an embedded NATS server
   via `messenger.NewClientFromConn`.
+- `workqueue/` is the durable form on a JetStream work-queue stream:
+  `New` (idempotent stream setup), `Publish` with a message id that
+  JetStream deduplicates, `Consume` (ack, backoff, `Permanent`, max
+  deliveries, `OnFailed`, in-progress heartbeats, orderly `Stop`) and a
+  reconciler that publishes again what the product's `Outstanding` says is
+  owed. Failure is detected in the consumer, never from the advisory. It
+  knows subjects, ids and bytes only; handlers must be idempotent. Tests
+  use an embedded JetStream server on a `t.TempDir()` store.
 - `ai/` is the assistant (loop, `Service`, providers, tools, rag, memory,
   MCP); `docs/AI.md` is the reference. `ai/...` imports `admin/client`,
   never root `admin`; root `admin` hosts it via `StartAI`, a product via
@@ -174,7 +201,7 @@ wiring a new service or changing any exported surface.
 
 ```
 go build ./...
-go test ./admin/ ./admin/client/ ./user/ ./server/ ./config/ ./logger/ ./agent/ ./job/ ./worker/ ./queue/ ./natsapi/ ./docsite/ ./ai/...
+go test ./admin/ ./admin/client/ ./user/ ./controller/ ./server/ ./config/ ./logger/ ./agent/ ./job/ ./worker/ ./queue/ ./workqueue/ ./natsapi/ ./search/... ./docsite/ ./ai/...
 cd ui && npm run typecheck && npm test   # shared Vue kit
 cd admin/ui && npm run build        # admin SPA (needed before -tags adminui)
 go build -tags adminui ./...        # verify the embed
@@ -188,7 +215,8 @@ Create it with `go work init . ../store` if it is missing.
 `./run.sh` runs `cmd/admin` against `~/.config/platform-test/`
 (seeded by the idempotent `admin -init` on every run, port 8901, includes a
 dev root + intermediate CA for agent registration, and an embedded NATS
-controller on 8902 with monitoring on 8903 so the Services, Logs, and
+controller on 8902, with JetStream in `jetstream/` for profiles seeded
+since it was added, and monitoring on 8903 so the Services, Logs, and
 Store metrics pages have a source, and a queue relay service on 8904 that
 feeds the Queue page; `controller.embedded = true` and `queue_server.port`
 are what turn them on in a config); `./run-agent.sh`

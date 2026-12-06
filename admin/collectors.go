@@ -66,6 +66,15 @@ func (adminServer *AdminServer) StartCollectors(opts CollectorOptions) (*Collect
 		col.AddAccount(account.ID, account.Name)
 	}
 	adminServer.collectors = col
+	// The SYS connection is the one that may tell the controller of
+	// accounts signed again at start.
+	if systemAccountID, err := adminServer.GetSysAccountID(); err == nil && systemAccountID != "" {
+		if nc := col.Conn(systemAccountID); nc != nil {
+			if err := adminServer.PushAccountClaims(nc); err != nil {
+				adminServer.Logger.ErrorE().Err(err).Msg("collectors: pushing account claims failed")
+			}
+		}
+	}
 	return col, nil
 }
 

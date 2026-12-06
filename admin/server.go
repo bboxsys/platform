@@ -64,6 +64,10 @@ type AdminServer struct {
 	aiOpts                    AIOptions
 	aiMu                      sync.Mutex
 	assistants                *AssistantGateway
+	// claimUpdates are the accounts migrateAccountsJetStream signed again
+	// that PushAccountClaims has not yet sent to the controller.
+	claimUpdates   []string
+	claimUpdatesMu sync.Mutex
 }
 
 func (adminServer *AdminServer) Ready() bool {
@@ -184,8 +188,9 @@ func (adminServer *AdminServer) ServiceCredentials(accountName string, serviceNa
 	// Account does not exist - create
 	if account.ID == "" {
 		account, err = adminServer.st.NewAccount(user.AccountConfig{
-			Name:       accountName,
-			OperatorID: adminServer.OperatorID(),
+			Name:        accountName,
+			OperatorID:  adminServer.OperatorID(),
+			NoJetStream: accountName == "SYS",
 		})
 		if err != nil {
 			return &credentials, err
@@ -588,6 +593,7 @@ func NewAdminServer(options *server.ServerOptions) (*AdminServer, error) {
 			Description: "used for NATS.io accounting service",
 			Owner:       adminServer.ServerOptions.GetMetadata("defaultAdminEmail").(string),
 			OperatorID:  operator.ID,
+			NoJetStream: true,
 		})
 		if err != nil {
 			adminServer.Logger.ErrorE().Err(err).Msg("initialize: error inititializing SYS account")
@@ -621,6 +627,10 @@ func NewAdminServer(options *server.ServerOptions) (*AdminServer, error) {
 		adminServer.Logger.InfoE().Any("initialized", initialized).Msg("initialize: put initialized result")
 
 	}
+	// Accounts stored before the admin issued JetStream limits get them
+	// now; the controller fetches the new JWTs, or hears of them through
+	// PushAccountClaims when it is already running.
+	adminServer.migrateAccountsJetStream()
 	return adminServer, nil
 }
 

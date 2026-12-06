@@ -32,6 +32,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/bboxsys/platform/search/bm25"
 )
 
 // Options configure Load.
@@ -65,7 +67,7 @@ type Site struct {
 	fs     fs.FS
 	byID   map[string]*Section
 	byPage map[string]*Page
-	index  *keywordIndex
+	index  *bm25.Index
 }
 
 // Page is one HTML page of the site.

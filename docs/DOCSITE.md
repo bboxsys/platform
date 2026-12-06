@@ -218,11 +218,14 @@ text as reference material. `Options.Instructions` appends a host's own
 standing guidance the same way without replacing the platform rules.
 
 **Search.** Keyword search is the baseline: BM25 over every section
-(`docsite.Site.Search`), the heading path weighted twice, terms lightly
-stemmed, and compound identifiers indexed whole as well as by their
-parts, so `ai.allow_writes` and `api/v1/queue` match literally while a
-word from them still finds the section. It needs no credential and works
-the moment the process starts.
+(`docsite.Site.Search`, on `search/bm25`), the heading path weighted
+twice, terms lightly stemmed, and compound identifiers indexed whole as
+well as by their parts, so `ai.allow_writes` and `api/v1/queue` match
+literally while a word from them still finds the section. Every query
+word is a plain term and a section matching some of them ranks by score
+alone (`bm25.Any`): the query syntax of `bm25.Parse` is not used, so a
+leading `-` in `--services` is not an exclusion. It needs no credential
+and works the moment the process starts.
 
 **Vectors.** With `Dir` and `Embedding`, `Start` runs a sync now and
 every ten minutes: it resolves the credential (`ai.ErrNoCredential`

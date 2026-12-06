@@ -8,6 +8,8 @@
 #   pki:     ~/.config/platform-test/{ca,intermediate}.{cert,key}.pem (dev CA
 #            that signs agent certificates during registration)
 #   badger:  ~/.config/platform-test/{admin,logs,metrics,queue}.db
+#   streams: ~/.config/platform-test/jetstream (JetStream in the embedded
+#            controller; controller.jetstream, on in newly seeded profiles)
 #   port:    8901 (admin API), 8902 (embedded NATS controller), 8903 (NATS
 #            monitoring, proxied by the Services page), 8904 (job queue
 #            relay service, proxied by the Queue page)

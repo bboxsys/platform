@@ -32,6 +32,23 @@ type ControllerConfig struct {
 	CertFile           string `json:"cert_file"`
 	CAFile             string `json:"ca_file"`
 	InsecureSkipVerify bool   `json:"insecure_skip_verify"`
+
+	// JetStream turns on JetStream in the embedded server. It is off by
+	// default. An account uses it only when its JWT carries JetStream
+	// limits; the admin issues every account but SYS with them.
+	JetStream bool `json:"jetstream"`
+	// StoreDir is the directory JetStream keeps its streams in, under a
+	// "jetstream" subdirectory. Required when JetStream is on.
+	StoreDir string `json:"store_dir"`
+	// JetStreamMaxMemory and JetStreamMaxStore cap the bytes all streams
+	// together may hold in memory and on disk. Zero lets the server choose:
+	// three quarters of system memory, and the disk space available.
+	JetStreamMaxMemory int64 `json:"jetstream_max_memory"`
+	JetStreamMaxStore  int64 `json:"jetstream_max_store"`
+	// JetStreamDomain names this server's JetStream domain. Empty is the
+	// default domain. Set it on a server that joins another as a leaf node,
+	// so the streams of each stay apart.
+	JetStreamDomain string `json:"jetstream_domain"`
 }
 
 type Controller struct {
@@ -64,6 +81,19 @@ func NewController(controllerConfig ControllerConfig) *Controller {
 	options := &natsd.Options{}
 	options.Port = controllerConfig.Port
 	options.HTTPPort = controllerConfig.MonitorPort
+	// The hosting process owns SIGINT and SIGTERM and closes the controller
+	// in its own order; the server must not exit the process on its own.
+	options.NoSigs = true
+	if controllerConfig.JetStream {
+		if controllerConfig.StoreDir == "" {
+			l.Fatal("new controller: JetStream needs StoreDir")
+		}
+		options.JetStream = true
+		options.StoreDir = controllerConfig.StoreDir
+		options.JetStreamMaxMemory = controllerConfig.JetStreamMaxMemory
+		options.JetStreamMaxStore = controllerConfig.JetStreamMaxStore
+		options.JetStreamDomain = controllerConfig.JetStreamDomain
+	}
 	options.TrustedOperators = make([]*jwt.OperatorClaims, 0)
 	operatorClaims, err := jwt.DecodeOperatorClaims(controllerConfig.OperatorJWT)
 	if err != nil {

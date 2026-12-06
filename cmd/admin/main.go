@@ -10,8 +10,12 @@
 // optional NATS messenger. With controller.embedded = true it also runs the
 // NATS controller in-process (operator JWT and system account come from the
 // admin server), which is what feeds the Services, Logs, and Store metrics
-// pages in a development profile. With queue_server.port set it also runs
-// the job queue relay service, which feeds the Queue page.
+// pages in a development profile. controller.jetstream = true turns on
+// JetStream in it, stored in controller.store_dir (default
+// {app.root_path}/jetstream) and capped by controller.jetstream_max_memory
+// and controller.jetstream_max_store (bytes; 0 lets the server choose).
+// With queue_server.port set it also runs the job queue relay service,
+// which feeds the Queue page.
 //
 // With a controller configured, the admin API is also served over NATS as
 // admin_service in every account (admin_server.nats_api, default true), and
@@ -237,10 +241,24 @@ func startController(c *config.Config, l *logger.Logger, adminServer *admin.Admi
 		ResolverURL:        resolverURL,
 		ResolverServerName: c.V.GetString("controller.account_server_name"),
 		InsecureSkipVerify: c.V.GetBool("controller.insecure_skip_verify"),
+		JetStream:          c.V.GetBool("controller.jetstream"),
+		StoreDir:           jetStreamStoreDir(c),
+		JetStreamMaxMemory: c.V.GetInt64("controller.jetstream_max_memory"),
+		JetStreamMaxStore:  c.V.GetInt64("controller.jetstream_max_store"),
+		JetStreamDomain:    c.V.GetString("controller.jetstream_domain"),
 	})
 	ctrl.Start() // blocks until ready; Fatal after 10s
 	l.InfoE().Int("port", c.V.GetInt("controller.port")).Int("monitoringPort", c.V.GetInt("controller.monitoring_port")).Msg("embedded controller ready")
 	return ctrl
+}
+
+// jetStreamStoreDir is controller.store_dir, or {app.root_path}/jetstream
+// when it is not set.
+func jetStreamStoreDir(c *config.Config) string {
+	if dir := c.V.GetString("controller.store_dir"); dir != "" {
+		return dir
+	}
+	return c.V.GetString("app.root_path") + "/jetstream"
 }
 
 func credentials(c *config.Config) (key, cert, ca []byte, err error) {

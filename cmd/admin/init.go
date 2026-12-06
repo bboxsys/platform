@@ -223,6 +223,7 @@ func ensureIntermediateConfig(configFile, caCertFile, intCertFile, intKeyFile st
 // the admin server as account resolver. The resolver connection is verified
 // against security.ca_file, the profile's trust bundle, which holds the
 // self-signed localhost certificate itself, so verification stays on.
+// JetStream is on, stored under {app.root_path}/jetstream.
 func controllerSection(adminPort int) string {
 	return fmt.Sprintf(`[controller]
 embedded = true
@@ -231,6 +232,7 @@ monitoring_port = %d
 url = "nats://localhost:%d"
 account_server = "https://localhost:%d/jwt/v1/accounts/"
 insecure_skip_verify = false
+jetstream = true
 `, adminPort+1, adminPort+2, adminPort+1, adminPort)
 }
 

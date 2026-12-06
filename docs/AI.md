@@ -357,6 +357,20 @@ then sentences, 200 runes overlap) into `{id}#{n}` chunks carrying
 keys are reserved. Every chunk is embedded before anything changes, and
 only then are the source's old chunks replaced, so a failed re-index
 keeps the previously indexed document.
+
+`rag.ChunkMarkdown(text, MarkdownOptions{Target, Max, Min})` is the
+chunker for markdown; it does not index anything. Sections follow ATX and
+setext headings, and each `MarkdownChunk` carries `Seq` (0 for the
+first), `Headings` (the stack above it, outermost first), and `Text`.
+`HeadingPath()` joins the headings with " > ", and `Passage()` prefixes
+the text with it. Paragraphs and fenced code blocks are packed whole up to
+about `Target` runes (default 1200). A pending chunk under `Min` runes
+(default 300) joins the next block up to `Max` (default 2000), so a
+heading rarely stands alone. Only a block over `Max` is split: prose at
+line breaks, sentence ends, then spaces; code on line boundaries, each
+piece fenced again. A `#` inside a fence is never a heading. Front matter
+is not recognized; strip it first. There is no overlap, since every chunk
+carries its headings.
 `rag.Query(ctx, col, text, n, where)` returns ranked `Result`s, considering
 only chunks whose `embed_dim` matches the query vector: after switching to
 an embedding model with a different dimension, old vectors yield no
