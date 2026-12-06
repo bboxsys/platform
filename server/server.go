@@ -23,6 +23,7 @@ import (
 	"github.com/bboxsys/platform/logger"
 	"github.com/bboxsys/platform/messenger"
 	"github.com/bboxsys/platform/natsapi"
+	"github.com/bboxsys/platform/pki"
 	"github.com/gorilla/handlers"
 	"github.com/gorilla/mux"
 	"github.com/nats-io/nats.go"
@@ -64,6 +65,13 @@ type Server struct {
 	MessengerClient *messenger.Client
 	TrustedAccounts []string
 	LetsEncryptMgr  *letsencrypt.Manager
+	// CertificateFiles is the certificate the server reads from
+	// ServerOptions.CertificateFile and PrivateKeyFile and follows while it
+	// serves; nil when the certificate comes from Let's Encrypt or from the
+	// static PEM bytes. A host may hand it to other TLS configurations
+	// (GetCertificate, GetClientCertificate). Serve starts its reload and
+	// stops it when the server closes; Stop stops it too.
+	CertificateFiles *pki.FilePair
 	// NATSAPI is the bridge that serves the HTTP API over NATS once
 	// StartNATSAPI (or ServeNATSAccount) has been called; nil until then.
 	NATSAPI *natsapi.Service
@@ -128,6 +136,17 @@ func NewServer(options *ServerOptions) (*Server, error) {
 			tlsConfig = mgr.GetTLSConfig()
 			l.Info("Let's Encrypt certificate manager initialized")
 		}
+	} else if options.UseCertificateFiles() {
+		// Serve from the certificate and key files, following their changes
+		pair, err := server.newCertificateFiles()
+		if err != nil {
+			return &server, err
+		}
+		server.CertificateFiles = pair
+		tlsConfig = &tls.Config{
+			GetCertificate: pair.GetCertificate,
+			MinVersion:     tls.VersionTLS12,
+		}
 	} else {
 		// Use static certificates
 		staticTLS, err := server.ServerOptions.GetTLSConfig()
@@ -147,6 +166,41 @@ func NewServer(options *ServerOptions) (*Server, error) {
 		ErrorLog:  errorLog,
 	}
 	return &server, nil
+}
+
+// newCertificateFiles loads the pair named by ServerOptions.CertificateFile
+// and PrivateKeyFile. A pair that cannot be loaded is an error. The log
+// lines name the files and the certificate, never the key.
+func (server *Server) newCertificateFiles() (*pki.FilePair, error) {
+	certFile, keyFile, err := server.ServerOptions.certificateFiles()
+	if err != nil {
+		return nil, err
+	}
+	l := server.Logger
+	pair, err := pki.NewFilePair(pki.FilePairOptions{
+		CertFile: certFile,
+		KeyFile:  keyFile,
+		Interval: server.ServerOptions.CertificateReloadInterval,
+		OnReload: func(certificate *tls.Certificate) {
+			l.InfoE().Str("certFile", certFile).
+				Str("serial", certificate.Leaf.SerialNumber.String()).
+				Time("notAfter", certificate.Leaf.NotAfter).
+				Msg("reloaded the TLS certificate from its files")
+		},
+		OnError: func(err error) {
+			l.ErrorE().Err(err).Str("certFile", certFile).Str("keyFile", keyFile).
+				Msg("TLS certificate files not loaded; still serving the earlier certificate")
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to load the TLS certificate files: %w", err)
+	}
+	leaf := pair.Certificate().Leaf
+	l.InfoE().Str("certFile", certFile).
+		Str("serial", leaf.SerialNumber.String()).
+		Time("notAfter", leaf.NotAfter).
+		Msg("serving the TLS certificate from its files")
+	return pair, nil
 }
 
 func (server *Server) AddMessenger(options *messenger.ClientOptions) error {
@@ -172,6 +226,14 @@ func (server *Server) Serve() {
 		}
 	}
 
+	// Follow the certificate files for as long as the server serves: the
+	// reload ends when ServeTLS returns, which is what Srv.Close and
+	// Srv.Shutdown cause.
+	if server.CertificateFiles != nil {
+		server.CertificateFiles.Start()
+		defer server.CertificateFiles.Stop()
+	}
+
 	l, err := net.Listen("tcp", server.Srv.Addr)
 	if err != nil {
 		server.Logger.Fatal(fmt.Sprintf("error starting tcp listener: %v", err))
@@ -192,6 +254,9 @@ func (server *Server) Stop() {
 	if server.LetsEncryptMgr != nil && server.ServerOptions.LetsEncryptManager == nil {
 		server.LetsEncryptMgr.Stop()
 		server.Logger.Info("stopped Let's Encrypt certificate auto-renewal")
+	}
+	if server.CertificateFiles != nil {
+		server.CertificateFiles.Stop()
 	}
 }
 

@@ -59,6 +59,13 @@ wiring a new service or changing any exported surface.
 - `server.SPAHandler` serves precompressed .br/.gz, immutable-caches
   `assets/`, and 404s missing asset-extension paths instead of SPA
   fallback (ChunkLoadError guard). Do not weaken these properties.
+- `ServerOptions.CertificateFile` + `PrivateKeyFile` serve TLS from files
+  through `pki.FilePair`, which polls file content (a Kubernetes Secret
+  volume swaps a symlink, so do not watch inodes) and replaces the pair
+  only when both files parse and match. Let's Encrypt, then the files,
+  then the static PEM bytes. The reload runs from `Serve` until the server
+  closes; never start it in `NewServer`, and never log key material. The
+  messenger client still takes the PEM bytes.
 - `NewAdminServer` type-asserts `Metadata["storeLocation"]` (string) and
   `Metadata["tokenValidMinutes"]` (int) without ok-checks -- omitting
   them panics. See docs/DEVELOPER.md for the full metadata key list.

@@ -2,7 +2,9 @@ package server
 
 import (
 	"crypto/tls"
+	"errors"
 	"strconv"
+	"time"
 
 	"github.com/bboxsys/platform/config"
 	"github.com/bboxsys/platform/letsencrypt"
@@ -17,6 +19,22 @@ type ServerOptions struct {
 	PrivateKey  []byte `json:"private_key"`
 	Certificate []byte `json:"certificate"`
 	CA          []byte `json:"ca"`
+
+	// TLS certificate from files (used when LetsEncrypt is not enabled;
+	// overrides PrivateKey and Certificate for the HTTP server). Set both.
+	// The server loads the pair when it is built and, while it serves,
+	// reads the files again every CertificateReloadInterval: a changed pair
+	// is used for new handshakes without a restart, and a pair that does
+	// not parse or match leaves the earlier one in place. This is what a
+	// certificate mounted from a Kubernetes Secret, such as an OpenShift
+	// service-serving certificate, needs. The messenger clients still take
+	// their certificate from PrivateKey and Certificate, read once: a host
+	// that runs one passes those bytes as well.
+	CertificateFile string `json:"certificate_file"`
+	PrivateKeyFile  string `json:"private_key_file"`
+	// CertificateReloadInterval is the time between two reads of the
+	// files. Default pki.DefaultFilePairInterval (30 seconds).
+	CertificateReloadInterval time.Duration `json:"certificate_reload_interval"`
 
 	// Let's Encrypt configuration (optional - if enabled, overrides static certs)
 	LetsEncrypt *config.LetsEncryptConfig `json:"lets_encrypt,omitempty"`
@@ -64,6 +82,21 @@ func (options *ServerOptions) UseLetsEncrypt() bool {
 	return options.LetsEncrypt != nil && options.LetsEncrypt.Enabled
 }
 
+// UseCertificateFiles returns true if the TLS certificate comes from
+// CertificateFile and PrivateKeyFile. Let's Encrypt, when enabled, still
+// takes precedence.
+func (options *ServerOptions) UseCertificateFiles() bool {
+	return options.CertificateFile != "" || options.PrivateKeyFile != ""
+}
+
+// certificateFiles returns the two paths, or an error when only one is set.
+func (options *ServerOptions) certificateFiles() (certFile, keyFile string, err error) {
+	if options.CertificateFile == "" || options.PrivateKeyFile == "" {
+		return "", "", errors.New("server: CertificateFile and PrivateKeyFile must be set together")
+	}
+	return options.CertificateFile, options.PrivateKeyFile, nil
+}
+
 func DefaultServerOptions() *ServerOptions {
 	options := ServerOptions{}
 	return &options
@@ -85,6 +118,9 @@ func (options *ServerOptions) GetConnectionString() string {
 	return ":" + strconv.Itoa(options.HTTPPort)
 }
 
+// GetCertificate parses the static pair in Certificate and PrivateKey. It
+// does not read CertificateFile and PrivateKeyFile; a server built from
+// those serves Server.CertificateFiles.
 func (options *ServerOptions) GetCertificate() (tls.Certificate, error) {
 	certificate, err := tls.X509KeyPair(options.Certificate, options.PrivateKey)
 	return certificate, err

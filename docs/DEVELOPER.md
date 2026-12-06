@@ -132,7 +132,8 @@ media directory and calls `AddTrustedAccount` on create.
 
 Every HTTP service embeds `*server.Server`: mux router with client-IP +
 request-logging + permissive CORS middleware preinstalled, TLS from static
-PEMs or Let's Encrypt, optional NATS client.
+PEMs, from a certificate file and a key file that are followed when they
+change, or from Let's Encrypt, optional NATS client.
 
 ```go
 type Server struct {
@@ -144,10 +145,12 @@ type Server struct {
     MessengerClient *messenger.Client
     TrustedAccounts []string
     LetsEncryptMgr  *letsencrypt.Manager
+    CertificateFiles *pki.FilePair             // set when TLS comes from CertificateFile/PrivateKeyFile
 }
 func NewServer(options *ServerOptions) (*Server, error)
 func (s *Server) AddMessenger(options *messenger.ClientOptions) error
-func (s *Server) Serve()                       // blocking; starts LE auto-renew if it owns the mgr
+func (s *Server) Serve()                       // blocking; starts LE auto-renew if it owns the mgr,
+                                               // and the certificate file reload until the server closes
 func (s *Server) Stop()
 func (s *Server) ServeOpenAPI(spec []byte)     // GET /api/v1/openapi.json, unauthenticated
 func SPAHandler(fsys fs.FS) http.Handler
@@ -155,6 +158,8 @@ func SPAHandler(fsys fs.FS) http.Handler
 
 `ServerOptions` (the one struct every service builds): `Application`,
 `Component`, static TLS (`PrivateKey/Certificate/CA` PEM bytes), OR
+`CertificateFile` + `PrivateKeyFile` (paths, followed while serving; below)
+with `CertificateReloadInterval`, OR
 `LetsEncrypt *config.LetsEncryptConfig` (server-owned manager) OR
 `LetsEncryptManager *letsencrypt.Manager` (shared -- preferred in the
 all-in-one binary; owner handles renewal), `HTTPPort`, `Messenger` +
@@ -162,6 +167,39 @@ all-in-one binary; owner handles renewal), `HTTPPort`, `Messenger` +
 `BasicAuth`, and the untyped `Metadata map[string]interface{}` extension
 point. CORS allows headers `X-Requested-With, content-type, authorization,
 X-Blackbox-AccountID, X-Filename, X-Last-Modified`.
+
+TLS from files: set `CertificateFile` and `PrivateKeyFile` (both, or
+`NewServer` fails) and the server serves that pair through
+`tls.Config.GetCertificate`, so a changed pair reaches new handshakes
+without a restart. This is what a certificate mounted from a Kubernetes
+Secret needs, an OpenShift service-serving certificate for one.
+
+- Precedence: Let's Encrypt when enabled, then the files, then the static
+  PEM bytes. Without the two fields nothing changes: the static pair is
+  parsed once, as before.
+- `NewServer` loads the pair and fails when a file is missing, does not
+  parse, or the key does not belong to the certificate.
+- `Serve` reads both files again every `CertificateReloadInterval`
+  (default `pki.DefaultFilePairInterval`, 30 seconds) and compares what
+  they hold, so a Secret volume's `..data` symlink swap is followed as
+  well as a rewrite in place. The reload ends when the server closes
+  (`Srv.Close`, `Srv.Shutdown`) or on `Stop`; a server that never serves
+  starts no goroutine.
+- A half-updated pair is never served: when the new files do not parse or
+  do not match, the earlier pair stays, the failure is logged once (file
+  names and the kind of failure, never key material), and the next tick
+  tries again. A successful reload logs the serial and expiry.
+- The reloader is `Server.CertificateFiles` (`*pki.FilePair`, section 10);
+  hand its `GetCertificate`/`GetClientCertificate` to another
+  `tls.Config` to follow the same files there. A host that serves
+  `Srv` itself instead of calling `Serve` calls `CertificateFiles.Start()`
+  and `Stop()`.
+- The messenger clients are not part of this (`Messenger`, the per-account
+  NATS API connections): they still present `PrivateKey`/`Certificate` as
+  read at start, with `CA` as their roots, and do not connect without a
+  pair. A host with `security.cert_file`/`key_file` in config passes the
+  paths in the two file fields and `CA` as before, and keeps passing the
+  PEM bytes as well whenever the server runs a messenger client.
 
 `SPAHandler` contract: GET/HEAD only; serves precompressed `.br`/`.gz`
 variants by Accept-Encoding; `Cache-Control: public, max-age=31536000,
@@ -186,7 +224,8 @@ implementation: `cmd/admin/main.go` (standalone).
 ```go
 adminServer, err := admin.NewAdminServer(&server.ServerOptions{
     Application: appName, Component: "admin_server",
-    PrivateKey: keyPEM, Certificate: certPEM, CA: caPEM,   // or LetsEncryptManager
+    PrivateKey: keyPEM, Certificate: certPEM, CA: caPEM,   // or CertificateFile + PrivateKeyFile,
+                                                           // or LetsEncryptManager
     HTTPPort: adminPort,
     Metadata: map[string]interface{}{
         // REQUIRED (panic if missing): storeLocation (string), tokenValidMinutes (int)
@@ -833,6 +872,17 @@ r.Stop()
 `NewSelfSignedCertificatePair`, PEM/DER parse/write helpers,
 `CertInfoFromFile` (+`Status()` valid/expiring/expired, `DaysRemaining`),
 OS trust store `InstallCA`/`UninstallCA` (darwin/linux).
+
+`pki.NewFilePair(pki.FilePairOptions{CertFile, KeyFile, Interval, OnReload,
+OnError})` is a TLS pair that follows its files: it loads at once (an
+error on a bad pair), `Start()` reads the files every `Interval` (default
+30 s) on one goroutine, `Stop()` ends it and waits, `Reload()` reads now.
+`Certificate()`, `GetCertificate` and `GetClientCertificate` give the pair
+being served, so one `FilePair` fits a server, a NATS and a client
+`tls.Config`. It compares file content, which follows a Kubernetes Secret
+volume's symlink swap, and replaces the pair only when both files parse
+and match; `OnError` fires once per failure, not per tick. `server` uses
+it for `ServerOptions.CertificateFile`/`PrivateKeyFile` (section 2).
 
 `letsencrypt.NewManager(config.LetsEncryptConfig, zerolog)` ->
 `Initialize()`, `EnsureCertificate()`, `GetTLSConfig()` (SNI
