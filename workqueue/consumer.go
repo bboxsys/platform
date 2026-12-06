@@ -145,6 +145,10 @@ type Consumer struct {
 
 	completed atomic.Uint64
 	failed    atomic.Uint64
+
+	// infoMu serializes Info: nats.go's consumer caches the answer in a
+	// field it writes without a lock, so concurrent calls race.
+	infoMu sync.Mutex
 }
 
 // Consume creates or updates the durable consumer cfg describes and starts
@@ -254,7 +258,9 @@ func (c *Consumer) stopping() bool {
 // Stats reads the consumer's counts from the server and adds this
 // process's own.
 func (c *Consumer) Stats(ctx context.Context) (Stats, error) {
+	c.infoMu.Lock()
 	info, err := c.cons.Info(ctx)
+	c.infoMu.Unlock()
 	if err != nil {
 		return Stats{}, fmt.Errorf("workqueue: consumer %s: %w", c.cfg.Name, err)
 	}

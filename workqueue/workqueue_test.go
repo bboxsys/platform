@@ -618,3 +618,28 @@ func TestNewUpdatesStream(t *testing.T) {
 		t.Fatalf("New on a limits stream = %v, want ErrIncompatibleStream", err)
 	}
 }
+
+// TestStatsConcurrent calls Stats from several goroutines at once; under
+// -race it fails if the consumer's cached info is written unguarded.
+func TestStatsConcurrent(t *testing.T) {
+	q := newQueue(t)
+	c, err := q.Consume(testContext(t), fast("stats"), func(context.Context, Message) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stopConsumer(t, c)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 10; j++ {
+				if _, err := c.Stats(testContext(t)); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
