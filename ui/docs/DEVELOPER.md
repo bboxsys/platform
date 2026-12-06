@@ -537,27 +537,29 @@ checkbox. It does not validate; call `validateAPITokenAuth` on submit.
 `src/lib/aiCredential.ts` is the browser half of the AI credential
 contract; the Go half is `ai/credential.go` in the platform (the same
 split as `apitokenAuth` and `admin/apitoken_oidc.go`). A model, embedding,
-or MCP server credential is an ordinary API token whose
-`metadata.resource_type` is `ai_model`, `ai_embedding`, or `mcp_server`,
-whose `metadata.endpoint` is the base URL, and whose tags carry the
-provider and model. The platform's `docs/AI.md` has the whole contract.
+rerank, or MCP server credential is an ordinary API token whose
+`metadata.resource_type` is `ai_model`, `ai_embedding`, `ai_rerank`, or
+`mcp_server`, whose `metadata.endpoint` is the base URL, and whose tags
+carry the provider and model. The platform's `docs/AI.md` has the whole contract.
 
 ```ts
 // Names, mirrored from Go
-AI_RESOURCE_TYPE_MODEL | _EMBEDDING | _MCP_SERVER
+AI_RESOURCE_TYPE_MODEL | _EMBEDDING | _RERANK | _MCP_SERVER
 AI_PROVIDER_TAG, AI_MODEL_TAG, AI_EFFORT_TAG, AI_MAX_OUTPUT_TAG, AI_CONTEXT_WINDOW_TAG,
 AI_EMBEDDING_DIMENSIONS_TAG, MCP_TRUST_READ_ONLY_TAG, AI_TAGS
 AI_PROVIDER_ANTHROPIC | _OPENAI_COMPAT | _VOYAGE | _OLLAMA, AI_PROVIDER_LABELS
 AI_MODEL_PROVIDERS        // ['anthropic']
 AI_EMBEDDING_PROVIDERS    // ['voyage', 'openai_compat', 'ollama']
+AI_RERANK_PROVIDERS       // ['openai_compat']: the Cohere and Jina /rerank shape
 AI_EFFORTS
-AI_CREDENTIAL_USES, AI_CREDENTIAL_USE_LABELS   // 'general' plus the three resource types
+AI_CREDENTIAL_USES, AI_CREDENTIAL_USE_LABELS   // 'general' plus the four resource types
 // Form state and helpers
 emptyAICredentialForm(overrides?): AICredentialForm   // {use, provider, model, effort, endpoint, trustReadOnly}
 readAICredential(token: APIToken): AICredentialForm
 withAICredential(body, form)       // sets resource_type and endpoint, writes the ai_* tags;
                                    // 'general' strips them and leaves other tags alone
-validateAICredential(form): string | null   // rejects a model provider not in AI_MODEL_PROVIDERS
+validateAICredential(form): string | null   // rejects a model provider not in AI_MODEL_PROVIDERS;
+                                            // a reranker needs an endpoint and a model
 aiCredentialLabel(token): string | null   // "AI model: claude-opus-5-5", null for a general token
 ```
 

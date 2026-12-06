@@ -18,7 +18,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/bboxsys/platform/ai"
 	"github.com/philippgille/chromem-go"
 )
 
@@ -138,70 +137,4 @@ func (ix *Index) Collection(accountID, purpose string, embed chromem.EmbeddingFu
 		return nil, fmt.Errorf("rag: collection %s for account %s: %w", purpose, accountID, err)
 	}
 	return &Collection{Collection: col, embed: embed}, nil
-}
-
-// Default endpoints and models for the embedding providers.
-const (
-	VoyageEndpoint     = "https://api.voyageai.com/v1"
-	VoyageDefaultModel = "voyage-3"
-	OllamaEndpoint     = ai.OllamaDefaultEndpoint + "/api"
-	OllamaDefaultModel = "nomic-embed-text"
-)
-
-// Embedder builds the embedding function for an embedding credential,
-// chosen by cred.Provider:
-//
-//   - ai.ProviderVoyage: Voyage's OpenAI-compatible endpoint
-//     (VoyageEndpoint unless cred.Endpoint is set), model VoyageDefaultModel
-//     unless cred.Model is set; the bearer is the Voyage API key.
-//   - ai.ProviderOpenAICompat: any OpenAI-compatible /embeddings endpoint;
-//     cred.Endpoint and cred.Model are required, the bearer is optional for
-//     local servers.
-//   - ai.ProviderOllama: Ollama's native API under the server root
-//     (ai.OllamaBaseURL: OllamaEndpoint unless cred.Endpoint is set; a
-//     trailing /api or /v1 is accepted), model OllamaDefaultModel unless set.
-//
-// Anthropic has no embeddings endpoint, so ai.ProviderAnthropic and any
-// other provider are an error. Vectors are normalized by chromem when the
-// provider does not already return unit vectors.
-func Embedder(cred ai.Credential) (chromem.EmbeddingFunc, error) {
-	if cred.ResourceType != "" && cred.ResourceType != ai.ResourceTypeEmbedding {
-		return nil, fmt.Errorf("rag: credential %q is %s, not %s", cred.Name, cred.ResourceType, ai.ResourceTypeEmbedding)
-	}
-	endpoint := strings.TrimRight(cred.Endpoint, "/")
-	switch cred.Provider {
-	case ai.ProviderVoyage:
-		if cred.Bearer == "" {
-			return nil, fmt.Errorf("rag: credential %q has no Voyage API key", cred.Name)
-		}
-		if endpoint == "" {
-			endpoint = VoyageEndpoint
-		}
-		model := cred.Model
-		if model == "" {
-			model = VoyageDefaultModel
-		}
-		return chromem.NewEmbeddingFuncOpenAICompat(endpoint, cred.Bearer, model, nil), nil
-	case ai.ProviderOpenAICompat:
-		if endpoint == "" {
-			return nil, fmt.Errorf("rag: credential %q needs an endpoint for an OpenAI-compatible embedding API", cred.Name)
-		}
-		if cred.Model == "" {
-			return nil, fmt.Errorf("rag: credential %q needs a model tag (%s)", cred.Name, ai.TagModel)
-		}
-		return chromem.NewEmbeddingFuncOpenAICompat(endpoint, cred.Bearer, cred.Model, nil), nil
-	case ai.ProviderOllama:
-		endpoint = ai.OllamaBaseURL(cred.Endpoint) + "/api"
-		model := cred.Model
-		if model == "" {
-			model = OllamaDefaultModel
-		}
-		return chromem.NewEmbeddingFuncOllama(model, endpoint), nil
-	case ai.ProviderAnthropic:
-		return nil, fmt.Errorf("rag: credential %q: Anthropic has no embeddings API; use a Voyage, OpenAI-compatible, or Ollama credential", cred.Name)
-	case "":
-		return nil, fmt.Errorf("rag: credential %q has no provider tag (%s)", cred.Name, ai.TagProvider)
-	default:
-		return nil, fmt.Errorf("rag: credential %q: unknown embedding provider %q", cred.Name, cred.Provider)
-	}
 }

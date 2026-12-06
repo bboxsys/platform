@@ -72,6 +72,24 @@ func TestAICredentialResolver(t *testing.T) {
 	require.Equal(t, ai.ProviderVoyage, cred.Provider)
 	require.Equal(t, 1024, cred.IntTag(ai.TagDimensions, 0))
 
+	// Rerank credentials are their own kind: an embedding is not one, and
+	// a reranker is not an embedding.
+	_, err = r.Rerank(ctx, account.ID, alice, "")
+	require.ErrorIs(t, err, ai.ErrNoCredential)
+	putAICredential(t, st, account.ID, bob, "rerank", APITokenScopeAccount, ai.ResourceTypeRerank, "sk-rerank",
+		map[string]string{ai.TagProvider: ai.ProviderOpenAICompat, ai.TagModel: "rerank"})
+	cred, err = r.Rerank(ctx, account.ID, alice, "")
+	require.NoError(t, err)
+	require.Equal(t, "rerank", cred.Name)
+	require.Equal(t, ai.ResourceTypeRerank, cred.ResourceType)
+	require.Equal(t, "sk-rerank", cred.Bearer)
+	require.Equal(t, "rerank", cred.Model)
+	cred, err = r.Embedding(ctx, account.ID, alice, "")
+	require.NoError(t, err)
+	require.Equal(t, "embed", cred.Name)
+	_, err = r.Rerank(ctx, account.ID, alice, "embed")
+	require.ErrorIs(t, err, ai.ErrNoCredential)
+
 	// MCP servers: alice sees the shared one and her own, not bob's.
 	putAICredential(t, st, account.ID, bob, "shared-mcp", APITokenScopeAccount, ai.ResourceTypeMCPServer, "mcp-shared", nil)
 	putAICredential(t, st, account.ID, alice, "alice-mcp", APITokenScopeUser, ai.ResourceTypeMCPServer, "mcp-alice", nil)

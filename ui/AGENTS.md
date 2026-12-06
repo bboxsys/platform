@@ -33,9 +33,10 @@ lib functions, consumer contract). Read it before changing exports.
   `admin/apitoken_oidc.go`. Product credential pages compose them and add
   only their own fields; do not fork the OIDC form per app.
 - `src/lib/aiCredential.ts` is the browser half of the AI credential
-  contract (resource types `ai_model`, `ai_embedding`, `mcp_server`; the
-  `ai_*` tags; provider ids and labels; `readAICredential`,
-  `withAICredential`, `validateAICredential`, `aiCredentialLabel`) whose Go
+  contract (resource types `ai_model`, `ai_embedding`, `ai_rerank`,
+  `mcp_server`; the `ai_*` tags; provider ids and labels;
+  `readAICredential`, `withAICredential`, `validateAICredential`,
+  `aiCredentialLabel`) whose Go
   half is `ai/credential.go`, the same pattern as `apitokenAuth`. The AI
   wire types (`AIStatus`, `AISession`, `AIMessage`, `AIEvent`, ...) are in
   `src/types/admin.ts` and mirror `ai/message.go`, `ai/session.go`, and

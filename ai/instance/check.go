@@ -11,6 +11,7 @@ import (
 
 	"github.com/bboxsys/platform/ai"
 	"github.com/bboxsys/platform/ai/rag"
+	"github.com/bboxsys/platform/ai/rank"
 )
 
 // CheckInput is the body of POST {prefix}/credentials/test. Kind is the
@@ -43,8 +44,9 @@ type CheckResult struct {
 
 // TestCredential checks that a credential works, without running the
 // assistant: a model credential reads its model from the provider (no
-// tokens spent), an embedding credential embeds one short string, and an
-// MCP server is connected and its tools listed. The secret never appears
+// tokens spent), an embedding credential embeds one short string, a rerank
+// credential scores two short documents, and an MCP server is connected
+// and its tools listed. The secret never appears
 // in the answer.
 func (i *Instance) TestCredential(w http.ResponseWriter, r *http.Request) {
 	var in CheckInput
@@ -71,10 +73,19 @@ func (i *Instance) TestCredential(w http.ResponseWriter, r *http.Request) {
 		cred, err = creds.Model(ctx, caller.AccountID, caller.UserID, in.Name)
 	case ai.ResourceTypeEmbedding:
 		cred, err = creds.Embedding(ctx, caller.AccountID, caller.UserID, in.Name)
+	case ai.ResourceTypeRerank:
+		rr, ok := creds.(ai.RerankResolver)
+		if !ok {
+			// The host's resolver predates rerank credentials, so none can
+			// be named.
+			err = ai.ErrNoCredential
+			break
+		}
+		cred, err = rr.Rerank(ctx, caller.AccountID, caller.UserID, in.Name)
 	case ai.ResourceTypeMCPServer:
 		cred, err = i.mcpCredential(ctx, caller, in.Name)
 	default:
-		writeError(w, http.StatusBadRequest, "kind must be ai_model, ai_embedding, or mcp_server")
+		writeError(w, http.StatusBadRequest, "kind must be ai_model, ai_embedding, ai_rerank, or mcp_server")
 		return
 	}
 	if errors.Is(err, ai.ErrNoCredential) {
@@ -89,6 +100,8 @@ func (i *Instance) TestCredential(w http.ResponseWriter, r *http.Request) {
 			err = i.checkModel(ctx, cred, &out)
 		case ai.ResourceTypeEmbedding:
 			err = checkEmbedding(ctx, cred, &out)
+		case ai.ResourceTypeRerank:
+			err = checkRerank(ctx, cred, &out)
 		case ai.ResourceTypeMCPServer:
 			err = checkMCP(ctx, cred, &out)
 		}
@@ -271,6 +284,37 @@ func checkEmbedding(ctx context.Context, cred ai.Credential, out *CheckResult) e
 	}
 	out.Dimensions = len(vec)
 	out.Message = fmt.Sprintf("embeddings work: %d dimensions", len(vec))
+	return nil
+}
+
+// checkRerank scores two fixed documents against a fixed query. The texts
+// are the check's own, so nothing of the account's is sent.
+func checkRerank(ctx context.Context, cred ai.Credential, out *CheckResult) error {
+	client, err := rank.NewClient(cred, rank.ClientOptions{})
+	if err != nil {
+		return &ai.CheckError{Kind: "unsupported", Message: err.Error()}
+	}
+	docs := []string{"A connection test checks that a service answers.", "Tomatoes grow best in warm weather."}
+	res, err := client.Rerank(ctx, "how to test a connection", docs, len(docs))
+	if err != nil {
+		var se *rank.StatusError
+		switch {
+		case errors.As(err, &se) && (se.Code == http.StatusUnauthorized || se.Code == http.StatusForbidden):
+			return &ai.CheckError{Kind: ai.CheckAuth, Message: "the key was refused: " + err.Error()}
+		case errors.As(err, &se) && se.Code == http.StatusNotFound:
+			return &ai.CheckError{Kind: ai.CheckNotFound, Message: "no rerank route or model there: " + err.Error()}
+		case errors.Is(err, rank.ErrMalformed) || errors.As(err, &se):
+			return &ai.CheckError{Kind: ai.CheckRejected, Message: "the rerank request failed: " + err.Error()}
+		case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
+			return err
+		default:
+			return &ai.CheckError{Kind: ai.CheckUnreachable, Message: "the rerank endpoint could not be reached: " + err.Error()}
+		}
+	}
+	if len(res) == 0 {
+		return &ai.CheckError{Kind: ai.CheckRejected, Message: "the reranker scored no documents"}
+	}
+	out.Message = fmt.Sprintf("reranking works with %s: %d documents scored", client.Model(), len(res))
 	return nil
 }
 

@@ -8,24 +8,27 @@ import (
 // StaticCredentials is a CredentialResolver for a host without the admin
 // vault: a host agent or a product service that reads an API key from its
 // own configuration. Every caller gets the same credentials. A nil
-// ModelCredential or EmbeddingCredential answers ErrNoCredential, which
-// turns the assistant (or retrieval) off rather than failing.
+// ModelCredential, EmbeddingCredential, or RerankCredential answers
+// ErrNoCredential, which turns the assistant (or retrieval, or reranking)
+// off rather than failing.
 //
 // The fields carry a Credential suffix because a Go type cannot have a
 // field and a method of the same name, and the methods are the
 // CredentialResolver interface.
 //
-// A name passed to Model or Embedding must match the credential's Name
+// A name passed to Model, Embedding, or Rerank must match the credential's Name
 // when both are set; an empty name always selects the configured one.
 type StaticCredentials struct {
 	ModelCredential      *Credential
 	EmbeddingCredential  *Credential
+	RerankCredential     *Credential
 	MCPServerCredentials []Credential
 }
 
 var (
 	_ CredentialResolver = StaticCredentials{}
 	_ CredentialLister   = StaticCredentials{}
+	_ RerankResolver     = StaticCredentials{}
 )
 
 // Model returns the configured model credential.
@@ -46,6 +49,11 @@ func (s StaticCredentials) Models(context.Context, string, string) ([]Credential
 // Embedding returns the configured embedding credential.
 func (s StaticCredentials) Embedding(_ context.Context, _, _, name string) (Credential, error) {
 	return staticCredential(s.EmbeddingCredential, ResourceTypeEmbedding, name)
+}
+
+// Rerank returns the configured rerank credential.
+func (s StaticCredentials) Rerank(_ context.Context, _, _, name string) (Credential, error) {
+	return staticCredential(s.RerankCredential, ResourceTypeRerank, name)
 }
 
 // MCPServers returns a copy of the configured MCP server credentials.

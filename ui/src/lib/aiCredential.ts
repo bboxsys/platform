@@ -2,13 +2,14 @@ import type { APIToken, APITokenInput, APITokenMetadata } from '../types/admin'
 
 // The metadata of an AI credential in the admin vault, as the platform's
 // ai package reads it. This is the wire contract with ai/credential.go in
-// Go (bboxsys/platform): a model, embedding, or MCP server credential is an
+// Go (bboxsys/platform): a model, embedding, rerank, or MCP server credential is an
 // ordinary API token whose resource_type says what it opens, whose endpoint
 // is the base URL, and whose tags carry the provider and model. Keep the
 // two in step.
 
 export const AI_RESOURCE_TYPE_MODEL = 'ai_model'
 export const AI_RESOURCE_TYPE_EMBEDDING = 'ai_embedding'
+export const AI_RESOURCE_TYPE_RERANK = 'ai_rerank'
 export const AI_RESOURCE_TYPE_MCP_SERVER = 'mcp_server'
 
 export const AI_PROVIDER_TAG = 'ai_provider'
@@ -48,6 +49,9 @@ export const AI_PROVIDER_LABELS: Record<AIProvider, string> = {
 // Studio all serve).
 export const AI_MODEL_PROVIDERS: AIProvider[] = ['anthropic', 'ollama', 'openai_compat']
 export const AI_EMBEDDING_PROVIDERS: AIProvider[] = ['voyage', 'openai_compat', 'ollama']
+// A reranker speaks the Cohere and Jina rerank shape that OpenAI-compatible
+// servers and gateways serve (LiteLLM, llama.cpp, vLLM); ai/rank in Go.
+export const AI_RERANK_PROVIDERS: AIProvider[] = ['openai_compat']
 
 // The model providers other than Claude, which has its own form.
 export const OTHER_MODEL_PROVIDERS: AIProvider[] = AI_MODEL_PROVIDERS.filter(p => p !== 'anthropic')
@@ -120,14 +124,15 @@ export const AI_EFFORTS: AIEffort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 
 // What a token is for. 'general' is every token that is not an AI
 // credential; the others are the AI resource types.
-export type AICredentialUse = 'general' | 'ai_model' | 'ai_embedding' | 'mcp_server'
+export type AICredentialUse = 'general' | 'ai_model' | 'ai_embedding' | 'ai_rerank' | 'mcp_server'
 
-export const AI_CREDENTIAL_USES: AICredentialUse[] = ['general', 'ai_model', 'ai_embedding', 'mcp_server']
+export const AI_CREDENTIAL_USES: AICredentialUse[] = ['general', 'ai_model', 'ai_embedding', 'ai_rerank', 'mcp_server']
 
 export const AI_CREDENTIAL_USE_LABELS: Record<AICredentialUse, string> = {
   general:      'General',
   ai_model:     'AI model',
   ai_embedding: 'AI embedding',
+  ai_rerank:    'AI reranker',
   mcp_server:   'MCP server',
 }
 
@@ -151,6 +156,7 @@ function useOf(resourceType: string | undefined): AICredentialUse {
   switch (resourceType) {
     case AI_RESOURCE_TYPE_MODEL:
     case AI_RESOURCE_TYPE_EMBEDDING:
+    case AI_RESOURCE_TYPE_RERANK:
     case AI_RESOURCE_TYPE_MCP_SERVER:
       return resourceType
     default:
@@ -223,6 +229,14 @@ export function validateAICredential(form: AICredentialForm): string | null {
       if (form.provider === AI_PROVIDER_OPENAI_COMPAT && !endpoint) return 'An OpenAI-compatible provider needs an endpoint.'
       if (endpoint && !/^https?:\/\/\S+$/.test(endpoint)) return 'The endpoint must be an http or https URL.'
       return null
+    case AI_RESOURCE_TYPE_RERANK:
+      if (form.provider.trim() && !AI_RERANK_PROVIDERS.includes(form.provider as AIProvider)) {
+        return `${AI_PROVIDER_LABELS[form.provider as AIProvider] ?? form.provider} does not serve reranking.`
+      }
+      if (!endpoint) return 'A reranker needs an endpoint.'
+      if (!/^https?:\/\/\S+$/.test(endpoint)) return 'The endpoint must be an http or https URL.'
+      if (!form.model.trim()) return 'A reranker needs a model.'
+      return null
     case AI_RESOURCE_TYPE_MCP_SERVER:
       if (!endpoint) return 'An MCP server needs an endpoint.'
       if (!/^https?:\/\/\S+$/.test(endpoint)) return 'The endpoint must be an http or https URL.'
@@ -233,7 +247,8 @@ export function validateAICredential(form: AICredentialForm): string | null {
 }
 
 // A short label for a token list: "AI model: claude-opus-5-5", "AI embedding:
-// voyage-3", "MCP server: https://mcp.example". Null for a general token.
+// voyage-3", "AI reranker: rerank", "MCP server: https://mcp.example". Null
+// for a general token.
 export function aiCredentialLabel(token: APIToken): string | null {
   const form = readAICredential(token)
   if (form.use === 'general') return null

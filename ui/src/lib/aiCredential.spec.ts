@@ -97,11 +97,35 @@ describe('validateAICredential', () => {
     expect(validateAICredential({ ...form, provider: 'openai_compat' })).toMatch(/needs an endpoint/)
   })
 
+  it('requires an endpoint and a model for a reranker', () => {
+    const form = emptyAICredentialForm({ use: 'ai_rerank', provider: 'openai_compat', model: 'rerank', endpoint: 'http://gateway.example/v1' })
+    expect(validateAICredential(form)).toBeNull()
+    expect(validateAICredential({ ...form, provider: '' })).toBeNull()
+    expect(validateAICredential({ ...form, provider: 'voyage' })).toMatch(/does not serve reranking/)
+    expect(validateAICredential({ ...form, endpoint: '' })).toMatch(/reranker needs an endpoint/)
+    expect(validateAICredential({ ...form, endpoint: 'gateway.example' })).toMatch(/http or https URL/)
+    expect(validateAICredential({ ...form, model: ' ' })).toMatch(/reranker needs a model/)
+  })
+
   it('requires an endpoint for an MCP server', () => {
     const form = emptyAICredentialForm({ use: 'mcp_server' })
     expect(validateAICredential(form)).toMatch(/MCP server needs an endpoint/)
     expect(validateAICredential({ ...form, endpoint: 'mcp.example' })).toMatch(/http or https URL/)
     expect(validateAICredential({ ...form, endpoint: 'http://mcp.example/mcp' })).toBeNull()
+  })
+})
+
+describe('rerank credential', () => {
+  it('round-trips the resource type, provider, model, and endpoint', () => {
+    const form = emptyAICredentialForm({ use: 'ai_rerank', provider: 'openai_compat', model: 'rerank', endpoint: 'http://gateway.example/v1', effort: 'high' })
+    const out = withAICredential({ name: 'rerank', metadata: { tags: { team: 'search' } } }, form)
+    expect(out.metadata).toEqual({
+      resource_type: 'ai_rerank', endpoint: 'http://gateway.example/v1',
+      tags: { team: 'search', ai_provider: 'openai_compat', ai_model: 'rerank' },
+    })
+    expect(readAICredential(token({ metadata: out.metadata })))
+      .toEqual({ use: 'ai_rerank', provider: 'openai_compat', model: 'rerank', effort: '', endpoint: 'http://gateway.example/v1', trustReadOnly: false })
+    expect(aiCredentialLabel(token({ metadata: out.metadata }))).toBe('AI reranker: rerank')
   })
 })
 

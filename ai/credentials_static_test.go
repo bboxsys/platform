@@ -15,6 +15,9 @@ func TestStaticCredentials(t *testing.T) {
 	if _, err := empty.Embedding(ctx, "a", "u", ""); !errors.Is(err, ErrNoCredential) {
 		t.Fatalf("empty embedding: %v", err)
 	}
+	if _, err := empty.Rerank(ctx, "a", "u", ""); !errors.Is(err, ErrNoCredential) {
+		t.Fatalf("empty rerank: %v", err)
+	}
 	if got, err := empty.MCPServers(ctx, "a", "u"); err != nil || len(got) != 0 {
 		t.Fatalf("empty mcp: %v %v", got, err)
 	}
@@ -22,6 +25,7 @@ func TestStaticCredentials(t *testing.T) {
 	s := StaticCredentials{
 		ModelCredential:      &Credential{Name: "claude", Provider: ProviderAnthropic, Model: "claude-opus-5-5", Bearer: "k"},
 		EmbeddingCredential:  &Credential{Name: "voyage", Provider: ProviderVoyage, Bearer: "v"},
+		RerankCredential:     &Credential{Name: "rerank", Endpoint: "http://gw/v1", Model: "rerank"},
 		MCPServerCredentials: []Credential{{Name: "docs", Endpoint: "http://x"}},
 	}
 	m, err := s.Model(ctx, "a", "u", "")
@@ -37,6 +41,13 @@ func TestStaticCredentials(t *testing.T) {
 	e, err := s.Embedding(ctx, "a", "u", "")
 	if err != nil || e.ResourceType != ResourceTypeEmbedding {
 		t.Fatalf("embedding: %+v %v", e, err)
+	}
+	rr, err := s.Rerank(ctx, "a", "u", "rerank")
+	if err != nil || rr.ResourceType != ResourceTypeRerank || rr.Model != "rerank" {
+		t.Fatalf("rerank: %+v %v", rr, err)
+	}
+	if _, err = s.Rerank(ctx, "a", "u", "voyage"); !errors.Is(err, ErrNoCredential) {
+		t.Fatalf("rerank by wrong name: %v", err)
 	}
 	mcps, err := s.MCPServers(ctx, "a", "u")
 	if err != nil || len(mcps) != 1 || mcps[0].ResourceType != ResourceTypeMCPServer {

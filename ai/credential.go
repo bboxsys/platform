@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// A model, embedding, or MCP server credential is an ordinary admin API
+// A model, embedding, rerank, or MCP server credential is an ordinary admin API
 // token (type bearer, user or account scope) whose metadata says what it
 // opens: ResourceType selects the kind, Endpoint is the base URL, and the
 // tags below carry the provider and model. The sealed Token is the API key
@@ -19,6 +19,12 @@ const (
 	ResourceTypeModel = "ai_model"
 	// ResourceTypeEmbedding marks an embeddings credential.
 	ResourceTypeEmbedding = "ai_embedding"
+	// ResourceTypeRerank marks a reranker: a cross-encoder that scores
+	// documents against a query (ai/rank). Endpoint is the base URL the
+	// rerank route hangs off, TagModel the model; TagProvider is
+	// openai_compat or empty, meaning the Cohere and Jina rerank shape that
+	// OpenAI-compatible servers and gateways serve.
+	ResourceTypeRerank = "ai_rerank"
 	// ResourceTypeMCPServer marks a remote MCP server the agent may use.
 	ResourceTypeMCPServer = "mcp_server"
 
@@ -33,7 +39,8 @@ const (
 	TagContextWindow = "ai_context_window"
 	// TagMaxOutput is the maximum output tokens per turn.
 	TagMaxOutput = "ai_max_output"
-	// TagDimensions is the embedding vector size.
+	// TagDimensions is the embedding vector size a product may ask for
+	// (rag.EmbeddingOptions.Dimensions); rag.Embedder does not read it.
 	TagDimensions = "ai_embedding_dimensions"
 	// TagEffort is the reasoning effort for a model credential: low,
 	// medium, high, xhigh, max.
@@ -130,6 +137,15 @@ type CredentialResolver interface {
 	Embedding(ctx context.Context, accountID, userID, name string) (Credential, error)
 	// MCPServers returns every remote MCP server credential the caller may use.
 	MCPServers(ctx context.Context, accountID, userID string) ([]Credential, error)
+}
+
+// RerankResolver is implemented by a CredentialResolver that also reads
+// rerank credentials (ResourceTypeRerank), in the same order and with the
+// same meaning of name "" as Embedding. It is separate from
+// CredentialResolver so that resolvers written before rerank existed keep
+// compiling; a host checks for it with a type assertion.
+type RerankResolver interface {
+	Rerank(ctx context.Context, accountID, userID, name string) (Credential, error)
 }
 
 // CredentialLister is implemented by a CredentialResolver that can list

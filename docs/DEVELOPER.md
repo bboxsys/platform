@@ -23,7 +23,8 @@ Contents:
 13. [AI assistant (ai)](#13-ai-assistant-ai)
 14. [Embedded documentation (docsite, ai/docsearch)](#14-embedded-documentation-docsite-aidocsearch)
 15. [Keyword search (search/bm25)](#15-keyword-search-searchbm25)
-16. [Gotchas](#16-gotchas)
+16. [Vector search (ai/vector)](#16-vector-search-aivector)
+17. [Gotchas](#17-gotchas)
 
 ---
 
@@ -1048,9 +1049,18 @@ apitool.NewRequestTool(h, opts) ai.Tool             // {Prefix}api_request, alwa
 rag.Open(dir) (*Index, error); (*Index).Collection(accountID, purpose, embed) (*rag.Collection, error)
     // "{purpose}:{accountID}"; a per-caller handle, embeds only with that caller's embed
 rag.Embedder(cred ai.Credential) (chromem.EmbeddingFunc, error)              // voyage, openai_compat, ollama
+rag.NewEmbeddingClient(cred, rag.EmbeddingOptions{Dimensions, DimensionMode, BatchSize, Timeout, HTTPClient}) (*EmbeddingClient, error)
+(*EmbeddingClient).Embed(ctx, texts) ([][]float32, error); Model(); Dimensions(); Func()
+    // batches, unit vectors in input order; an asked size is cut and renormalized when the server ignores it
 rag.Add(ctx, col, []rag.Document); rag.Query(ctx, col, text, n, where); rag.Delete(ctx, col, sourceID)
     // Add embeds every chunk before replacing the old ones; Query filters on embed_dim
 rag.SearchTool(index, embed, purpose) ai.Tool       // search_documents, read-only
+
+// ai/rank
+rank.Fuse(lists [][]string, rank.FuseOptions{K, Weights}) []rank.Scored          // reciprocal rank, K 60
+rank.NewClient(cred ai.Credential, rank.ClientOptions{Timeout, HTTPClient}) (*rank.Client, error)  // ai_rerank
+(*rank.Client).Rerank(ctx, query, documents, topN) ([]rank.Relevance, error)     // implements rank.Reranker
+rank.Reorder(n, results) []int                      // reranked first, the rest in their order
 
 // ai/memory
 memory.NewNotes(st *store.Store) *Notes; memory.NotesTool(notes) ai.Tool          // "memory"
@@ -1086,16 +1096,16 @@ mcp.Connect(ctx, name, endpoint, bearer string) (*Client, error)  // zero option
 what it opens. Go constants in `ai/credential.go`, browser mirror in
 `@bboxsys/ui` `src/lib/aiCredential.ts`; change both together.
 
-| Field | `ai_model` | `ai_embedding` | `mcp_server` |
-|---|---|---|---|
-| `metadata.resource_type` | `ai_model` | `ai_embedding` | `mcp_server` |
-| `metadata.endpoint` | base URL, empty for the public API | base URL, empty for the provider default | server URL (required) |
-| tag `ai_provider` | `anthropic` (default) | `voyage`, `openai_compat`, `ollama` | |
-| tag `ai_model` | default `claude-opus-5-5` | default `voyage-3` / `nomic-embed-text` | |
-| tag `ai_effort` | `low` ... `max` (unless `ai.effort` is set) | | |
-| tag `ai_max_output` | output token cap | | |
-| tag `mcp_trust_read_only` | | | `"true"` trusts the server's `readOnlyHint` |
-| `token` (sealed) | API key | API key | bearer |
+| Field | `ai_model` | `ai_embedding` | `ai_rerank` | `mcp_server` |
+|---|---|---|---|---|
+| `metadata.resource_type` | `ai_model` | `ai_embedding` | `ai_rerank` | `mcp_server` |
+| `metadata.endpoint` | base URL, empty for the public API | base URL, empty for the provider default | base URL of `/rerank` (required) | server URL (required) |
+| tag `ai_provider` | `anthropic` (default) | `voyage`, `openai_compat`, `ollama` | `openai_compat` or empty | |
+| tag `ai_model` | default `claude-opus-5-5` | default `voyage-3` / `nomic-embed-text` | required | |
+| tag `ai_effort` | `low` ... `max` (unless `ai.effort` is set) | | | |
+| tag `ai_max_output` | output token cap | | | |
+| tag `mcp_trust_read_only` | | | | `"true"` trusts the server's `readOnlyHint` |
+| `token` (sealed) | API key | API key | API key (optional) | bearer |
 
 `admin.NewAICredentialResolver(store)` implements the resolver: the
 user's tokens before the account's, by name, `name ""` for the first, the
@@ -1245,7 +1255,111 @@ res := ix.Search(ix.Parse(`rotate "signing key" -staging`), bm25.SearchOptions{
   renumbered once dead records outnumber live ones. 100,000 records of 50
   words take about a second to index and about 50 MB.
 
-## 16. Gotchas
+## 16. Vector search (ai/vector)
+
+`ai/vector` is nearest-neighbour search over vectors held in memory, by
+cosine similarity. Like `search/bm25` it is generic: a vector has a string
+id and nothing else. The caller keeps its own map from id to what the
+vector stands for, keeps one index per partition it must keep apart (an
+account, a scope, an embedding model), and narrows a search with a filter.
+
+```go
+ix, err := vector.New(vector.Options{Dim: 1024}) // HNSW; M 16, EfConstruction 200, EfSearch 100,
+                                                 // RebuildFraction 0.2, ExactBelow 5000, Int8 false
+err = ix.Add(id, vec)                 // replaces id; copied and normalized; ErrDim, ErrVector
+err = ix.AddBatch(ids, vecs)          // all or none; a large batch builds the graph on all cores
+ix.Remove(id)                         // a tombstone in the graph until the next rebuild
+hits, err := ix.Search(query, 10, inScope) // []Hit{ID, Score}, best first; filter may be nil
+ix.Len(); ix.Dim(); ix.Stats()        // Kind, Len, Tombstones, Graph, Levels, Rebuilds, Bytes, ...
+err = ix.Save(w, seq)                 // seq: the caller's change-log number the snapshot covers
+ix, seq, err := vector.Load(r, opts)  // errors.Is(err, vector.ErrSnapshot): rebuild from your records
+vector.NewExact(opts)                 // the brute-force scan, and the yardstick for recall
+```
+
+- Vectors are normalized on insert, so the score is the dot product,
+  between -1 and 1. A zero, NaN or infinite vector is refused.
+- `HNSW` keeps no graph below `ExactBelow` live vectors and scans, which
+  at that size is exact and faster. It builds the graph when the index
+  reaches `ExactBelow` and drops it under half of it; negative always
+  keeps one. A removed or replaced vector stays in the graph as a
+  tombstone that searches walk through and never return; past
+  `RebuildFraction` of the graph it is built again from the live vectors.
+  `Rebuild` forces that.
+- Searches run in parallel. Writes are serialized; a write computes its
+  links while searches go on and holds the lock only to apply them. A
+  whole graph (at `ExactBelow`, on a rebuild, for an `AddBatch` of at
+  least a quarter of the index) is built aside on all cores and swapped
+  in, so searches never wait for it. Load an index with one `AddBatch`,
+  never one `Add` at a time. `Seed` builds on one goroutine so the same
+  writes give the same graph; it is for tests.
+- A filter is a `func(id string) bool`, asked under the read lock: keep it
+  fast and never call the index from it. The search estimates from a
+  random sample of 256 what share of the index the filter lets through and
+  takes the cheaper of a walk through the graph (about 16 x `EfSearch` /
+  share comparisons, each costing about three of a scan's, the rate
+  measured from the index's own searches) and a scan of the vectors the
+  filter passes. A walk that runs past twice its estimate scans instead.
+  Both keep their recall (at least 0.99 down to 1/70 in the tests). A
+  filter is not a substitute for a separate index when partitions must
+  never mix.
+- `Int8` stores each vector as int8 with one float32 scale; the query
+  stays float32. It cuts the vectors to a quarter at a small cost in
+  recall (below).
+- A snapshot is versioned and carries the kind, dimension, `M`,
+  `EfConstruction`, int8, the caller's sequence number, the slots with
+  their tombstones, the graph link for link, and a CRC-32C. `Load` checks
+  them and the options the caller passes (a nonzero `Dim`, `M`,
+  `EfConstruction`, and `Int8` must match), so a foreign, damaged, cut or
+  outdated file, or one built with other parameters, returns
+  `ErrSnapshot` and never a half-loaded index. `EfSearch`,
+  `RebuildFraction`, `ExactBelow` and `Seed` are taken from the caller.
+  Save writes a snapshot with the sequence it covers; at start, load it and
+  replay only the changes after that sequence.
+
+Measured on an Apple M4 Max (16 cores) with defaults, on clustered
+synthetic data (1,000 centres), recall at 10 against `Exact`; the commands
+are at the top of `bench_test.go`. Build is one `AddBatch` on all cores.
+
+| Vectors | Dim | Index | Search | Recall@10 | Heap per vector | Build |
+|---|---|---|---|---|---|---|
+| 100,000 | 384 | Exact | 5.8 ms | 1 | 1.6 KB | |
+| 100,000 | 384 | HNSW | 0.30 ms | 0.9995 | 1.7 KB | 7 s |
+| 100,000 | 384 | HNSW int8 | 0.27 ms | 0.988 | 0.6 KB | 6 s |
+| 100,000 | 1024 | Exact | 17 ms | 1 | 4.2 KB | |
+| 100,000 | 1024 | HNSW | 0.52 ms | 0.999 | 4.3 KB | 13 s |
+| 100,000 | 1024 | HNSW int8 | 0.50 ms | 0.986 | 1.2 KB | 15 s |
+| 1,000,000 | 384 | Exact | 57 ms | 1 | 1.6 KB | |
+| 1,000,000 | 384 | HNSW | 0.31 to 0.36 ms | 0.95 to 0.97 | 1.8 KB | 58 s |
+| 1,000,000 | 384 | HNSW int8 | 0.33 ms | 0.949 | 0.6 KB | 48 s |
+| 1,000,000 | 1024 | Exact | 176 ms | 1 | 4.2 KB | |
+| 1,000,000 | 1024 | HNSW | 0.66 to 0.74 ms | 0.90 to 0.93 | 4.3 KB | 93 s |
+| 1,000,000 | 1024 | HNSW int8 | 0.58 ms | 0.934 | 1.3 KB | 97 s |
+
+- The graph's links cost about 150 bytes a vector over the vectors
+  themselves; the rest is the id and its map entry. `Stats().Bytes`
+  estimates the heap within 2 percent.
+- At a million vectors `EfSearch` 100 is not enough on this data: 200
+  gives 0.995 (384 dimensions, 0.40 ms) and 0.978 (1024, 0.78 ms), 400
+  gives 1.000 and 0.999 (0.51 and 0.94 ms). Two parallel builds of the
+  same data differ by one to three points of recall at `EfSearch` 100.
+- `Add` into a graph of 100,000 takes about 1 ms at 384 dimensions and
+  2.2 ms at 1024, about 13 times a vector's share of a parallel build.
+- A filter letting half through costs 0.74 ms at 100,000 vectors of 384
+  (a walk); narrower ones scan, about 1 to 3 ms, exact.
+- Random Gaussian vectors, with no structure, are the hard case: at
+  10,000 of 384 dimensions recall at 10 is 0.54 with `EfSearch` 100 and
+  0.89 with 400. Real embeddings sit between that and the table.
+
+`github.com/coder/hnsw` was evaluated and not adopted: at 100,000 vectors
+of 384 and 1024 dimensions its recall at 10 was 0.00 to 0.05, at 20,000
+it found a stored vector as its own nearest neighbour 90 times in 500,
+replacing an id
+panicked, a search after deletes panicked, and an import with a flipped
+byte succeeded silently. It also has no locking, no filter and no
+checksum. The graph here follows the HNSW paper and hnswlib's neighbour
+heuristic.
+
+## 17. Gotchas
 
 - `ID.Middleware` before `auth.*` -- always (401s everywhere otherwise).
 - Over NATS the account is the connection's: `natsapi` refuses a request

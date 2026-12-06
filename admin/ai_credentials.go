@@ -8,15 +8,15 @@ import (
 	"github.com/bboxsys/platform/ai"
 )
 
-// AICredentialResolver reads model, embedding, and MCP server credentials
+// AICredentialResolver reads model, embedding, rerank, and MCP server credentials
 // from the admin API token vault for package ai. It lives here because
 // only the process that hosts the admin server holds the store and can
 // open a sealed secret: the bearer is read for one run and never returned
 // by any route.
 //
 // A credential is an ordinary API token whose metadata.resource_type is
-// one of ai.ResourceTypeModel, ai.ResourceTypeEmbedding, or
-// ai.ResourceTypeMCPServer. Lookup order is the vault's: the user's own
+// one of ai.ResourceTypeModel, ai.ResourceTypeEmbedding,
+// ai.ResourceTypeRerank, or ai.ResourceTypeMCPServer. Lookup order is the vault's: the user's own
 // tokens before the account's shared ones, each by name, so a user can
 // override an account default with a private credential of their own.
 // Turning the stored secret into a bearer (static, or minted through
@@ -34,6 +34,7 @@ func NewAICredentialResolver(store *Store) *AICredentialResolver {
 var (
 	_ ai.CredentialResolver = (*AICredentialResolver)(nil)
 	_ ai.CredentialLister   = (*AICredentialResolver)(nil)
+	_ ai.RerankResolver     = (*AICredentialResolver)(nil)
 )
 
 // Model returns the model credential named name, or the first visible one
@@ -46,6 +47,12 @@ func (r *AICredentialResolver) Model(ctx context.Context, accountID, userID, nam
 // visible one when name is empty.
 func (r *AICredentialResolver) Embedding(ctx context.Context, accountID, userID, name string) (ai.Credential, error) {
 	return r.one(ctx, accountID, userID, ai.ResourceTypeEmbedding, name)
+}
+
+// Rerank returns the rerank credential named name, or the first visible
+// one when name is empty.
+func (r *AICredentialResolver) Rerank(ctx context.Context, accountID, userID, name string) (ai.Credential, error) {
+	return r.one(ctx, accountID, userID, ai.ResourceTypeRerank, name)
 }
 
 // Models returns every model credential the caller can see, in the order

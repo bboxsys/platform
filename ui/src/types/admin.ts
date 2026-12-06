@@ -596,7 +596,7 @@ export interface AISearchResult {
 }
 
 // The kinds of AI credential POST /api/v1/ai/credentials/test accepts.
-export type AICredentialKind = 'ai_model' | 'ai_embedding' | 'mcp_server'
+export type AICredentialKind = 'ai_model' | 'ai_embedding' | 'ai_rerank' | 'mcp_server'
 
 // One selectable assistant from GET /api/v1/ai/services: the admin's own
 // ('admin'), a service assistant a product registered with the admin's

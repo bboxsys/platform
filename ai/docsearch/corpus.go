@@ -37,6 +37,7 @@ import (
 
 	"github.com/bboxsys/platform/ai"
 	"github.com/bboxsys/platform/ai/rag"
+	"github.com/bboxsys/platform/ai/rank"
 	"github.com/bboxsys/platform/docsite"
 	"github.com/bboxsys/platform/logger"
 	"github.com/philippgille/chromem-go"
@@ -487,11 +488,9 @@ type Hit struct {
 	Score float64
 }
 
-const rrfK = 60.0
-
-// Search ranks sections for query: the keyword ranking fused (reciprocal
-// rank) with the vector ranking when the index has vectors. It returns at
-// most n hits.
+// Search ranks sections for query: the keyword ranking fused by
+// reciprocal rank (rank.Fuse, k = rank.DefaultK) with the vector ranking
+// when the index has vectors. It returns at most n hits.
 func (c *Corpus) Search(ctx context.Context, query string, n int) ([]Hit, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
@@ -501,10 +500,10 @@ func (c *Corpus) Search(ctx context.Context, query string, n int) ([]Hit, error)
 		n = 5
 	}
 	keyword := c.site.Search(query, n*3)
-	scores := map[string]float64{}
+	lists := [][]string{make([]string, 0, len(keyword))}
 	snippets := map[string]string{}
-	for i, h := range keyword {
-		scores[h.Section.ID] += 1 / (rrfK + float64(i+1))
+	for _, h := range keyword {
+		lists[0] = append(lists[0], h.Section.ID)
 		snippets[h.Section.ID] = h.Snippet
 	}
 	c.mu.Lock()
@@ -517,39 +516,28 @@ func (c *Corpus) Search(ctx context.Context, query string, n int) ([]Hit, error)
 			// from keywords.
 			c.log.WarnE().Err(err).Msg("docsearch: vector query failed; keyword results only")
 		}
-		rank := 0
-		seen := map[string]bool{}
+		vector := make([]string, 0, len(hits))
 		for _, h := range hits {
 			id := h.Metadata[rag.MetaSourceID]
-			if id == "" || seen[id] || c.site.Section(id) == nil {
+			if id == "" || c.site.Section(id) == nil {
 				continue
 			}
-			seen[id] = true
-			rank++
-			scores[id] += 1 / (rrfK + float64(rank))
+			vector = append(vector, id)
 		}
+		lists = append(lists, vector)
 	}
-	ids := make([]string, 0, len(scores))
-	for id := range scores {
-		ids = append(ids, id)
+	fused := rank.Fuse(lists, rank.FuseOptions{})
+	if len(fused) > n {
+		fused = fused[:n]
 	}
-	sort.Slice(ids, func(a, b int) bool {
-		if scores[ids[a]] != scores[ids[b]] {
-			return scores[ids[a]] > scores[ids[b]]
-		}
-		return ids[a] < ids[b]
-	})
-	if len(ids) > n {
-		ids = ids[:n]
-	}
-	out := make([]Hit, 0, len(ids))
-	for _, id := range ids {
-		sec := c.site.Section(id)
-		snip := snippets[id]
+	out := make([]Hit, 0, len(fused))
+	for _, f := range fused {
+		sec := c.site.Section(f.ID)
+		snip := snippets[f.ID]
 		if snip == "" {
 			snip = docsite.Excerpt(sec.Text, query)
 		}
-		out = append(out, Hit{Section: sec, Snippet: snip, Score: scores[id]})
+		out = append(out, Hit{Section: sec, Snippet: snip, Score: f.Score})
 	}
 	return out, nil
 }

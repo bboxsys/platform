@@ -127,6 +127,14 @@ wiring a new service or changing any exported surface.
   narrow with `SearchOptions.Filter` rather than teaching it scopes.
   `docsite` uses it with `bm25.Any` and plain terms; keep that ranking
   unchanged unless the docs search is meant to change.
+- `ai/vector` is the vector index (`docs/DEVELOPER.md` section 16):
+  `Exact` and `HNSW` behind `Index`, cosine over normalized float32 or
+  int8, snapshots carrying the caller's sequence and a checksum. It is
+  product-free like `search/bm25`: one index per partition that must
+  never mix, a filter for the rest. Load an index with `AddBatch`. A
+  snapshot `Load` refuses (`ErrSnapshot`) is rebuilt from the caller's
+  records, never repaired. A change to the graph is measured against
+  `Exact` (`TestRecallClustered50k`, recall at 10 of 0.95 or more).
 - `job/` and `worker/` are the async job bus over NATS: `job.New` +
   `Dispatch` (to `job.request.*`, for a queue relay) or `Enqueue` (straight
   to `job.queue.{service}.{name}`), `worker.New(...).Run(handler)` takes
@@ -159,9 +167,22 @@ wiring a new service or changing any exported surface.
   is the provider's server-side compaction, not trimming; a session is
   bound to its provider and model.
 - AI credentials are API tokens with `resource_type` `ai_model`,
-  `ai_embedding`, or `mcp_server` and `ai_*` tags (plus
+  `ai_embedding`, `ai_rerank`, or `mcp_server` and `ai_*` tags (plus
   `mcp_trust_read_only`; remote MCP tools are writes without it). The constants live in
   `ai/credential.go` and `ui/src/lib/aiCredential.ts`; change both together.
+  A new kind gets an optional resolver interface (`ai.RerankResolver`),
+  never a new method on `ai.CredentialResolver`.
+- Embeddings go through `rag.NewEmbeddingClient` (`rag.Embedder` is its
+  one-text form): batches, unit-length float32 vectors in input order, and
+  an asked size that the client cuts and renormalizes when the server
+  ignores it. Do not add a second embedding client. The size is an option;
+  the client never reads `ai_embedding_dimensions` on its own.
+- `ai/rank` holds reciprocal-rank fusion (`Fuse`, k 60) and the reranker
+  (`Reranker`, `NewClient` from an `ai_rerank` credential, the Cohere and
+  Jina `/rerank` shape). Fuse rankings with it rather than by hand. A
+  failed rerank keeps the fused order and never fails a search.
+- Errors from an embedding or rerank call carry the status or the kind
+  of failure only: never the texts, the answer body, the URL, or the key.
 - `ServiceOptions.AllowWrites` approves every non-read-only tool;
   `AllowTools` names the few whose writes stay in the caller's own scope
   (`memory`, `remember`) so memory works with writes off. Never list a

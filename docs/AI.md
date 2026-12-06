@@ -30,6 +30,7 @@ the same `ai.Service` on its own router.
 ---
 - [17. Service assistants over NATS (ai/instance/natshost, admin.AssistantGateway)](#17-service-assistants-over-nats)
 - [18. Documentation corpora (ai/docsearch)](#18-documentation-corpora-aidocsearch)
+- [19. Fusion and reranking (ai/rank)](#19-fusion-and-reranking-airank)
 
 ## 1. Shape
 
@@ -40,7 +41,9 @@ ai/anthropic   the Anthropic provider on github.com/anthropics/anthropic-sdk-go
 ai/openai      the OpenAI chat completions provider (net/http): Ollama, llama-server,
                vLLM, LM Studio, gateways; serves the ollama and openai_compat providers
 ai/apitool     tools generated from an OpenAPI document, dispatched through http.Handler
-ai/rag         chromem-go index: collections per account, chunking, search tool
+ai/rag         chromem-go index: collections per account, chunking, search tool,
+               the embedding client
+ai/rank        reciprocal-rank fusion and the reranker client
 ai/memory      model-managed notes (memory tool) and recall memory on rag
 ai/mcp         MCP server over ai.Tool (streamable HTTP) and MCP client to remote servers
 admin          hosts it: AICredentialResolver, StartAI, document routes, /mcp
@@ -64,18 +67,18 @@ A model endpoint and key is an ordinary API token in the admin vault
 by any route, and shared across an account by an administrator without
 reaching a browser. The metadata says what it opens:
 
-| Field | Model credential | Embedding credential | MCP server |
-|---|---|---|---|
-| `metadata.resource_type` | `ai_model` | `ai_embedding` | `mcp_server` |
-| `metadata.endpoint` | `anthropic`: base URL (empty: the public API); `ollama`: the server root (empty: `http://localhost:11434`; a trailing `/api` or `/v1` is accepted); `openai_compat`: the API base URL ending in `/v1` (required) | base URL (empty: the provider's default; for `ollama` the server root as for a model) | the server's streamable HTTP URL (required) |
-| `metadata.tags.ai_provider` | `anthropic` (empty means `anthropic`), `ollama`, `openai_compat` | `voyage`, `openai_compat`, `ollama` (required) | |
-| `metadata.tags.ai_model` | `claude-opus-5-5` (Anthropic default); `ollama` and `openai_compat` have no default: the model id as the server lists it (a credential test names the choices) | `voyage-3` (Voyage default), `nomic-embed-text` (Ollama default); required for `openai_compat` | |
-| `metadata.tags.ai_effort` | `low`, `medium`, `high`, `xhigh`, `max`; used unless `ai.effort` is set in config. Anthropic defaults to `medium`; `ollama` and `openai_compat` send `reasoning_effort` only when set (`xhigh` and `max` as `high`) | | |
-| `metadata.tags.ai_max_output` | output token cap (default 16000 for Anthropic, 8192 for the others) | | |
-| `metadata.tags.ai_context_window` | reported by a credential test of an `ollama` or `openai_compat` credential when the server does not say; not used by the loop | | |
-| `metadata.tags.ai_embedding_dimensions` | | reserved; not read today | |
-| `metadata.tags.mcp_trust_read_only` | | | `"true"` trusts the server's `readOnlyHint` (section 8); absent, every remote tool is a write |
-| `token` (sealed) | the API key (optional for `ollama` and a local `openai_compat` server) | the API key (optional for a local `openai_compat` server or Ollama) | the bearer |
+| Field | Model credential | Embedding credential | Rerank credential | MCP server |
+|---|---|---|---|---|
+| `metadata.resource_type` | `ai_model` | `ai_embedding` | `ai_rerank` | `mcp_server` |
+| `metadata.endpoint` | `anthropic`: base URL (empty: the public API); `ollama`: the server root (empty: `http://localhost:11434`; a trailing `/api` or `/v1` is accepted); `openai_compat`: the API base URL ending in `/v1` (required) | base URL (empty: the provider's default; for `ollama` the server root as for a model) | the base the `/rerank` route hangs off, with or without `/v1` (required) | the server's streamable HTTP URL (required) |
+| `metadata.tags.ai_provider` | `anthropic` (empty means `anthropic`), `ollama`, `openai_compat` | `voyage`, `openai_compat`, `ollama` (required) | `openai_compat` or empty: the Cohere and Jina rerank shape | |
+| `metadata.tags.ai_model` | `claude-opus-5-5` (Anthropic default); `ollama` and `openai_compat` have no default: the model id as the server lists it (a credential test names the choices) | `voyage-3` (Voyage default), `nomic-embed-text` (Ollama default); required for `openai_compat` | required | |
+| `metadata.tags.ai_effort` | `low`, `medium`, `high`, `xhigh`, `max`; used unless `ai.effort` is set in config. Anthropic defaults to `medium`; `ollama` and `openai_compat` send `reasoning_effort` only when set (`xhigh` and `max` as `high`) | | | |
+| `metadata.tags.ai_max_output` | output token cap (default 16000 for Anthropic, 8192 for the others) | | | |
+| `metadata.tags.ai_context_window` | reported by a credential test of an `ollama` or `openai_compat` credential when the server does not say; not used by the loop | | | |
+| `metadata.tags.ai_embedding_dimensions` | | a vector size a product may pass to `rag.EmbeddingOptions.Dimensions`; `rag.Embedder` does not read it | | |
+| `metadata.tags.mcp_trust_read_only` | | | | `"true"` trusts the server's `readOnlyHint` (section 8); absent, every remote tool is a write |
+| `token` (sealed) | the API key (optional for `ollama` and a local `openai_compat` server) | the API key (optional for a local `openai_compat` server or Ollama) | the API key (optional for a local server) | the bearer |
 
 Three model providers exist: `anthropic` (`ai/anthropic`), and `ollama`
 and `openai_compat`, both served by `ai/openai`, which speaks the OpenAI
@@ -113,7 +116,11 @@ minted). Order: the user's own tokens first, then the account's, each
 sorted by name. `name ""` means the first visible credential of that kind,
 which is how a session starts without the user choosing one; no match is
 `ai.ErrNoCredential`. An MCP server credential whose bearer cannot be
-resolved is skipped rather than failing the list. The Go constants are in
+resolved is skipped rather than failing the list. A rerank credential is
+read through `ai.RerankResolver` (`Rerank(ctx, accountID, userID, name)`,
+same order and meaning of `name ""`), a separate interface so resolvers
+written before it keep compiling; a host checks for it with a type
+assertion. The Go constants are in
 `ai/credential.go`; `@bboxsys/ui` mirrors them in `src/lib/aiCredential.ts`.
 
 ### Configuring a model
@@ -346,9 +353,58 @@ instead of using someone else's key. `rag.Embedder(cred)` builds the
 embedding function from an embedding credential: Voyage
 (`https://api.voyageai.com/v1`, default model `voyage-3`) and any
 OpenAI-compatible endpoint (endpoint and model required) through
-chromem's compat function, Ollama (`http://localhost:11434/api`, default
-`nomic-embed-text`) through its own. An `anthropic` embedding credential is
-an error: Anthropic has no embeddings API.
+`POST {endpoint}/embeddings`, Ollama (`http://localhost:11434`, default
+`nomic-embed-text`) through `POST {root}/api/embed`. An `anthropic`
+embedding credential is an error: Anthropic has no embeddings API. It is
+`rag.NewEmbeddingClient(cred, rag.EmbeddingOptions{}).Func()`.
+
+### The embedding client
+
+`rag.NewEmbeddingClient(cred, opts)` returns a `*rag.EmbeddingClient` for
+a product that embeds in bulk, for example a LiteLLM gateway alias
+`embed` (provider `openai_compat`, endpoint the gateway's `/v1` base,
+model `embed`):
+
+```go
+c, err := rag.NewEmbeddingClient(cred, rag.EmbeddingOptions{
+    Dimensions:    512,                 // 0: the model's own size
+    DimensionMode: rag.DimensionsAsk,   // or DimensionsTruncate, DimensionsExact
+    BatchSize:     64,                  // texts per request (default 64)
+    Timeout:       time.Minute,         // per request (default 60 s)
+})
+vecs, err := c.Embed(ctx, texts)        // [][]float32, unit length, input order
+c.Model(); c.Dimensions()               // what was asked for, what came back
+c.Func()                                // a chromem.EmbeddingFunc for Collection
+```
+
+`Embed` sends the texts in batches of at most `BatchSize`, one request
+after another, as an array `input`, and places each vector by the
+answer's `index` (by answer order when the indexes are missing or
+repeated). Every vector is float32 and scaled to unit length, so cosine
+similarity is a dot product. Within one call all vectors have one length;
+a mismatch, a missing or empty vector, a zero vector, or a count other
+than the texts sent is `rag.ErrMalformedEmbedding`, and a status other
+than 200 is `*rag.EmbeddingStatusError`. Errors never carry the texts, the
+answer body, the URL, or the key.
+
+Dimensions. With `Dimensions` set, the client asks the server for that
+size (`dimensions` for OpenAI-compatible servers and Ollama,
+`output_dimension` for Voyage). A vector that comes back longer, because
+the server or the gateway ignored the parameter (llama.cpp does), is cut
+to its first `Dimensions` components and scaled back to unit length on the
+client. That is how Matryoshka models are shortened (Qwen3-Embedding,
+OpenAI `text-embedding-3`, `nomic-embed-text` v1.5, Voyage 3.5); for
+another model it degrades the vectors, so choose the size only for a
+model trained for it. `DimensionsTruncate` never sends the parameter, for
+a server or gateway that refuses it (vLLM for a model without Matryoshka
+support, LiteLLM without `drop_params`), and always cuts on the client.
+`DimensionsExact` sends it and fails on any other length. A vector
+shorter than asked is always an error. `Dimensions()` is the asked size
+from the start, otherwise the length of the last answer (0 before the
+first). The credential tag `ai_embedding_dimensions` is where a product
+may keep the size (`cred.IntTag(ai.TagDimensions, 0)`); the client never
+reads it on its own, so `rag.Embedder` and `ai/docsearch` are unchanged by
+a tag.
 
 `rag.Add(ctx, col, []Document{ID, Content, Metadata})` splits content
 longer than 1500 runes with `rag.Chunk(text, size, overlap)` (paragraphs,
@@ -743,7 +799,7 @@ for `/mcp`). Writes to documents require the admin role. Errors are
 | `DELETE /api/v1/ai/sessions/{id}` | delete; 204 |
 | `POST /api/v1/ai/sessions/{id}/messages` | `{content}`; responds `text/event-stream`, one frame per `ai.Event` (`event: {type}`, `data: {json}`), a `: ping` comment every 15 s while quiet, ending with `done` or `error`. 409 when a run is already in progress on the session or the credential now resolves to another provider; 412 without a model credential; 504 when preparing the run (tools, system, preamble) exceeds `SetupTimeout`. A client that disconnects cancels the run; what it produced is still persisted |
 | `POST /api/v1/ai/documents` | administrators: ingest `{documents: [{id, content, metadata}]}` into `documents:{accountID}`; answers `{"added": n}`; 412 without an embedding credential; 413 over 16 MiB |
-| `POST /api/v1/ai/credentials/test` | `{name, kind}` (`ai_model`, `ai_embedding`, `mcp_server`): checks the credential without running the assistant; 200 with `{ok, message, error_kind?, latency_ms, ...}`, 404 for an unknown name |
+| `POST /api/v1/ai/credentials/test` | `{name, kind}` (`ai_model`, `ai_embedding`, `ai_rerank`, `mcp_server`): checks the credential without running the assistant (a rerank credential scores two fixed documents; 404 when the host's resolver is not an `ai.RerankResolver`); 200 with `{ok, message, error_kind?, latency_ms, ...}`, 404 for an unknown name |
 | `POST /api/v1/ai/credentials/models` | `{provider, endpoint?, token?, name?}`: the models the provider's endpoint serves, for the credential form to pick from. With no `token`, a saved credential named `name` supplies its key (and its endpoint when `endpoint` is empty). 200 with `{ok, provider, models: [{id, display_name?, context_window?}], message?, error_kind?}`; 400 for an unknown provider. Needs a provider that implements `ai.ModelLister` (`ollama`, `openai_compat`) |
 | `GET /api/v1/ai/documents/search?q=&n=` | query the account's collection (`n` 1..50, default 5); `[{id, content, metadata, similarity}]` |
 | `POST /mcp?accountID={accountID}` | the MCP endpoint (streamable HTTP, stateless) |
@@ -785,8 +841,9 @@ current models in `CLAUDE_MODELS` as suggestions), Other models
 (`isOtherModelCredential`: `ollama` or `openai_compat`; the form is
 `ollamaCredentialForm()`, which prefills the local Ollama root and leaves
 the model blank so a Test can list what the server offers), Embeddings (prefilled
-from `AI_PROVIDER_DEFAULT_ENDPOINTS` as the provider changes), and MCP
-servers (with the "Trust the server's read-only hints" checkbox). Every
+from `AI_PROVIDER_DEFAULT_ENDPOINTS` as the provider changes), Rerankers
+(`ai_rerank`: provider `openai_compat`, endpoint and model required, key
+optional), and MCP servers (with the "Trust the server's read-only hints" checkbox). Every
 form writes through the kit's `withAICredential`. The assistant page
 (`/assistant`, any signed-in user, "AI" nav group) lists sessions, each
 with the model it is bound to, streams a conversation with tool calls and
@@ -1009,6 +1066,61 @@ is documented apart from what the API tools observe).
 way. Keyword search (BM25 over sections) works without any credential;
 with a directory and an embedding credential the corpus also keeps a
 vector generation per embedding profile, embedded and queried with that
-credential rather than the caller's, and fuses the two rankings.
-`docs/DOCSITE.md` is the reference.
+credential rather than the caller's, and fuses the two rankings with
+`rank.Fuse` (section 19). `docs/DOCSITE.md` is the reference.
+
+## 19. Fusion and reranking (ai/rank)
+
+`ai/rank` combines and reorders search results. It knows ids, texts and
+positions only, never what a result stands for.
+
+```go
+rank.Fuse(lists [][]string, rank.FuseOptions{K, Weights}) []rank.Scored  // {ID, Score}, best first
+rank.DefaultK                                                           // 60
+
+type rank.Reranker interface {
+    Rerank(ctx, query string, documents []string, topN int) ([]rank.Relevance, error)  // {Index, Score}
+}
+rank.NewClient(cred ai.Credential, rank.ClientOptions{Timeout, HTTPClient}) (*rank.Client, error)
+(*rank.Client).Rerank(...); Model()
+rank.Reorder(n int, results []rank.Relevance) []int                     // a permutation of 0..n-1
+```
+
+Fusion. `Fuse` merges ranked lists of ids, best first in each, by
+reciprocal rank: an id at rank r adds `weight/(K+r)` to its score. It needs
+no scores from the lists, so a keyword ranking and a vector ranking
+combine without tuning. `K` defaults to 60; `Weights` scales each list by
+position (missing weights are 1, a weight of 0 mutes a list). An id counts
+once per list, at its first position, and ranks count distinct ids, so a
+repeat does not push the rest down. Equal scores are ordered by id, so the
+result is stable. `ai/docsearch` fuses its keyword and vector rankings
+this way.
+
+Reranking. `rank.NewClient` builds a `Reranker` from an `ai_rerank`
+credential (section 2): it posts `{model, query, documents, top_n}` to
+`{endpoint}/rerank` (an endpoint already ending in `/rerank` is used as it
+is) with the key as a bearer when there is one, and reads
+`{results: [{index, relevance_score}]}`. That is the Cohere and Jina shape,
+which LiteLLM's `/rerank` and `/v1/rerank`, llama.cpp's server (started with
+`--reranking`) and vLLM serve. `topN` of zero or more than the documents
+means all of them. Results are checked before use: an index out of range
+or repeated, a missing score or results list, or JSON of another shape is
+`rank.ErrMalformed`, never a partial guess; a status other than 200 is
+`*rank.StatusError`. They are sorted by score (the servers sort, nothing
+requires it) and cut to `topN`. A server may answer fewer than asked;
+`rank.Reorder(len(documents), results)` puts the reranked positions first
+and the rest after them in their original order. `ClientOptions.Timeout`
+bounds one request (default 30 s). Errors never carry the query, a
+document, the answer body, the URL, or the key. No documents means no
+request.
+
+A reranker improves a ranking and must never fail a search: on an error,
+keep the fused order. Callers take the `Reranker` interface, so a test
+passes a fake. Nothing in the platform reranks yet. A host reads the
+credential through `ai.RerankResolver`, which `admin.AICredentialResolver`
+(`Rerank`) and `ai.StaticCredentials` (`RerankCredential`) implement. The
+credential test route checks one with a tiny rerank call (two fixed
+documents, nothing of the account's): a 401 or 403 is `auth`, a 404
+`not_found`, a malformed answer or another status `rejected`, a transport
+failure `unreachable`. The console's Credentials page has a Rerankers tab.
 

@@ -8,8 +8,8 @@ import { useSessionStore } from '@/stores/session'
 import { useAsync, errorMessage } from '@bboxsys/ui'
 import { API_TOKEN_TYPES, type AICredentialCheck, type AICredentialKind, type AIModelOption, type APIToken, type APITokenInput, type APITokenScope, type APITokenType } from '@bboxsys/ui'
 import {
-  AI_EFFORTS, AI_EMBEDDING_PROVIDERS, AI_PROVIDER_DEFAULT_ENDPOINTS, AI_PROVIDER_LABELS, AI_RESOURCE_TYPE_EMBEDDING,
-  AI_RESOURCE_TYPE_MCP_SERVER, CLAUDE_MODELS, DEFAULT_CLAUDE_MODEL, OTHER_MODEL_PROVIDERS,
+  AI_EFFORTS, AI_EMBEDDING_PROVIDERS, AI_PROVIDER_DEFAULT_ENDPOINTS, AI_PROVIDER_LABELS, AI_RERANK_PROVIDERS, AI_RESOURCE_TYPE_EMBEDDING,
+  AI_RESOURCE_TYPE_MCP_SERVER, AI_RESOURCE_TYPE_RERANK, CLAUDE_MODELS, DEFAULT_CLAUDE_MODEL, OTHER_MODEL_PROVIDERS,
   aiCredentialLabel, claudeCredentialForm, emptyAICredentialForm, isClaudeCredential, isOtherModelCredential,
   ollamaCredentialForm, readAICredential,
   validateAICredential, withAICredential, type AICredentialForm, type AIProvider,
@@ -39,7 +39,7 @@ onMounted(() => tokens.run())
 
 // Every credential is an API token in the vault; the tabs group them by
 // what they open. A token belongs to exactly one tab.
-type Tab = 'tokens' | 'claude' | 'models' | 'embeddings' | 'mcp'
+type Tab = 'tokens' | 'claude' | 'models' | 'embeddings' | 'rerankers' | 'mcp'
 
 interface TabSpec {
   label: string
@@ -53,15 +53,17 @@ const TABS: Record<Tab, TabSpec> = {
   claude:     { label: 'Claude',      add: 'Add Claude key',    noun: 'Claude key',          empty: 'No Claude key saved. Add one to use the Assistant.' },
   models:     { label: 'Other models', add: 'Add model',         noun: 'model credential',    empty: 'No Ollama or OpenAI-compatible model saved. Add one to use the Assistant with a local or self-hosted model.' },
   embeddings: { label: 'Embeddings',  add: 'Add embedding key', noun: 'embedding key',       empty: 'No embedding key saved. Add one to enable document search and recalled facts.' },
+  rerankers:  { label: 'Rerankers',   add: 'Add reranker',      noun: 'reranker',            empty: 'No reranker saved. Add one to reorder search results by relevance.' },
   mcp:        { label: 'MCP servers', add: 'Add MCP server',    noun: 'MCP server',          empty: 'No MCP servers saved.' },
 }
-const TAB_ORDER: Tab[] = ['tokens', 'claude', 'models', 'embeddings', 'mcp']
+const TAB_ORDER: Tab[] = ['tokens', 'claude', 'models', 'embeddings', 'rerankers', 'mcp']
 
 function tabOf(t: APIToken): Tab {
   if (isClaudeCredential(t)) return 'claude'
   if (isOtherModelCredential(t)) return 'models'
   const rt = t.metadata?.resource_type
   if (rt === AI_RESOURCE_TYPE_EMBEDDING) return 'embeddings'
+  if (rt === AI_RESOURCE_TYPE_RERANK) return 'rerankers'
   if (rt === AI_RESOURCE_TYPE_MCP_SERVER) return 'mcp'
   return 'tokens'
 }
@@ -76,7 +78,7 @@ const spec = computed(() => TABS[tab.value])
 
 const rows = computed(() => tokens.data.value.filter(t => tabOf(t) === tab.value))
 const counts = computed(() => {
-  const c: Record<Tab, number> = { tokens: 0, claude: 0, models: 0, embeddings: 0, mcp: 0 }
+  const c: Record<Tab, number> = { tokens: 0, claude: 0, models: 0, embeddings: 0, rerankers: 0, mcp: 0 }
   for (const t of tokens.data.value) c[tabOf(t)]++
   return c
 })
@@ -97,6 +99,7 @@ const columns = computed<Column<APIToken>[]>(() => {
     case 'models':
       return [...COMMON_HEAD, { key: 'provider', label: 'Provider' }, { key: 'model', label: 'Model' }, { key: 'effort', label: 'Effort' }, { key: 'endpoint', label: 'Endpoint' }, ...COMMON_TAIL, CHECK_COLUMN]
     case 'embeddings':
+    case 'rerankers':
       return [...COMMON_HEAD, { key: 'provider', label: 'Provider' }, { key: 'model', label: 'Model' }, { key: 'endpoint', label: 'Endpoint' }, ...COMMON_TAIL, CHECK_COLUMN]
     case 'mcp':
       return [...COMMON_HEAD, { key: 'endpoint', label: 'Endpoint' }, { key: 'trust', label: 'Read-only hints' }, ...COMMON_TAIL, CHECK_COLUMN]
@@ -109,7 +112,7 @@ const columns = computed<Column<APIToken>[]>(() => {
 // does (the caller's own credential first, then the account's), so a test
 // of an account credential shadowed by a same-named user credential tests
 // the user's; the result is keyed the same way.
-const TAB_KIND: Partial<Record<Tab, AICredentialKind>> = { claude: 'ai_model', models: 'ai_model', embeddings: 'ai_embedding', mcp: 'mcp_server' }
+const TAB_KIND: Partial<Record<Tab, AICredentialKind>> = { claude: 'ai_model', models: 'ai_model', embeddings: 'ai_embedding', rerankers: 'ai_rerank', mcp: 'mcp_server' }
 const checks = ref<Record<string, AICredentialCheck>>({})
 const testing = ref<Record<string, boolean>>({})
 const rowKey = (t: APIToken) => `${t.scope}:${t.name}`
@@ -217,6 +220,8 @@ function formFor(t: Tab): TokenForm {
       return { ...base, name: 'local', type: 'bearer', ai: ollamaCredentialForm() }
     case 'embeddings':
       return { ...base, name: 'embeddings', type: 'bearer', ai: emptyAICredentialForm({ use: 'ai_embedding', provider: 'voyage', model: 'voyage-3', endpoint: AI_PROVIDER_DEFAULT_ENDPOINTS.voyage ?? '' }) }
+    case 'rerankers':
+      return { ...base, name: 'rerank', type: 'bearer', ai: emptyAICredentialForm({ use: 'ai_rerank', provider: AI_RERANK_PROVIDERS[0] }) }
     case 'mcp':
       return { ...base, type: 'bearer', ai: emptyAICredentialForm({ use: 'mcp_server' }) }
     default:
@@ -489,6 +494,9 @@ async function doDelete() {
           <template v-else-if="dialogTab === 'embeddings'">
             A key for an embeddings API. It enables document search, remember, and recall.
           </template>
+          <template v-else-if="dialogTab === 'rerankers'">
+            A reranking model behind a /rerank route (LiteLLM, llama.cpp, vLLM). Search uses it to reorder results by relevance.
+          </template>
           <template v-else-if="dialogTab === 'mcp'">
             A remote MCP server whose tools the Assistant may use.
           </template>
@@ -705,6 +713,36 @@ async function doDelete() {
             <Label for="tembedendpoint">API endpoint</Label>
             <Input id="tembedendpoint" v-model="form.ai.endpoint" class="font-mono" :placeholder="form.ai.provider === 'openai_compat' ? 'https://llm.example/v1 (required)' : ''" autocomplete="off" />
             <p v-if="form.ai.provider === 'ollama'" class="text-xs text-muted-foreground">The Ollama server root; the embeddings route is added.</p>
+          </div>
+        </template>
+
+        <!-- Rerankers: the Cohere and Jina /rerank shape that OpenAI-compatible
+             servers and gateways serve. Endpoint and model are required; a
+             local server needs no key. -->
+        <template v-else-if="dialogTab === 'rerankers'">
+          <div class="grid gap-1.5">
+            <Label for="trerankkey">API key</Label>
+            <Input id="trerankkey" v-model="form.token" type="password" placeholder="optional for a local server" class="font-mono" autocomplete="off" />
+          </div>
+          <div class="grid grid-cols-2 gap-4">
+            <div class="grid gap-1.5">
+              <Label>Provider</Label>
+              <Select v-model="form.ai.provider">
+                <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem v-for="p in AI_RERANK_PROVIDERS" :key="p" :value="p">{{ AI_PROVIDER_LABELS[p] }}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div class="grid gap-1.5">
+              <Label for="trerankmodel">Model</Label>
+              <Input id="trerankmodel" v-model="form.ai.model" required placeholder="rerank" class="font-mono" autocomplete="off" />
+            </div>
+          </div>
+          <div class="grid gap-1.5">
+            <Label for="trerankendpoint">API endpoint</Label>
+            <Input id="trerankendpoint" v-model="form.ai.endpoint" required class="font-mono" placeholder="https://llm.example/v1" autocomplete="off" />
+            <p class="text-xs text-muted-foreground">The base URL; /rerank is added.</p>
           </div>
         </template>
 
