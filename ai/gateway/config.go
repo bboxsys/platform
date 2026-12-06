@@ -3,6 +3,7 @@ package gateway
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"regexp"
 	"sort"
@@ -112,6 +113,10 @@ type Prices struct {
 	// much above 100,000 tokens. Both or neither.
 	LongPromptTokens int64  `mapstructure:"long_prompt_tokens" json:"long_prompt_tokens,omitempty"`
 	LongPromptFactor string `mapstructure:"long_prompt_factor" json:"long_prompt_factor,omitempty"`
+	// FastFactor multiplies every rate of a call the upstream ran in fast
+	// mode (Anthropic's usage.speed "fast"), a decimal string: "2" for
+	// Claude Opus 5.5. Unset prices fast calls at the standard rates.
+	FastFactor string `mapstructure:"fast_factor" json:"fast_factor,omitempty"`
 }
 
 // set reports whether any price is given.
@@ -127,6 +132,8 @@ type Rates struct {
 	// multiplied by LongPromptFactor, in millionths; 0 is no tier.
 	LongPromptTokens int64
 	LongPromptFactor int64
+	// FastFactor, in millionths, multiplies a fast call's cost; 0 is none.
+	FastFactor int64
 	// Known is false for an alias without prices: its cost is unknown,
 	// recorded as 0.
 	Known bool
@@ -153,6 +160,7 @@ func (p Prices) Rates() Rates {
 		r.LongPromptTokens = p.LongPromptTokens
 		r.LongPromptFactor, _ = ParseUSD(p.LongPromptFactor)
 	}
+	r.FastFactor, _ = ParseUSD(p.FastFactor)
 	return r
 }
 
@@ -160,6 +168,8 @@ func (p Prices) Rates() Rates {
 // Input excludes the cache reads and writes.
 type TokenCounts struct {
 	Input, Output, CacheRead, CacheWrite5m, CacheWrite1h int64
+	// Fast is set for a call the upstream ran in fast mode.
+	Fast bool
 }
 
 // Cost is the cost of the tokens in millionths of a US dollar, rounded to
@@ -170,12 +180,15 @@ func (r Rates) Cost(t TokenCounts) int64 {
 	}
 	pico := t.Input*r.Input + t.Output*r.Output + t.CacheRead*r.CacheRead +
 		t.CacheWrite5m*r.CacheWrite5m + t.CacheWrite1h*r.CacheWrite1h
+	micros := float64(pico) / 1e6
+	// The factors are in millionths.
 	if r.LongPromptTokens > 0 && t.Input+t.CacheRead+t.CacheWrite5m+t.CacheWrite1h > r.LongPromptTokens {
-		// The factor is in millionths: scale in two steps to stay in range.
-		micros := float64(pico) / 1e6 * float64(r.LongPromptFactor) / 1e6
-		return int64(micros + 0.5)
+		micros = micros * float64(r.LongPromptFactor) / 1e6
 	}
-	return (pico + 500_000) / 1_000_000
+	if t.Fast && r.FastFactor > 0 {
+		micros = micros * float64(r.FastFactor) / 1e6
+	}
+	return int64(math.Round(micros))
 }
 
 // usdPattern is a non-negative decimal amount of US dollars with at most
@@ -471,6 +484,9 @@ func (p Prices) validate(key string, messages bool) []error {
 		if _, err := ParseUSD(f.v); err != nil {
 			errs = append(errs, fmt.Errorf("%s.%s %s", key, f.name, err))
 		}
+	}
+	if _, err := ParseUSD(p.FastFactor); err != nil {
+		errs = append(errs, fmt.Errorf("%s.fast_factor %s", key, err))
 	}
 	if _, err := ParseUSD(p.LongPromptFactor); err != nil {
 		errs = append(errs, fmt.Errorf("%s.long_prompt_factor %s", key, err))

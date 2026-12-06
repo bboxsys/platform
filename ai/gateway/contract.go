@@ -37,9 +37,40 @@ func newContract() *apicontract.Contract {
 			},
 			apicontract.Operation{
 				Path: prefix + "/models", ID: "listModels" + suffix,
-				Summary:        "List the aliases the caller may call",
-				Description:    "Each entry's id is the alias; model is the upstream's model id and dimensions its fixed size. " + over,
+				Summary:     "List the aliases the caller may call",
+				Description: "Each entry's id is the alias; model is the upstream's model id and dimensions its fixed size. limit is accepted and ignored: the whole list is answered (Claude Code's model discovery sends limit=1000). " + over,
+				Parameters: []apicontract.Parameter{
+					{Name: "limit", In: "query", Description: "Accepted for clients that page; the whole list is answered.", Schema: map[string]any{"type": "integer", "minimum": 1}},
+				},
 				ResponseSchema: apicontract.Schema[ModelList](),
+			},
+			apicontract.Operation{
+				Method: http.MethodPost, Path: prefix + "/chat/completions", ID: "createChatCompletion" + suffix,
+				Summary: "Complete a chat with a chat alias",
+				Description: "The OpenAI chat completions shape, streamed (stream: true, server-sent events) or whole. model is an alias; the body goes to the upstream with model set to the alias's model, the alias's data policy as provider, and stream_options.include_usage on a stream. A caller's provider object is a 400. " +
+					"An upstream answer other than 200 reaches the caller as it came, except a 401 or 403 about the gateway's key, which is a 502. On a 429, a 5xx, a timeout or an unreachable upstream the alias's fallback is tried once, before anything is sent. " +
+					"A spent budget is a 429 budget_exceeded with Retry-After and X-Should-Retry: false. Bodies are at most 32 MiB. " + over,
+				ResponseSchema: apicontract.Schema[map[string]any](),
+			},
+			apicontract.Operation{
+				Method: http.MethodPost, Path: prefix + "/messages", ID: "createMessage" + suffix,
+				Summary: "Send an Anthropic Messages request with a messages alias",
+				Description: "The Anthropic Messages API, passed through: the body unchanged but for model, set to the alias's model when it differs; anthropic-version and anthropic-beta forwarded as they are; a stream relayed event by event, pings included. " +
+					"The gateway's own Anthropic key goes upstream; the caller's credential (Authorization or x-api-key: a platform token or a gateway key) never does. x-claude-code-session-id and x-claude-code-agent-id go into the usage record. " +
+					"Errors the gateway makes are in Anthropic's shape; an upstream error reaches the caller as it came, with retry-after, x-should-retry and anthropic-ratelimit-* headers, except a 401 or 403 about the gateway's key, which is a 502. Fallback and budget as for chat completions. " + over,
+				Parameters: []apicontract.Parameter{
+					{Name: "beta", In: "query", Description: "Sent by Claude Code; passed on when true.", Schema: map[string]any{"type": "string"}},
+				},
+				ResponseSchema: apicontract.Schema[map[string]any](),
+			},
+			apicontract.Operation{
+				Method: http.MethodPost, Path: prefix + "/messages/count_tokens", ID: "countMessageTokens" + suffix,
+				Summary:     "Count the tokens of an Anthropic Messages request",
+				Description: "Passed through like messages. It costs nothing, leaves no usage record and is not held to a budget. " + over,
+				Parameters: []apicontract.Parameter{
+					{Name: "beta", In: "query", Description: "Passed on when true.", Schema: map[string]any{"type": "string"}},
+				},
+				ResponseSchema: apicontract.Schema[map[string]any](),
 			},
 		)
 	}

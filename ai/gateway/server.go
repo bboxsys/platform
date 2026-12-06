@@ -284,6 +284,9 @@ func (s *Server) addRoutes() {
 		handle(http.MethodPost, prefix+"/embeddings", s.handleEmbeddings)
 		handle(http.MethodPost, prefix+"/rerank", s.handleRerank)
 		handle(http.MethodGet, prefix+"/models", s.handleModels)
+		handle(http.MethodPost, prefix+"/chat/completions", s.handleChat)
+		handle(http.MethodPost, prefix+"/messages", s.handleMessages)
+		handle(http.MethodPost, prefix+"/messages/count_tokens", s.handleCountTokens)
 	}
 	handle(http.MethodGet, adminBase+"/upstreams", s.requireAdmin(s.handleUpstreams))
 	handle(http.MethodGet, adminBase+"/aliases", s.requireAdmin(s.handleAliases))

@@ -1,0 +1,669 @@
+package gateway
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/bboxsys/platform/ai"
+)
+
+// MaxPassThroughBytes bounds the body of a chat or messages call: Claude
+// Code's requests carry whole conversations, images included. Anthropic's
+// own limit is 32 MB.
+const MaxPassThroughBytes = 32 << 20
+
+// maxErrorBodyBytes bounds an upstream error body passed on to the caller.
+const maxErrorBodyBytes = 1 << 20
+
+// sendState is an upstream call whose answer headers have arrived.
+type sendState struct {
+	timer    *time.Timer
+	cancel   context.CancelFunc
+	timedOut *atomic.Bool
+	parent   context.Context
+}
+
+// waitDone stops the timeout: for a stream, once the headers are in, the
+// call runs as long as the upstream keeps sending and the caller stays.
+func (st *sendState) waitDone() { st.timer.Stop() }
+
+// end releases the call.
+func (st *sendState) end() {
+	st.timer.Stop()
+	st.cancel()
+}
+
+// transportError classifies a failed read or send: the caller went away,
+// the upstream's timeout ran out, or the upstream could not be reached.
+func (st *sendState) transportError() *callError {
+	switch {
+	case st.parent.Err() != nil:
+		return &callError{status: 499, kind: OutcomeCanceled}
+	case st.timedOut.Load():
+		return &callError{status: http.StatusGatewayTimeout, kind: OutcomeTimeout}
+	}
+	return &callError{status: http.StatusBadGateway, kind: OutcomeUnreachable}
+}
+
+// send posts a body to an upstream route with the upstream's key: x-api-key
+// for an anthropic upstream, Authorization: Bearer otherwise. The upstream's
+// timeout bounds the wait for the answer's headers; the caller decides how
+// long the body may take (sendState.waitDone). Nothing from the request,
+// the URL or the key goes into an error.
+func (s *Server) send(ctx context.Context, up *upstream, route string, body []byte, hdr http.Header) (*http.Response, *sendState, *callError) {
+	key, reason := s.resolveKey(ctx, up)
+	if reason != "" {
+		up.noteResult(reason)
+		return nil, nil, &callError{status: http.StatusServiceUnavailable, kind: reason}
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	st := &sendState{cancel: cancel, timedOut: &atomic.Bool{}, parent: ctx}
+	st.timer = time.AfterFunc(up.timeout, func() {
+		st.timedOut.Store(true)
+		cancel()
+	})
+	req, err := http.NewRequestWithContext(cctx, http.MethodPost, up.base+route, bytes.NewReader(body))
+	if err != nil {
+		st.end()
+		up.noteResult(OutcomeUnreachable)
+		return nil, nil, &callError{status: http.StatusBadGateway, kind: OutcomeUnreachable}
+	}
+	for k, vs := range hdr {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if key != "" {
+		if up.cfg.Kind == KindAnthropic {
+			req.Header.Set("X-Api-Key", key)
+		} else {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
+	}
+	resp, err := up.http.Do(req)
+	if err != nil {
+		e := st.transportError()
+		st.end()
+		if e.kind != OutcomeCanceled {
+			up.noteResult(e.kind)
+		}
+		return nil, nil, e
+	}
+	return resp, st, nil
+}
+
+// retryable reports whether a failure may be tried again on the alias's
+// fallback: throttled, overloaded, a server error, a timeout, no usable
+// key or an unreachable upstream. A request the upstream refused as
+// malformed would fail there too, and a canceled one has no one waiting.
+func retryable(status int, kind string) bool {
+	switch kind {
+	case OutcomeCanceled:
+		return false
+	case OutcomeTimeout, OutcomeUnreachable, OutcomeUpstreamAuth:
+		return true
+	}
+	return status == http.StatusTooManyRequests || status >= 500
+}
+
+// meter reads the usage of an answer as it passes: a whole JSON body, or
+// the data lines of a stream. complete reports whether the stream reached
+// its end marker.
+type meter interface {
+	body(raw []byte)
+	line(data []byte)
+	complete() bool
+	counts() (TokenCounts, int64, bool)
+}
+
+// buildFunc makes the upstream body for one alias: the first, or its
+// fallback.
+type buildFunc func(name string, a Alias) ([]byte, *callError)
+
+// passThrough sends a chat or messages call to the alias's upstream, then
+// once to its fallback when the first fails in a way another upstream may
+// not, before anything has reached the caller. An upstream answer other
+// than 200 that is not about the gateway's key, from the last alias tried,
+// goes to the caller as it came, status, body and retry headers: clients
+// such as Claude Code recover by its wording. It is never logged.
+func (s *Server) passThrough(w http.ResponseWriter, r *http.Request, c *call, first Alias, build buildFunc, route string, hdr http.Header, newMeter func() meter) {
+	type try struct {
+		name  string
+		alias Alias
+	}
+	tries := []try{{c.alias, first}}
+	if fb, ok := s.cfg.Aliases[first.Fallback]; first.Fallback != "" && ok {
+		tries = append(tries, try{first.Fallback, fb})
+	}
+	for i, t := range tries {
+		last := i == len(tries)-1
+		up := s.upstreams[t.alias.Upstream]
+		c.upstream, c.model, c.served = up, t.alias.Model, t.name
+		body, e := build(t.name, t.alias)
+		if e != nil {
+			s.failCall(w, c, e)
+			return
+		}
+		resp, st, e := s.send(r.Context(), up, route, body, hdr)
+		if e != nil {
+			if !last && retryable(e.status, e.kind) {
+				c.fellBack = e.kind
+				continue
+			}
+			s.failCall(w, c, e)
+			return
+		}
+		if resp.StatusCode != http.StatusOK {
+			kind := fmt.Sprintf("%s%d", outcomeStatusPrefix, resp.StatusCode)
+			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+				kind = OutcomeUpstreamAuth
+			}
+			up.noteResult(kind)
+			if !last && retryable(resp.StatusCode, kind) {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+				resp.Body.Close()
+				st.end()
+				c.fellBack = kind
+				continue
+			}
+			if kind == OutcomeUpstreamAuth {
+				// About the gateway's key, never the caller's: a 401 would
+				// sign the caller out.
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+				resp.Body.Close()
+				st.end()
+				s.failCall(w, c, &callError{status: http.StatusBadGateway, kind: kind})
+				return
+			}
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+			resp.Body.Close()
+			st.end()
+			copyAnswerHeaders(w.Header(), resp.Header)
+			c.status, c.outcome = resp.StatusCode, kind
+			w.WriteHeader(resp.StatusCode)
+			_, _ = w.Write(raw)
+			return
+		}
+		s.relay(w, r, c, t.alias, resp, st, newMeter())
+		return
+	}
+}
+
+// answerHeaders are the upstream answer headers a caller gets: the content
+// type, the request id, and what a client needs to pace its retries.
+func copyAnswerHeaders(dst, src http.Header) {
+	for k, vs := range src {
+		lk := strings.ToLower(k)
+		switch {
+		case lk == "content-type", lk == "retry-after", lk == "x-should-retry", lk == "request-id",
+			strings.HasPrefix(lk, "anthropic-ratelimit-"), strings.HasPrefix(lk, "x-ratelimit-"):
+			for _, v := range vs {
+				dst.Add(k, v)
+			}
+		}
+	}
+}
+
+// relay passes a 200 answer to the caller and meters it. A stream
+// (text/event-stream) goes line by line, flushed at the end of each
+// event, so the caller reads every event as it arrives, pings included.
+func (s *Server) relay(w http.ResponseWriter, r *http.Request, c *call, a Alias, resp *http.Response, st *sendState, m meter) {
+	defer resp.Body.Close()
+	defer st.end()
+	up := c.upstream
+	defer func() {
+		t, cost, reported := m.counts()
+		c.counts = t
+		c.tokens = t.Input + t.CacheRead + t.CacheWrite5m + t.CacheWrite1h
+		if reported {
+			c.cost = cost
+		} else {
+			c.cost = a.Prices.Rates().Cost(t)
+		}
+	}()
+	stream := strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
+	if !stream {
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes+1))
+		if err != nil {
+			e := st.transportError()
+			if e.kind != OutcomeCanceled {
+				up.noteResult(e.kind)
+			}
+			s.failCall(w, c, e)
+			return
+		}
+		if len(raw) > maxAnswerBytes {
+			up.noteResult(OutcomeMalformed)
+			s.failCall(w, c, &callError{status: http.StatusBadGateway, kind: OutcomeMalformed})
+			return
+		}
+		m.body(raw)
+		up.noteResult("")
+		copyAnswerHeaders(w.Header(), resp.Header)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(raw)
+		return
+	}
+	st.waitDone()
+	copyAnswerHeaders(w.Header(), resp.Header)
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	flush := func() {
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	flush()
+	br := bufio.NewReaderSize(resp.Body, 64<<10)
+	var readErr error
+	for {
+		line, err := br.ReadBytes('\n')
+		if len(line) > 0 {
+			if _, werr := w.Write(line); werr != nil {
+				readErr = werr
+				break
+			}
+			if data, ok := bytes.CutPrefix(line, []byte("data:")); ok {
+				m.line(bytes.TrimSpace(data))
+			}
+			if len(bytes.TrimSpace(line)) == 0 {
+				flush()
+			}
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				readErr = err
+			}
+			break
+		}
+	}
+	flush()
+	switch {
+	case r.Context().Err() != nil:
+		c.outcome = OutcomeCanceled
+	case readErr != nil:
+		c.outcome = OutcomeStreamBroken
+		up.noteResult(OutcomeStreamBroken)
+	case !m.complete():
+		c.outcome = OutcomeStreamIncomplete
+		up.noteResult(OutcomeStreamIncomplete)
+	default:
+		up.noteResult("")
+	}
+}
+
+// Outcomes of a stream that did not end as it should.
+const (
+	// OutcomeStreamBroken is a stream the upstream or the caller broke
+	// off.
+	OutcomeStreamBroken = "stream_broken"
+	// OutcomeStreamIncomplete is a stream that ended cleanly but without
+	// its end marker (message_stop, [DONE]).
+	OutcomeStreamIncomplete = "stream_incomplete"
+)
+
+// readPassThroughBody reads a chat or messages body. It answers 413 or 400
+// itself in the call's dialect.
+func (s *Server) readPassThroughBody(w http.ResponseWriter, r *http.Request, c *call) ([]byte, bool) {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxPassThroughBytes))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			c.status, c.outcome = http.StatusRequestEntityTooLarge, "too_large"
+			s.writeCallError(w, c, c.status, errTooLarge, "the request body is larger than the gateway accepts")
+			return nil, false
+		}
+		c.status, c.outcome = http.StatusBadRequest, "bad_request"
+		s.writeCallError(w, c, c.status, errInvalid, "the request body could not be read")
+		return nil, false
+	}
+	return raw, true
+}
+
+// clipHeader is a client's id header, cut to a length fit for a usage
+// record.
+func clipHeader(v string) string {
+	v = strings.TrimSpace(v)
+	if len(v) > 128 {
+		v = v[:128]
+	}
+	return v
+}
+
+// --- Anthropic Messages ---
+
+// handleMessages serves POST /v1/messages.
+func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
+	s.handleAnthropic(w, r, ai.OperationMessages, "/messages")
+}
+
+// handleCountTokens serves POST /v1/messages/count_tokens. It costs
+// nothing upstream, so it is logged but leaves no usage record and is not
+// held to a budget.
+func (s *Server) handleCountTokens(w http.ResponseWriter, r *http.Request) {
+	s.handleAnthropic(w, r, ai.OperationCountTokens, "/messages/count_tokens")
+}
+
+// anthropicForward are the request headers passed to an anthropic
+// upstream unchanged; beta values are never filtered, since clients add
+// new ones release by release.
+var anthropicForward = []string{"Anthropic-Version", "Anthropic-Beta"}
+
+func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request, op, route string) {
+	c := &call{start: time.Now(), operation: op, status: http.StatusOK, anthropic: true}
+	defer s.finish(r, c)
+	c.sessionID = clipHeader(r.Header.Get("X-Claude-Code-Session-Id"))
+	c.agentID = clipHeader(r.Header.Get("X-Claude-Code-Agent-Id"))
+	raw, ok := s.readPassThroughBody(w, r, c)
+	if !ok {
+		c.caller, _ = resolveCaller(r.Context(), s.opts.IdentityStore)
+		return
+	}
+	var head struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(raw, &head); err != nil {
+		c.caller, _ = resolveCaller(r.Context(), s.opts.IdentityStore)
+		c.status, c.outcome = http.StatusBadRequest, "bad_request"
+		s.writeCallError(w, c, c.status, errInvalid, "the request body is not a JSON object")
+		return
+	}
+	alias, ok := s.begin(w, r, c, head.Model, TypeMessages)
+	if !ok {
+		return
+	}
+	hdr := http.Header{}
+	for _, h := range anthropicForward {
+		for _, v := range r.Header.Values(h) {
+			hdr.Add(h, v)
+		}
+	}
+	if hdr.Get("Anthropic-Version") == "" {
+		hdr.Set("Anthropic-Version", "2023-06-01")
+	}
+	if r.URL.Query().Get("beta") == "true" {
+		route += "?beta=true"
+	}
+	c.recorded = op != ai.OperationCountTokens
+	build := func(name string, a Alias) ([]byte, *callError) {
+		if a.Model == head.Model {
+			return raw, nil
+		}
+		out, err := replaceTopLevelString(raw, "model", a.Model)
+		if err != nil {
+			return nil, &callError{status: http.StatusBadRequest, kind: "bad_request"}
+		}
+		return out, nil
+	}
+	s.passThrough(w, r, c, alias, build, route, hdr, func() meter { return &anthropicMeter{} })
+}
+
+// replaceTopLevelString sets one top-level string field of a JSON object
+// and leaves every other byte as it was: the body Claude Code sends must
+// reach the model unchanged, its system array above all.
+func replaceTopLevelString(raw []byte, key, value string) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return nil, errors.New("not a JSON object")
+	}
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		start := dec.InputOffset()
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return nil, err
+		}
+		if k, _ := kt.(string); k != key {
+			continue
+		}
+		end := dec.InputOffset()
+		enc, _ := json.Marshal(value)
+		// start is after the key; skip the colon and blanks before the value.
+		valStart := start + int64(bytes.Index(raw[start:end], bytes.TrimSpace(v)))
+		out := make([]byte, 0, len(raw)+len(enc))
+		out = append(out, raw[:valStart]...)
+		out = append(out, enc...)
+		out = append(out, raw[valStart+int64(len(bytes.TrimSpace(v))):]...)
+		return out, nil
+	}
+	return nil, errors.New("no such field")
+}
+
+// anthropicUsage is the usage object of a Messages answer and of its
+// message_start and message_delta events. Counts in a later event replace
+// earlier ones: they are running totals.
+type anthropicUsage struct {
+	InputTokens              *int64 `json:"input_tokens"`
+	OutputTokens             *int64 `json:"output_tokens"`
+	CacheCreationInputTokens *int64 `json:"cache_creation_input_tokens"`
+	CacheReadInputTokens     *int64 `json:"cache_read_input_tokens"`
+	CacheCreation            *struct {
+		Ephemeral5m *int64 `json:"ephemeral_5m_input_tokens"`
+		Ephemeral1h *int64 `json:"ephemeral_1h_input_tokens"`
+	} `json:"cache_creation"`
+	// Speed is "fast" for a call run in fast mode.
+	Speed string `json:"speed"`
+}
+
+// anthropicMeter meters a Messages answer.
+type anthropicMeter struct {
+	t    TokenCounts
+	done bool
+}
+
+func (m *anthropicMeter) apply(u *anthropicUsage) {
+	if u == nil {
+		return
+	}
+	set := func(dst *int64, v *int64) {
+		if v != nil && *v >= 0 {
+			*dst = *v
+		}
+	}
+	set(&m.t.Input, u.InputTokens)
+	set(&m.t.Output, u.OutputTokens)
+	set(&m.t.CacheRead, u.CacheReadInputTokens)
+	if u.Speed != "" {
+		m.t.Fast = u.Speed == "fast"
+	}
+	if u.CacheCreation != nil && (u.CacheCreation.Ephemeral5m != nil || u.CacheCreation.Ephemeral1h != nil) {
+		set(&m.t.CacheWrite5m, u.CacheCreation.Ephemeral5m)
+		set(&m.t.CacheWrite1h, u.CacheCreation.Ephemeral1h)
+	} else if u.CacheCreationInputTokens != nil {
+		set(&m.t.CacheWrite5m, u.CacheCreationInputTokens)
+		m.t.CacheWrite1h = 0
+	}
+}
+
+func (m *anthropicMeter) body(raw []byte) {
+	var ans struct {
+		Usage *anthropicUsage `json:"usage"`
+	}
+	if json.Unmarshal(raw, &ans) == nil {
+		m.apply(ans.Usage)
+	}
+	m.done = true
+}
+
+func (m *anthropicMeter) line(data []byte) {
+	// Only the message events carry usage; content deltas are skipped
+	// without being decoded.
+	if !bytes.Contains(data, []byte(`"message_`)) {
+		return
+	}
+	var ev struct {
+		Type    string `json:"type"`
+		Message *struct {
+			Usage *anthropicUsage `json:"usage"`
+		} `json:"message"`
+		Usage *anthropicUsage `json:"usage"`
+	}
+	if json.Unmarshal(data, &ev) != nil {
+		return
+	}
+	switch ev.Type {
+	case "message_start":
+		if ev.Message != nil {
+			m.apply(ev.Message.Usage)
+		}
+	case "message_delta":
+		m.apply(ev.Usage)
+	case "message_stop":
+		m.done = true
+	}
+}
+
+func (m *anthropicMeter) complete() bool { return m.done }
+
+func (m *anthropicMeter) counts() (TokenCounts, int64, bool) { return m.t, 0, false }
+
+// --- OpenAI chat completions ---
+
+// handleChat serves POST /v1/chat/completions.
+func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
+	c := &call{start: time.Now(), operation: ai.OperationChat, status: http.StatusOK}
+	defer s.finish(r, c)
+	c.sessionID = clipHeader(r.Header.Get("X-Claude-Code-Session-Id"))
+	raw, ok := s.readPassThroughBody(w, r, c)
+	if !ok {
+		c.caller, _ = resolveCaller(r.Context(), s.opts.IdentityStore)
+		return
+	}
+	var req map[string]json.RawMessage
+	var head struct {
+		Model  string `json:"model"`
+		Stream bool   `json:"stream"`
+	}
+	if json.Unmarshal(raw, &req) != nil || json.Unmarshal(raw, &head) != nil {
+		c.caller, _ = resolveCaller(r.Context(), s.opts.IdentityStore)
+		c.status, c.outcome = http.StatusBadRequest, "bad_request"
+		s.writeCallError(w, c, c.status, errInvalid, "the request body is not the expected JSON")
+		return
+	}
+	alias, ok := s.begin(w, r, c, head.Model, TypeChat)
+	if !ok {
+		return
+	}
+	if p, has := req["provider"]; has && !bytes.Equal(bytes.TrimSpace(p), []byte("null")) {
+		c.status, c.outcome = http.StatusBadRequest, "bad_request"
+		s.writeCallError(w, c, c.status, errInvalid, "provider is set by the gateway from the model's data policy")
+		return
+	}
+	c.recorded = true
+	build := func(name string, a Alias) ([]byte, *callError) {
+		out := make(map[string]any, len(req)+2)
+		for k, v := range req {
+			out[k] = v
+		}
+		out["model"] = a.Model
+		if head.Stream {
+			opts := map[string]any{}
+			if so, has := req["stream_options"]; has {
+				_ = json.Unmarshal(so, &opts)
+			}
+			opts["include_usage"] = true
+			out["stream_options"] = opts
+		}
+		if s.upstreams[a.Upstream].cfg.SendsProviderPolicy() {
+			out["provider"] = policy(a)
+			// OpenRouter reports the call's cost with the usage.
+			out["usage"] = map[string]any{"include": true}
+		}
+		body, err := json.Marshal(out)
+		if err != nil {
+			return nil, &callError{status: http.StatusInternalServerError, kind: "encode"}
+		}
+		return body, nil
+	}
+	s.passThrough(w, r, c, alias, build, "/chat/completions", http.Header{}, func() meter { return &chatMeter{} })
+}
+
+// chatUsage is the usage of a chat completion: OpenAI's fields, and
+// OpenRouter's cost in US dollars.
+type chatUsage struct {
+	PromptTokens        int64 `json:"prompt_tokens"`
+	CompletionTokens    int64 `json:"completion_tokens"`
+	PromptTokensDetails *struct {
+		CachedTokens     int64 `json:"cached_tokens"`
+		CacheWriteTokens int64 `json:"cache_write_tokens"`
+	} `json:"prompt_tokens_details"`
+	Cost json.RawMessage `json:"cost"`
+}
+
+// chatMeter meters a chat completion; the usage comes in the body, or in
+// the last chunk of a stream (stream_options.include_usage).
+type chatMeter struct {
+	t        TokenCounts
+	cost     int64
+	reported bool
+	done     bool
+}
+
+func (m *chatMeter) apply(u *chatUsage) {
+	if u == nil {
+		return
+	}
+	m.t = TokenCounts{Output: u.CompletionTokens}
+	input := u.PromptTokens
+	if d := u.PromptTokensDetails; d != nil {
+		m.t.CacheRead = d.CachedTokens
+		m.t.CacheWrite5m = d.CacheWriteTokens
+		input -= d.CachedTokens + d.CacheWriteTokens
+	}
+	m.t.Input = max(input, 0)
+	if len(u.Cost) > 0 && !bytes.Equal(bytes.TrimSpace(u.Cost), []byte("null")) {
+		raw := strings.Trim(strings.TrimSpace(string(u.Cost)), `"`)
+		if v, err := strconv.ParseFloat(raw, 64); err == nil && v >= 0 && !math.IsInf(v, 0) {
+			m.cost = int64(math.Round(v * 1e6))
+			m.reported = true
+		}
+	}
+}
+
+func (m *chatMeter) body(raw []byte) {
+	var ans struct {
+		Usage *chatUsage `json:"usage"`
+	}
+	if json.Unmarshal(raw, &ans) == nil {
+		m.apply(ans.Usage)
+	}
+	m.done = true
+}
+
+func (m *chatMeter) line(data []byte) {
+	if bytes.Equal(data, []byte("[DONE]")) {
+		m.done = true
+		return
+	}
+	if !bytes.Contains(data, []byte(`"usage"`)) {
+		return
+	}
+	var chunk struct {
+		Usage *chatUsage `json:"usage"`
+	}
+	if json.Unmarshal(data, &chunk) == nil {
+		m.apply(chunk.Usage)
+	}
+}
+
+func (m *chatMeter) complete() bool { return m.done }
+
+func (m *chatMeter) counts() (TokenCounts, int64, bool) { return m.t, m.cost, m.reported }

@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/bboxsys/platform/ai"
@@ -25,7 +26,40 @@ const (
 	errUnavailable    = "upstream_unavailable"
 	errTimeout        = "upstream_timeout"
 	errInternal       = "api_error"
+	errBudget         = "budget_exceeded"
 )
+
+// anthropicErrorType is the Anthropic error type of a gateway error type,
+// for the messages routes, whose clients read Anthropic's error shape.
+var anthropicErrorType = map[string]string{
+	errAuthentication: "authentication_error",
+	errPermission:     "permission_error",
+	errNotFound:       "not_found_error",
+	errInvalid:        "invalid_request_error",
+	errTooLarge:       "request_too_large",
+	errBudget:         "rate_limit_error",
+}
+
+// AnthropicErrorBody is the error answer of the messages routes, in
+// Anthropic's shape.
+type AnthropicErrorBody struct {
+	Type  string      `json:"type"`
+	Error ErrorDetail `json:"error"`
+}
+
+// writeCallError answers an error in the call's dialect: Anthropic's
+// shape on the messages routes, the OpenAI shape elsewhere.
+func (s *Server) writeCallError(w http.ResponseWriter, c *call, status int, typ, msg string) {
+	if c == nil || !c.anthropic {
+		writeError(w, status, typ, msg)
+		return
+	}
+	at, ok := anthropicErrorType[typ]
+	if !ok {
+		at = "api_error"
+	}
+	writeJSON(w, status, AnthropicErrorBody{Type: "error", Error: ErrorDetail{Type: at, Message: msg}})
+}
 
 // ErrorBody is the error answer of every gateway route.
 type ErrorBody struct {
@@ -163,6 +197,18 @@ type call struct {
 	upstream  *upstream
 	model     string
 	recorded  bool
+	// anthropic is set on the messages routes: errors in Anthropic's shape.
+	anthropic bool
+	// counts are the tokens of a chat or messages call; tokens is their
+	// prompt total.
+	counts TokenCounts
+	// served is the alias that answered: the one named, or its fallback.
+	served string
+	// fellBack is the kind of failure that sent the call to the fallback.
+	fellBack string
+	// sessionID and agentID are the client's (Claude Code's headers).
+	sessionID string
+	agentID   string
 }
 
 // finish writes the call's log line and, for a call that reached the
@@ -173,7 +219,7 @@ func (s *Server) finish(r *http.Request, c *call) {
 	if c.status >= 500 {
 		ev = s.Logger.WarnE()
 	}
-	ev.Str("identity", c.caller.Identity).
+	ev = ev.Str("identity", c.caller.Identity).
 		Str("account", c.caller.Account).
 		Str("alias", c.alias).
 		Str("operation", c.operation).
@@ -181,20 +227,51 @@ func (s *Server) finish(r *http.Request, c *call) {
 		Str("outcome", outcomeOr(c.outcome)).
 		Dur("latency", latency).
 		Int64("tokens", c.tokens).
-		Int64("costMicros", c.cost).
-		Msg("gateway: call")
+		Int64("costMicros", c.cost)
+	if c.counts.Output > 0 {
+		ev = ev.Int64("outputTokens", c.counts.Output)
+	}
+	if c.served != "" && c.served != c.alias {
+		ev = ev.Str("served", c.served).Str("fallbackAfter", c.fellBack)
+	}
+	if c.caller.KeyID != "" {
+		ev = ev.Str("key", c.caller.KeyID)
+	}
+	if c.sessionID != "" {
+		ev = ev.Str("session", c.sessionID)
+	}
+	ev.Msg("gateway: call")
 	if !c.recorded || c.upstream == nil {
 		return
+	}
+	if c.cost > 0 {
+		s.budgetCharge(c.caller, c.cost)
+	}
+	alias := c.alias
+	if c.served != "" {
+		alias = c.served
+	}
+	u := ai.Usage{InputTokens: c.tokens, CostMicros: c.cost}
+	if c.operation == ai.OperationChat || c.operation == ai.OperationMessages {
+		u = ai.Usage{
+			InputTokens:      c.counts.Input,
+			OutputTokens:     c.counts.Output,
+			CacheReadTokens:  c.counts.CacheRead,
+			CacheWriteTokens: c.counts.CacheWrite5m + c.counts.CacheWrite1h,
+			CostMicros:       c.cost,
+		}
 	}
 	s.rec.RecordRun(r.Context(), ai.RunRecord{
 		AccountID:  c.caller.Account,
 		UserID:     c.caller.Identity,
+		SessionID:  c.sessionID,
+		AgentID:    c.agentID,
 		Provider:   c.upstream.name,
 		Model:      c.model,
-		Alias:      c.alias,
+		Alias:      alias,
 		Operation:  c.operation,
 		Credential: c.upstream.cfg.Credential,
-		Usage:      ai.Usage{InputTokens: c.tokens, CostMicros: c.cost},
+		Usage:      u,
 		Error:      c.outcome,
 		Started:    c.start,
 		Duration:   latency,
@@ -213,9 +290,10 @@ func outcomeOr(kind string) string {
 // for an alias that does not exist or that the caller may not call (the
 // two answer alike), 400 for an alias of the other type.
 func (s *Server) begin(w http.ResponseWriter, r *http.Request, c *call, aliasName, typ string) (Alias, bool) {
-	caller, ok := s.callerFromRequest(w, r)
-	if !ok {
+	caller, err := resolveCaller(r.Context(), s.opts.IdentityStore)
+	if err != nil {
 		c.status = http.StatusUnauthorized
+		s.writeCallError(w, c, c.status, errAuthentication, "authentication is required")
 		return Alias{}, false
 	}
 	c.caller = caller
@@ -223,28 +301,39 @@ func (s *Server) begin(w http.ResponseWriter, r *http.Request, c *call, aliasNam
 	if err != nil {
 		c.status, c.outcome = http.StatusInternalServerError, "grant_lookup"
 		s.Logger.ErrorE().Err(err).Msg("gateway: reading grants")
-		writeError(w, c.status, errInternal, "the gateway could not read its grants")
+		s.writeCallError(w, c, c.status, errInternal, "the gateway could not read its grants")
 		return Alias{}, false
 	}
 	if !acc.granted {
 		c.status, c.outcome = http.StatusForbidden, "no_grant"
-		writeError(w, c.status, errPermission, "this identity has no grant on the gateway")
+		s.writeCallError(w, c, c.status, errPermission, "this identity has no grant on the gateway")
 		return Alias{}, false
 	}
 	alias, exists := s.cfg.Aliases[aliasName]
 	if aliasName == "" || !exists || !acc.allows(aliasName) {
 		c.status, c.outcome = http.StatusNotFound, "unknown_alias"
-		writeError(w, c.status, errNotFound, "the model does not exist or this identity may not call it")
+		s.writeCallError(w, c, c.status, errNotFound, "the model does not exist or this identity may not call it")
 		return Alias{}, false
 	}
 	c.alias = aliasName
 	if alias.Type != typ {
 		c.status, c.outcome = http.StatusBadRequest, "wrong_type"
-		writeError(w, c.status, errInvalid, "the model is not an "+typ+" model")
+		s.writeCallError(w, c, c.status, errInvalid, "the model is not an "+typ+" model")
 		return Alias{}, false
 	}
 	c.upstream = s.upstreams[alias.Upstream]
 	c.model = alias.Model
+	if c.operation != ai.OperationCountTokens {
+		if over, period, retry := s.budgetCheck(caller); over {
+			secs := int(math.Ceil(retry.Seconds()))
+			w.Header().Set("Retry-After", strconv.Itoa(max(secs, 1)))
+			// A spent budget is not a throttle: clients should not retry.
+			w.Header().Set("X-Should-Retry", "false")
+			c.status, c.outcome = http.StatusTooManyRequests, "budget_"+period
+			s.writeCallError(w, c, c.status, errBudget, "this identity has spent its "+period+" budget on the gateway")
+			return Alias{}, false
+		}
+	}
 	return alias, true
 }
 
@@ -270,17 +359,17 @@ func (s *Server) failCall(w http.ResponseWriter, c *call, e *callError) {
 	c.status, c.outcome = e.status, e.kind
 	switch {
 	case e.status == http.StatusServiceUnavailable:
-		writeError(w, e.status, errUnavailable, "the upstream of this model has no usable key ("+e.kind+")")
+		s.writeCallError(w, c, e.status, errUnavailable, "the upstream of this model has no usable key ("+e.kind+")")
 	case e.status == http.StatusGatewayTimeout:
-		writeError(w, e.status, errTimeout, "the upstream did not answer in time")
+		s.writeCallError(w, c, e.status, errTimeout, "the upstream did not answer in time")
 	case e.kind == OutcomeUpstreamAuth:
-		writeError(w, e.status, errUpstream, "the upstream refused the gateway's key")
+		s.writeCallError(w, c, e.status, errUpstream, "the upstream refused the gateway's key")
 	case e.kind == OutcomeCanceled:
-		writeError(w, e.status, errUpstream, "the request was canceled")
+		s.writeCallError(w, c, e.status, errUpstream, "the request was canceled")
 	case e.status == http.StatusInternalServerError:
-		writeError(w, e.status, errInternal, "the gateway could not build the upstream request")
+		s.writeCallError(w, c, e.status, errInternal, "the gateway could not build the upstream request")
 	default:
-		writeError(w, e.status, errUpstream, "the upstream call failed ("+e.kind+")")
+		s.writeCallError(w, c, e.status, errUpstream, "the upstream call failed ("+e.kind+")")
 	}
 }
 
