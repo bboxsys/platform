@@ -92,12 +92,22 @@ type AIOptions struct {
 	// Version is reported in usage heartbeats; empty means the platform
 	// module's build version.
 	Version string
+	// ModelGateway, when set, sends the model calls of the assistant (and
+	// of the All assistant) through the platform's model gateway, and no
+	// model credential is read from the vault; embedding, rerank and MCP
+	// server credentials still are. A nil Token means the admin's own: a
+	// bearer minted for the AIServiceName service identity of the admin
+	// account (AIGatewayIdentity) and renewed before it expires. The host
+	// grants that identity the alias. Nil calls the model with the
+	// caller's vault credential, as before.
+	ModelGateway *instance.ModelGateway
 }
 
 // StartAI hosts the assistant as an ai/instance named AdminNATSService:
 // its own store and index under {Dir}/ai, one tool per admin API
 // operation dispatched through this server's own handler chain with the
-// caller's bearer, credentials from the vault, routes under /api/v1/ai,
+// caller's bearer, credentials from the vault (the model through the
+// model gateway instead with AIOptions.ModelGateway), routes under /api/v1/ai,
 // and the MCP endpoint at /mcp. Usage goes straight into the AI usage
 // store when InitAIUsageStore ran first (the admin is its own collector,
 // so it publishes nothing over NATS). It is idempotent.
@@ -122,6 +132,13 @@ func (adminServer *AdminServer) StartAI(opts AIOptions) error {
 	defer adminServer.aiMu.Unlock()
 	if adminServer.ai != nil {
 		return nil
+	}
+	if opts.ModelGateway != nil {
+		mg := *opts.ModelGateway
+		if mg.Token == nil {
+			mg.Token = newAIGatewayTokens(adminServer.mintAIGatewayToken).Token
+		}
+		opts.ModelGateway = &mg
 	}
 
 	include, err := aiToolFilter(openapiSpec)
@@ -154,6 +171,7 @@ func (adminServer *AdminServer) StartAI(opts AIOptions) error {
 		ToolGuidance: aiToolGuidance,
 		Local:        local,
 		Version:      opts.Version,
+		ModelGateway: opts.ModelGateway,
 		Logger:       adminServer.Logger,
 	})
 	if err != nil {
@@ -176,7 +194,7 @@ func (adminServer *AdminServer) StartAI(opts AIOptions) error {
 	}
 	inst.Mount(adminServer.Router, AIMountPrefix, bearer, requireAdmin)
 
-	adminServer.Logger.InfoE().Int("apiTools", len(inst.APITools())).Str("effort", opts.Effort).Bool("allowWrites", opts.AllowWrites).Bool("usageLocal", local != nil).Msg("ai: assistant started")
+	adminServer.Logger.InfoE().Int("apiTools", len(inst.APITools())).Str("effort", opts.Effort).Bool("allowWrites", opts.AllowWrites).Bool("usageLocal", local != nil).Bool("modelGateway", opts.ModelGateway != nil).Msg("ai: assistant started")
 	// A gateway mounted first, with services already registered, gets its
 	// All assistant now; one mounted later starts it on registration.
 	if g := adminServer.AssistantGateway(); g != nil {

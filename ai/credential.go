@@ -61,6 +61,12 @@ const (
 	ProviderOpenAICompat = "openai_compat"
 	ProviderVoyage       = "voyage"
 	ProviderOllama       = "ollama"
+	// ProviderGateway is the Credential.Provider of the model credential
+	// ai/instance makes for the platform's model gateway
+	// (instance.ModelGateway), and the RunRecord.Provider of a run that
+	// went through it. It is not a value of a vault credential's
+	// ai_provider tag.
+	ProviderGateway = "gateway"
 
 	// OllamaDefaultEndpoint is the Ollama server an ollama credential
 	// without an endpoint talks to.

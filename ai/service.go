@@ -695,6 +695,16 @@ func (s *Service) recordRun(ctx context.Context, caller Caller, session *Session
 	if rec.Credential == "" {
 		rec.Credential = cred.Name
 	}
+	if g, ok := provider.(GatewayRouted); ok && g.ViaGateway() {
+		// The gateway records each call of this run with its cost; this
+		// record keeps the run's turns, tool calls and tokens, says the
+		// model was a gateway alias, and carries no cost, so spend is
+		// counted once.
+		rec.Provider = ProviderGateway
+		rec.Alias = rec.Model
+		rec.Credential = ""
+		rec.Usage.CostMicros = 0
+	}
 	sinkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), UsageTimeout)
 	defer cancel()
 	defer func() {

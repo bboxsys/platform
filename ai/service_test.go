@@ -903,3 +903,44 @@ func TestRenameSession(t *testing.T) {
 		t.Errorf("unknown = %d", rr.Code)
 	}
 }
+
+// gatewayScripted is a scripted provider that reports calling the model
+// gateway.
+type gatewayScripted struct{ *scriptedProvider }
+
+func (gatewayScripted) ViaGateway() bool { return true }
+
+// TestServiceRecordsGatewayRunsWithoutCost checks the usage record of a
+// run whose provider calls the model gateway: the gateway records each
+// call with its cost, so the run's record names the gateway and the alias,
+// keeps the turns and tokens, and carries no cost and no credential.
+func TestServiceRecordsGatewayRunsWithoutCost(t *testing.T) {
+	h := newServiceHarness(t)
+	sink := &fakeUsage{}
+	h.svc.opts.Usage = sink
+	session := h.newSession()
+	h.svc.opts.Providers[ProviderGateway] = func(Credential) (Provider, error) {
+		return gatewayScripted{h.provider}, nil
+	}
+	// The session names the credential it was created with; this
+	// resolver answers by name.
+	h.resolver.setModel(&Credential{Name: "claude", Provider: ProviderGateway, Endpoint: "https://gw.example.com/v1", Model: "fake-1"})
+	h.provider.mu.Lock()
+	h.provider.steps = []scriptStep{{turn: &Turn{Text: "ok", StopReason: "end_turn", Usage: Usage{InputTokens: 12, OutputTokens: 3, CostMicros: 4500}}}}
+	h.provider.mu.Unlock()
+	rr := h.do("alice", http.MethodPost, "/api/v1/ai/sessions/"+session.ID+"/messages", `{"content":"hi"}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("run = %d %s", rr.Code, rr.Body.String())
+	}
+	runs := sink.all()
+	if len(runs) != 1 {
+		t.Fatalf("records = %d, want 1", len(runs))
+	}
+	r := runs[0]
+	if r.Provider != ProviderGateway || r.Alias != "fake-1" || r.Model != "fake-1" || r.Credential != "" {
+		t.Errorf("record = %+v", r)
+	}
+	if r.Usage != (Usage{InputTokens: 12, OutputTokens: 3}) || r.Turns != 1 {
+		t.Errorf("usage = %+v turns %d: tokens kept, cost left to the gateway", r.Usage, r.Turns)
+	}
+}

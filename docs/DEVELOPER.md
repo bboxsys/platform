@@ -1079,6 +1079,7 @@ ai.WithCaller(ctx, ai.Caller{AccountID, UserID, Bearer}); ai.CallerFromContext(c
 type Provider interface { Name() string; Model() string; UserMessage(string) Message
     ToolResultMessage([]ToolResult) Message; Turn(ctx, TurnInput, emit func(Event)) (*Turn, error) }
 type ProviderFactory func(cred Credential) (Provider, error)
+type GatewayRouted interface { ViaGateway() bool }                 // optional: the model is a gateway alias; the run's record carries no cost
 type Checker interface { Check(ctx) (CheckResult, error) }          // optional: a token-free credential test
 type ModelLister interface { ListModels(ctx) ([]ModelInfo, error) } // optional: the endpoint's models, for the form
 type CredentialResolver interface { Model(ctx, accountID, userID, name string) (Credential, error)
@@ -1098,8 +1099,10 @@ ai.StaticCredentials{ModelCredential, EmbeddingCredential *Credential; MCPServer
 (*Service).Mount(router *mux.Router, prefix string, wrap func(http.HandlerFunc) http.HandlerFunc)
 
 // ai/anthropic
-anthropic.New(cred ai.Credential, anthropic.Options{Effort, MaxTokens, Fallbacks, DisableCompaction, HTTPClient, Logger})
+anthropic.New(cred ai.Credential, anthropic.Options{Effort, MaxTokens, Fallbacks, DisableCompaction, HTTPClient, GatewayToken, Logger})
 anthropic.Factory(opts) ai.ProviderFactory          // default model claude-opus-5-5, effort medium, 16000 tokens
+    // GatewayToken func(ctx) (string, error): a client of the model gateway's POST /v1/messages; cred.Endpoint the /v1 base,
+    // cred.Model the alias, the token as Authorization: Bearer on every request; no API key, no environment credentials
 
 // ai/openai: the OpenAI chat completions dialect (Ollama /v1, llama-server, vLLM, LM Studio, gateways)
 openai.New(cred ai.Credential, openai.Options{Effort, MaxTokens, HTTPClient, Logger})   // openai_compat: endpoint is the base URL, required
@@ -1135,10 +1138,11 @@ memory.NewRecall(index, embed) *Recall; Remember, Recall, Forget, Preamble
 memory.RememberTool(r) ai.Tool; memory.RecallTool(r) ai.Tool                      // "remember", "recall"
 
 // ai/instance: how every host runs an assistant
-instance.New(instance.Options{Name, Service, Dir, Credentials, Providers, Effort, System, MaxTurns,
+instance.New(instance.Options{Name, Service, Dir, Credentials, ModelGateway, Providers, Effort, System, MaxTurns,
     SetupTimeout, AllowWrites, OpenAPI, Handler, ToolPrefix, ToolFilter,
     Publisher, Local, UsageRetention, HeartbeatInterval, Version, Logger}) (*Instance, error)
     // own store {Dir}/ai.db and index {Dir}/index; usage recorder started
+instance.ModelGateway{URL, Alias, Token, HTTPClient} // model calls through the model gateway; Credentials optional then
 serverhost.New(srv *server.Server, opts) (*instance.Instance, error)  // ai/instance/serverhost: Publisher, Handler, Name, Logger from srv
 (*Instance).Mount(r *mux.Router, prefix string, bearer, requireAdmin func(http.HandlerFunc) http.HandlerFunc)
     // service routes, documents (POST requireAdmin), credentials/test, credentials/models, and /mcp
@@ -1219,13 +1223,73 @@ from the embedded OpenAPI document over `Srv.Handler`, and mounts it under
 `users/*/token`, OAuth, OIDC authorize and callback, invitations by token,
 `/jwt`, `/serviceendpoints`, the assistant's own routes, `/mcp`) and every
 operation tagged `Auth`; `admin_api_request` refuses the same.
-`AIInstance()` and `AIStore()` expose it (the store metrics list
+`AIOptions.ModelGateway` sends its model calls (and the All assistant's)
+through the model gateway; see below. `AIInstance()` and `AIStore()`
+expose it (the store metrics list
 `ai/ai.db` and `ai_usage.db`). On first start it moves sessions and notes
 an earlier release kept in `admin.db`, and index collections kept directly
 in `{Dir}/ai`, into the new layout. `cmd/admin` calls it unless
 `ai.enabled = false`; `ai.allow_writes` and `ai.max_turns` tune it, and
 `ai.effort`, only when set, overrides every credential's `ai_effort` tag
 (otherwise the tag applies, then `medium`).
+
+**Through the model gateway.** With `instance.Options.ModelGateway` (and
+`admin.AIOptions.ModelGateway`, which passes it on) the assistant calls
+its model through the platform's model gateway (section 18) and reads no
+model credential: the gateway holds the provider key. `URL` is the
+gateway's `/v1` base (the assistant posts to `{URL}/messages`, the
+Messages API passed through, streaming included), `Alias` the gateway
+alias of type `messages` it names as the model (named after the Claude
+model id it serves, e.g. `claude-opus-5-5`), `Token` the bearer of each
+request, called per request, and `HTTPClient` carries the TLS roots of
+the gateway's certificate. Every caller gets that one model: `Status`
+lists it as `{name: "gateway", provider: "gateway", model: <alias>}`, and
+the service resolves it whatever credential a session names, so a session
+made before the switch goes on (its model must be the alias, or the
+gateway answers 404). Embedding, rerank and MCP server credentials still
+come from `Credentials` (nil is allowed with a gateway), and the
+credential test still tests the vault's. The gateway's provider is the
+service's alone and always built from `URL` and `Alias`: the credential
+test and the model list, which build providers from what a caller names or
+sends, cannot reach it, so the token goes nowhere else. A URL that is not
+a `/v1` base, or a missing alias or token, fails `New` naming the field.
+
+In the admin a nil `Token` is the admin's own: the assistant calls as
+the service identity `admin.AIServiceName` (`admin_assistant`) of the
+admin account, made on first use like any service identity. The bearer is
+not that service's stored token, which never expires, but one minted from
+it (same identity, roles and permissions, signed with the admin account's
+key) for `AIGatewayTokenTTL` (1 h) and replaced once less than
+`AIGatewayTokenRenew` (10 min) is left. It lives in memory only: never in
+the vault, a log line or a usage record. The gateway grants machines by
+public key, so the host gives that identity a static grant of the alias;
+`AIGatewayIdentity()` returns it (and needs the admin account, so call it
+after the admin server has bootstrapped). The identity is the assistant's,
+whoever asks: the gateway's records attribute the spend to
+`admin_assistant`; the assistant's own records keep the user.
+
+```go
+id, err := adminServer.AIGatewayIdentity()
+gw, err := gateway.NewServer(gateway.Options{ /* ... */ Grants: map[string][]string{id: {"claude-opus-5-5"}}})
+err = adminServer.StartAI(admin.AIOptions{
+    Dir: root,
+    ModelGateway: &instance.ModelGateway{
+        URL:        "https://" + host + ":9930/v1",
+        Alias:      "claude-opus-5-5",
+        HTTPClient: gatewayClient,           // TLS roots of the gateway's certificate; nil: the system roots
+        // Token nil: the admin's own identity
+    },
+})
+```
+
+Usage is counted once. The gateway records every call it relays, with
+its cost; the assistant still records each run (turns, tool calls,
+tokens, the caller), but a run whose provider reports `ViaGateway`
+(`ai.GatewayRouted`) is recorded with provider `gateway`, `alias` set to
+the model, no `credential` and `cost_micros` zero. So AI > Usage's spend
+comes from the gateway's records alone; token totals summed over every
+instance count such a run twice (once per run, once per call), so read
+tokens per instance.
 
 **Import boundary.** `ai/...` imports `admin/client`, `logger`, and
 `github.com/bboxsys/store`, never root `admin` or a product; only
