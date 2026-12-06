@@ -1091,17 +1091,38 @@ const client = createAssistantClient({
   auth: () => session.auth,
 })
 const services = await client.services()   // [{id, name}]: admin, the services, all
-const api = client.for('kubernetes')       // status, sessions.{list,create,get,rename,remove}, sendMessage
+const api = client.for('kubernetes')       // status, sessions.{list,create,get,update,rename,remove}, sendMessage
 ```
 
 `services()` answers the admin alone when the server has no gateway (404).
+`status().models` lists every model credential the caller may name (in
+gateway mode the gateway's aliases), the default first.
+`sessions.update(id, {title?, credential?})` (`AISessionUpdate`) patches a
+session: a credential switches its model from the next message on and is
+answered with the session; 409 while a run is in progress or when the
+credential is of another provider kind than the session's, 404 for an
+unknown credential, and a server older than the switch refuses it.
+`rename(id, title)` is `update` with a title alone.
 `sendMessage(id, content, onEvent, signal)` streams the run's events
 (`AIEvent`) with the kit's own SSE parser (`sseParser`, exported), since
 `request` waits for the whole body; aborting the signal ends the run.
 
 `AssistantChat` is the conversation with ONE assistant: the sessions, the
 transcript of the open one (tool calls and results collapsed inline),
-the streamed run, token usage and the composer.
+the streamed run, token usage, the model picker and the composer.
+
+The model picker sits in the footer, right of the token usage, whenever
+`status().models` has more than one entry (with one, the footer shows
+the model as plain text). Each option is the model id, with the
+credential name beside it only when the two differ (vault mode). Before
+a session exists it sets the credential the next session is created on;
+with a session open it calls `sessions.update(id, {credential})` and
+shows the session's credential as the server answered it. A session
+whose credential the status does not list (made before the picker, or on
+a credential since removed) shows as a disabled entry of its own. The
+picker is disabled during a run, while a session loads and while a switch
+is in flight; a refused switch goes to `error` and the picker returns to
+the session's model.
 
 Props: `api: AssistantApi` (bound to one assistant; key the component by
 the assistant id so a switch remounts it and no reply can land in another
