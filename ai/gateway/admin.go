@@ -100,6 +100,12 @@ func (s *Server) requireAdmin(h http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusForbidden, errPermission, "only an administrator of the gateway's account may do this")
 			return
 		}
+		// A gateway key calls models; it never changes what the gateway
+		// allows, even an administrator's.
+		if c.KeyID != "" {
+			writeError(w, http.StatusForbidden, errPermission, "a gateway key cannot use the administrators' routes; sign in")
+			return
+		}
 		h(w, r.WithContext(context.WithValue(r.Context(), adminCallerKey{}, c)))
 	}
 }

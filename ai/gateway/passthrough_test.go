@@ -473,3 +473,30 @@ func TestValidateG2Keys(t *testing.T) {
 	}
 	assert.NotContains(t, err.Error(), "-3")
 }
+
+// A spent budget is a 429 Claude Code does not retry, in Anthropic's shape,
+// and no call reaches the upstream.
+func TestMessagesRefusedOverBudget(t *testing.T) {
+	f, ant, _ := passFixture(t)
+	ant.set(func(w http.ResponseWriter, r *http.Request, n int) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"msg_1","usage":{"input_tokens":1000000,"output_tokens":0}}`)
+	})
+	require.NoError(t, f.gw.putGrant(Grant{Identity: f.user.identity, Aliases: []string{"claude-opus-5-5"}, Budget: &Budget{DailyUSD: "1"}}))
+	resp, body := f.post(t, f.user, "/v1/messages", messagesBody, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body) // $4 charged: over the $1 day
+	f.waitUsage(t, 1)
+
+	resp, body = f.post(t, f.user, "/v1/messages", messagesBody, nil)
+	assert.Equal(t, http.StatusTooManyRequests, resp.StatusCode, body)
+	assert.Equal(t, "false", resp.Header.Get("X-Should-Retry"))
+	assert.NotEmpty(t, resp.Header.Get("Retry-After"))
+	var e AnthropicErrorBody
+	require.NoError(t, json.Unmarshal([]byte(body), &e), body)
+	assert.Equal(t, "rate_limit_error", e.Error.Type)
+	assert.Equal(t, 1, ant.count(), "the refused call never reaches the upstream")
+
+	// count_tokens costs nothing and is not held to the budget.
+	resp, _ = f.post(t, f.user, "/v1/messages/count_tokens", messagesBody, nil)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+}

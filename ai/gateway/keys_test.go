@@ -306,3 +306,22 @@ func TestKeyContract(t *testing.T) {
 	}
 	assert.Equal(t, http.StatusBadRequest, f.do(t, f.user, "GET", "/api/v1/gateway/keys?colour=blue", nil, true).status)
 }
+
+// An administrator's key calls models but not the administrators' routes.
+func TestAKeyNeverAdministers(t *testing.T) {
+	f := newFixture(t)
+	k := f.createKey(t, f.admin, "laptop", 0)
+	key := asKey(k.Key)
+	status, _ := f.models(t, key)
+	assert.Equal(t, http.StatusOK, status)
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/gateway/grants"},
+		{http.MethodGet, "/api/v1/gateway/upstreams"},
+		{http.MethodPut, "/api/v1/gateway/grants/" + f.nobody.identity},
+	} {
+		r := f.do(t, key, tc.method, tc.path, GrantInput{Aliases: []string{"*"}}, false)
+		assert.Equal(t, http.StatusForbidden, r.status, tc.path)
+	}
+	_, err := f.gw.getGrant(f.nobody.identity)
+	assert.ErrorIs(t, err, errGrantNotFound)
+}
