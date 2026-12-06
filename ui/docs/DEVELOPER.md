@@ -463,6 +463,11 @@ and the `ROLES` / `API_TOKEN_TYPES` / `API_TOKEN_SCOPES` constants. Import
 them from the package root. They are transcribed from Go; keep them in step
 with the server.
 
+`IdentityName` (with `IdentityKind`) is one entry of `GET
+/api/v1/identity-names`: what a stored identity (a user's store id or a
+public key) stands for, with `name`, `account_id` and `account_name`
+absent when unknown.
+
 `APIToken` is the server's response shape (`APITokenView` in Go): it has
 `scope`, `metadata`, and `has_token`, and no `token` field, because the
 stored secret is never returned. Send `APITokenInput` on create and a

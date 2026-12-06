@@ -13,7 +13,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import InspectorSheet, { type Fact } from '@/components/InspectorSheet.vue'
-import { fmtCost, identityLabel } from '@/lib/spend'
+import { fmtCost } from '@/lib/spend'
+import { useIdentityNames } from '@/lib/identityNames'
 
 const route = useRoute()
 const router = useRouter()
@@ -35,6 +36,24 @@ const byModel = useAsync(() => aiApi.usage.summary(since(), 'model'), [] as AIUs
 const byIdentity = useAsync(() => aiApi.usage.summary(since(), 'identity'), [] as AIUsageGroup[])
 const byAlias = useAsync(() => aiApi.usage.summary(since(), 'alias'), [] as AIUsageGroup[])
 const sessions = useAsync(() => aiApi.usage.sessions(since()), [] as AIUsageSession[])
+
+// Runs, identities and sessions name identities as stored. One request
+// names every identity on the page once it has loaded; runs loaded later
+// ask only for identities not seen before.
+const names = useIdentityNames()
+
+function nameIdentities() {
+  return names.resolve([
+    ...byIdentity.data.value.map(g => g.key),
+    ...sessions.data.value.map(s => s.identity),
+    ...runs.value.map(r => r.user_id),
+  ])
+}
+
+// Search and sort on the name and the raw identity both.
+function identityText(id?: string): string {
+  return id ? `${names.label(id)} ${id}` : ''
+}
 
 // ---- Tabs, kept in ?tab= --------------------------------------------------
 
@@ -167,6 +186,7 @@ async function loadMoreRuns() {
     const seen = new Set(runs.value.map(r => r.id))
     runs.value = [...runs.value, ...(page.records ?? []).filter(r => !seen.has(r.id))]
     runTotal.value = page.total
+    nameIdentities()
   } catch (e) {
     if (gen === generation) runsError.value = errorMessage(e)
   } finally {
@@ -175,8 +195,8 @@ async function loadMoreRuns() {
 }
 
 // Runs load when their tab is first shown and again whenever a filter changes.
-watch(runQuery, () => { if (tab.value === 'runs' || runsLoaded.value) reloadRuns() })
-watch(tab, t => { if (t === 'runs' && !runsLoaded.value) reloadRuns() })
+watch(runQuery, () => { if (tab.value === 'runs' || runsLoaded.value) reloadRuns().then(nameIdentities) })
+watch(tab, t => { if (t === 'runs' && !runsLoaded.value) reloadRuns().then(nameIdentities) })
 
 const runColumns: Column<AIUsageRecord>[] = [
   { key: 'at', label: 'Time', class: 'w-44 text-muted-foreground tabular-nums' },
@@ -217,7 +237,8 @@ function groupColumns(label: string): Column<AIUsageGroup>[] {
     { key: 'errors', label: 'Errors', sortable: true, class: 'text-right tabular-nums', value: g => g.totals.errors },
   ]
 }
-const identityColumns = groupColumns('Identity')
+const identityColumns = groupColumns('Identity').map(c =>
+  c.key === 'key' ? { ...c, value: (g: AIUsageGroup) => (g.key ? identityText(g.key) : '(none)') } : c)
 const aliasColumns = groupColumns('Alias')
 // Assistant runs have no alias; the aliases tab shows gateway calls only.
 const aliasRows = computed(() => byAlias.data.value.filter(g => g.key))
@@ -242,7 +263,7 @@ const modelColumns: Column<AIUsageGroup>[] = [
 const sessionColumns: Column<AIUsageSession>[] = [
   { key: 'last_seen', label: 'Last call', sortable: true, class: 'w-44 text-muted-foreground tabular-nums' },
   { key: 'session_id', label: 'Session', sortable: true },
-  { key: 'identity', label: 'Identity', sortable: true, value: s => identityLabel(s.identity) },
+  { key: 'identity', label: 'Identity', sortable: true, value: s => identityText(s.identity) },
   { key: 'aliases', label: 'Aliases', value: s => s.aliases.join(', ') },
   { key: 'calls', label: 'Calls', sortable: true, class: 'text-right tabular-nums' },
   { key: 'input', label: 'Input', sortable: true, class: 'text-right tabular-nums', value: s => s.usage.input_tokens },
@@ -271,9 +292,11 @@ function span(from: string, to: string): string {
 const sessionFacts = computed<Fact[]>(() => {
   const s = selectedSession.value
   if (!s) return []
+  const who = names.lookup(s.identity)
   return [
     { label: 'Session', value: s.session_id, mono: true },
     { label: 'Identity', value: s.identity, mono: true },
+    ...(who ? [{ label: 'Name', value: who.name }, { label: 'Kind', value: who.kind }] : []),
     { label: 'Account', value: s.account_id, mono: true },
     { label: 'Aliases', value: s.aliases.join(', ') },
     { label: 'Agents', value: s.agents ? fmtInt(s.agents) : 'not named' },
@@ -292,25 +315,16 @@ const sessionFacts = computed<Fact[]>(() => {
 
 // ---- Loading --------------------------------------------------------------
 
-function refresh() {
-  instances.run()
-  byInstance.run()
-  byModel.run()
-  byIdentity.run()
-  byAlias.run()
-  sessions.run()
-  if (tab.value === 'runs' || runsLoaded.value) reloadRuns()
+async function refresh() {
+  const work: Promise<unknown>[] = [
+    instances.run(), byInstance.run(), byModel.run(), byIdentity.run(), byAlias.run(), sessions.run(),
+  ]
+  if (tab.value === 'runs' || runsLoaded.value) work.push(reloadRuns())
+  await Promise.all(work)
+  await nameIdentities()
 }
 
-onMounted(() => {
-  instances.run()
-  byInstance.run()
-  byModel.run()
-  byIdentity.run()
-  byAlias.run()
-  sessions.run()
-  if (tab.value === 'runs') reloadRuns()
-})
+onMounted(refresh)
 
 // Instances go online and offline by heartbeat; keep that current while the
 // page is visible.
@@ -432,7 +446,7 @@ usePolling(() => { instances.run() }, 30_000, false)
         <template #cell-cache_read="{ row }">{{ fmtInt(row.usage.cache_read_tokens) }}</template>
         <template #cell-cost="{ row }">{{ fmtCost(row.usage.cost_micros) }}</template>
         <template #cell-identity="{ row }">
-          <span class="font-mono text-muted-foreground" :title="row.user_id">{{ identityLabel(row.user_id) }}</span>
+          <span class="text-muted-foreground" :class="names.lookup(row.user_id) ? '' : 'font-mono'" :title="row.user_id">{{ names.label(row.user_id) }}</span>
         </template>
         <template #cell-duration="{ row }">{{ fmtDuration(row.duration) }}</template>
         <template #cell-result="{ row }">
@@ -453,7 +467,10 @@ usePolling(() => { instances.run() }, 30_000, false)
       search-placeholder="Filter identities..."
       max-height="calc(100dvh - 22rem)"
     >
-      <template #cell-key="{ row }"><span class="font-mono text-xs" :title="row.key">{{ row.key || '(none)' }}</span></template>
+      <template #cell-key="{ row }">
+        <span v-if="names.lookup(row.key)" :title="row.key">{{ names.label(row.key) }}</span>
+        <span v-else class="font-mono text-xs" :title="row.key">{{ row.key || '(none)' }}</span>
+      </template>
       <template #cell-runs="{ row }">{{ fmtInt(row.totals.runs) }}</template>
       <template #cell-input="{ row }">{{ fmtInt(row.totals.usage.input_tokens) }}</template>
       <template #cell-output="{ row }">{{ fmtInt(row.totals.usage.output_tokens) }}</template>
@@ -502,7 +519,7 @@ usePolling(() => { instances.run() }, 30_000, false)
         </template>
         <template #cell-session_id="{ row }"><span class="font-mono" :title="row.session_id">{{ shortKey(row.session_id) }}</span></template>
         <template #cell-identity="{ row }">
-          <span class="font-mono text-muted-foreground" :title="row.identity">{{ identityLabel(row.identity) }}</span>
+          <span class="text-muted-foreground" :class="names.lookup(row.identity) ? '' : 'font-mono'" :title="row.identity">{{ names.label(row.identity) }}</span>
         </template>
         <template #cell-aliases="{ row }"><TermList :terms="row.aliases" :limit="3" /></template>
         <template #cell-calls="{ row }">{{ fmtInt(row.calls) }}</template>

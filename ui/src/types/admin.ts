@@ -71,6 +71,20 @@ export interface Agent extends UserBase {
   hostname: string
 }
 
+// One identity as GET /api/v1/identity-names answers it (super admins):
+// what a store id {accountID}:{email} or a NATS public key stands for.
+// name, account_id and account_name are absent when unknown. Mirrors
+// IdentityNameView in admin/identity_names.go.
+export type IdentityKind = 'user' | 'agent' | 'service' | 'unknown'
+
+export interface IdentityName {
+  identity: string
+  kind: IdentityKind
+  name?: string
+  account_id?: string
+  account_name?: string
+}
+
 export interface UserConfig {
   email?: string
   firstname?: string

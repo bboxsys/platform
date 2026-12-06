@@ -19,7 +19,8 @@ import {
 } from '@/components/ui/dialog'
 import InspectorSheet, { type Fact } from '@/components/InspectorSheet.vue'
 import ToneLabel from '@/components/ToneLabel.vue'
-import { fmtCost, fmtSpend, fmtUsd, identityLabel } from '@/lib/spend'
+import { fmtCost, fmtSpend, fmtUsd } from '@/lib/spend'
+import { useIdentityNames } from '@/lib/identityNames'
 
 const route = useRoute()
 const router = useRouter()
@@ -96,10 +97,34 @@ async function loadSpend() {
   }
 }
 
-function refresh() {
-  load()
-  loadKeys()
-  loadSpend()
+// Grants, keys and spend name identities as stored. Once all three have
+// loaded, one request names every identity on the page; a reload asks
+// only for identities not seen before.
+const names = useIdentityNames()
+
+function nameIdentities() {
+  return names.resolve([
+    ...grants.value.flatMap(g => [g.identity, g.updated_by]),
+    ...keys.value.map(k => k.identity),
+    ...spend.value.map(s => s.identity),
+  ])
+}
+
+// A grant's identity reads as its name when known, else as stored.
+function grantLabel(id?: string): string {
+  return names.lookup(id)?.name ?? id ?? ''
+}
+
+// Hover text for an identity: its name, when known, and the raw identity.
+function identityTitle(id?: string): string {
+  if (!id) return ''
+  const name = names.lookup(id)?.name
+  return name ? `${name}\n${id}` : id
+}
+
+async function refresh() {
+  await Promise.all([load(), loadKeys(), loadSpend()])
+  await nameIdentities()
 }
 onMounted(refresh)
 
@@ -237,7 +262,7 @@ function budgetSummary(b?: GatewayBudget): string {
 }
 
 const grantColumns: Column<GatewayGrant>[] = [
-  { key: 'identity', label: 'Identity', sortable: true },
+  { key: 'identity', label: 'Identity', sortable: true, value: g => `${grantLabel(g.identity)} ${g.identity}` },
   { key: 'aliases', label: 'Aliases', value: g => g.aliases.join(', ') },
   { key: 'budget', label: 'Budget', value: g => budgetSummary(g.budget) },
   { key: 'source', label: 'Source', sortable: true, value: g => (g.static ? 'static' : 'stored') },
@@ -309,6 +334,7 @@ async function saveGrant() {
     toast.success(`Saved the grant of ${identity}`)
     dialogOpen.value = false
     await Promise.all([load(), loadSpend()])
+    await nameIdentities()
   } catch (e) {
     toast.error(errorMessage(e))
   } finally {
@@ -380,6 +406,7 @@ async function createKey() {
   try {
     created.value = await aiApi.gateway.createKey({ name, expires_in_days: days })
     await loadKeys()
+    await nameIdentities()
   } catch (e) {
     toast.error(errorMessage(e))
   } finally {
@@ -439,7 +466,7 @@ function spendState(s: GatewaySpend): { tone: Tone; label: string } {
 const SOURCES: Record<string, string> = { grant: 'grant', default: 'gateway default' }
 
 const spendColumns: Column<GatewaySpend>[] = [
-  { key: 'identity', label: 'Identity', sortable: true },
+  { key: 'identity', label: 'Identity', sortable: true, value: s => `${names.label(s.identity)} ${s.identity}` },
   { key: 'today', label: 'Today', sortable: true, class: 'text-right tabular-nums', value: s => s.daily_micros },
   { key: 'daily_budget', label: 'Daily budget', class: 'text-right tabular-nums', value: s => s.budget?.daily_usd ?? '' },
   { key: 'month', label: 'This month', sortable: true, class: 'text-right tabular-nums', value: s => s.monthly_micros },
@@ -480,8 +507,13 @@ async function openSpend(s: GatewaySpend) {
 const spendFacts = computed<Fact[]>(() => {
   const s = selectedSpend.value
   if (!s) return []
+  const who = names.lookup(s.identity)
   return [
     { label: 'Identity', value: s.identity, mono: true },
+    ...(who ? [
+      { label: 'Kind', value: who.kind },
+      { label: 'Account', value: who.account_name, title: who.account_id },
+    ] : []),
     { label: 'State', value: spendState(s).label },
     { label: 'Day', value: s.day },
     { label: 'Spent today', value: fmtSpend(s.daily_micros) },
@@ -590,7 +622,10 @@ function setTab(v: string | number) {
       :empty-text="notConfigured ? NOT_CONFIGURED : 'No grants. Account administrators may call every alias; everyone else needs a grant.'"
       search-placeholder="Filter grants..."
     >
-      <template #cell-identity="{ row }"><span class="font-mono text-xs">{{ row.identity }}</span></template>
+      <template #cell-identity="{ row }">
+        <span v-if="names.lookup(row.identity)" :title="row.identity">{{ grantLabel(row.identity) }}</span>
+        <span v-else class="font-mono text-xs">{{ row.identity }}</span>
+      </template>
       <template #cell-aliases="{ row }">
         <span v-if="row.aliases.includes(ALL)">every alias</span>
         <span v-else-if="row.aliases.length">{{ row.aliases.join(', ') }}</span>
@@ -604,7 +639,7 @@ function setTab(v: string | number) {
         <Badge :variant="row.static ? 'secondary' : 'outline'" :title="row.static ? 'From the host configuration; read-only' : ''">{{ row.static ? 'static' : 'stored' }}</Badge>
       </template>
       <template #cell-updated="{ row }">
-        <span v-if="row.updated_at" class="text-muted-foreground" :title="row.updated_by">{{ fmtRelative(row.updated_at) }}</span>
+        <span v-if="row.updated_at" class="text-muted-foreground" :title="identityTitle(row.updated_by)">{{ fmtRelative(row.updated_at) }}</span>
       </template>
       <template #actions="{ row }">
         <template v-if="!row.static">
@@ -623,7 +658,7 @@ function setTab(v: string | number) {
       :empty-text="notConfigured ? NOT_CONFIGURED : 'You have no gateway keys.'"
       search-placeholder="Filter keys..."
     >
-      <template #cell-name="{ row }"><span class="font-medium" :title="row.identity">{{ row.name }}</span></template>
+      <template #cell-name="{ row }"><span class="font-medium" :title="identityTitle(row.identity)">{{ row.name }}</span></template>
       <template #cell-id="{ row }"><span class="font-mono text-xs text-muted-foreground">{{ row.id }}</span></template>
       <template #cell-state="{ row }"><ToneLabel :tone="keyState(row).tone" :label="keyState(row).label" /></template>
       <template #cell-created_at="{ row }">
@@ -653,7 +688,9 @@ function setTab(v: string | number) {
       clickable
       @row-click="openSpend"
     >
-      <template #cell-identity="{ row }"><span class="font-mono text-xs" :title="row.identity">{{ identityLabel(row.identity) }}</span></template>
+      <template #cell-identity="{ row }">
+        <span :class="names.lookup(row.identity) ? '' : 'font-mono text-xs'" :title="row.identity">{{ names.label(row.identity) }}</span>
+      </template>
       <template #cell-today="{ row }">
         {{ fmtSpend(row.daily_micros) }}
         <span v-if="pct(row.daily_micros, row.budget?.daily_usd)" class="block text-xs text-muted-foreground">{{ pct(row.daily_micros, row.budget?.daily_usd) }}</span>
@@ -680,7 +717,7 @@ function setTab(v: string | number) {
 
   <InspectorSheet v-model:open="aliasOpen" :title="selectedAlias?.name ?? ''" :facts="aliasFacts" />
 
-  <InspectorSheet v-model:open="spendOpen" :title="identityLabel(selectedSpend?.identity)" :facts="spendFacts">
+  <InspectorSheet v-model:open="spendOpen" :title="names.label(selectedSpend?.identity)" :facts="spendFacts">
     <div class="flex flex-col gap-2">
       <h3 class="text-sm font-medium">Sessions, last {{ SESSION_DAYS }} days</h3>
       <AppNotice v-if="sessionsError" tone="bad" inline>{{ sessionsError }}</AppNotice>
@@ -752,7 +789,7 @@ function setTab(v: string | number) {
       <template v-if="created">
         <DialogHeader>
           <DialogTitle>Key {{ created.name }} created</DialogTitle>
-          <DialogDescription>It calls the gateway as {{ identityLabel(created.identity) }}.</DialogDescription>
+          <DialogDescription>It calls the gateway as {{ names.label(created.identity) }}.</DialogDescription>
         </DialogHeader>
         <AppNotice tone="warn" inline>Copy the key now. It will not be shown again.</AppNotice>
         <div class="flex items-center gap-2">
@@ -789,7 +826,7 @@ function setTab(v: string | number) {
   <ConfirmDialog
     v-model:open="confirmOpen"
     title="Remove grant?"
-    :description="`${pendingDelete?.identity} will no longer be able to call the gateway's aliases.`"
+    :description="`${grantLabel(pendingDelete?.identity)} will no longer be able to call the gateway's aliases.`"
     confirm-text="Remove"
     destructive
     :action="doDelete"

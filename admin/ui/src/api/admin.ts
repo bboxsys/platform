@@ -4,7 +4,7 @@ import type {
   Account, AccountConfig, AccountStats, Activity, Agent, AgentConfiguration, AgentConfigurationOptions, AICredentialCheck, AIModelsInput, AIModelsResult, AICredentialKind, AIDocument, AIEvent,
   AIInstanceSummary, AISearchResult, AISession, AISessionInput, AISessionSummary, AIStatus, AIUsageGroup, AIUsageGroupBy,
   AIUsageRunsPage, AIUsageRunsQuery, AIUsageSession, APIToken, APITokenInput,
-  CertificateInfo, GatewayAlias, GatewayGrant, GatewayGrantInput, GatewayKey, GatewayKeyCreated, GatewayKeyInput, GatewaySpend, GatewayUpstream, Invitation, InvitationAcceptRequest, InvitationConfig, LogBucket, LoginResponse, LogEntry, NatsConnz,
+  CertificateInfo, GatewayAlias, GatewayGrant, GatewayGrantInput, GatewayKey, GatewayKeyCreated, GatewayKeyInput, GatewaySpend, GatewayUpstream, IdentityName, Invitation, InvitationAcceptRequest, InvitationConfig, LogBucket, LoginResponse, LogEntry, NatsConnz,
   NatsVarz, OAuthNewUserResponse, OAuthPublicConfig, OIDCConnection, OIDCConnectionInput, PKIStatus,
   PublicInvitation, QueueRecord, Service, ServiceEndpoint, StoreMetricsEntry, User, UserConfig, UserDetail } from '@bboxsys/ui'
 
@@ -91,6 +91,20 @@ export const servicesApi = {
   list: () => call<Service[]>('/api/v1/services'),
   create: (cfg: UserConfig) => call<Service>('/api/v1/services', { method: 'POST', json: cfg }),
   remove: (id: string) => call<void>(`/api/v1/services/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+}
+
+// What stored identities stand for (super admins): a user's store id or
+// the public key of a user, an agent or a service, from any account. At
+// most identityNamesMax ids a call; the answer has one entry per distinct
+// id, in the order asked.
+export const identityNamesMax = 500
+
+export const identitiesApi = {
+  names: (ids: string[]) => {
+    const q = new URLSearchParams()
+    for (const id of ids) q.append('id', id)
+    return call<IdentityName[]>(`/api/v1/identity-names?${q}`)
+  },
 }
 
 export const agentsApi = {
