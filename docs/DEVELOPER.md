@@ -1625,6 +1625,10 @@ lower-case letters, digits, `-`, `_`, `.`.
 | `GET /api/v1/gateway/grants` | administrators | stored and static grants (`static: true`, read-only) |
 | `PUT /api/v1/gateway/grants/{identity}` | administrators | body `{aliases: [...]}`, `"*"` for all; records `updated_by` and `updated_at`; unknown alias 400, static 409 |
 | `DELETE /api/v1/gateway/grants/{identity}` | administrators | `{identity, deleted}`; static 409 |
+| `GET /api/v1/gateway/keys` | anyone; not with a key | gateway keys: every key for administrators, the caller's own otherwise; `[{id, name, identity, account, created_at, expires_at?, last_used_at?}]`, never the secret |
+| `POST /api/v1/gateway/keys` | granted; not with a key | body `{name, expires_in_days?}`; a key for the caller's own identity; 201 `{id, name, identity, account, created_at, expires_at?, key}`, the secret shown only here; 21st key 409 |
+| `DELETE /api/v1/gateway/keys/{id}` | owner or administrators; not with a key | `{id, deleted}`; someone else's key answers as an unknown one, `deleted: false` |
+| `GET /api/v1/gateway/spend` | anyone | spend this UTC day and month against the budget: every identity with spend this month or a grant budget for administrators, the caller alone otherwise |
 
 The list routes answer the whole array unless `limit` or `offset` is
 named, then a `ListPage` (the admin's convention). "Administrators" are
@@ -1725,3 +1729,84 @@ identity, per alias and per client session (`GET
 the gateway unchanged: provider `openai_compat`, endpoint the gateway's
 `/v1` base, model the alias, bearer the caller's platform token
 (`TestPlatformClientsAgainstTheGateway`).
+
+### Gateway keys
+
+A gateway key is a long-lived, revocable bearer for one identity, so a
+tool on a laptop (Claude Code, an OpenAI SDK) can call the gateway without
+holding a platform JWT, which the platform cannot revoke. A key is
+`bgw_` and the base64url (no padding) of 32 random bytes; `authenticate`
+tells one from a JWT by the prefix (`IsGatewayKey`) and resolves it in
+`keyCaller`. It goes in `Authorization: Bearer` or `x-api-key`, and needs
+no `X-Blackbox-AccountID`: the key carries its account. A header naming
+another account is a 401.
+
+```
+curl -X POST https://gateway.example.com:9930/api/v1/gateway/keys \
+  -H "Authorization: Bearer $PLATFORM_TOKEN" -d '{"name":"laptop","expires_in_days":90}'
+# {"id":"3f9c...","name":"laptop",...,"key":"bgw_..."}   the only time the secret is shown
+ANTHROPIC_BASE_URL=https://gateway.example.com:9930 ANTHROPIC_API_KEY=bgw_... claude
+```
+
+- **Storage.** Only the SHA-256 of the secret is stored:
+  `gateway_key:{sha256 hex}` holds id (16 hex), name, identity, account,
+  the creator's NATS public key, kind, `created_at`, `expires_at` and
+  `last_used_at`; `gateway_key_id:{id}` maps the id to the hash, for
+  revocation. `last_used_at` is written at most once a minute per key.
+- **Who.** A key is made for the caller's own identity, which must be an
+  administrator or hold a grant (else 403); an identity the identity store
+  does not know cannot hold one. At most 20 keys per identity (409).
+  `expires_in_days` 0 or absent is no expiry, at most 3650. Owners list and
+  revoke their own keys; administrators of the gateway's account list and
+  revoke every key. A request authenticated with a key gets 403 on all
+  three key routes: a key never makes or revokes keys.
+- **Every request** re-resolves the identity through
+  `IdentityStore.GetUserByPublicKey(account, public_key)`, so the key has
+  the grants and administrator rights its identity has now, and a deleted
+  identity's keys stop working (401). The account must still be trusted.
+  Without an identity store the stored record is used as is, never an
+  administrator. Unknown, revoked and expired keys are 401. The caller's
+  `KeyID` is set; usage records and log lines name the identity, as for
+  its token.
+- **Logs.** One line per create and per revoke: identity, key id and
+  outcome (`created`, `limit`, `revoked`, `not_found`, `error`). Never the
+  secret or its hash. A path segment that is not a key id is answered
+  `deleted: false` and not logged by the gateway.
+
+### Budgets
+
+A budget caps what one identity may spend through the gateway per UTC day
+and per UTC month, in US dollars as decimal strings (`ParseUSD`, at most
+six decimals; empty or `"0"` is no limit).
+
+```toml
+[gateway_server.budget]          # the default of every identity whose grant sets none
+daily_usd = "5"
+monthly_usd = "50"
+```
+
+- **Effective budget.** The stored grant's `budget` when it has one
+  (`PUT /api/v1/gateway/grants/{identity}` with `{aliases, budget:
+  {daily_usd, monthly_usd}}`; a bad amount is a 400 naming
+  `budget.daily_usd` or `budget.monthly_usd`; `{}` exempts the identity
+  from the default), else `Config.Budget`, administrators included. The
+  PUT replaces the grant, so a PUT without `budget` returns the identity
+  to the default. Static grants have no budget.
+- **Spend.** `budgetCharge` adds a call's cost in micros to
+  `gateway_spend:{identity}:d:{YYYY-MM-DD}` and `...:m:{YYYY-MM}` under one
+  mutex (one process writes the store). An identity's first charge of a
+  day prunes its daily counters older than 40 days and monthly ones older
+  than 13 months. A call made with a gateway key is charged to the
+  key's identity.
+- **Check.** `budgetCheck` is over once the day's spend has reached the
+  daily limit or the month's the monthly one; a spent month wins, and
+  `retryAfter` is the time to the end of that UTC period. The model routes
+  answer it with 429. The call that crosses a limit is not cut short, so a
+  period can end above its limit by one call. A budget or spend that
+  cannot be read lets the call through, with a log line.
+- **`GET /api/v1/gateway/spend`.** Administrators of the gateway's account
+  see every identity with spend this month or a budget on its grant;
+  anyone else sees their own entry. Each entry: `{identity, day, month,
+  daily_micros, monthly_micros, budget: {daily_usd, monthly_usd},
+  budget_source}`, `budget_source` `grant`, `default` or empty for none.
+  Paging as on the other list routes.

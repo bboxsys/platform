@@ -62,16 +62,22 @@ type AliasInfo struct {
 // grant comes from the host's configuration and is read-only; an identity
 // with both is listed twice.
 type GrantInfo struct {
-	Identity  string   `json:"identity"`
-	Aliases   []string `json:"aliases"`
-	Static    bool     `json:"static"`
-	UpdatedBy string   `json:"updated_by,omitempty"`
-	UpdatedAt string   `json:"updated_at,omitempty"`
+	Identity string   `json:"identity"`
+	Aliases  []string `json:"aliases"`
+	Static   bool     `json:"static"`
+	// Budget is the stored grant's budget; absent when the identity has
+	// the configuration's default. A static grant has none.
+	Budget    *Budget `json:"budget,omitempty"`
+	UpdatedBy string  `json:"updated_by,omitempty"`
+	UpdatedAt string  `json:"updated_at,omitempty"`
 }
 
 // GrantInput is the body of PUT /api/v1/gateway/grants/{identity}.
 type GrantInput struct {
 	Aliases []string `json:"aliases"`
+	// Budget replaces the configuration's default budget for the
+	// identity; absent keeps the default. {} or "0" limits exempt it.
+	Budget *Budget `json:"budget,omitempty"`
 }
 
 // GrantDeleted is the answer of DELETE /api/v1/gateway/grants/{identity}.
@@ -90,12 +96,18 @@ func (s *Server) requireAdmin(h http.HandlerFunc) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if !c.Admin || (s.opts.AdminAccountID != "" && c.Account != s.opts.AdminAccountID) {
+		if !s.gatewayAdmin(c) {
 			writeError(w, http.StatusForbidden, errPermission, "only an administrator of the gateway's account may do this")
 			return
 		}
 		h(w, r.WithContext(context.WithValue(r.Context(), adminCallerKey{}, c)))
 	}
+}
+
+// gatewayAdmin reports whether c is an account administrator of the
+// gateway's own account (any account's when AdminAccountID is empty).
+func (s *Server) gatewayAdmin(c Caller) bool {
+	return c.Admin && (s.opts.AdminAccountID == "" || c.Account == s.opts.AdminAccountID)
 }
 
 type adminCallerKey struct{}
@@ -184,7 +196,7 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 		if aliases == nil {
 			aliases = []string{}
 		}
-		out = append(out, GrantInfo{Identity: g.Identity, Aliases: aliases, UpdatedBy: g.UpdatedBy, UpdatedAt: g.UpdatedAt})
+		out = append(out, GrantInfo{Identity: g.Identity, Aliases: aliases, Budget: g.Budget, UpdatedBy: g.UpdatedBy, UpdatedAt: g.UpdatedAt})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Identity != out[j].Identity {
@@ -234,14 +246,19 @@ func (s *Server) handlePutGrant(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	g := Grant{Identity: identity, Aliases: aliases, UpdatedBy: admin.Identity, UpdatedAt: time.Now().UTC().Format(time.RFC3339)}
+	budget, field, err := cleanBudget(in.Budget)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, errInvalid, field+" "+err.Error())
+		return
+	}
+	g := Grant{Identity: identity, Aliases: aliases, Budget: budget, UpdatedBy: admin.Identity, UpdatedAt: time.Now().UTC().Format(time.RFC3339)}
 	if err := s.putGrant(g); err != nil {
 		s.Logger.ErrorE().Err(err).Msg("gateway: storing a grant")
 		writeError(w, http.StatusInternalServerError, errInternal, "the gateway could not store the grant")
 		return
 	}
-	s.Logger.InfoE().Str("identity", identity).Strs("aliases", aliases).Str("by", admin.Identity).Msg("gateway: grant set")
-	writeJSON(w, http.StatusOK, GrantInfo{Identity: g.Identity, Aliases: g.Aliases, UpdatedBy: g.UpdatedBy, UpdatedAt: g.UpdatedAt})
+	s.Logger.InfoE().Str("identity", identity).Strs("aliases", aliases).Bool("budget", budget != nil).Str("by", admin.Identity).Msg("gateway: grant set")
+	writeJSON(w, http.StatusOK, GrantInfo{Identity: g.Identity, Aliases: g.Aliases, Budget: g.Budget, UpdatedBy: g.UpdatedBy, UpdatedAt: g.UpdatedAt})
 }
 
 // handleDeleteGrant serves DELETE /api/v1/gateway/grants/{identity}.
