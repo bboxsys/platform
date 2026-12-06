@@ -1478,9 +1478,10 @@ heuristic.
 
 One service in front of the model APIs a platform calls. Callers name an
 alias and authenticate with the identity they already have; the provider
-keys stay sealed in the vault and never leave the gateway. Phase G1 serves
-embeddings and rerank; chat, Anthropic messages, budgets, fallbacks and
-price tables are not built. The package is product-free: it knows
+keys stay sealed in the vault and never leave the gateway. It serves
+embeddings and rerank (G1), and OpenAI chat completions and the Anthropic
+Messages API with streaming, prices, fallbacks and budgets (G2), so
+Claude Code can run through it. The package is product-free: it knows
 aliases, upstreams, identities and grants, never what a text stands for.
 
 **Hosting** (the process that hosts the admin store):
@@ -1522,19 +1523,24 @@ lower-case letters, digits, `-`, `_`, `.`.
 
 | Key | Meaning |
 |---|---|
-| `upstreams.{name}.kind` | `openai_compatible` (the only kind in G1) |
+| `upstreams.{name}.kind` | `openai_compatible` (OpenRouter, llama.cpp, vLLM: embeddings, rerank, chat) or `anthropic` (the Messages API; the key goes as `x-api-key`) |
 | `upstreams.{name}.base_url` | base the routes hang off, e.g. `https://openrouter.ai/api/v1`; no user info, query or fragment |
 | `upstreams.{name}.credential` | name of the `ai_upstream` vault credential in the gateway's account; empty for a server that takes no key |
 | `upstreams.{name}.credential_file` | optional file imported into that credential at start and again when it changes (checked at most every 30 s on use); trimmed |
 | `upstreams.{name}.timeout` | per call, e.g. `"60s"` (default) |
-| `upstreams.{name}.provider_policy` | default true: send the alias's data policy as OpenRouter's `provider` object; false for a local server that refuses it |
-| `aliases.{name}.type` | `embedding` or `rerank` |
+| `upstreams.{name}.provider_policy` | default true on `openai_compatible`: send the alias's data policy as OpenRouter's `provider` object; false for a local server that refuses it. Never sent to `anthropic` |
+| `aliases.{name}.type` | `embedding`, `rerank`, `chat` (openai_compatible) or `messages` (anthropic; name the alias after the Claude model id) |
 | `aliases.{name}.upstream`, `.model` | the upstream and its model id |
 | `aliases.{name}.dimensions` | embedding only: fixed size, a guarantee (below) |
 | `aliases.{name}.input_type` | embedding only: fixed `query` or `document` |
 | `aliases.{name}.data_collection` | `deny` (default) or `allow` |
 | `aliases.{name}.zdr` | send `zdr: true` |
 | `aliases.{name}.providers` | OpenRouter provider slugs (lower-case letters, digits, `-_./`): sent as `order` and `only` with `allow_fallbacks: false`, so a call never reaches another provider |
+| `aliases.{name}.prices.{input,output,cache_read,cache_write_5m,cache_write_1h}` | US dollars per million tokens as decimal strings; price calls whose upstream reports no cost. Input and output once any is set; `cache_read` too on a messages alias; cache writes default to 1.25 and 2 times input |
+| `aliases.{name}.prices.long_prompt_tokens`, `.long_prompt_factor` | every rate times the factor when the prompt (input plus cache reads and writes) passes the threshold (Claude Haiku 5.5: 100000, "5") |
+| `aliases.{name}.prices.fast_factor` | every rate times the factor for a call run in fast mode (`usage.speed: "fast"`; Claude Opus 5.5: "2") |
+| `aliases.{name}.fallback` | another alias of the same type, tried once on a 429, a 5xx, a timeout, an unreachable upstream or the upstream refusing the gateway's key, before anything reached the caller; not followed further. An embedding fallback must serve the same model and dimensions |
+| `budget.daily_usd`, `budget.monthly_usd` | the spend limit of every caller whose grant sets none, administrators included; UTC periods; empty or "0" is none |
 
 **Routes.** All bearer-authenticated; an unknown query parameter is a 400
 (`apicontract`, document at `GET /api/v1/openapi.json`).
@@ -1543,8 +1549,11 @@ lower-case letters, digits, `-`, `_`, `.`.
 |---|---|---|
 | `POST /v1/embeddings` | granted | OpenAI shape: `model` (alias), `input` (string or at most 1000 strings), `dimensions`, `input_type`, `encoding_format` (`float` only). Answer `{object: "list", data: [{object, index, embedding}], model: <upstream model>, usage: {prompt_tokens, total_tokens}}` |
 | `POST /v1/rerank` | granted | `model`, `query`, `documents` (at most 1000), `top_n`. Answer `{model: <upstream model>, results: [{index, relevance_score}], usage}`, best first; documents an upstream echoes are dropped |
-| `GET /v1/models` | granted | `{object: "list", data: [{id: alias, object: "model", owned_by: "gateway", type, model, dimensions}]}`; clients key stored vectors by `model` and `dimensions` |
-| the same three under `/api/v1/` | granted | for callers over NATS: `natsapi` bridges `/api/` paths only |
+| `GET /v1/models` | granted | `{object: "list", data: [{id: alias, object: "model", owned_by: "gateway", type, model, dimensions}]}`; clients key stored vectors by `model` and `dimensions`. `limit` is accepted and ignored (Claude Code's model discovery sends `limit=1000` and keeps ids containing `claude`) |
+| `POST /v1/chat/completions` | granted | OpenAI shape, whole or streamed; model set to the alias's, the alias's `provider` policy and `usage: {include: true}` added on OpenRouter-style upstreams, `stream_options.include_usage` forced on a stream; a caller's `provider` is a 400 |
+| `POST /v1/messages` | granted | Anthropic Messages, passed through: the body byte for byte but for `model` when the alias names another; `anthropic-version` (default `2023-06-01`) and `anthropic-beta` forwarded unfiltered; `?beta=true` passed on; a stream relayed event by event with a flush per event, pings included. The caller's `Authorization`/`x-api-key` never goes upstream |
+| `POST /v1/messages/count_tokens` | granted | passed through like messages; logged, no usage record, no budget |
+| the same under `/api/v1/` | granted | for callers over NATS: `natsapi` bridges `/api/` paths only, and a stream arrives whole there |
 | `GET /api/v1/gateway/upstreams` | administrators | name, kind, base URL, credential name, `key_present`, `key_problem`, last failure kind and times; never the key |
 | `GET /api/v1/gateway/aliases` | administrators | each alias with its fixed parameters, data policy and providers |
 | `GET /api/v1/gateway/grants` | administrators | stored and static grants (`static: true`, read-only) |
@@ -1592,15 +1601,37 @@ says why.
 | other upstream status | 502 | `status_{code}` |
 | unreachable, malformed answer | 502 | `unreachable`, `malformed` |
 
-Request bodies are at most 8 MiB. No error, log line or usage record
-carries a text, a query, a document, an upstream answer, a URL with its
-query, or a key.
+Request bodies are at most 8 MiB (32 MiB for chat and messages). No
+error, log line or usage record carries a text, a query, a document, an
+upstream answer, a URL with its query, or a key.
+
+**Chat and messages.** An upstream answer other than 200 from the last
+alias tried reaches the caller as it came (status, body, `retry-after`,
+`x-should-retry`, `anthropic-ratelimit-*`, `request-id`): Claude Code
+recovers by the upstream's wording. A 401 or 403 is about the gateway's
+key and stays a 502. Errors the gateway makes itself are in Anthropic's
+shape (`{type: "error", error: {type, message}}`) on the messages routes
+and the OpenAI shape elsewhere. The upstream's `timeout` bounds the wait
+for the answer's headers; a stream then runs as long as the upstream
+sends and the caller stays, and a caller that goes away cancels the
+upstream call (outcome `canceled`). A stream that ends without
+`message_stop` or `[DONE]` is recorded as `stream_incomplete`, one broken
+off as `stream_broken`. Usage comes from the answer (`message_start` and
+`message_delta` on a stream; the final chunk of a chat stream). Cost is
+the upstream's `usage.cost` when it reports one, else the alias's prices;
+an alias without prices records 0, which means unknown. A spent budget
+answers 429 `budget_exceeded` (`rate_limit_error` on messages) with
+`Retry-After` in seconds until the period ends and `X-Should-Retry:
+false`, so clients do not retry it.
 
 **Usage.** One `ai/usage` record per call that reaches the upstream stage
 (instance `gateway`, service `gateway_server`, stored in the gateway's
-store), with the identity as `user_id`, `alias`, `operation`
-(`embeddings`, `rerank`), the upstream as `provider`, its model and
-credential name, input tokens, `cost_micros` from OpenRouter's
+store), with the identity as `user_id`, `alias` (the one that served the
+call: the fallback when it did), `operation` (`embeddings`, `rerank`,
+`chat`, `messages`), `session_id` and `agent_id` (Claude Code's
+`x-claude-code-session-id` and `x-claude-code-agent-id`), the upstream as
+`provider`, its model and credential name, input, output, cache-read and
+cache-write tokens, `cost_micros` from OpenRouter's
 `usage.cost` (credits, which are US dollars), latency and outcome. It goes
 to `UsageLocal` (the admin's `AIUsageStore` in process) or out through
 `UsagePublisher`. Every call, refused ones included, logs one line:

@@ -3,13 +3,16 @@
 // provider key. It is product-free: it knows aliases, upstreams, identities
 // and grants, never what the texts it relays stand for.
 //
-// Phase G1 serves embeddings and rerank:
+// It serves embeddings and rerank (G1), chat and Anthropic messages (G2):
 //
 //	POST /v1/embeddings   the OpenAI shape; model is an alias
 //	POST /v1/rerank       the Cohere and Jina shape (ai/rank.Client)
 //	GET  /v1/models       the aliases the caller may call
+//	POST /v1/chat/completions          the OpenAI shape, streamed or whole
+//	POST /v1/messages                  the Anthropic Messages API, passed through
+//	POST /v1/messages/count_tokens     the same, for counting
 //
-// The same three are served under /api/v1, which is what the NATS API
+// The same routes are served under /api/v1, which is what the NATS API
 // bridges (service gateway_server). Administrators of the gateway's
 // account read GET /api/v1/gateway/{upstreams,aliases,grants} and set
 // grants with PUT and DELETE /api/v1/gateway/grants/{identity}.
