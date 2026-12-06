@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/Showmax/go-fqdn v1.0.0
 	github.com/anthropics/anthropic-sdk-go v1.82.0
-	github.com/bboxsys/store v0.4.0
+	github.com/bboxsys/store v0.5.0
 	github.com/coreos/go-oidc/v3 v3.20.0
 	github.com/dgraph-io/badger/v4 v4.9.6
 	github.com/fsnotify/fsnotify v1.8.0
