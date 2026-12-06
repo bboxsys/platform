@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"io/fs"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/bboxsys/platform/server"
@@ -103,6 +105,9 @@ func (adminServer *AdminServer) addUIHandlers() {
 		adminServer.Router.HandleFunc("/", server.EndpointNotImplemented).Methods("GET")
 		return
 	}
+	if h := hostFavicon(adminServer.branding.LogoURL); h != nil {
+		adminServer.Router.Handle("/favicon.svg", h).Methods("GET", "HEAD")
+	}
 	// Serve the SPA (static assets + index.html fallback) ONLY as the
 	// NotFoundHandler. A greedy PathPrefix("/") GET route would be matched
 	// before API GET routes registered later (gorilla/mux matches in
@@ -131,4 +136,72 @@ func (adminServer *AdminServer) brandingBootstrap(w http.ResponseWriter, r *http
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(adminServer.branding)
+}
+
+// hostFavicon serves the host's mark at /favicon.svg, the icon index.html
+// links, so the browser tab shows the product and not the platform. A data
+// URI (what HostBranding.Metadata makes of LogoSVG) is decoded and served;
+// any other URL is a redirect to it. Nil without a host logo: the SPA's own
+// favicon.svg is served as before.
+func hostFavicon(logoURL string) http.Handler {
+	if logoURL == "" {
+		return nil
+	}
+	if !strings.HasPrefix(logoURL, "data:") {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-cache")
+			http.Redirect(w, r, logoURL, http.StatusFound)
+		})
+	}
+	ctype, data, ok := decodeDataURI(logoURL)
+	if !ok {
+		return nil
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", ctype)
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		// Like the SPA's own favicon: revalidate, so a new mark shows on
+		// the next load.
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		// An SVG opened on its own runs as a document of this origin.
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:")
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			w.Write(data)
+		}
+	})
+}
+
+// decodeDataURI decodes "data:[<mediatype>][;base64],<data>". The media type
+// defaults to image/svg+xml, the only kind HostBranding makes.
+func decodeDataURI(uri string) (ctype string, data []byte, ok bool) {
+	meta, payload, found := strings.Cut(strings.TrimPrefix(uri, "data:"), ",")
+	if !found {
+		return "", nil, false
+	}
+	base64Encoded := false
+	if strings.HasSuffix(meta, ";base64") {
+		base64Encoded = true
+		meta = strings.TrimSuffix(meta, ";base64")
+	}
+	ctype = meta
+	if ctype == "" || strings.HasPrefix(ctype, ";") {
+		ctype = "image/svg+xml" + ctype
+	}
+	if !strings.HasPrefix(ctype, "image/") {
+		return "", nil, false
+	}
+	if base64Encoded {
+		decoded, err := base64.StdEncoding.DecodeString(payload)
+		if err != nil {
+			return "", nil, false
+		}
+		return ctype, decoded, true
+	}
+	decoded, err := url.PathUnescape(payload)
+	if err != nil {
+		return "", nil, false
+	}
+	return ctype, []byte(decoded), true
 }
