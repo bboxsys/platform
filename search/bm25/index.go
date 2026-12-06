@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"unicode/utf8"
 )
@@ -308,6 +309,10 @@ func (ix *Index) termLocked(text string) int32 {
 	if tid, ok := ix.termIDs[text]; ok {
 		return tid
 	}
+	// A tokenizer may return terms that are substrings of the record's
+	// text; the vocabulary keeps its own copy so it does not hold every
+	// record's text alive.
+	text = strings.Clone(text)
 	var tid int32
 	if n := len(ix.freeTerms); n > 0 {
 		tid = ix.freeTerms[n-1]
