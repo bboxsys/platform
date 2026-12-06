@@ -66,32 +66,38 @@ func resolveCaller(ctx context.Context, ids IdentityStore) (Caller, error) {
 	if c, ok := callerFromContext(ctx); ok {
 		return c, nil
 	}
-	c := Caller{
-		Account:  admin.AccountIDFromContext(ctx),
-		Identity: admin.UserIDFromContext(ctx),
-		Kind:     CallerUnknown,
+	account, key := admin.AccountIDFromContext(ctx), admin.UserIDFromContext(ctx)
+	if account == "" || key == "" {
+		return Caller{Account: account, Identity: key, Kind: CallerUnknown}, errNoCaller
 	}
-	if c.Account == "" || c.Identity == "" {
-		return c, errNoCaller
-	}
+	c, _ := identityCaller(ids, account, key)
+	return c, nil
+}
+
+// identityCaller is the caller an account's public key stands for, by the
+// rule resolveCaller describes. onRecord is false when the identity store
+// does not know the key, or when there is no identity store; the caller is
+// then CallerUnknown, keyed by its public key and never an administrator.
+func identityCaller(ids IdentityStore, account, publicKey string) (c Caller, onRecord bool) {
+	c = Caller{Account: account, Identity: publicKey, Kind: CallerUnknown}
 	if ids == nil {
-		return c, nil
+		return c, false
 	}
-	u, err := ids.GetUserByPublicKey(c.Account, c.Identity)
-	if err != nil || u == nil || u.PublicKey != c.Identity {
-		return c, nil
+	u, err := ids.GetUserByPublicKey(account, publicKey)
+	if err != nil || u == nil || u.PublicKey != publicKey {
+		return c, false
 	}
 	if u.Email == "" {
 		c.Kind = CallerMachine
-		return c, nil
+		return c, true
 	}
 	c.Kind = CallerUser
 	c.Identity = u.ID
 	if c.Identity == "" {
-		c.Identity = c.Account + ":" + u.Email
+		c.Identity = account + ":" + u.Email
 	}
 	c.Admin = user.HasRole(u.Roles, user.RoleAdministrator)
-	return c, nil
+	return c, true
 }
 
 // callerFromRequest resolves the caller and answers 401 itself when the
@@ -151,13 +157,16 @@ func (s *Server) accessOf(c Caller) (access, error) {
 // AllAliases in a grant allows every alias.
 const AllAliases = "*"
 
-// Grant is a stored grant: the aliases one identity may call, and who
-// set them.
+// Grant is a stored grant: the aliases one identity may call, its
+// budget, and who set them.
 type Grant struct {
-	Identity  string   `json:"identity"`
-	Aliases   []string `json:"aliases"`
-	UpdatedBy string   `json:"updated_by,omitempty"`
-	UpdatedAt string   `json:"updated_at,omitempty"`
+	Identity string   `json:"identity"`
+	Aliases  []string `json:"aliases"`
+	// Budget, when set, replaces the configuration's default budget for
+	// this identity; a budget with no limits exempts it from the default.
+	Budget    *Budget `json:"budget,omitempty"`
+	UpdatedBy string  `json:"updated_by,omitempty"`
+	UpdatedAt string  `json:"updated_at,omitempty"`
 }
 
 const grantPrefix = "gateway_grant:"
