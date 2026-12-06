@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bboxsys/platform/ai"
+	"github.com/bboxsys/platform/ai/gateway"
 	"github.com/bboxsys/platform/ai/usage"
 	"github.com/bboxsys/platform/logger"
 	"github.com/bboxsys/store"
@@ -26,6 +28,9 @@ const (
 
 	aiUsageDefaultRunsLimit = 100
 	aiUsageMaxRunsLimit     = 500
+
+	// aiUsageMaxSessions caps the answer of AIUsageStore.Sessions.
+	aiUsageMaxSessions = 200
 )
 
 // AI usage summary groupings.
@@ -407,6 +412,119 @@ func (s *AIUsageStore) Summary(since time.Time, group string) ([]AIUsageGroup, e
 		}
 		return out[i].Key < out[j].Key
 	})
+	return out, nil
+}
+
+// AISessionSpend is what one client session spent through the model
+// gateway: the records of one identity that carry one session id (Claude
+// Code's x-claude-code-session-id).
+type AISessionSpend struct {
+	SessionID string `json:"session_id"`
+	// Identity is the caller (RunRecord.UserID). A session id is the
+	// client's, so sessions are kept apart by identity as well.
+	Identity string `json:"identity"`
+	// AccountID is the caller's account.
+	AccountID string `json:"account_id,omitempty"`
+	// Aliases are the gateway aliases the session called, sorted.
+	Aliases []string `json:"aliases"`
+	// Agents counts the distinct agent ids (RunRecord.AgentID) in the
+	// session; zero when the client names none.
+	Agents    int       `json:"agents"`
+	Calls     int64     `json:"calls"`
+	Errors    int64     `json:"errors"`
+	Usage     ai.Usage  `json:"usage"`
+	FirstSeen time.Time `json:"first_seen"`
+	LastSeen  time.Time `json:"last_seen"`
+}
+
+// AISessionQuery filters AIUsageStore.Sessions. Empty fields match all.
+type AISessionQuery struct {
+	// Since drops records before it.
+	Since    time.Time
+	Identity string
+	// Limit caps the answer: at most aiUsageMaxSessions, which is also
+	// the default.
+	Limit int
+}
+
+// Sessions totals the model gateway's records that carry a session id by
+// identity and session, newest last call first, at most q.Limit of them.
+// Records of other instances and gateway calls without a session id are
+// not counted.
+func (s *AIUsageStore) Sessions(q AISessionQuery) ([]AISessionSpend, error) {
+	recs, err := s.records()
+	if err != nil {
+		return nil, err
+	}
+	type key struct{ identity, session string }
+	type acc struct {
+		AISessionSpend
+		aliases map[string]bool
+		agents  map[string]bool
+	}
+	sessions := map[key]*acc{}
+	for _, r := range recs {
+		if r.Instance != gateway.UsageInstance || r.SessionID == "" || r.At.Before(q.Since) {
+			continue
+		}
+		if q.Identity != "" && r.UserID != q.Identity {
+			continue
+		}
+		k := key{r.UserID, r.SessionID}
+		a := sessions[k]
+		if a == nil {
+			a = &acc{
+				AISessionSpend: AISessionSpend{SessionID: r.SessionID, Identity: r.UserID, AccountID: r.AccountID, FirstSeen: r.At, LastSeen: r.At},
+				aliases:        map[string]bool{},
+				agents:         map[string]bool{},
+			}
+			sessions[k] = a
+		}
+		a.Calls++
+		if r.Error != "" {
+			a.Errors++
+		}
+		a.Usage.Add(r.Usage)
+		if r.Alias != "" {
+			a.aliases[r.Alias] = true
+		}
+		if r.AgentID != "" {
+			a.agents[r.AgentID] = true
+		}
+		if r.At.Before(a.FirstSeen) {
+			a.FirstSeen = r.At
+		}
+		if r.At.After(a.LastSeen) {
+			a.LastSeen = r.At
+		}
+	}
+	out := make([]AISessionSpend, 0, len(sessions))
+	for _, a := range sessions {
+		sp := a.AISessionSpend
+		sp.Aliases = make([]string, 0, len(a.aliases))
+		for alias := range a.aliases {
+			sp.Aliases = append(sp.Aliases, alias)
+		}
+		sort.Strings(sp.Aliases)
+		sp.Agents = len(a.agents)
+		out = append(out, sp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].LastSeen.Equal(out[j].LastSeen) {
+			return out[i].LastSeen.After(out[j].LastSeen)
+		}
+		if out[i].Identity != out[j].Identity {
+			return out[i].Identity < out[j].Identity
+		}
+		return out[i].SessionID < out[j].SessionID
+	})
+	limit := q.Limit
+	if limit <= 0 || limit > aiUsageMaxSessions {
+		limit = aiUsageMaxSessions
+	}
+	if len(out) > limit {
+		out = out[:limit]
+	}
 	return out, nil
 }
 

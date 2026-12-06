@@ -108,3 +108,41 @@ func (adminServer *AdminServer) GetAIUsageSummary(w http.ResponseWriter, r *http
 	}
 	writeAIUsageJSON(w, groups)
 }
+
+// GetAIUsageSessions totals the model gateway's calls per client session,
+// newest last call first.
+// GET /api/v1/ai/usage/sessions
+// Query params: since (RFC 3339, default 30 days ago), identity, limit
+// (default and max 200)
+func (adminServer *AdminServer) GetAIUsageSessions(w http.ResponseWriter, r *http.Request) {
+	us := adminServer.aiUsageStore
+	if us == nil {
+		http.Error(w, aiUsageNotInitialized, http.StatusServiceUnavailable)
+		return
+	}
+	v := r.URL.Query()
+	q := AISessionQuery{Since: time.Now().Add(-30 * 24 * time.Hour), Identity: v.Get("identity")}
+	if s := v.Get("since"); s != "" {
+		t, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			http.Error(w, `{"error":"since must be an RFC 3339 time"}`, http.StatusBadRequest)
+			return
+		}
+		q.Since = t
+	}
+	if s := v.Get("limit"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n <= 0 {
+			http.Error(w, `{"error":"limit must be a positive integer"}`, http.StatusBadRequest)
+			return
+		}
+		q.Limit = n
+	}
+	sessions, err := us.Sessions(q)
+	if err != nil {
+		adminServer.Logger.ErrorE().Err(err).Msg("get ai usage sessions: error")
+		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
+		return
+	}
+	writeAIUsageJSON(w, sessions)
+}

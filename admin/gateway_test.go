@@ -77,6 +77,10 @@ func TestGatewayProxy(t *testing.T) {
 	router.HandleFunc("/api/v1/ai/gateway/grants", adminServer.GetGatewayGrants).Methods("GET")
 	router.HandleFunc("/api/v1/ai/gateway/grants/{identity}", adminServer.PutGatewayGrant).Methods("PUT")
 	router.HandleFunc("/api/v1/ai/gateway/grants/{identity}", adminServer.DeleteGatewayGrant).Methods("DELETE")
+	router.HandleFunc("/api/v1/ai/gateway/keys", adminServer.GetGatewayKeys).Methods("GET")
+	router.HandleFunc("/api/v1/ai/gateway/keys", adminServer.PostGatewayKey).Methods("POST")
+	router.HandleFunc("/api/v1/ai/gateway/keys/{id}", adminServer.DeleteGatewayKey).Methods("DELETE")
+	router.HandleFunc("/api/v1/ai/gateway/spend", adminServer.GetGatewaySpend).Methods("GET")
 
 	send := func(method, path, body string) *httptest.ResponseRecorder {
 		var rd io.Reader
@@ -92,9 +96,13 @@ func TestGatewayProxy(t *testing.T) {
 	}
 
 	// No model_gateway endpoint: 503, which the page shows as empty.
-	rr := send("GET", "/api/v1/ai/gateway/upstreams", "")
+	for _, p := range []string{"upstreams", "keys", "spend"} {
+		rr := send("GET", "/api/v1/ai/gateway/"+p, "")
+		require.Equal(t, http.StatusServiceUnavailable, rr.Code, p)
+		assert.Contains(t, rr.Body.String(), "model gateway not configured", p)
+	}
+	rr := send("POST", "/api/v1/ai/gateway/keys", `{"name":"laptop"}`)
 	require.Equal(t, http.StatusServiceUnavailable, rr.Code)
-	assert.Contains(t, rr.Body.String(), "model gateway not configured")
 
 	type seen struct{ method, uri, auth, account, body string }
 	var got seen
@@ -127,9 +135,34 @@ func TestGatewayProxy(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code)
 	assert.Equal(t, seen{"DELETE", "/api/v1/gateway/grants/UAGENTKEY", "Bearer token-123", "ACC123", ""}, got)
 
+	rr = send("GET", "/api/v1/ai/gateway/keys?limit=10&identity=x", "")
+	require.Equal(t, http.StatusOK, rr.Code)
+	assert.Equal(t, seen{"GET", "/api/v1/gateway/keys?limit=10", "Bearer token-123", "ACC123", ""}, got)
+
+	status = http.StatusCreated
+	rr = send("POST", "/api/v1/ai/gateway/keys", `{"name":"laptop","expires_in_days":30}`)
+	require.Equal(t, http.StatusCreated, rr.Code)
+	assert.Equal(t, seen{"POST", "/api/v1/gateway/keys", "Bearer token-123", "ACC123", `{"name":"laptop","expires_in_days":30}`}, got)
+	assert.Equal(t, "no-store", rr.Header().Get("Cache-Control"), "the answer carries the key once")
+	status = http.StatusOK
+
+	rr = send("DELETE", "/api/v1/ai/gateway/keys/gk_123", "")
+	require.Equal(t, http.StatusOK, rr.Code)
+	assert.Equal(t, seen{"DELETE", "/api/v1/gateway/keys/gk_123", "Bearer token-123", "ACC123", ""}, got)
+
+	rr = send("GET", "/api/v1/ai/gateway/spend", "")
+	require.Equal(t, http.StatusOK, rr.Code)
+	assert.Equal(t, seen{"GET", "/api/v1/gateway/spend", "Bearer token-123", "ACC123", ""}, got)
+
 	// A 401 from the gateway must not sign the console out.
 	status = http.StatusUnauthorized
-	rr = send("GET", "/api/v1/ai/gateway/upstreams", "")
+	for _, p := range []string{"upstreams", "keys", "spend"} {
+		rr = send("GET", "/api/v1/ai/gateway/"+p, "")
+		assert.Equal(t, http.StatusBadGateway, rr.Code, p)
+	}
+	rr = send("POST", "/api/v1/ai/gateway/keys", `{"name":"laptop"}`)
+	assert.Equal(t, http.StatusBadGateway, rr.Code)
+	rr = send("DELETE", "/api/v1/ai/gateway/keys/k1", "")
 	assert.Equal(t, http.StatusBadGateway, rr.Code)
 	status = http.StatusForbidden
 	rr = send("GET", "/api/v1/ai/gateway/upstreams", "")

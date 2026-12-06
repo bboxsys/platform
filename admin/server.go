@@ -881,6 +881,7 @@ func (adminServer *AdminServer) AddHandlers() {
 	adminServer.Router.HandleFunc("/api/v1/ai/usage/instances", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetAIUsageInstances)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/ai/usage/runs", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetAIUsageRuns)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/ai/usage/summary", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetAIUsageSummary)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/ai/usage/sessions", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetAIUsageSessions)).Methods("GET")
 
 	// Model gateway (super admin only, proxies the model_gateway endpoint;
 	// gateway_handlers.go).
@@ -889,6 +890,10 @@ func (adminServer *AdminServer) AddHandlers() {
 	adminServer.Router.HandleFunc("/api/v1/ai/gateway/grants", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetGatewayGrants)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/ai/gateway/grants/{identity}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.PutGatewayGrant)).Methods("PUT")
 	adminServer.Router.HandleFunc("/api/v1/ai/gateway/grants/{identity}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.DeleteGatewayGrant)).Methods("DELETE")
+	adminServer.Router.HandleFunc("/api/v1/ai/gateway/keys", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetGatewayKeys)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/ai/gateway/keys", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.PostGatewayKey)).Methods("POST")
+	adminServer.Router.HandleFunc("/api/v1/ai/gateway/keys/{id}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.DeleteGatewayKey)).Methods("DELETE")
+	adminServer.Router.HandleFunc("/api/v1/ai/gateway/spend", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetGatewaySpend)).Methods("GET")
 
 	/////////////////////////////////////////////////////////////////////////////////////////
 	// Service Status (super admin only, proxies NATS monitoring)
