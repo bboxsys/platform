@@ -97,8 +97,8 @@ type Options struct {
 	// TrustAllAccounts accepts tokens from every account IdentityStore
 	// knows, including accounts created after the start.
 	TrustAllAccounts bool
-	// StorePath is the gateway's Badger store: stored grants and usage
-	// records. Required.
+	// StorePath is the gateway's Badger store: stored grants, keys,
+	// spend, each upstream's last call and usage records. Required.
 	StorePath string
 	// Keys resolves and imports the upstreams' API keys. Nil means no
 	// upstream that needs a key can be called.
@@ -137,6 +137,13 @@ type Server struct {
 	ready   bool
 	closed  bool
 	trustMu sync.Mutex
+
+	// putLastState writes an upstream's last-call record
+	// (writeLastState; tests count or fail the writes here). stateClosed
+	// stops the writes once Close has flushed them.
+	putLastState func(name string, rec lastState) error
+	stateMu      sync.RWMutex
+	stateClosed  bool
 }
 
 // NewServer validates the configuration, opens the store, builds the
@@ -203,9 +210,11 @@ func NewServer(o Options) (*Server, error) {
 		upstreams: map[string]*upstream{},
 		static:    normalizeStatic(o.Grants),
 	}
+	s.putLastState = s.writeLastState
 	for name, u := range o.Config.Upstreams {
 		s.upstreams[name] = newUpstream(name, u, o.HTTPClient)
 	}
+	s.attachLastState()
 	s.addRoutes()
 	for _, name := range sortedKeys(s.upstreams) {
 		up := s.upstreams[name]
@@ -234,8 +243,8 @@ func (s *Server) Ready() bool {
 	return s.ready
 }
 
-// Close stops serving, sends the last usage heartbeat and closes the
-// store. It is idempotent.
+// Close stops serving, sends the last usage heartbeat, writes what is
+// pending of each upstream's last call and closes the store. It is idempotent.
 func (s *Server) Close() {
 	s.mu.Lock()
 	if s.closed {
@@ -250,12 +259,14 @@ func (s *Server) Close() {
 		s.Logger.ErrorE().Err(err).Msg("gateway: closing the server")
 	}
 	_ = s.rec.Close()
+	s.flushLastState()
 	if err := s.st.Close(); err != nil {
 		s.Logger.ErrorE().Err(err).Msg("gateway: closing the store")
 	}
 }
 
-// Store is the gateway's store (grants and usage records), for the host's
+// Store is the gateway's store (grants, keys, spend, last calls and usage
+// records), for the host's
 // backup and store metrics.
 func (s *Server) Store() *store.Store { return s.st }
 

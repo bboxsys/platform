@@ -1635,7 +1635,7 @@ lower-case letters, digits, `-`, `_`, `.`.
 | `POST /v1/messages` | granted | Anthropic Messages, passed through: the body byte for byte but for `model` when the alias names another; `anthropic-version` (default `2023-06-01`) and `anthropic-beta` forwarded unfiltered; `?beta=true` passed on; a stream relayed event by event with a flush per event, pings included. The caller's `Authorization`/`x-api-key` never goes upstream |
 | `POST /v1/messages/count_tokens` | granted | passed through like messages; logged, no usage record, no budget |
 | the same under `/api/v1/` | granted | for callers over NATS: `natsapi` bridges `/api/` paths only, and a stream arrives whole there |
-| `GET /api/v1/gateway/upstreams` | administrators | name, kind, base URL, credential name, `key_present`, `key_problem`, last failure kind and times, and `balance` `{source: openrouter|estimate, limit_usd, remaining_usd, used_usd, period, checked_at, error}` when one can be known; never the key |
+| `GET /api/v1/gateway/upstreams` | administrators | name, kind, base URL, credential name, `key_present`, `key_problem`, last failure kind and times and last success time (`last_error`, `last_error_at`, `last_ok_at`; kept in the store, below), and `balance` `{source: openrouter|estimate, limit_usd, remaining_usd, used_usd, period, checked_at, error}` when one can be known; never the key |
 | `GET /api/v1/gateway/aliases` | administrators | each alias with its fixed parameters, data policy and providers |
 | `GET /api/v1/gateway/grants` | administrators | stored and static grants (`static: true`, read-only) |
 | `PUT /api/v1/gateway/grants/{identity}` | administrators | body `{aliases: [...]}`, `"*"` for all; records `updated_by` and `updated_at`; unknown alias 400, static 409 |
@@ -1644,6 +1644,15 @@ lower-case letters, digits, `-`, `_`, `.`.
 | `POST /api/v1/gateway/keys` | granted; not with a key | body `{name, expires_in_days?}`; a key for the caller's own identity; 201 `{id, name, identity, account, created_at, expires_at?, key}`, the secret shown only here; 21st key 409 |
 | `DELETE /api/v1/gateway/keys/{id}` | owner or administrators; not with a key | `{id, deleted}`; someone else's key answers as an unknown one, `deleted: false` |
 | `GET /api/v1/gateway/spend` | anyone | spend this UTC day and month against the budget: every identity with spend this month or a grant budget for administrators, the caller alone otherwise |
+
+The last call of each upstream survives a restart: it is kept in the
+gateway's store under `gateway_upstream:{name}` and loaded at start,
+where the records of upstreams no longer configured are deleted. A
+record is written when the outcome kind changes (ok to failed, failed to
+ok, one error kind to another) or when the one written is more than a
+minute old, never once per call, and `Close` writes what is pending. A
+write that fails is logged by kind (`store_write`) and never fails the
+call; the view then answers from memory.
 
 The list routes answer the whole array unless `limit` or `offset` is
 named, then a `ListPage` (the admin's convention). "Administrators" are

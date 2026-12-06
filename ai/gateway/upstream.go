@@ -60,6 +60,15 @@ type upstream struct {
 	lastErrAt time.Time
 	lastOKAt  time.Time
 	keyState  string
+	// savedKind and savedAt are the outcome kind and time last written
+	// to the store (laststate.go), dirty is true while outcomes noted
+	// since are not, and persist writes the record. saveMu orders the
+	// writes.
+	savedKind string
+	savedAt   time.Time
+	dirty     bool
+	persist   func(lastState) error
+	saveMu    sync.Mutex
 
 	balance balanceCache
 }
@@ -90,18 +99,6 @@ func newUpstream(name string, u Upstream, client *http.Client) *upstream {
 		up.file = &keyFile{path: u.CredentialFile}
 	}
 	return up
-}
-
-func (u *upstream) noteResult(kind string) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	now := time.Now().UTC()
-	if kind == "" {
-		u.lastOKAt = now
-		return
-	}
-	u.lastError = kind
-	u.lastErrAt = now
 }
 
 // syncKeyFile imports the upstream's credential file into the vault when
