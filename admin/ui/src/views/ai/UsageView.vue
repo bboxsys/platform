@@ -5,13 +5,15 @@ import { watchDebounced } from '@vueuse/core'
 import { ActivityIcon, AlertTriangleIcon, ArrowDownToLineIcon, ArrowUpFromLineIcon, CircleDollarSignIcon, DatabaseIcon, RefreshCwIcon, XIcon } from '@lucide/vue'
 import { aiApi } from '@/api/admin'
 import { useAsync, usePolling, errorMessage } from '@bboxsys/ui'
-import type { AIInstanceSummary, AIUsageGroup, AIUsageRecord, AIUsageTotals } from '@bboxsys/ui'
+import type { AIInstanceSummary, AIUsageGroup, AIUsageRecord, AIUsageSession, AIUsageTotals } from '@bboxsys/ui'
 import { fmtDateTime, fmtInt, fmtRelative, shortKey } from '@bboxsys/ui'
-import { DataTable, MetricTile, PageHeader, PageTabs, StatusBadge, type Column } from '@bboxsys/ui'
+import { AppNotice, DataTable, MetricTile, PageHeader, PageTabs, StatusBadge, TermList, type Column } from '@bboxsys/ui'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import InspectorSheet, { type Fact } from '@/components/InspectorSheet.vue'
+import { fmtCost, identityLabel } from '@/lib/spend'
 
 const route = useRoute()
 const router = useRouter()
@@ -32,28 +34,12 @@ const byInstance = useAsync(() => aiApi.usage.summary(since(), 'instance'), [] a
 const byModel = useAsync(() => aiApi.usage.summary(since(), 'model'), [] as AIUsageGroup[])
 const byIdentity = useAsync(() => aiApi.usage.summary(since(), 'identity'), [] as AIUsageGroup[])
 const byAlias = useAsync(() => aiApi.usage.summary(since(), 'alias'), [] as AIUsageGroup[])
-
-// Cost is reported in millionths of a US dollar (usage.cost_micros), only
-// by providers that say what a call cost (the model gateway, from
-// OpenRouter). Zero is shown as a dash: unknown, not free.
-function fmtCost(micros?: number): string {
-  if (!micros) return '-'
-  const usd = micros / 1e6
-  return '$' + (usd < 0.01 ? usd.toFixed(4) : usd.toFixed(2))
-}
-
-// A user's identity is {accountID}:{email}; show the email. An agent's or
-// a service's is its public key.
-function identityLabel(id?: string): string {
-  if (!id) return ''
-  const i = id.indexOf(':')
-  return i >= 0 ? id.slice(i + 1) : shortKey(id)
-}
+const sessions = useAsync(() => aiApi.usage.sessions(since()), [] as AIUsageSession[])
 
 // ---- Tabs, kept in ?tab= --------------------------------------------------
 
-type Tab = 'instances' | 'runs' | 'models' | 'identities' | 'aliases'
-const TAB_ORDER: Tab[] = ['instances', 'runs', 'models', 'identities', 'aliases']
+type Tab = 'instances' | 'runs' | 'models' | 'identities' | 'aliases' | 'sessions'
+const TAB_ORDER: Tab[] = ['instances', 'runs', 'models', 'identities', 'aliases', 'sessions']
 
 const tab = computed<Tab>({
   get: () => (TAB_ORDER.includes(route.query.tab as Tab) ? route.query.tab as Tab : 'instances'),
@@ -65,6 +51,7 @@ const tabItems = computed(() => [
   { value: 'models', label: 'Models', count: byModel.data.value.length },
   { value: 'identities', label: 'Identities', count: byIdentity.data.value.length },
   { value: 'aliases', label: 'Gateway aliases', count: aliasRows.value.length },
+  { value: 'sessions', label: 'Gateway sessions', count: sessions.data.value.length },
 ])
 
 // ---- Tiles ----------------------------------------------------------------
@@ -248,6 +235,61 @@ const modelColumns: Column<AIUsageGroup>[] = [
   { key: 'errors', label: 'Errors', sortable: true, class: 'text-right tabular-nums', value: g => g.totals.errors },
 ]
 
+// ---- Gateway sessions -----------------------------------------------------
+
+// The gateway's calls that name a client session (Claude Code sends one),
+// per identity and session, newest first; the server keeps the 200 newest.
+const sessionColumns: Column<AIUsageSession>[] = [
+  { key: 'last_seen', label: 'Last call', sortable: true, class: 'w-44 text-muted-foreground tabular-nums' },
+  { key: 'session_id', label: 'Session', sortable: true },
+  { key: 'identity', label: 'Identity', sortable: true, value: s => identityLabel(s.identity) },
+  { key: 'aliases', label: 'Aliases', value: s => s.aliases.join(', ') },
+  { key: 'calls', label: 'Calls', sortable: true, class: 'text-right tabular-nums' },
+  { key: 'input', label: 'Input', sortable: true, class: 'text-right tabular-nums', value: s => s.usage.input_tokens },
+  { key: 'output', label: 'Output', sortable: true, class: 'text-right tabular-nums', value: s => s.usage.output_tokens },
+  { key: 'cache_read', label: 'Cache read', sortable: true, class: 'text-right tabular-nums', value: s => s.usage.cache_read_tokens },
+  { key: 'cache_write', label: 'Cache write', sortable: true, class: 'text-right tabular-nums', value: s => s.usage.cache_write_tokens },
+  { key: 'cost', label: 'Cost', sortable: true, class: 'text-right tabular-nums', value: s => s.usage.cost_micros ?? 0 },
+  { key: 'errors', label: 'Errors', sortable: true, class: 'text-right tabular-nums' },
+]
+
+const selectedSession = ref<AIUsageSession | null>(null)
+const sessionOpen = ref(false)
+
+function openSession(s: AIUsageSession) {
+  selectedSession.value = s
+  sessionOpen.value = true
+}
+
+// Duration between two times, for the inspector.
+function span(from: string, to: string): string {
+  const ms = new Date(to).getTime() - new Date(from).getTime()
+  if (!(ms > 0)) return ''
+  return fmtDuration(ms * 1e6)
+}
+
+const sessionFacts = computed<Fact[]>(() => {
+  const s = selectedSession.value
+  if (!s) return []
+  return [
+    { label: 'Session', value: s.session_id, mono: true },
+    { label: 'Identity', value: s.identity, mono: true },
+    { label: 'Account', value: s.account_id, mono: true },
+    { label: 'Aliases', value: s.aliases.join(', ') },
+    { label: 'Agents', value: s.agents ? fmtInt(s.agents) : 'not named' },
+    { label: 'Calls', value: fmtInt(s.calls) },
+    { label: 'Errors', value: fmtInt(s.errors) },
+    { label: 'Input tokens', value: fmtInt(s.usage.input_tokens) },
+    { label: 'Output tokens', value: fmtInt(s.usage.output_tokens) },
+    { label: 'Cache read tokens', value: fmtInt(s.usage.cache_read_tokens) },
+    { label: 'Cache write tokens', value: fmtInt(s.usage.cache_write_tokens) },
+    { label: 'Cost', value: fmtCost(s.usage.cost_micros) },
+    { label: 'First call', value: fmtDateTime(s.first_seen) },
+    { label: 'Last call', value: fmtDateTime(s.last_seen) },
+    { label: 'Span', value: span(s.first_seen, s.last_seen) },
+  ]
+})
+
 // ---- Loading --------------------------------------------------------------
 
 function refresh() {
@@ -256,6 +298,7 @@ function refresh() {
   byModel.run()
   byIdentity.run()
   byAlias.run()
+  sessions.run()
   if (tab.value === 'runs' || runsLoaded.value) reloadRuns()
 }
 
@@ -265,6 +308,7 @@ onMounted(() => {
   byModel.run()
   byIdentity.run()
   byAlias.run()
+  sessions.run()
   if (tab.value === 'runs') reloadRuns()
 })
 
@@ -438,6 +482,41 @@ usePolling(() => { instances.run() }, 30_000, false)
         <span :class="row.totals.errors ? 'text-destructive' : ''">{{ fmtInt(row.totals.errors) }}</span>
       </template>
     </DataTable>
+
+    <template v-else-if="tab === 'sessions'">
+      <AppNotice v-if="sessions.error.value" tone="bad">{{ sessions.error.value }}</AppNotice>
+      <DataTable
+        class="text-xs"
+        :columns="sessionColumns"
+        :rows="sessions.data.value"
+        :row-key="s => `${s.identity}:${s.session_id}`"
+        :loading="sessions.loading.value && !sessions.data.value.length"
+        empty-text="No model gateway call with a session id in the last 30 days."
+        search-placeholder="Filter sessions..."
+        clickable
+        max-height="calc(100dvh - 22rem)"
+        @row-click="openSession"
+      >
+        <template #cell-last_seen="{ row }">
+          <span :title="fmtDateTime(row.last_seen)">{{ fmtRelative(row.last_seen) }}</span>
+        </template>
+        <template #cell-session_id="{ row }"><span class="font-mono" :title="row.session_id">{{ shortKey(row.session_id) }}</span></template>
+        <template #cell-identity="{ row }">
+          <span class="font-mono text-muted-foreground" :title="row.identity">{{ identityLabel(row.identity) }}</span>
+        </template>
+        <template #cell-aliases="{ row }"><TermList :terms="row.aliases" :limit="3" /></template>
+        <template #cell-calls="{ row }">{{ fmtInt(row.calls) }}</template>
+        <template #cell-input="{ row }">{{ fmtInt(row.usage.input_tokens) }}</template>
+        <template #cell-output="{ row }">{{ fmtInt(row.usage.output_tokens) }}</template>
+        <template #cell-cache_read="{ row }">{{ fmtInt(row.usage.cache_read_tokens) }}</template>
+        <template #cell-cache_write="{ row }">{{ fmtInt(row.usage.cache_write_tokens) }}</template>
+        <template #cell-cost="{ row }">{{ fmtCost(row.usage.cost_micros) }}</template>
+        <template #cell-errors="{ row }">
+          <span :class="row.errors ? 'text-destructive' : ''">{{ fmtInt(row.errors) }}</span>
+        </template>
+      </DataTable>
+      <InspectorSheet v-model:open="sessionOpen" :title="shortKey(selectedSession?.session_id ?? '')" :facts="sessionFacts" />
+    </template>
 
     <DataTable
       v-else

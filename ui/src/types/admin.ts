@@ -671,12 +671,17 @@ export interface AIUsageRecord {
   host: string
   account_id: string
   user_id: string
+  // The assistant session, or for a model gateway call the client's
+  // session id (Claude Code's x-claude-code-session-id); empty when none.
   session_id: string
+  // The client's agent within the session (x-claude-code-agent-id), for a
+  // gateway call that names one.
+  agent_id?: string
   provider: string
   model: string
   credential?: string
-  // The model gateway alias and operation (embeddings, rerank); absent for
-  // an assistant run.
+  // The model gateway alias and operation (embeddings, rerank, chat,
+  // messages, count_tokens); absent for an assistant run.
   alias?: string
   operation?: string
   turns: number
@@ -744,6 +749,23 @@ export interface AIUsageGroup {
   totals: AIUsageTotals
 }
 
+// One client session's spend through the model gateway (GET
+// /api/v1/ai/usage/sessions, admin AISessionSpend): the gateway calls of
+// one identity that carry one session id. agents counts the distinct agent
+// ids; zero when the client names none.
+export interface AIUsageSession {
+  session_id: string
+  identity: string
+  account_id?: string
+  aliases: string[]
+  agents: number
+  calls: number
+  errors: number
+  usage: AIUsage
+  first_seen: string
+  last_seen: string
+}
+
 // The answer of GET /api/v1/ai/usage/runs: one page, newest first, and the
 // number of records that match the filters.
 export interface AIUsageRunsPage {
@@ -757,6 +779,7 @@ export interface AIUsageRunsPage {
 // One upstream (GET /api/v1/ai/gateway/upstreams). Never carries the key.
 export interface GatewayUpstream {
   name: string
+  // openai_compatible or anthropic.
   kind: string
   base_url: string
   credential?: string
@@ -773,10 +796,20 @@ export interface GatewayUpstream {
   aliases: string[]
 }
 
+// An alias's prices: decimal US dollars per million tokens, as strings so
+// no precision is lost. Any may be absent.
+export interface GatewayPrices {
+  input?: string
+  output?: string
+  cache_read?: string
+  cache_write_5m?: string
+  cache_write_1h?: string
+}
+
 // One alias (GET /api/v1/ai/gateway/aliases).
 export interface GatewayAlias {
   name: string
-  type: 'embedding' | 'rerank'
+  type: 'embedding' | 'rerank' | 'chat' | 'messages'
   upstream: string
   model: string
   dimensions?: number
@@ -785,6 +818,16 @@ export interface GatewayAlias {
   zdr: boolean
   // OpenRouter providers a call may be routed to, in order; empty is any.
   providers: string[]
+  // Absent when the alias has no price table.
+  prices?: GatewayPrices
+  // The alias a call goes to when this one's upstream fails.
+  fallback?: string
+}
+
+// A spend limit: decimal US dollars as strings. Either may be absent.
+export interface GatewayBudget {
+  daily_usd?: string
+  monthly_usd?: string
 }
 
 // One grant (GET /api/v1/ai/gateway/grants). A static grant comes from the
@@ -793,8 +836,53 @@ export interface GatewayGrant {
   identity: string
   aliases: string[]
   static: boolean
+  budget?: GatewayBudget
   updated_by?: string
   updated_at?: string
+}
+
+// The body of PUT /api/v1/ai/gateway/grants/{identity}.
+export interface GatewayGrantInput {
+  aliases: string[]
+  budget?: GatewayBudget
+}
+
+// A gateway key of the caller's own identity (GET /api/v1/ai/gateway/keys).
+// The secret is never listed.
+export interface GatewayKey {
+  id: string
+  name: string
+  identity: string
+  account: string
+  created_at: string
+  expires_at?: string
+  last_used_at?: string
+}
+
+// The body of POST /api/v1/ai/gateway/keys.
+export interface GatewayKeyInput {
+  name: string
+  expires_in_days?: number
+}
+
+// The answer of POST /api/v1/ai/gateway/keys: the key with its secret,
+// which is shown once and cannot be read again.
+export interface GatewayKeyCreated extends Omit<GatewayKey, 'last_used_at'> {
+  key: string
+}
+
+// Today's and this month's spend of one identity against its budget (GET
+// /api/v1/ai/gateway/spend). day is YYYY-MM-DD and month YYYY-MM (UTC);
+// the spend is in millionths of a US dollar. budget_source says where the
+// budget comes from: the identity's grant, the gateway's default, or none.
+export interface GatewaySpend {
+  identity: string
+  day: string
+  month: string
+  daily_micros: number
+  monthly_micros: number
+  budget: GatewayBudget
+  budget_source: 'grant' | 'default' | ''
 }
 
 // The filters and page of GET /api/v1/ai/usage/runs.

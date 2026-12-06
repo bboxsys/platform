@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import { PencilIcon, PlusIcon, RefreshCwIcon, Trash2Icon } from '@lucide/vue'
+import { CopyIcon, PencilIcon, PlusIcon, RefreshCwIcon, Trash2Icon } from '@lucide/vue'
 import { aiApi } from '@/api/admin'
-import { HttpError, errorMessage, fmtRelative } from '@bboxsys/ui'
-import type { GatewayAlias, GatewayGrant, GatewayUpstream } from '@bboxsys/ui'
-import { ConfirmDialog, DataTable, PageHeader, PageTabs, StatusBadge, type Column } from '@bboxsys/ui'
+import { HttpError, errorMessage, fmtDateTime, fmtInt, fmtRelative, isZeroTime } from '@bboxsys/ui'
+import type {
+  AIUsageSession, GatewayAlias, GatewayBudget, GatewayGrant, GatewayKey, GatewayKeyCreated, GatewayPrices, GatewaySpend, GatewayUpstream, Tone,
+} from '@bboxsys/ui'
+import { AppNotice, ConfirmDialog, DataTable, PageHeader, PageTabs, StatusBadge, type Column } from '@bboxsys/ui'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -15,6 +17,9 @@ import { Label } from '@/components/ui/label'
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog'
+import InspectorSheet, { type Fact } from '@/components/InspectorSheet.vue'
+import ToneLabel from '@/components/ToneLabel.vue'
+import { fmtCost, fmtSpend, fmtUsd, identityLabel } from '@/lib/spend'
 
 const route = useRoute()
 const router = useRouter()
@@ -55,14 +60,55 @@ async function load() {
     loading.value = false
   }
 }
-onMounted(load)
+
+// Keys and spend load on their own, so a gateway that fails one of them
+// still shows the rest.
+const keys = ref<GatewayKey[]>([])
+const keysLoading = ref(false)
+const keysError = ref('')
+const spend = ref<GatewaySpend[]>([])
+const spendLoading = ref(false)
+const spendError = ref('')
+
+async function loadKeys() {
+  keysLoading.value = true
+  keysError.value = ''
+  try {
+    keys.value = await aiApi.gateway.keys()
+  } catch (e) {
+    keys.value = []
+    if (!isNotConfigured(e)) keysError.value = errorMessage(e)
+  } finally {
+    keysLoading.value = false
+  }
+}
+
+async function loadSpend() {
+  spendLoading.value = true
+  spendError.value = ''
+  try {
+    spend.value = await aiApi.gateway.spend()
+  } catch (e) {
+    spend.value = []
+    if (!isNotConfigured(e)) spendError.value = errorMessage(e)
+  } finally {
+    spendLoading.value = false
+  }
+}
+
+function refresh() {
+  load()
+  loadKeys()
+  loadSpend()
+}
+onMounted(refresh)
 
 const NOT_CONFIGURED = 'No model gateway is configured. A host publishes one as the model_gateway service endpoint.'
 
 // ---- Tabs, kept in ?tab= --------------------------------------------------
 
-type Tab = 'upstreams' | 'aliases' | 'grants'
-const TAB_ORDER: Tab[] = ['upstreams', 'aliases', 'grants']
+type Tab = 'upstreams' | 'aliases' | 'grants' | 'keys' | 'spend'
+const TAB_ORDER: Tab[] = ['upstreams', 'aliases', 'grants', 'keys', 'spend']
 const tab = computed<Tab>({
   get: () => (TAB_ORDER.includes(route.query.tab as Tab) ? route.query.tab as Tab : 'upstreams'),
   set: v => { router.replace({ query: { ...route.query, tab: v === 'upstreams' ? undefined : v } }) },
@@ -71,7 +117,16 @@ const tabItems = computed(() => [
   { value: 'upstreams', label: 'Upstreams', count: upstreams.value.length },
   { value: 'aliases', label: 'Aliases', count: aliases.value.length },
   { value: 'grants', label: 'Grants', count: grants.value.length },
+  { value: 'keys', label: 'Keys', count: keys.value.length },
+  { value: 'spend', label: 'Spend', count: spend.value.length },
 ])
+
+// The failure of what the current tab shows, for the notice band.
+const notice = computed(() => {
+  if (tab.value === 'keys') return keysError.value
+  if (tab.value === 'spend') return spendError.value
+  return error.value
+})
 
 // ---- Upstreams ------------------------------------------------------------
 
@@ -103,22 +158,70 @@ const upstreamColumns: Column<GatewayUpstream>[] = [
 
 // ---- Aliases --------------------------------------------------------------
 
+// Prices are US dollars per million tokens; the table shows input and
+// output, the inspector every price.
+function priceSummary(p?: GatewayPrices): string {
+  if (!p) return ''
+  const parts = [p.input && `in ${fmtUsd(p.input)}`, p.output && `out ${fmtUsd(p.output)}`].filter(Boolean)
+  return parts.length ? parts.join(', ') : 'cache only'
+}
+
 const aliasColumns: Column<GatewayAlias>[] = [
   { key: 'name', label: 'Alias', sortable: true },
   { key: 'type', label: 'Type', sortable: true },
   { key: 'upstream', label: 'Upstream', sortable: true },
   { key: 'model', label: 'Model', sortable: true },
   { key: 'fixed', label: 'Fixed', value: a => [a.dimensions ? `${a.dimensions} dimensions` : '', a.input_type ?? ''].filter(Boolean).join(', ') },
+  { key: 'prices', label: 'Prices', value: a => priceSummary(a.prices) },
+  { key: 'fallback', label: 'Fallback', sortable: true, value: a => a.fallback ?? '' },
   { key: 'data_collection', label: 'Data collection', sortable: true },
   { key: 'zdr', label: 'Zero retention', value: a => (a.zdr ? 'yes' : 'no') },
   { key: 'providers', label: 'Providers', value: a => a.providers.join(', ') },
 ]
 
+const selectedAlias = ref<GatewayAlias | null>(null)
+const aliasOpen = ref(false)
+
+function openAlias(a: GatewayAlias) {
+  selectedAlias.value = a
+  aliasOpen.value = true
+}
+
+const PER_M = 'US dollars per million tokens'
+
+const aliasFacts = computed<Fact[]>(() => {
+  const a = selectedAlias.value
+  if (!a) return []
+  const p = a.prices ?? {}
+  return [
+    { label: 'Type', value: a.type },
+    { label: 'Upstream', value: a.upstream },
+    { label: 'Model', value: a.model, mono: true },
+    { label: 'Dimensions', value: a.dimensions },
+    { label: 'Input type', value: a.input_type },
+    { label: 'Fallback', value: a.fallback },
+    { label: 'Data collection', value: a.data_collection },
+    { label: 'Zero retention', value: a.zdr ? 'yes' : 'no' },
+    { label: 'Providers', value: a.providers.length ? a.providers.join(', ') : 'any', mono: a.providers.length > 0 },
+    { label: 'Input price', value: fmtUsd(p.input), title: PER_M },
+    { label: 'Output price', value: fmtUsd(p.output), title: PER_M },
+    { label: 'Cache read price', value: fmtUsd(p.cache_read), title: PER_M },
+    { label: 'Cache write, 5 min', value: fmtUsd(p.cache_write_5m), title: PER_M },
+    { label: 'Cache write, 1 hour', value: fmtUsd(p.cache_write_1h), title: PER_M },
+  ]
+})
+
 // ---- Grants ---------------------------------------------------------------
+
+function budgetSummary(b?: GatewayBudget): string {
+  if (!b) return ''
+  return [b.daily_usd && `${fmtUsd(b.daily_usd)} a day`, b.monthly_usd && `${fmtUsd(b.monthly_usd)} a month`].filter(Boolean).join(', ')
+}
 
 const grantColumns: Column<GatewayGrant>[] = [
   { key: 'identity', label: 'Identity', sortable: true },
   { key: 'aliases', label: 'Aliases', value: g => g.aliases.join(', ') },
+  { key: 'budget', label: 'Budget', value: g => budgetSummary(g.budget) },
   { key: 'source', label: 'Source', sortable: true, value: g => (g.static ? 'static' : 'stored') },
   { key: 'updated', label: 'Changed', value: g => g.updated_at ?? '' },
 ]
@@ -128,12 +231,16 @@ const dialogOpen = ref(false)
 const editing = ref<GatewayGrant | null>(null)
 const formIdentity = ref('')
 const formAliases = ref<string[]>([])
+const formDaily = ref('')
+const formMonthly = ref('')
 const busy = ref(false)
 
 function openCreate() {
   editing.value = null
   formIdentity.value = ''
   formAliases.value = []
+  formDaily.value = ''
+  formMonthly.value = ''
   dialogOpen.value = true
 }
 
@@ -141,6 +248,8 @@ function openEdit(g: GatewayGrant) {
   editing.value = g
   formIdentity.value = g.identity
   formAliases.value = [...g.aliases]
+  formDaily.value = g.budget?.daily_usd ?? ''
+  formMonthly.value = g.budget?.monthly_usd ?? ''
   dialogOpen.value = true
 }
 
@@ -151,18 +260,37 @@ function toggleAlias(name: string, on: boolean) {
   formAliases.value = [...set].sort()
 }
 
+// A budget is a decimal amount of US dollars, sent as written.
+const DECIMAL = /^\d+(\.\d+)?$/
+
+function formBudget(): GatewayBudget | undefined | null {
+  const daily = formDaily.value.trim()
+  const monthly = formMonthly.value.trim()
+  if ((daily && !DECIMAL.test(daily)) || (monthly && !DECIMAL.test(monthly))) return null
+  if (!daily && !monthly) return undefined
+  const b: GatewayBudget = {}
+  if (daily) b.daily_usd = daily
+  if (monthly) b.monthly_usd = monthly
+  return b
+}
+
 async function saveGrant() {
   const identity = formIdentity.value.trim()
   if (!identity) {
     toast.error('An identity is required.')
     return
   }
+  const budget = formBudget()
+  if (budget === null) {
+    toast.error('A budget is an amount in US dollars, such as 5 or 12.50.')
+    return
+  }
   busy.value = true
   try {
-    await aiApi.gateway.putGrant(identity, formAliases.value)
+    await aiApi.gateway.putGrant(identity, { aliases: formAliases.value, budget })
     toast.success(`Saved the grant of ${identity}`)
     dialogOpen.value = false
-    await load()
+    await Promise.all([load(), loadSpend()])
   } catch (e) {
     toast.error(errorMessage(e))
   } finally {
@@ -179,16 +307,194 @@ async function doDelete() {
   await load()
 }
 
+// ---- Keys -----------------------------------------------------------------
+
+function expired(k: GatewayKey): boolean {
+  return !!k.expires_at && !isZeroTime(k.expires_at) && new Date(k.expires_at).getTime() <= Date.now()
+}
+
+function keyState(k: GatewayKey): { tone: Tone; label: string } {
+  return expired(k) ? { tone: 'bad', label: 'Expired' } : { tone: 'good', label: 'Active' }
+}
+
+const keyColumns: Column<GatewayKey>[] = [
+  { key: 'name', label: 'Name', sortable: true },
+  { key: 'id', label: 'ID' },
+  { key: 'state', label: 'State', sortable: true, value: k => keyState(k).label },
+  { key: 'created_at', label: 'Created', sortable: true },
+  { key: 'expires_at', label: 'Expires', sortable: true, value: k => k.expires_at ?? '' },
+  { key: 'last_used_at', label: 'Last used', sortable: true, value: k => k.last_used_at ?? '' },
+]
+
+function when(iso?: string): string {
+  return iso && !isZeroTime(iso) ? fmtRelative(iso) : ''
+}
+
+const keyDialogOpen = ref(false)
+const keyName = ref('')
+const keyDays = ref<string | number>('')
+const keyBusy = ref(false)
+// The new key with its secret. It lives only while the dialog is open.
+const created = ref<GatewayKeyCreated | null>(null)
+
+watch(keyDialogOpen, open => { if (!open) created.value = null })
+
+function openCreateKey() {
+  keyName.value = ''
+  keyDays.value = ''
+  created.value = null
+  keyDialogOpen.value = true
+}
+
+async function createKey() {
+  const name = keyName.value.trim()
+  if (!name) {
+    toast.error('A name is required.')
+    return
+  }
+  const daysText = String(keyDays.value ?? '').trim()
+  const days = daysText ? Number(daysText) : undefined
+  if (days !== undefined && (!Number.isInteger(days) || days < 1)) {
+    toast.error('The expiry is a whole number of days, at least 1.')
+    return
+  }
+  keyBusy.value = true
+  try {
+    created.value = await aiApi.gateway.createKey({ name, expires_in_days: days })
+    await loadKeys()
+  } catch (e) {
+    toast.error(errorMessage(e))
+  } finally {
+    keyBusy.value = false
+  }
+}
+
+function selectAll(e: FocusEvent) {
+  (e.target as HTMLInputElement).select()
+}
+
+async function copyKey() {
+  if (!created.value) return
+  try {
+    await navigator.clipboard.writeText(created.value.key)
+    toast.success('Copied the key')
+  } catch {
+    toast.error('Could not copy. Select the key and copy it.')
+  }
+}
+
+const pendingRevoke = ref<GatewayKey | null>(null)
+const revokeOpen = ref(false)
+
+function askRevoke(k: GatewayKey) {
+  pendingRevoke.value = k
+  revokeOpen.value = true
+}
+
+async function doRevoke() {
+  if (!pendingRevoke.value) return
+  await aiApi.gateway.deleteKey(pendingRevoke.value.id)
+  await loadKeys()
+}
+
+// ---- Spend ----------------------------------------------------------------
+
+// The share of a budget spent; null without that budget. A zero budget
+// allows nothing, so it is reached at once.
+function share(micros: number, usd?: string): number | null {
+  if (!usd) return null
+  const limit = Number(usd) * 1e6
+  if (!Number.isFinite(limit)) return null
+  return limit > 0 ? micros / limit : 1
+}
+
+function spendState(s: GatewaySpend): { tone: Tone; label: string } {
+  const shares = [share(s.daily_micros, s.budget?.daily_usd), share(s.monthly_micros, s.budget?.monthly_usd)]
+    .filter((x): x is number => x !== null)
+  if (!shares.length) return { tone: 'muted', label: 'No budget' }
+  const worst = Math.max(...shares)
+  if (worst >= 1) return { tone: 'bad', label: 'Budget reached' }
+  if (worst >= 0.8) return { tone: 'warn', label: 'Near budget' }
+  return { tone: 'good', label: 'Within budget' }
+}
+
+const SOURCES: Record<string, string> = { grant: 'grant', default: 'gateway default' }
+
+const spendColumns: Column<GatewaySpend>[] = [
+  { key: 'identity', label: 'Identity', sortable: true },
+  { key: 'today', label: 'Today', sortable: true, class: 'text-right tabular-nums', value: s => s.daily_micros },
+  { key: 'daily_budget', label: 'Daily budget', class: 'text-right tabular-nums', value: s => s.budget?.daily_usd ?? '' },
+  { key: 'month', label: 'This month', sortable: true, class: 'text-right tabular-nums', value: s => s.monthly_micros },
+  { key: 'monthly_budget', label: 'Monthly budget', class: 'text-right tabular-nums', value: s => s.budget?.monthly_usd ?? '' },
+  { key: 'state', label: 'State', sortable: true, value: s => spendState(s).label },
+  { key: 'source', label: 'Budget from', sortable: true, value: s => SOURCES[s.budget_source] ?? '' },
+]
+
+function pct(micros: number, usd?: string): string {
+  const r = share(micros, usd)
+  return r === null ? '' : `${Math.round(r * 100)}%`
+}
+
+const selectedSpend = ref<GatewaySpend | null>(null)
+const spendOpen = ref(false)
+const sessions = ref<AIUsageSession[]>([])
+const sessionsLoading = ref(false)
+const sessionsError = ref('')
+const SESSION_DAYS = 30
+
+async function openSpend(s: GatewaySpend) {
+  selectedSpend.value = s
+  spendOpen.value = true
+  sessions.value = []
+  sessionsError.value = ''
+  sessionsLoading.value = true
+  try {
+    const since = new Date(Date.now() - SESSION_DAYS * 24 * 3600 * 1000).toISOString()
+    const rows = await aiApi.usage.sessions(since, s.identity)
+    if (selectedSpend.value === s) sessions.value = rows
+  } catch (e) {
+    if (selectedSpend.value === s) sessionsError.value = errorMessage(e)
+  } finally {
+    if (selectedSpend.value === s) sessionsLoading.value = false
+  }
+}
+
+const spendFacts = computed<Fact[]>(() => {
+  const s = selectedSpend.value
+  if (!s) return []
+  return [
+    { label: 'Identity', value: s.identity, mono: true },
+    { label: 'State', value: spendState(s).label },
+    { label: 'Day', value: s.day },
+    { label: 'Spent today', value: fmtSpend(s.daily_micros) },
+    { label: 'Daily budget', value: fmtUsd(s.budget?.daily_usd) || 'none' },
+    { label: 'Month', value: s.month },
+    { label: 'Spent this month', value: fmtSpend(s.monthly_micros) },
+    { label: 'Monthly budget', value: fmtUsd(s.budget?.monthly_usd) || 'none' },
+    { label: 'Budget from', value: SOURCES[s.budget_source] ?? 'none' },
+  ]
+})
+
+const sessionColumns: Column<AIUsageSession>[] = [
+  { key: 'session_id', label: 'Session' },
+  { key: 'last_seen', label: 'Last call' },
+  { key: 'calls', label: 'Calls', class: 'text-right tabular-nums' },
+  { key: 'cost', label: 'Cost', class: 'text-right tabular-nums', value: s => s.usage.cost_micros ?? 0 },
+]
+
 function setTab(v: string | number) {
   tab.value = v as Tab
 }
 </script>
 
 <template>
-  <PageHeader title="Model gateway" description="The upstreams the gateway calls, the aliases callers name, and which identities may call them. Spend per identity is on the Usage page.">
+  <PageHeader title="Model gateway">
     <Button v-if="tab === 'grants' && !notConfigured" size="sm" @click="openCreate"><PlusIcon /> Add grant</Button>
-    <Button variant="outline" size="sm" @click="load"><RefreshCwIcon /> Refresh</Button>
+    <Button v-if="tab === 'keys' && !notConfigured" size="sm" @click="openCreateKey"><PlusIcon /> Create key</Button>
+    <Button variant="outline" size="sm" @click="refresh"><RefreshCwIcon /> Refresh</Button>
   </PageHeader>
+
+  <AppNotice v-if="notice" tone="bad">{{ notice }}</AppNotice>
 
   <div class="flex flex-col gap-4 px-6 pb-6">
     <PageTabs :tabs="tabItems" :model-value="tab" label="Gateway views" @update:model-value="setTab" />
@@ -199,7 +505,6 @@ function setTab(v: string | number) {
       :rows="upstreams"
       :row-key="u => u.name"
       :loading="loading && !upstreams.length"
-      :error="error"
       :empty-text="notConfigured ? NOT_CONFIGURED : 'The gateway has no upstreams configured.'"
       :searchable="false"
     >
@@ -233,13 +538,22 @@ function setTab(v: string | number) {
       :rows="aliases"
       :row-key="a => a.name"
       :loading="loading && !aliases.length"
-      :error="error"
       :empty-text="notConfigured ? NOT_CONFIGURED : 'The gateway has no aliases configured.'"
       :searchable="false"
+      clickable
+      @row-click="openAlias"
     >
       <template #cell-name="{ row }"><span class="font-medium">{{ row.name }}</span></template>
       <template #cell-type="{ row }"><Badge variant="outline">{{ row.type }}</Badge></template>
       <template #cell-model="{ row }"><span class="font-mono text-xs">{{ row.model }}</span></template>
+      <template #cell-prices="{ row }">
+        <span v-if="row.prices" class="whitespace-nowrap tabular-nums" :title="PER_M">{{ priceSummary(row.prices) }}</span>
+        <span v-else class="text-muted-foreground">-</span>
+      </template>
+      <template #cell-fallback="{ row }">
+        <span v-if="row.fallback">{{ row.fallback }}</span>
+        <span v-else class="text-muted-foreground">-</span>
+      </template>
       <template #cell-providers="{ row }">
         <span v-if="row.providers.length" class="font-mono text-xs">{{ row.providers.join(', ') }}</span>
         <span v-else class="text-muted-foreground">any</span>
@@ -247,12 +561,11 @@ function setTab(v: string | number) {
     </DataTable>
 
     <DataTable
-      v-else
+      v-else-if="tab === 'grants'"
       :columns="grantColumns"
       :rows="grants"
       :row-key="g => `${g.static ? 'static' : 'stored'}:${g.identity}`"
       :loading="loading && !grants.length"
-      :error="error"
       :empty-text="notConfigured ? NOT_CONFIGURED : 'No grants. Account administrators may call every alias; everyone else needs a grant.'"
       search-placeholder="Filter grants..."
     >
@@ -261,6 +574,10 @@ function setTab(v: string | number) {
         <span v-if="row.aliases.includes(ALL)">every alias</span>
         <span v-else-if="row.aliases.length">{{ row.aliases.join(', ') }}</span>
         <span v-else class="text-muted-foreground">none</span>
+      </template>
+      <template #cell-budget="{ row }">
+        <span v-if="budgetSummary(row.budget)" class="whitespace-nowrap">{{ budgetSummary(row.budget) }}</span>
+        <span v-else class="text-muted-foreground">-</span>
       </template>
       <template #cell-source="{ row }">
         <Badge :variant="row.static ? 'secondary' : 'outline'" :title="row.static ? 'From the host configuration; read-only' : ''">{{ row.static ? 'static' : 'stored' }}</Badge>
@@ -275,7 +592,96 @@ function setTab(v: string | number) {
         </template>
       </template>
     </DataTable>
+
+    <DataTable
+      v-else-if="tab === 'keys'"
+      :columns="keyColumns"
+      :rows="keys"
+      :row-key="k => k.id"
+      :loading="keysLoading && !keys.length"
+      :empty-text="notConfigured ? NOT_CONFIGURED : 'You have no gateway keys.'"
+      search-placeholder="Filter keys..."
+    >
+      <template #cell-name="{ row }"><span class="font-medium" :title="row.identity">{{ row.name }}</span></template>
+      <template #cell-id="{ row }"><span class="font-mono text-xs text-muted-foreground">{{ row.id }}</span></template>
+      <template #cell-state="{ row }"><ToneLabel :tone="keyState(row).tone" :label="keyState(row).label" /></template>
+      <template #cell-created_at="{ row }">
+        <span class="text-muted-foreground" :title="fmtDateTime(row.created_at)">{{ when(row.created_at) }}</span>
+      </template>
+      <template #cell-expires_at="{ row }">
+        <span v-if="when(row.expires_at)" class="text-muted-foreground" :title="fmtDateTime(row.expires_at)">{{ when(row.expires_at) }}</span>
+        <span v-else class="text-muted-foreground">never</span>
+      </template>
+      <template #cell-last_used_at="{ row }">
+        <span v-if="when(row.last_used_at)" class="text-muted-foreground" :title="fmtDateTime(row.last_used_at)">{{ when(row.last_used_at) }}</span>
+        <span v-else class="text-muted-foreground">never</span>
+      </template>
+      <template #actions="{ row }">
+        <Button variant="ghost" size="icon-sm" aria-label="Revoke" @click="askRevoke(row)"><Trash2Icon /></Button>
+      </template>
+    </DataTable>
+
+    <DataTable
+      v-else
+      :columns="spendColumns"
+      :rows="spend"
+      :row-key="s => s.identity"
+      :loading="spendLoading && !spend.length"
+      :empty-text="notConfigured ? NOT_CONFIGURED : 'No spend recorded this month.'"
+      search-placeholder="Filter identities..."
+      clickable
+      @row-click="openSpend"
+    >
+      <template #cell-identity="{ row }"><span class="font-mono text-xs" :title="row.identity">{{ identityLabel(row.identity) }}</span></template>
+      <template #cell-today="{ row }">
+        {{ fmtSpend(row.daily_micros) }}
+        <span v-if="pct(row.daily_micros, row.budget?.daily_usd)" class="block text-xs text-muted-foreground">{{ pct(row.daily_micros, row.budget?.daily_usd) }}</span>
+      </template>
+      <template #cell-daily_budget="{ row }">
+        <span v-if="row.budget?.daily_usd">{{ fmtUsd(row.budget.daily_usd) }}</span>
+        <span v-else class="text-muted-foreground">-</span>
+      </template>
+      <template #cell-month="{ row }">
+        {{ fmtSpend(row.monthly_micros) }}
+        <span v-if="pct(row.monthly_micros, row.budget?.monthly_usd)" class="block text-xs text-muted-foreground">{{ pct(row.monthly_micros, row.budget?.monthly_usd) }}</span>
+      </template>
+      <template #cell-monthly_budget="{ row }">
+        <span v-if="row.budget?.monthly_usd">{{ fmtUsd(row.budget.monthly_usd) }}</span>
+        <span v-else class="text-muted-foreground">-</span>
+      </template>
+      <template #cell-state="{ row }"><ToneLabel :tone="spendState(row).tone" :label="spendState(row).label" /></template>
+      <template #cell-source="{ row }">
+        <span v-if="SOURCES[row.budget_source]">{{ SOURCES[row.budget_source] }}</span>
+        <span v-else class="text-muted-foreground">-</span>
+      </template>
+    </DataTable>
   </div>
+
+  <InspectorSheet v-model:open="aliasOpen" :title="selectedAlias?.name ?? ''" :facts="aliasFacts" />
+
+  <InspectorSheet v-model:open="spendOpen" :title="identityLabel(selectedSpend?.identity)" :facts="spendFacts">
+    <div class="flex flex-col gap-2">
+      <h3 class="text-sm font-medium">Sessions, last {{ SESSION_DAYS }} days</h3>
+      <AppNotice v-if="sessionsError" tone="bad" inline>{{ sessionsError }}</AppNotice>
+      <DataTable
+        class="text-xs"
+        :columns="sessionColumns"
+        :rows="sessions"
+        :row-key="s => s.session_id"
+        :loading="sessionsLoading"
+        empty-text="No calls with a session id."
+        :searchable="false"
+        max-height="20rem"
+      >
+        <template #cell-session_id="{ row }"><span class="font-mono" :title="row.session_id">{{ row.session_id.slice(0, 8) }}</span></template>
+        <template #cell-last_seen="{ row }">
+          <span class="text-muted-foreground" :title="fmtDateTime(row.last_seen)">{{ fmtRelative(row.last_seen) }}</span>
+        </template>
+        <template #cell-calls="{ row }">{{ fmtInt(row.calls) }}</template>
+        <template #cell-cost="{ row }">{{ fmtCost(row.usage.cost_micros) }}</template>
+      </DataTable>
+    </div>
+  </InspectorSheet>
 
   <Dialog v-model:open="dialogOpen">
     <DialogContent>
@@ -302,11 +708,60 @@ function setTab(v: string | number) {
             <span class="font-mono text-xs text-muted-foreground">{{ a.type }}, {{ a.model }}</span>
           </label>
         </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div class="grid gap-1.5">
+            <Label for="gdaily" title="US dollars; empty is the gateway's default">Daily budget (USD)</Label>
+            <Input id="gdaily" v-model="formDaily" inputmode="decimal" placeholder="default" autocomplete="off" class="tabular-nums" />
+          </div>
+          <div class="grid gap-1.5">
+            <Label for="gmonthly" title="US dollars; empty is the gateway's default">Monthly budget (USD)</Label>
+            <Input id="gmonthly" v-model="formMonthly" inputmode="decimal" placeholder="default" autocomplete="off" class="tabular-nums" />
+          </div>
+        </div>
       </form>
       <DialogFooter>
         <Button variant="outline" @click="dialogOpen = false">Cancel</Button>
         <Button type="submit" form="grant-form" :disabled="busy">{{ busy ? 'Saving' : 'Save' }}</Button>
       </DialogFooter>
+    </DialogContent>
+  </Dialog>
+
+  <Dialog v-model:open="keyDialogOpen">
+    <DialogContent>
+      <template v-if="created">
+        <DialogHeader>
+          <DialogTitle>Key {{ created.name }} created</DialogTitle>
+          <DialogDescription>It calls the gateway as {{ identityLabel(created.identity) }}.</DialogDescription>
+        </DialogHeader>
+        <AppNotice tone="warn" inline>Copy the key now. It will not be shown again.</AppNotice>
+        <div class="flex items-center gap-2">
+          <Input :model-value="created.key" readonly class="font-mono text-xs" aria-label="Key" @focus="selectAll" />
+          <Button variant="outline" size="icon" aria-label="Copy the key" @click="copyKey"><CopyIcon /></Button>
+        </div>
+        <DialogFooter>
+          <Button @click="keyDialogOpen = false">Done</Button>
+        </DialogFooter>
+      </template>
+      <template v-else>
+        <DialogHeader>
+          <DialogTitle>Create key</DialogTitle>
+          <DialogDescription>A key for your own identity, for a client that cannot send a platform token.</DialogDescription>
+        </DialogHeader>
+        <form id="key-form" class="grid gap-4" @submit.prevent="createKey">
+          <div class="grid gap-1.5">
+            <Label for="kname">Name</Label>
+            <Input id="kname" v-model="keyName" required autocomplete="off" />
+          </div>
+          <div class="grid gap-1.5">
+            <Label for="kdays">Expires after (days)</Label>
+            <Input id="kdays" v-model="keyDays" type="number" min="1" step="1" placeholder="never" class="tabular-nums" />
+          </div>
+        </form>
+        <DialogFooter>
+          <Button variant="outline" @click="keyDialogOpen = false">Cancel</Button>
+          <Button type="submit" form="key-form" :disabled="keyBusy">{{ keyBusy ? 'Creating' : 'Create' }}</Button>
+        </DialogFooter>
+      </template>
     </DialogContent>
   </Dialog>
 
@@ -317,6 +772,16 @@ function setTab(v: string | number) {
     confirm-text="Remove"
     destructive
     :action="doDelete"
+    @error="m => toast.error(m)"
+  />
+
+  <ConfirmDialog
+    v-model:open="revokeOpen"
+    title="Revoke key?"
+    :description="`${pendingRevoke?.name} stops working at once; a client that uses it is refused.`"
+    confirm-text="Revoke"
+    destructive
+    :action="doRevoke"
     @error="m => toast.error(m)"
   />
 </template>

@@ -18,7 +18,7 @@ import {
 } from '@/components/ui/sidebar'
 import { useSessionStore } from '@/stores/session'
 import { useBrandingStore } from '@/stores/branding'
-import { focusPageScroll, outstanding, ThemeToggle } from '@bboxsys/ui'
+import { AppNoticeBand, focusPageScroll, outstanding, ThemeToggle } from '@bboxsys/ui'
 
 const route = useRoute()
 const router = useRouter()
@@ -185,6 +185,7 @@ function logout() {
           <div class="h-full w-1/3 animate-[progress_1.2s_ease-in-out_infinite] bg-primary" />
         </div>
       </header>
+      <AppNoticeBand />
       <main class="min-h-0 flex-1 overflow-auto" @click="focusPageScroll">
         <RouterView />
       </main>
