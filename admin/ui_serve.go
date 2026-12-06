@@ -144,7 +144,7 @@ func (adminServer *AdminServer) brandingBootstrap(w http.ResponseWriter, r *http
 // any other URL is a redirect to it. Nil without a host logo: the SPA's own
 // favicon.svg is served as before.
 func hostFavicon(logoURL string) http.Handler {
-	if logoURL == "" {
+	if logoURL == "" || logoURL == "/favicon.svg" {
 		return nil
 	}
 	if !strings.HasPrefix(logoURL, "data:") {
