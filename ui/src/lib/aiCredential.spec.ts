@@ -129,6 +129,20 @@ describe('rerank credential', () => {
   })
 })
 
+describe('gateway key credential', () => {
+  it('writes the resource type and no provider or model', () => {
+    const form = emptyAICredentialForm({ use: 'ai_upstream', provider: 'openai_compat', model: 'm', endpoint: 'https://openrouter.ai/api/v1' })
+    expect(validateAICredential(form)).toBeNull()
+    expect(validateAICredential({ ...form, endpoint: '' })).toBeNull()
+    expect(validateAICredential({ ...form, endpoint: 'openrouter.ai' })).toMatch(/http or https URL/)
+    const out = withAICredential({ name: 'openrouter' }, form)
+    expect(out.metadata).toEqual({ resource_type: 'ai_upstream', endpoint: 'https://openrouter.ai/api/v1', tags: {} })
+    expect(readAICredential(token({ metadata: out.metadata })).use).toBe('ai_upstream')
+    expect(aiCredentialLabel(token({ metadata: out.metadata }))).toBe('Gateway key: https://openrouter.ai/api/v1')
+    expect(aiCredentialLabel(token({ metadata: { resource_type: 'ai_upstream' } }))).toBe('Gateway key')
+  })
+})
+
 describe('aiCredentialLabel', () => {
   it('names the model, the embedding model, or the MCP endpoint', () => {
     expect(aiCredentialLabel(token({ metadata: { resource_type: 'ai_model', tags: { ai_provider: 'anthropic', ai_model: 'claude-opus-5-5' } } })))

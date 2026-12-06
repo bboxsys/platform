@@ -882,6 +882,14 @@ func (adminServer *AdminServer) AddHandlers() {
 	adminServer.Router.HandleFunc("/api/v1/ai/usage/runs", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetAIUsageRuns)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/ai/usage/summary", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetAIUsageSummary)).Methods("GET")
 
+	// Model gateway (super admin only, proxies the model_gateway endpoint;
+	// gateway_handlers.go).
+	adminServer.Router.HandleFunc("/api/v1/ai/gateway/upstreams", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetGatewayUpstreams)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/ai/gateway/aliases", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetGatewayAliases)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/ai/gateway/grants", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetGatewayGrants)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/ai/gateway/grants/{identity}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.PutGatewayGrant)).Methods("PUT")
+	adminServer.Router.HandleFunc("/api/v1/ai/gateway/grants/{identity}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.DeleteGatewayGrant)).Methods("DELETE")
+
 	/////////////////////////////////////////////////////////////////////////////////////////
 	// Service Status (super admin only, proxies NATS monitoring)
 	/////////////////////////////////////////////////////////////////////////////////////////

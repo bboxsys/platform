@@ -9,7 +9,7 @@ import { useAsync, errorMessage } from '@bboxsys/ui'
 import { API_TOKEN_TYPES, type AICredentialCheck, type AICredentialKind, type AIModelOption, type APIToken, type APITokenInput, type APITokenScope, type APITokenType } from '@bboxsys/ui'
 import {
   AI_EFFORTS, AI_EMBEDDING_PROVIDERS, AI_PROVIDER_DEFAULT_ENDPOINTS, AI_PROVIDER_LABELS, AI_RERANK_PROVIDERS, AI_RESOURCE_TYPE_EMBEDDING,
-  AI_RESOURCE_TYPE_MCP_SERVER, AI_RESOURCE_TYPE_RERANK, CLAUDE_MODELS, DEFAULT_CLAUDE_MODEL, OTHER_MODEL_PROVIDERS,
+  AI_RESOURCE_TYPE_MCP_SERVER, AI_RESOURCE_TYPE_RERANK, AI_RESOURCE_TYPE_UPSTREAM, CLAUDE_MODELS, DEFAULT_CLAUDE_MODEL, OTHER_MODEL_PROVIDERS,
   aiCredentialLabel, claudeCredentialForm, emptyAICredentialForm, isClaudeCredential, isOtherModelCredential,
   ollamaCredentialForm, readAICredential,
   validateAICredential, withAICredential, type AICredentialForm, type AIProvider,
@@ -39,7 +39,7 @@ onMounted(() => tokens.run())
 
 // Every credential is an API token in the vault; the tabs group them by
 // what they open. A token belongs to exactly one tab.
-type Tab = 'tokens' | 'claude' | 'models' | 'embeddings' | 'rerankers' | 'mcp'
+type Tab = 'tokens' | 'claude' | 'models' | 'embeddings' | 'rerankers' | 'mcp' | 'gateway'
 
 interface TabSpec {
   label: string
@@ -55,8 +55,9 @@ const TABS: Record<Tab, TabSpec> = {
   embeddings: { label: 'Embeddings',  add: 'Add embedding key', noun: 'embedding key',       empty: 'No embedding key saved. Add one to enable document search and recalled facts.' },
   rerankers:  { label: 'Rerankers',   add: 'Add reranker',      noun: 'reranker',            empty: 'No reranker saved. Add one to reorder search results by relevance.' },
   mcp:        { label: 'MCP servers', add: 'Add MCP server',    noun: 'MCP server',          empty: 'No MCP servers saved.' },
+  gateway:    { label: 'Gateway keys', add: 'Add gateway key',  noun: 'gateway key',         empty: 'No gateway keys saved. Add one under the name an upstream of the model gateway gives as its credential.' },
 }
-const TAB_ORDER: Tab[] = ['tokens', 'claude', 'models', 'embeddings', 'rerankers', 'mcp']
+const TAB_ORDER: Tab[] = ['tokens', 'claude', 'models', 'embeddings', 'rerankers', 'mcp', 'gateway']
 
 function tabOf(t: APIToken): Tab {
   if (isClaudeCredential(t)) return 'claude'
@@ -65,6 +66,7 @@ function tabOf(t: APIToken): Tab {
   if (rt === AI_RESOURCE_TYPE_EMBEDDING) return 'embeddings'
   if (rt === AI_RESOURCE_TYPE_RERANK) return 'rerankers'
   if (rt === AI_RESOURCE_TYPE_MCP_SERVER) return 'mcp'
+  if (rt === AI_RESOURCE_TYPE_UPSTREAM) return 'gateway'
   return 'tokens'
 }
 
@@ -78,7 +80,7 @@ const spec = computed(() => TABS[tab.value])
 
 const rows = computed(() => tokens.data.value.filter(t => tabOf(t) === tab.value))
 const counts = computed(() => {
-  const c: Record<Tab, number> = { tokens: 0, claude: 0, models: 0, embeddings: 0, rerankers: 0, mcp: 0 }
+  const c: Record<Tab, number> = { tokens: 0, claude: 0, models: 0, embeddings: 0, rerankers: 0, mcp: 0, gateway: 0 }
   for (const t of tokens.data.value) c[tabOf(t)]++
   return c
 })
@@ -103,6 +105,8 @@ const columns = computed<Column<APIToken>[]>(() => {
       return [...COMMON_HEAD, { key: 'provider', label: 'Provider' }, { key: 'model', label: 'Model' }, { key: 'endpoint', label: 'Endpoint' }, ...COMMON_TAIL, CHECK_COLUMN]
     case 'mcp':
       return [...COMMON_HEAD, { key: 'endpoint', label: 'Endpoint' }, { key: 'trust', label: 'Read-only hints' }, ...COMMON_TAIL, CHECK_COLUMN]
+    case 'gateway':
+      return [...COMMON_HEAD, { key: 'endpoint', label: 'Endpoint' }, ...COMMON_TAIL]
     default:
       return [...COMMON_HEAD, { key: 'type', label: 'Provider', sortable: true }, { key: 'metadata', label: 'Resource' }, ...COMMON_TAIL]
   }
@@ -185,6 +189,7 @@ function effortOf(t: APIToken): string {
 function endpointOf(t: APIToken): string {
   const ai = readAICredential(t)
   if (ai.endpoint) return ai.endpoint
+  if (ai.use === 'ai_upstream') return ''
   const fallback = AI_PROVIDER_DEFAULT_ENDPOINTS[(ai.provider || 'anthropic') as AIProvider]
   return fallback ? `${fallback} (default)` : ''
 }
@@ -224,6 +229,9 @@ function formFor(t: Tab): TokenForm {
       return { ...base, name: 'rerank', type: 'bearer', ai: emptyAICredentialForm({ use: 'ai_rerank', provider: AI_RERANK_PROVIDERS[0] }) }
     case 'mcp':
       return { ...base, type: 'bearer', ai: emptyAICredentialForm({ use: 'mcp_server' }) }
+    case 'gateway':
+      // The gateway reads account credentials of its own account only.
+      return { ...base, name: 'openrouter', type: 'bearer', scope: 'account', ai: emptyAICredentialForm({ use: 'ai_upstream' }) }
     default:
       return base
   }
@@ -500,6 +508,9 @@ async function doDelete() {
           <template v-else-if="dialogTab === 'mcp'">
             A remote MCP server whose tools the Assistant may use.
           </template>
+          <template v-else-if="dialogTab === 'gateway'">
+            The API key the model gateway sends to one of its upstreams. Save it in the gateway's account under the name the upstream's credential key gives. Callers never see it.
+          </template>
           The secret is encrypted at rest and never returned by the API.
           <template v-if="isEdit"> Leave the secret blank to keep the stored value.</template>
         </DialogDescription>
@@ -512,7 +523,7 @@ async function doDelete() {
           </div>
           <div class="grid gap-1.5">
             <Label>Scope</Label>
-            <Select v-model="form.scope" :disabled="isEdit">
+            <Select v-model="form.scope" :disabled="isEdit || dialogTab === 'gateway'">
               <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="user">user (only me)</SelectItem>
@@ -743,6 +754,20 @@ async function doDelete() {
             <Label for="trerankendpoint">API endpoint</Label>
             <Input id="trerankendpoint" v-model="form.ai.endpoint" required class="font-mono" placeholder="https://llm.example/v1" autocomplete="off" />
             <p class="text-xs text-muted-foreground">The base URL; /rerank is added.</p>
+          </div>
+        </template>
+
+        <!-- Gateway keys: an upstream's API key, read by the model gateway
+             only. The endpoint is a note; the gateway's configuration
+             names the base URL. -->
+        <template v-else-if="dialogTab === 'gateway'">
+          <div class="grid gap-1.5">
+            <Label for="tgatewaykey">API key</Label>
+            <Input id="tgatewaykey" v-model="form.token" type="password" :required="!isEdit" class="font-mono" autocomplete="off" />
+          </div>
+          <div class="grid gap-1.5">
+            <Label for="tgatewayendpoint">Endpoint</Label>
+            <Input id="tgatewayendpoint" v-model="form.ai.endpoint" class="font-mono" placeholder="https://openrouter.ai/api/v1 (optional)" autocomplete="off" />
           </div>
         </template>
 

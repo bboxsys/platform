@@ -15,7 +15,9 @@
 // {app.root_path}/jetstream) and capped by controller.jetstream_max_memory
 // and controller.jetstream_max_store (bytes; 0 lets the server choose).
 // With queue_server.port set it also runs the job queue relay service,
-// which feeds the Queue page.
+// which feeds the Queue page. With gateway_server.port set it runs the
+// model gateway (package ai/gateway, gateway.go), which feeds the AI >
+// Gateway page; it needs no controller.
 //
 // With a controller configured, the admin API is also served over NATS as
 // admin_service in every account (admin_server.nats_api, default true), and
@@ -36,6 +38,7 @@ import (
 	"time"
 
 	"github.com/bboxsys/platform/admin"
+	"github.com/bboxsys/platform/ai/gateway"
 	"github.com/bboxsys/platform/config"
 	"github.com/bboxsys/platform/controller"
 	"github.com/bboxsys/platform/logger"
@@ -171,9 +174,13 @@ func main() {
 	if haveController && c.V.GetInt("queue_server.port") > 0 {
 		queueServer = startQueue(c, l, adminServer, keyBytes, certBytes, caBytes)
 	}
+	var gatewayServer *gateway.Server
+	if c.V.GetInt("gateway_server.port") > 0 {
+		gatewayServer = startGateway(c, l, adminServer, haveController, keyBytes, certBytes, caBytes)
+	}
 	var col *collectors
 	if haveController {
-		col = startCollectors(c, l, adminServer, controllerServer, queueServer, keyBytes, certBytes, caBytes)
+		col = startCollectors(c, l, adminServer, controllerServer, queueServer, gatewayServer, keyBytes, certBytes, caBytes)
 	}
 
 	sig := make(chan os.Signal, 1)
@@ -182,6 +189,9 @@ func main() {
 	l.Info("shutting down")
 	if col != nil {
 		col.Close()
+	}
+	if gatewayServer != nil {
+		gatewayServer.Close()
 	}
 	if queueServer != nil {
 		queueServer.Close()
@@ -304,6 +314,7 @@ func serviceEndpoints(c *config.Config) map[string]admin.ServiceEndpoint {
 	add("media_service", "https", "media_server.port")
 	add("host_service", "https", "host_server.port")
 	add("comms_service", "https", "comms_server.port")
+	add(gateway.EndpointKind, "https", "gateway_server.port")
 	if c.V.GetInt("controller.port") > 0 || c.V.GetString("controller.url") != "" {
 		endpoints["controller_service"] = admin.ServiceEndpoint{Kind: "controller_service", URL: controllerURL(c)}
 	}

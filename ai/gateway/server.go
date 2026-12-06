@@ -1,0 +1,407 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"reflect"
+	"sort"
+	"strings"
+	"sync"
+
+	admin "github.com/bboxsys/platform/admin/client"
+	"github.com/bboxsys/platform/ai/usage"
+	"github.com/bboxsys/platform/apicontract"
+	"github.com/bboxsys/platform/server"
+	"github.com/bboxsys/platform/user"
+	"github.com/bboxsys/store"
+)
+
+const (
+	// ServiceName is the gateway's component name, its NATS API service
+	// (api.gateway_server.{METHOD}.{resource}) and the usage records'
+	// service.
+	ServiceName = "gateway_server"
+	// EndpointKind is the service endpoint kind a host publishes the
+	// gateway under; the admin console proxies to it.
+	EndpointKind = "model_gateway"
+	// UsageInstance is the usage instance name of every gateway.
+	UsageInstance = "gateway"
+
+	// MaxRequestBytes bounds a request body.
+	MaxRequestBytes = 8 << 20
+	// MaxInputs bounds the texts of one embeddings call.
+	MaxInputs = 1000
+	// MaxDocuments bounds the documents of one rerank call.
+	MaxDocuments = 1000
+)
+
+// AccountHeader is the header the platform's ID middleware reads the
+// request's account from.
+const AccountHeader = "X-Blackbox-AccountID"
+
+// KeyVault holds the upstreams' API keys. The process that hosts the admin
+// store implements it (admin.NewGatewayKeyVault): only it may unseal a
+// vault credential.
+type KeyVault interface {
+	// Key returns the API key stored under name. It returns an error
+	// wrapping ErrNoKey when there is none, and one wrapping ErrKeyType
+	// when a credential of that name is not an upstream key. The error
+	// never carries the key.
+	Key(ctx context.Context, name string) (string, error)
+	// Import stores value under name: it creates the credential when
+	// absent and replaces its value when it differs. It refuses, with an
+	// error wrapping ErrKeyType, a name taken by another kind of
+	// credential. The error never carries the value.
+	Import(ctx context.Context, name, value string) error
+}
+
+var (
+	// ErrNoKey is wrapped by KeyVault errors for a credential that is not
+	// there or holds no key.
+	ErrNoKey = errors.New("gateway: no key stored under that credential")
+	// ErrKeyType is wrapped by KeyVault errors for a credential of another
+	// resource type.
+	ErrKeyType = errors.New("gateway: the credential is not an ai_upstream credential")
+)
+
+// IdentityStore tells users from agents and services and knows the
+// accounts. *admin.Store (the root admin package) satisfies it.
+type IdentityStore interface {
+	// GetUserByPublicKey finds a user, an agent or a service by its NATS
+	// public key; an agent or a service comes back without an email.
+	GetUserByPublicKey(accountID, publicKey string) (*user.User, error)
+	// GetAccountByID returns an account; TrustAllAccounts uses it.
+	GetAccountByID(id string) (user.Account, error)
+}
+
+// Options configure NewServer.
+type Options struct {
+	// Server are the HTTPS server's options: port, TLS, messenger and
+	// NATSAPI. Component should be ServiceName, which is also the NATS
+	// API service name. Required.
+	Server *server.ServerOptions
+	// Config is the gateway section, from ParseConfig. NewServer
+	// validates it.
+	Config Config
+	// AdminAccountID is the gateway's own account, normally the admin
+	// account: its tokens are trusted, its administrators manage grants.
+	AdminAccountID string
+	// IdentityStore tells users, agents and services apart. Nil keys every
+	// caller by its public key, and then no caller is an administrator.
+	IdentityStore IdentityStore
+	// TrustedKeys are the account public keys whose tokens are accepted,
+	// besides AdminAccountID and Server.TrustedAccounts.
+	TrustedKeys []string
+	// TrustAllAccounts accepts tokens from every account IdentityStore
+	// knows, including accounts created after the start.
+	TrustAllAccounts bool
+	// StorePath is the gateway's Badger store: stored grants and usage
+	// records. Required.
+	StorePath string
+	// Keys resolves and imports the upstreams' API keys. Nil means no
+	// upstream that needs a key can be called.
+	Keys KeyVault
+	// Grants are static grants from the host's configuration: identity
+	// to aliases ("*" for all). They are shown read-only and never stored.
+	Grants map[string][]string
+	// UsagePublisher sends usage records and heartbeats over NATS,
+	// normally the host's messenger client. Optional; a typed nil is
+	// ignored.
+	UsagePublisher usage.Publisher
+	// UsageLocal receives usage records in process, the admin's
+	// AIUsageStore when the admin shares the process. Optional.
+	UsageLocal usage.Local
+	// HTTPClient sends the upstream calls; nil means a client per upstream
+	// with the system roots. Each call is bounded by its upstream's
+	// timeout either way.
+	HTTPClient *http.Client
+}
+
+// Server is the model gateway: a platform HTTPS service, optionally served
+// over NATS as ServiceName, in front of the configured upstreams.
+type Server struct {
+	*server.Server
+
+	opts      Options
+	cfg       Config
+	st        *store.Store
+	rec       *usage.Recorder
+	auth      *admin.Auth
+	contract  *apicontract.Contract
+	upstreams map[string]*upstream
+	static    map[string][]string
+
+	mu      sync.Mutex
+	ready   bool
+	closed  bool
+	trustMu sync.Mutex
+}
+
+// NewServer validates the configuration, opens the store, builds the
+// server and its routes, and imports the credential files into the vault.
+// A missing key or an unreadable credential file does not fail it: the
+// upstream answers 503 until a key is there.
+func NewServer(o Options) (*Server, error) {
+	if o.Server == nil {
+		return nil, errors.New("gateway: server options are required")
+	}
+	if o.StorePath == "" {
+		return nil, errors.New("gateway: StorePath is required")
+	}
+	if err := o.Config.Validate(); err != nil {
+		return nil, err
+	}
+	if o.Server.Component == "" {
+		o.Server.Component = ServiceName
+	}
+	if isNil(o.UsagePublisher) {
+		o.UsagePublisher = nil
+	}
+	if isNil(o.UsageLocal) {
+		o.UsageLocal = nil
+	}
+	if isNil(o.IdentityStore) {
+		o.IdentityStore = nil
+	}
+	if isNil(o.Keys) {
+		o.Keys = nil
+	}
+	base, err := server.NewServer(o.Server)
+	if err != nil {
+		return nil, err
+	}
+	st, err := store.NewStore(&store.Options{
+		Location:    o.StorePath,
+		Application: o.Server.Application,
+		Component:   "gateway_store",
+	})
+	if err != nil {
+		return nil, err
+	}
+	rec, err := usage.NewRecorder(usage.RecorderOptions{
+		Instance:  UsageInstance,
+		Service:   ServiceName,
+		Store:     st,
+		Publisher: o.UsagePublisher,
+		Local:     o.UsageLocal,
+		Logger:    base.Logger,
+	})
+	if err != nil {
+		_ = st.Close()
+		return nil, err
+	}
+	s := &Server{
+		Server:    base,
+		opts:      o,
+		cfg:       o.Config,
+		st:        st,
+		rec:       rec,
+		upstreams: map[string]*upstream{},
+		static:    normalizeStatic(o.Grants),
+	}
+	for name, u := range o.Config.Upstreams {
+		s.upstreams[name] = newUpstream(name, u, o.HTTPClient)
+	}
+	s.addRoutes()
+	for _, name := range sortedKeys(s.upstreams) {
+		up := s.upstreams[name]
+		if up.file != nil {
+			s.syncKeyFile(context.Background(), up, true)
+		}
+	}
+	return s, nil
+}
+
+// Start starts the usage heartbeat, marks the server ready and serves
+// HTTPS (and the NATS API when the options ask for it) until Close.
+func (s *Server) Start() {
+	s.rec.Start()
+	s.mu.Lock()
+	s.ready = true
+	s.mu.Unlock()
+	s.Logger.InfoE().Int("upstreams", len(s.cfg.Upstreams)).Int("aliases", len(s.cfg.Aliases)).Msg("gateway: started")
+	s.Serve()
+}
+
+// Ready reports whether Start has run.
+func (s *Server) Ready() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ready
+}
+
+// Close stops serving, sends the last usage heartbeat and closes the
+// store. It is idempotent.
+func (s *Server) Close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	s.ready = false
+	s.mu.Unlock()
+	s.Stop()
+	if err := s.Srv.Close(); err != nil {
+		s.Logger.ErrorE().Err(err).Msg("gateway: closing the server")
+	}
+	_ = s.rec.Close()
+	if err := s.st.Close(); err != nil {
+		s.Logger.ErrorE().Err(err).Msg("gateway: closing the store")
+	}
+}
+
+// Store is the gateway's store (grants and usage records), for the host's
+// backup and store metrics.
+func (s *Server) Store() *store.Store { return s.st }
+
+// Recorder is the gateway's usage recorder.
+func (s *Server) Recorder() *usage.Recorder { return s.rec }
+
+// addRoutes installs the middleware and the routes. The credentials
+// middleware and the ID middleware run before any Bearer wrapper.
+func (s *Server) addRoutes() {
+	trusted := []string{}
+	seen := map[string]bool{}
+	for _, k := range append(append(append([]string{}, s.opts.TrustedKeys...), s.opts.Server.TrustedAccounts...), s.opts.AdminAccountID) {
+		if k != "" && !seen[k] {
+			seen[k] = true
+			trusted = append(trusted, k)
+		}
+	}
+	s.auth = admin.NewAuth(admin.AuthConfig{Logger: s.Logger, TrustedAccounts: trusted})
+	s.contract = newContract()
+
+	s.Router.Use(s.credentialsMiddleware)
+	id := admin.NewID(admin.IDConfig{Logger: s.Logger})
+	s.Router.Use(id.Middleware)
+
+	handle := func(method, path string, h http.HandlerFunc) {
+		s.Router.HandleFunc(path, s.auth.Bearer(s.contract.Wrap(method, path, h))).Methods(method)
+	}
+	for _, prefix := range modelPrefixes {
+		handle(http.MethodPost, prefix+"/embeddings", s.handleEmbeddings)
+		handle(http.MethodPost, prefix+"/rerank", s.handleRerank)
+		handle(http.MethodGet, prefix+"/models", s.handleModels)
+	}
+	handle(http.MethodGet, adminBase+"/upstreams", s.requireAdmin(s.handleUpstreams))
+	handle(http.MethodGet, adminBase+"/aliases", s.requireAdmin(s.handleAliases))
+	handle(http.MethodGet, adminBase+"/grants", s.requireAdmin(s.handleGrants))
+	handle(http.MethodPut, adminBase+"/grants/{identity}", s.requireAdmin(s.handlePutGrant))
+	handle(http.MethodDelete, adminBase+"/grants/{identity}", s.requireAdmin(s.handleDeleteGrant))
+	s.ServeOpenAPI(s.contract.Document())
+}
+
+// modelPrefixes are where the model routes are served: /v1 for
+// OpenAI-style clients, /api/v1 for callers over NATS (natsapi bridges
+// /api/ paths only).
+var modelPrefixes = []string{"/v1", "/api/v1"}
+
+// adminBase is the prefix of the administrators' views.
+const adminBase = "/api/v1/gateway"
+
+// credentialsMiddleware lets OpenAI- and Anthropic-style clients
+// authenticate as they do elsewhere. A key in x-api-key stands for the
+// bearer when there is no Authorization header. Without an
+// X-Blackbox-AccountID header (or ?accountID=), the account is the
+// token's issuer: Bearer then still checks that the account is trusted
+// and validates the token against it. With TrustAllAccounts, an account
+// the identity store knows is trusted on its first request.
+func (s *Server) credentialsMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cloned := false
+		clone := func() {
+			if !cloned {
+				r = r.Clone(r.Context())
+				cloned = true
+			}
+		}
+		if r.Header.Get("Authorization") == "" {
+			if key := strings.TrimSpace(r.Header.Get("X-Api-Key")); key != "" {
+				clone()
+				r.Header.Set("Authorization", "Bearer "+key)
+			}
+		}
+		account := r.Header.Get(AccountHeader)
+		if account == "" {
+			account = r.URL.Query().Get("accountID")
+		}
+		if account == "" {
+			if token := bearerToken(r.Header.Get("Authorization")); token != "" {
+				if claims, err := user.DecodeUserClaims(token); err == nil && claims.Issuer != "" {
+					account = claims.Issuer
+					clone()
+					r.Header.Set(AccountHeader, account)
+				}
+			}
+		}
+		s.trustAccount(account)
+		next.ServeHTTP(w, r)
+	})
+}
+
+func bearerToken(header string) string {
+	scheme, token, ok := strings.Cut(header, " ")
+	if !ok || scheme != "Bearer" {
+		return ""
+	}
+	return strings.TrimSpace(token)
+}
+
+// trustAccount adds an account the identity store knows to the trusted
+// accounts, when TrustAllAccounts is on.
+func (s *Server) trustAccount(account string) {
+	if account == "" || !s.opts.TrustAllAccounts || s.opts.IdentityStore == nil || s.auth.IsPublicKeyTrusted(account) {
+		return
+	}
+	s.trustMu.Lock()
+	defer s.trustMu.Unlock()
+	if s.auth.IsPublicKeyTrusted(account) {
+		return
+	}
+	if a, err := s.opts.IdentityStore.GetAccountByID(account); err == nil && a.ID == account {
+		s.auth.AddTrustedAccount(account)
+	}
+}
+
+// normalizeStatic copies the static grants with each alias list sorted and
+// without repeats.
+func normalizeStatic(in map[string][]string) map[string][]string {
+	out := make(map[string][]string, len(in))
+	for identity, aliases := range in {
+		if identity == "" {
+			continue
+		}
+		out[identity] = cleanAliases(aliases)
+	}
+	return out
+}
+
+func cleanAliases(in []string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, a := range in {
+		a = strings.TrimSpace(a)
+		if a == "" || seen[a] {
+			continue
+		}
+		seen[a] = true
+		out = append(out, a)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// isNil reports whether v is nil or an interface holding a nil pointer.
+func isNil(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Interface, reflect.Chan:
+		return rv.IsNil()
+	}
+	return false
+}

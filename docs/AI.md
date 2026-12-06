@@ -98,6 +98,17 @@ OIDC modes (`oidc_auth_mode` and friends, `docs/OIDC_API_TOKENS.md`) work
 unchanged, for a gateway in front of the model API that mints short-lived
 tokens.
 
+A fifth resource type, `ai_upstream`, is the API key of a model gateway
+upstream (`ai/gateway`, `docs/DEVELOPER.md` section 18): an account
+credential in the gateway's account, named as the upstream's `credential`
+key names it, with no provider or model tag (`metadata.endpoint` is a note
+for the reader). Only the gateway reads it, through
+`admin.NewGatewayKeyVault`; the assistant never offers it. The console's
+Credentials page has a Gateway keys tab for it. A credential whose endpoint
+is the gateway itself is an ordinary `openai_compat` embedding or
+`ai_rerank` credential: endpoint the gateway's `/v1` base, model the
+alias, and as its key the caller's own platform token.
+
 Resolution is declared where it is used. `ai.CredentialResolver` is an
 interface:
 
@@ -776,9 +787,23 @@ Every instance reports what it spends; nothing has to be turned on.
   services may publish there) and write into `ai_usage.db`
   (`AIUsageStore`, 90-day retention), stamping the source account. The
   admin's own instance writes there in-process through `Local`.
+- **Model gateway.** The gateway (`ai/gateway`) is an instance too
+  (`gateway`, service `gateway_server`): one record per call it relays,
+  with `user_id` the caller's identity (`{accountID}:{email}` for a user,
+  the public key of an agent or a service), `alias`, `operation`
+  (`embeddings`, `rerank`), the upstream as `provider`, the upstream's
+  model, the upstream credential's name, input tokens, cost and latency;
+  `error` is the outcome kind of a failed call. No record carries content.
+- **Cost.** `ai.Usage.CostMicros` (`cost_micros`, millionths of a US
+  dollar) is set when a provider says what a call cost (the gateway reads
+  OpenRouter's `usage.cost`); `Usage.Add` and the totals carry it. Zero is
+  unknown, not free. Records written before it existed read as zero.
 - **Page.** Super admins read it on AI > Usage (`/ai/usage`): tiles for
-  the last 30 days, instances (online state, totals), runs, and models,
-  backed by `GET /api/v1/ai/usage/{instances,runs,summary}`.
+  the last 30 days (cost among them), instances (online state, totals),
+  runs, models, identities and gateway aliases, each with a cost column,
+  backed by `GET /api/v1/ai/usage/{instances,runs,summary}`; `summary`
+  groups by `instance`, `model`, `account`, `day`, `identity` (the run's
+  `user_id`) or `alias`.
 
 Without NATS everything still works and stays local: the instance keeps
 its records, and its outbox drains once it runs with a publisher.

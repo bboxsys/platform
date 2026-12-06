@@ -32,51 +32,79 @@ func (adminServer *AdminServer) GetQueueJob(w http.ResponseWriter, r *http.Reque
 // validates that token itself, so this adds no authority: it only spares the
 // SPA a cross-origin call to another port.
 func (adminServer *AdminServer) proxyQueue(w http.ResponseWriter, r *http.Request, path string) {
-	base, err := adminServer.queueServiceURL()
+	adminServer.proxyEndpoint(w, r, proxyTarget{kind: queueServiceKind, label: "queue service"}, http.MethodGet, path, nil)
+}
+
+// proxyTarget names the service endpoint a proxy forwards to.
+type proxyTarget struct {
+	kind  string
+	label string
+	// shield401 turns a 401 from the service into a 502: it means the
+	// service does not accept this admin's sessions, not that the session
+	// ended, and the SPA signs the user out on a 401.
+	shield401 bool
+}
+
+// proxyEndpoint forwards a request to the service published under the
+// target's endpoint kind with the caller's bearer token and account
+// headers, and copies the answer back. With no such endpoint it answers
+// 503 {"error": "{label} not configured"}.
+func (adminServer *AdminServer) proxyEndpoint(w http.ResponseWriter, r *http.Request, t proxyTarget, method, path string, body io.Reader) {
+	base, err := adminServer.serviceURL(t.kind)
 	if err != nil {
-		adminServer.Logger.ErrorE().Err(err).Msg("queue proxy: error reading service endpoints")
-		http.Error(w, `{"error":"queue service lookup failed"}`, http.StatusInternalServerError)
+		adminServer.Logger.ErrorE().Err(err).Str("kind", t.kind).Msg("proxy: error reading service endpoints")
+		http.Error(w, `{"error":"`+t.label+` lookup failed"}`, http.StatusInternalServerError)
 		return
 	}
 	if base == "" {
-		http.Error(w, `{"error":"queue service not configured"}`, http.StatusServiceUnavailable)
+		http.Error(w, `{"error":"`+t.label+` not configured"}`, http.StatusServiceUnavailable)
 		return
 	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, strings.TrimRight(base, "/")+path, nil)
+	req, err := http.NewRequestWithContext(r.Context(), method, strings.TrimRight(base, "/")+path, body)
 	if err != nil {
-		http.Error(w, `{"error":"queue service request failed"}`, http.StatusInternalServerError)
+		http.Error(w, `{"error":"`+t.label+` request failed"}`, http.StatusInternalServerError)
 		return
 	}
-	// The queue service runs the same ID + Bearer middleware as every
-	// service, so it needs the account hint alongside the token.
+	// The services run the same ID + Bearer middleware as every service,
+	// so they need the account hint alongside the token.
 	for _, h := range []string{"Authorization", "X-Blackbox-AccountID", "X-Blackbox-UserID"} {
 		if v := r.Header.Get(h); v != "" {
 			req.Header.Set(h, v)
 		}
 	}
 	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := adminServer.queueHTTPClient().Do(req)
 	if err != nil {
-		adminServer.Logger.ErrorE().Str("url", req.URL.String()).Err(err).Msg("queue proxy: queue service unreachable")
-		http.Error(w, `{"error":"queue service unavailable"}`, http.StatusBadGateway)
+		// The URL is the service's base and path, never a query string.
+		adminServer.Logger.ErrorE().Str("kind", t.kind).Str("path", path).Msg("proxy: service unreachable")
+		http.Error(w, `{"error":"`+t.label+` unavailable"}`, http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
+	status := resp.StatusCode
+	if t.shield401 && status == http.StatusUnauthorized {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		http.Error(w, `{"error":"the `+t.label+` did not accept this session"}`, http.StatusBadGateway)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(resp.StatusCode)
+	w.WriteHeader(status)
 	if _, err := io.Copy(w, resp.Body); err != nil {
-		adminServer.Logger.ErrorE().Err(err).Msg("queue proxy: error copying response")
+		adminServer.Logger.ErrorE().Err(err).Msg("proxy: error copying response")
 	}
 }
 
-// queueServiceURL returns the queue_service endpoint URL, or "" when none is
+// serviceURL returns the URL of the endpoint of a kind, or "" when none is
 // published in the service endpoint map.
-func (adminServer *AdminServer) queueServiceURL() (string, error) {
+func (adminServer *AdminServer) serviceURL(kind string) (string, error) {
 	endpoints, err := adminServer.st.GetServiceEndpoints()
 	if err != nil {
 		return "", err
 	}
-	return endpoints[queueServiceKind].URL, nil
+	return endpoints[kind].URL, nil
 }
 
 var (

@@ -17,6 +17,7 @@ var (
 		"controller_service",
 		"host_service",
 		"comms_service",
+		"model_gateway",
 		"proxy",
 	}
 )

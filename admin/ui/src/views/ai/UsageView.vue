@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { watchDebounced } from '@vueuse/core'
-import { ActivityIcon, AlertTriangleIcon, ArrowDownToLineIcon, ArrowUpFromLineIcon, DatabaseIcon, RefreshCwIcon, XIcon } from '@lucide/vue'
+import { ActivityIcon, AlertTriangleIcon, ArrowDownToLineIcon, ArrowUpFromLineIcon, CircleDollarSignIcon, DatabaseIcon, RefreshCwIcon, XIcon } from '@lucide/vue'
 import { aiApi } from '@/api/admin'
 import { useAsync, usePolling, errorMessage } from '@bboxsys/ui'
 import type { AIInstanceSummary, AIUsageGroup, AIUsageRecord, AIUsageTotals } from '@bboxsys/ui'
@@ -30,11 +30,30 @@ function since(): string {
 const instances = useAsync(() => aiApi.usage.instances(), [] as AIInstanceSummary[])
 const byInstance = useAsync(() => aiApi.usage.summary(since(), 'instance'), [] as AIUsageGroup[])
 const byModel = useAsync(() => aiApi.usage.summary(since(), 'model'), [] as AIUsageGroup[])
+const byIdentity = useAsync(() => aiApi.usage.summary(since(), 'identity'), [] as AIUsageGroup[])
+const byAlias = useAsync(() => aiApi.usage.summary(since(), 'alias'), [] as AIUsageGroup[])
+
+// Cost is reported in millionths of a US dollar (usage.cost_micros), only
+// by providers that say what a call cost (the model gateway, from
+// OpenRouter). Zero is shown as a dash: unknown, not free.
+function fmtCost(micros?: number): string {
+  if (!micros) return '-'
+  const usd = micros / 1e6
+  return '$' + (usd < 0.01 ? usd.toFixed(4) : usd.toFixed(2))
+}
+
+// A user's identity is {accountID}:{email}; show the email. An agent's or
+// a service's is its public key.
+function identityLabel(id?: string): string {
+  if (!id) return ''
+  const i = id.indexOf(':')
+  return i >= 0 ? id.slice(i + 1) : shortKey(id)
+}
 
 // ---- Tabs, kept in ?tab= --------------------------------------------------
 
-type Tab = 'instances' | 'runs' | 'models'
-const TAB_ORDER: Tab[] = ['instances', 'runs', 'models']
+type Tab = 'instances' | 'runs' | 'models' | 'identities' | 'aliases'
+const TAB_ORDER: Tab[] = ['instances', 'runs', 'models', 'identities', 'aliases']
 
 const tab = computed<Tab>({
   get: () => (TAB_ORDER.includes(route.query.tab as Tab) ? route.query.tab as Tab : 'instances'),
@@ -44,6 +63,8 @@ const tabItems = computed(() => [
   { value: 'instances', label: 'Instances', count: instances.data.value.length },
   { value: 'runs', label: 'Runs' },
   { value: 'models', label: 'Models', count: byModel.data.value.length },
+  { value: 'identities', label: 'Identities', count: byIdentity.data.value.length },
+  { value: 'aliases', label: 'Gateway aliases', count: aliasRows.value.length },
 ])
 
 // ---- Tiles ----------------------------------------------------------------
@@ -51,7 +72,7 @@ const tabItems = computed(() => [
 const totals = computed<AIUsageTotals>(() => {
   const t: AIUsageTotals = {
     runs: 0, turns: 0, tool_calls: 0, errors: 0,
-    usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
+    usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, cost_micros: 0 },
   }
   for (const g of byInstance.data.value) {
     t.runs += g.totals.runs
@@ -62,6 +83,7 @@ const totals = computed<AIUsageTotals>(() => {
     t.usage.output_tokens += g.totals.usage.output_tokens
     t.usage.cache_read_tokens += g.totals.usage.cache_read_tokens
     t.usage.cache_write_tokens += g.totals.usage.cache_write_tokens
+    t.usage.cost_micros = (t.usage.cost_micros ?? 0) + (g.totals.usage.cost_micros ?? 0)
   }
   return t
 })
@@ -77,6 +99,7 @@ const instanceColumns: Column<AIInstanceSummary>[] = [
   { key: 'input', label: 'Input', sortable: true, class: 'text-right tabular-nums', value: i => i.totals.usage.input_tokens },
   { key: 'output', label: 'Output', sortable: true, class: 'text-right tabular-nums', value: i => i.totals.usage.output_tokens },
   { key: 'cache_read', label: 'Cache read', sortable: true, class: 'text-right tabular-nums', value: i => i.totals.usage.cache_read_tokens },
+  { key: 'cost', label: 'Cost', sortable: true, class: 'text-right tabular-nums', value: i => i.totals.usage.cost_micros ?? 0 },
   { key: 'errors', label: 'Errors', sortable: true, class: 'text-right tabular-nums', value: i => i.totals.errors },
   { key: 'last_seen', label: 'Last seen', sortable: true, value: i => i.last_seen },
   { key: 'started_at', label: 'Started', sortable: true, value: i => i.started_at },
@@ -172,12 +195,14 @@ const runColumns: Column<AIUsageRecord>[] = [
   { key: 'at', label: 'Time', class: 'w-44 text-muted-foreground tabular-nums' },
   { key: 'instance', label: 'Instance', value: r => `${r.instance}@${r.host}` },
   { key: 'account', label: 'Account', value: r => r.source_account || r.account_id },
+  { key: 'identity', label: 'Identity', value: r => r.user_id },
   { key: 'model', label: 'Model' },
   { key: 'turns', label: 'Turns', class: 'text-right tabular-nums' },
   { key: 'tool_calls', label: 'Tools', class: 'text-right tabular-nums' },
   { key: 'input', label: 'Input', class: 'text-right tabular-nums', value: r => r.usage.input_tokens },
   { key: 'output', label: 'Output', class: 'text-right tabular-nums', value: r => r.usage.output_tokens },
   { key: 'cache_read', label: 'Cache read', class: 'text-right tabular-nums', value: r => r.usage.cache_read_tokens },
+  { key: 'cost', label: 'Cost', class: 'text-right tabular-nums', value: r => r.usage.cost_micros ?? 0 },
   { key: 'duration', label: 'Duration', class: 'text-right tabular-nums' },
   { key: 'result', label: 'Result' },
 ]
@@ -195,6 +220,21 @@ const runsEmpty = computed(() =>
 
 // ---- Models ---------------------------------------------------------------
 
+function groupColumns(label: string): Column<AIUsageGroup>[] {
+  return [
+    { key: 'key', label, sortable: true, value: g => g.key || '(none)' },
+    { key: 'runs', label: 'Runs', sortable: true, class: 'text-right tabular-nums', value: g => g.totals.runs },
+    { key: 'input', label: 'Input', sortable: true, class: 'text-right tabular-nums', value: g => g.totals.usage.input_tokens },
+    { key: 'output', label: 'Output', sortable: true, class: 'text-right tabular-nums', value: g => g.totals.usage.output_tokens },
+    { key: 'cost', label: 'Cost', sortable: true, class: 'text-right tabular-nums', value: g => g.totals.usage.cost_micros ?? 0 },
+    { key: 'errors', label: 'Errors', sortable: true, class: 'text-right tabular-nums', value: g => g.totals.errors },
+  ]
+}
+const identityColumns = groupColumns('Identity')
+const aliasColumns = groupColumns('Alias')
+// Assistant runs have no alias; the aliases tab shows gateway calls only.
+const aliasRows = computed(() => byAlias.data.value.filter(g => g.key))
+
 const modelColumns: Column<AIUsageGroup>[] = [
   { key: 'key', label: 'Model', sortable: true, value: g => g.key || '(none)' },
   { key: 'runs', label: 'Runs', sortable: true, class: 'text-right tabular-nums', value: g => g.totals.runs },
@@ -204,6 +244,7 @@ const modelColumns: Column<AIUsageGroup>[] = [
   { key: 'output', label: 'Output', sortable: true, class: 'text-right tabular-nums', value: g => g.totals.usage.output_tokens },
   { key: 'cache_read', label: 'Cache read', sortable: true, class: 'text-right tabular-nums', value: g => g.totals.usage.cache_read_tokens },
   { key: 'cache_write', label: 'Cache write', sortable: true, class: 'text-right tabular-nums', value: g => g.totals.usage.cache_write_tokens },
+  { key: 'cost', label: 'Cost', sortable: true, class: 'text-right tabular-nums', value: g => g.totals.usage.cost_micros ?? 0 },
   { key: 'errors', label: 'Errors', sortable: true, class: 'text-right tabular-nums', value: g => g.totals.errors },
 ]
 
@@ -213,6 +254,8 @@ function refresh() {
   instances.run()
   byInstance.run()
   byModel.run()
+  byIdentity.run()
+  byAlias.run()
   if (tab.value === 'runs' || runsLoaded.value) reloadRuns()
 }
 
@@ -220,6 +263,8 @@ onMounted(() => {
   instances.run()
   byInstance.run()
   byModel.run()
+  byIdentity.run()
+  byAlias.run()
   if (tab.value === 'runs') reloadRuns()
 })
 
@@ -235,11 +280,12 @@ usePolling(() => { instances.run() }, 30_000, false)
   </PageHeader>
 
   <div class="flex flex-col gap-4 px-6 pb-6">
-    <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+    <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
       <MetricTile label="Runs" :value="fmtInt(totals.runs)" :icon="ActivityIcon" :caption="`${fmtInt(totals.turns)} turns, ${fmtInt(totals.tool_calls)} tool calls`" />
       <MetricTile label="Input tokens" :value="fmtInt(totals.usage.input_tokens)" :icon="ArrowUpFromLineIcon" />
       <MetricTile label="Output tokens" :value="fmtInt(totals.usage.output_tokens)" :icon="ArrowDownToLineIcon" />
       <MetricTile label="Cache read tokens" :value="fmtInt(totals.usage.cache_read_tokens)" :icon="DatabaseIcon" rail="highlight" />
+      <MetricTile label="Cost" :value="fmtCost(totals.usage.cost_micros)" :icon="CircleDollarSignIcon" />
       <MetricTile label="Errors" :value="fmtInt(totals.errors)" :icon="AlertTriangleIcon" :rail="totals.errors ? 'bad' : 'default'" />
     </div>
     <p v-if="byInstance.error.value" class="text-sm text-destructive">{{ byInstance.error.value }}</p>
@@ -279,6 +325,7 @@ usePolling(() => { instances.run() }, 30_000, false)
       <template #cell-input="{ row }">{{ fmtInt(row.totals.usage.input_tokens) }}</template>
       <template #cell-output="{ row }">{{ fmtInt(row.totals.usage.output_tokens) }}</template>
       <template #cell-cache_read="{ row }">{{ fmtInt(row.totals.usage.cache_read_tokens) }}</template>
+      <template #cell-cost="{ row }">{{ fmtCost(row.totals.usage.cost_micros) }}</template>
       <template #cell-errors="{ row }">
         <span :class="row.totals.errors ? 'text-destructive' : ''">{{ fmtInt(row.totals.errors) }}</span>
       </template>
@@ -327,6 +374,7 @@ usePolling(() => { instances.run() }, 30_000, false)
         <template #cell-at="{ row }">{{ fmtDateTime(row.at) }}</template>
         <template #cell-instance="{ row }">
           <span>{{ row.instance }}</span><span class="text-muted-foreground">@{{ row.host }}</span>
+          <span v-if="row.alias" class="block text-muted-foreground">{{ row.operation }} via {{ row.alias }}</span>
         </template>
         <template #cell-account="{ row }">
           <span class="font-mono text-muted-foreground" :title="row.source_account || row.account_id">
@@ -338,6 +386,10 @@ usePolling(() => { instances.run() }, 30_000, false)
         <template #cell-input="{ row }">{{ fmtInt(row.usage.input_tokens) }}</template>
         <template #cell-output="{ row }">{{ fmtInt(row.usage.output_tokens) }}</template>
         <template #cell-cache_read="{ row }">{{ fmtInt(row.usage.cache_read_tokens) }}</template>
+        <template #cell-cost="{ row }">{{ fmtCost(row.usage.cost_micros) }}</template>
+        <template #cell-identity="{ row }">
+          <span class="font-mono text-muted-foreground" :title="row.user_id">{{ identityLabel(row.user_id) }}</span>
+        </template>
         <template #cell-duration="{ row }">{{ fmtDuration(row.duration) }}</template>
         <template #cell-result="{ row }">
           <Badge v-if="row.error" variant="destructive" class="max-w-48 truncate" :title="row.error">error</Badge>
@@ -345,6 +397,47 @@ usePolling(() => { instances.run() }, 30_000, false)
         </template>
       </DataTable>
     </template>
+
+    <DataTable
+      v-else-if="tab === 'identities'"
+      :columns="identityColumns"
+      :rows="byIdentity.data.value"
+      :row-key="g => g.key"
+      :loading="byIdentity.loading.value && !byIdentity.data.value.length"
+      :error="byIdentity.error.value"
+      :empty-text="EMPTY"
+      search-placeholder="Filter identities..."
+      max-height="calc(100dvh - 22rem)"
+    >
+      <template #cell-key="{ row }"><span class="font-mono text-xs" :title="row.key">{{ row.key || '(none)' }}</span></template>
+      <template #cell-runs="{ row }">{{ fmtInt(row.totals.runs) }}</template>
+      <template #cell-input="{ row }">{{ fmtInt(row.totals.usage.input_tokens) }}</template>
+      <template #cell-output="{ row }">{{ fmtInt(row.totals.usage.output_tokens) }}</template>
+      <template #cell-cost="{ row }">{{ fmtCost(row.totals.usage.cost_micros) }}</template>
+      <template #cell-errors="{ row }">
+        <span :class="row.totals.errors ? 'text-destructive' : ''">{{ fmtInt(row.totals.errors) }}</span>
+      </template>
+    </DataTable>
+
+    <DataTable
+      v-else-if="tab === 'aliases'"
+      :columns="aliasColumns"
+      :rows="aliasRows"
+      :row-key="g => g.key"
+      :loading="byAlias.loading.value && !byAlias.data.value.length"
+      :error="byAlias.error.value"
+      empty-text="No model gateway call in the last 30 days."
+      search-placeholder="Filter aliases..."
+      max-height="calc(100dvh - 22rem)"
+    >
+      <template #cell-runs="{ row }">{{ fmtInt(row.totals.runs) }}</template>
+      <template #cell-input="{ row }">{{ fmtInt(row.totals.usage.input_tokens) }}</template>
+      <template #cell-output="{ row }">{{ fmtInt(row.totals.usage.output_tokens) }}</template>
+      <template #cell-cost="{ row }">{{ fmtCost(row.totals.usage.cost_micros) }}</template>
+      <template #cell-errors="{ row }">
+        <span :class="row.totals.errors ? 'text-destructive' : ''">{{ fmtInt(row.totals.errors) }}</span>
+      </template>
+    </DataTable>
 
     <DataTable
       v-else
@@ -364,6 +457,7 @@ usePolling(() => { instances.run() }, 30_000, false)
       <template #cell-output="{ row }">{{ fmtInt(row.totals.usage.output_tokens) }}</template>
       <template #cell-cache_read="{ row }">{{ fmtInt(row.totals.usage.cache_read_tokens) }}</template>
       <template #cell-cache_write="{ row }">{{ fmtInt(row.totals.usage.cache_write_tokens) }}</template>
+      <template #cell-cost="{ row }">{{ fmtCost(row.totals.usage.cost_micros) }}</template>
       <template #cell-errors="{ row }">
         <span :class="row.totals.errors ? 'text-destructive' : ''">{{ fmtInt(row.totals.errors) }}</span>
       </template>

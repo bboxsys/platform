@@ -174,7 +174,8 @@ wiring a new service or changing any exported surface.
   is the provider's server-side compaction, not trimming; a session is
   bound to its provider and model.
 - AI credentials are API tokens with `resource_type` `ai_model`,
-  `ai_embedding`, `ai_rerank`, or `mcp_server` and `ai_*` tags (plus
+  `ai_embedding`, `ai_rerank`, `mcp_server`, or `ai_upstream` (a model
+  gateway upstream's key) and `ai_*` tags (plus
   `mcp_trust_read_only`; remote MCP tools are writes without it). The constants live in
   `ai/credential.go` and `ui/src/lib/aiCredential.ts`; change both together.
   A new kind gets an optional resolver interface (`ai.RerankResolver`),
@@ -190,6 +191,31 @@ wiring a new service or changing any exported surface.
   failed rerank keeps the fused order and never fails a search.
 - Errors from an embedding or rerank call carry the status or the kind
   of failure only: never the texts, the answer body, the URL, or the key.
+- `ai/gateway` is the model gateway (`docs/DEVELOPER.md` section 18):
+  `/v1/embeddings`, `/v1/rerank`, `/v1/models` (also under `/api/v1/`
+  for natsapi, service `gateway_server`) in front of `openai_compatible`
+  upstreams, plus administrator views under `/api/v1/gateway/`. It stays
+  product-free: aliases, upstreams, identities and grants only. Callers
+  are platform identities (bearer or `x-api-key`; without the account
+  header the account is the token's issuer, still checked as trusted);
+  the identity rule (`{accountID}:{email}` for a user, the public key of an
+  agent or a service; administrators are users with the role, never
+  machines) is Brian's knowledge service's, so change both together. No
+  grant is a 403, a hidden alias a 404 like a missing one. The data policy
+  (`data_collection`, `zdr`, `providers` as `order`/`only` without
+  fallbacks) and fixed `dimensions`/`input_type` are the alias's; a caller
+  never loosens them, and fixed dimensions are held with `rag.Shorten`.
+  Upstream keys are `ai_upstream` credentials in the gateway's account,
+  read per call through `gateway.KeyVault` (`admin.NewGatewayKeyVault`);
+  a missing key or credential file never fails the start (503 until
+  fixed). An upstream 401/403 answers 502. No error, log line or usage
+  record carries a text, a query, a document, an upstream answer, a URL
+  with its query, or a key. One usage record per call (`ai.RunRecord`
+  `Alias`, `Operation`, `Usage.CostMicros` from OpenRouter's
+  `usage.cost`). The console reaches it only through the admin's proxy
+  (`/api/v1/ai/gateway/...`, endpoint kind `model_gateway`), as the Queue
+  page reaches the queue. Chat, Anthropic messages, budgets and fallbacks
+  are G2: do not add them without their design.
 - `ServiceOptions.AllowWrites` approves every non-read-only tool;
   `AllowTools` names the few whose writes stay in the caller's own scope
   (`memory`, `remember`) so memory works with writes off. Never list a
@@ -245,9 +271,10 @@ Create it with `go work init . ../store` if it is missing.
 dev root + intermediate CA for agent registration, and an embedded NATS
 controller on 8902, with JetStream in `jetstream/` for profiles seeded
 since it was added, and monitoring on 8903 so the Services, Logs, and
-Store metrics pages have a source, and a queue relay service on 8904 that
-feeds the Queue page; `controller.embedded = true` and `queue_server.port`
-are what turn them on in a config); `./run-agent.sh`
+Store metrics pages have a source, a queue relay service on 8904 that
+feeds the Queue page, and the model gateway on 8905 that feeds the AI >
+Gateway page; `controller.embedded = true`, `queue_server.port` and
+`gateway_server.port` are what turn them on in a config); `./run-agent.sh`
 registers a host agent with it as the default super admin and runs it from
 `~/.config/agent-test/`; `cd admin/ui && npm run dev` serves the
 SPA on :4400 and proxies the API to it. `ADMIN_PROXY_TARGET_DEV` moves that

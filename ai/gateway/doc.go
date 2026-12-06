@@ -1,0 +1,37 @@
+// Package gateway is the model gateway: one service in front of the model
+// APIs a platform calls, so callers name an alias instead of holding a
+// provider key. It is product-free: it knows aliases, upstreams, identities
+// and grants, never what the texts it relays stand for.
+//
+// Phase G1 serves embeddings and rerank:
+//
+//	POST /v1/embeddings   the OpenAI shape; model is an alias
+//	POST /v1/rerank       the Cohere and Jina shape (ai/rank.Client)
+//	GET  /v1/models       the aliases the caller may call
+//
+// The same three are served under /api/v1, which is what the NATS API
+// bridges (service gateway_server). Administrators of the gateway's
+// account read GET /api/v1/gateway/{upstreams,aliases,grants} and set
+// grants with PUT and DELETE /api/v1/gateway/grants/{identity}.
+//
+// Callers are platform identities: the bearer is a user's, an agent's or a
+// service's NATS user JWT, from Authorization or x-api-key. Without an
+// X-Blackbox-AccountID header the account is the token's issuer, which
+// must still be a trusted account. An account administrator may call every
+// alias; anyone else needs a grant (static from the host, or stored here)
+// listing it. No grant is a 403; an alias the caller may not call answers
+// 404 exactly like one that does not exist.
+//
+// An alias names an upstream, the upstream's model, fixed parameters
+// (dimensions, input_type) and a data policy (data_collection, zdr) that
+// the gateway sends as OpenRouter's provider object; a caller cannot
+// loosen it. Upstream keys are vault credentials of resource type
+// ai_upstream in the gateway's account, read through a KeyVault on every
+// call; the root admin package implements one (admin.NewGatewayKeyVault).
+//
+// Every call that reaches the upstream stage leaves one usage record
+// (ai/usage, instance "gateway") with the identity, alias, operation,
+// upstream model, tokens, cost (OpenRouter's usage.cost) and latency, and
+// one log line. Neither, nor any error, carries a text, a query, a
+// document, an upstream answer, a URL with its query, or a key.
+package gateway

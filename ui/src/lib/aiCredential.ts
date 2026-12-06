@@ -2,8 +2,8 @@ import type { APIToken, APITokenInput, APITokenMetadata } from '../types/admin'
 
 // The metadata of an AI credential in the admin vault, as the platform's
 // ai package reads it. This is the wire contract with ai/credential.go in
-// Go (bboxsys/platform): a model, embedding, rerank, or MCP server credential is an
-// ordinary API token whose resource_type says what it opens, whose endpoint
+// Go (bboxsys/platform): a model, embedding, rerank, MCP server, or model
+// gateway upstream credential is an ordinary API token whose resource_type says what it opens, whose endpoint
 // is the base URL, and whose tags carry the provider and model. Keep the
 // two in step.
 
@@ -11,6 +11,10 @@ export const AI_RESOURCE_TYPE_MODEL = 'ai_model'
 export const AI_RESOURCE_TYPE_EMBEDDING = 'ai_embedding'
 export const AI_RESOURCE_TYPE_RERANK = 'ai_rerank'
 export const AI_RESOURCE_TYPE_MCP_SERVER = 'mcp_server'
+// The API key of a model gateway upstream (ai/gateway): an account
+// credential in the gateway's account whose name the upstream's credential
+// key names. Only the gateway reads it; it carries no provider or model.
+export const AI_RESOURCE_TYPE_UPSTREAM = 'ai_upstream'
 
 export const AI_PROVIDER_TAG = 'ai_provider'
 export const AI_MODEL_TAG = 'ai_model'
@@ -124,9 +128,9 @@ export const AI_EFFORTS: AIEffort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 
 // What a token is for. 'general' is every token that is not an AI
 // credential; the others are the AI resource types.
-export type AICredentialUse = 'general' | 'ai_model' | 'ai_embedding' | 'ai_rerank' | 'mcp_server'
+export type AICredentialUse = 'general' | 'ai_model' | 'ai_embedding' | 'ai_rerank' | 'mcp_server' | 'ai_upstream'
 
-export const AI_CREDENTIAL_USES: AICredentialUse[] = ['general', 'ai_model', 'ai_embedding', 'ai_rerank', 'mcp_server']
+export const AI_CREDENTIAL_USES: AICredentialUse[] = ['general', 'ai_model', 'ai_embedding', 'ai_rerank', 'mcp_server', 'ai_upstream']
 
 export const AI_CREDENTIAL_USE_LABELS: Record<AICredentialUse, string> = {
   general:      'General',
@@ -134,6 +138,7 @@ export const AI_CREDENTIAL_USE_LABELS: Record<AICredentialUse, string> = {
   ai_embedding: 'AI embedding',
   ai_rerank:    'AI reranker',
   mcp_server:   'MCP server',
+  ai_upstream:  'Gateway key',
 }
 
 // The state an AI credential form binds to. Fields that do not apply to the
@@ -158,6 +163,7 @@ function useOf(resourceType: string | undefined): AICredentialUse {
     case AI_RESOURCE_TYPE_EMBEDDING:
     case AI_RESOURCE_TYPE_RERANK:
     case AI_RESOURCE_TYPE_MCP_SERVER:
+    case AI_RESOURCE_TYPE_UPSTREAM:
       return resourceType
     default:
       return 'general'
@@ -199,7 +205,7 @@ export function withAICredential<T extends Partial<APITokenInput>>(
     return { ...body, metadata }
   }
   const endpoint = form.endpoint.trim()
-  if (form.use !== AI_RESOURCE_TYPE_MCP_SERVER) {
+  if (form.use !== AI_RESOURCE_TYPE_MCP_SERVER && form.use !== AI_RESOURCE_TYPE_UPSTREAM) {
     if (form.provider.trim()) tags[AI_PROVIDER_TAG] = form.provider.trim()
     if (form.model.trim()) tags[AI_MODEL_TAG] = form.model.trim()
   }
@@ -241,6 +247,11 @@ export function validateAICredential(form: AICredentialForm): string | null {
       if (!endpoint) return 'An MCP server needs an endpoint.'
       if (!/^https?:\/\/\S+$/.test(endpoint)) return 'The endpoint must be an http or https URL.'
       return null
+    case AI_RESOURCE_TYPE_UPSTREAM:
+      // The endpoint is a note for the reader; the gateway's configuration
+      // names the base URL.
+      if (endpoint && !/^https?:\/\/\S+$/.test(endpoint)) return 'The endpoint must be an http or https URL.'
+      return null
     default:
       return null
   }
@@ -252,7 +263,7 @@ export function validateAICredential(form: AICredentialForm): string | null {
 export function aiCredentialLabel(token: APIToken): string | null {
   const form = readAICredential(token)
   if (form.use === 'general') return null
-  const what = form.use === AI_RESOURCE_TYPE_MCP_SERVER
+  const what = form.use === AI_RESOURCE_TYPE_MCP_SERVER || form.use === AI_RESOURCE_TYPE_UPSTREAM
     ? form.endpoint
     : form.model || (form.provider && AI_PROVIDER_LABELS[form.provider as AIProvider]) || form.provider
   const label = AI_CREDENTIAL_USE_LABELS[form.use]

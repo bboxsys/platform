@@ -421,3 +421,44 @@ func TestNewEmbeddingClientOptions(t *testing.T) {
 		t.Errorf("no texts: %v %v", vs, err)
 	}
 }
+
+func TestEmbeddingClientSendsInputType(t *testing.T) {
+	f := newFakeEmbeddings(t, 4, nil)
+	c, err := NewEmbeddingClient(compatCred(f.URL), EmbeddingOptions{InputType: "query"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Embed(context.Background(), []string{"xy"}); err != nil {
+		t.Fatal(err)
+	}
+	plain, err := NewEmbeddingClient(compatCred(f.URL), EmbeddingOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plain.Embed(context.Background(), []string{"xy"}); err != nil {
+		t.Fatal(err)
+	}
+	reqs := f.requests()
+	if got := reqs[0].Body["input_type"]; got != "query" {
+		t.Errorf("input_type sent %v, want query", got)
+	}
+	if _, ok := reqs[1].Body["input_type"]; ok {
+		t.Error("input_type sent without being set")
+	}
+}
+
+func TestShorten(t *testing.T) {
+	v, err := Shorten([]float32{3, 4, 12, 5}, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v) != 2 || math.Abs(float64(v[0])-0.6) > 1e-6 || math.Abs(float64(v[1])-0.8) > 1e-6 {
+		t.Fatalf("got %v, want [0.6 0.8]", v)
+	}
+	if _, err := Shorten([]float32{1, 2}, 3); err == nil {
+		t.Fatal("a shorter vector must be an error")
+	}
+	if _, err := Shorten([]float32{0, 0, 1}, 2); err == nil {
+		t.Fatal("a zero vector must be an error")
+	}
+}

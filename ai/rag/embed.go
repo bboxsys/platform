@@ -78,6 +78,11 @@ type EmbeddingOptions struct {
 	// HTTPClient sends the requests; nil means a new client without a
 	// timeout of its own (Timeout is applied through the context).
 	HTTPClient *http.Client
+	// InputType, when set, is sent as input_type to Voyage and
+	// OpenAI-compatible endpoints: "query" for a search query, "document"
+	// for a text to be found. Ollama has no such field and ignores it. A
+	// product that embeds both makes one client for each.
+	InputType string
 }
 
 // EmbeddingClient embeds texts with one embedding credential. Voyage and
@@ -240,6 +245,9 @@ func (c *EmbeddingClient) Embed(ctx context.Context, texts []string) ([][]float3
 // batch embeds one request's worth of texts.
 func (c *EmbeddingClient) batch(ctx context.Context, texts []string) ([][]float32, error) {
 	body := map[string]any{"model": c.model, "input": texts}
+	if c.opts.InputType != "" && c.provider != ai.ProviderOllama {
+		body["input_type"] = c.opts.InputType
+	}
 	if c.dimParam != "" {
 		body[c.dimParam] = c.opts.Dimensions
 	}
@@ -320,6 +328,23 @@ func (c *EmbeddingClient) shape(vs [][]float32) ([][]float32, error) {
 	}
 	c.dims.Store(int64(n))
 	return vs, nil
+}
+
+// Shorten returns the first n components of v scaled back to unit length,
+// which is how a Matryoshka model's embedding is shortened; v is changed
+// in place. A vector of exactly n components is only normalized. A
+// shorter one, or one of zero or non-finite length, is an error. The
+// model gateway uses it to hold an alias to its fixed size when an
+// upstream ignores the dimensions it was sent.
+func Shorten(v []float32, n int) ([]float32, error) {
+	if n <= 0 || len(v) < n {
+		return nil, fmt.Errorf("rag: a vector of %d dimensions cannot be shortened to %d", len(v), n)
+	}
+	v = v[:n:n]
+	if err := normalize(v); err != nil {
+		return nil, fmt.Errorf("rag: %v", err)
+	}
+	return v, nil
 }
 
 // normalize scales v to unit length in place.

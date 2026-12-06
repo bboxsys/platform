@@ -63,6 +63,10 @@ describe('errorMessage', () => {
     expect(errorMessage(new HttpError(400, JSON.stringify({ error: 'nope' })))).toBe('nope')
   })
 
+  it('reads the message of an OpenAI-shaped error object', () => {
+    expect(errorMessage(new HttpError(404, JSON.stringify({ error: { message: 'no such model', type: 'not_found_error' } })))).toBe('no such model')
+  })
+
   it('falls back to the message field', () => {
     expect(errorMessage(new HttpError(400, JSON.stringify({ message: 'msg' })))).toBe('msg')
   })

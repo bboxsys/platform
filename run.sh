@@ -7,12 +7,14 @@
 #   certs:   ~/.config/platform-test/localhost.{cert,key}.pem (self-signed)
 #   pki:     ~/.config/platform-test/{ca,intermediate}.{cert,key}.pem (dev CA
 #            that signs agent certificates during registration)
-#   badger:  ~/.config/platform-test/{admin,logs,metrics,queue}.db
+#   badger:  ~/.config/platform-test/{admin,logs,metrics,queue,gateway}.db
 #   streams: ~/.config/platform-test/jetstream (JetStream in the embedded
 #            controller; controller.jetstream, on in newly seeded profiles)
 #   port:    8901 (admin API), 8902 (embedded NATS controller), 8903 (NATS
 #            monitoring, proxied by the Services page), 8904 (job queue
-#            relay service, proxied by the Queue page)
+#            relay service, proxied by the Queue page), 8905 (model
+#            gateway, proxied by the AI > Gateway page; its upstreams and
+#            aliases are commented out in the seeded [gateway_server])
 #   nats:    the admin API is also served over the controller as
 #            admin_service in every account (admin_server.nats_api) and the
 #            queue API as queue_server (queue_server.nats_api); try it with
@@ -21,7 +23,8 @@
 # Every run passes through `admin -init`, which only writes what is missing:
 # the first run seeds the config and certificates, later runs fill in anything
 # a newer init knows about (the intermediate CA keys, the embedded controller
-# section, the queue server section). Edit the TOML as needed. Then in another terminal:
+# section, the queue server section, the model gateway section). Edit the
+# TOML as needed. Then in another terminal:
 #
 #   cd admin/ui && npm run dev      # http://localhost:4400, proxies to :8901
 #   ./run-agent.sh                  # register + run a host agent against it

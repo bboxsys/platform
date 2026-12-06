@@ -69,7 +69,10 @@ func initConfig(configFile string, port int) error {
 		if err := ensureControllerConfig(configFile, port); err != nil {
 			return err
 		}
-		return ensureQueueConfig(configFile, port)
+		if err := ensureQueueConfig(configFile, port); err != nil {
+			return err
+		}
+		return ensureGatewayConfig(configFile, port)
 	}
 	body := fmt.Sprintf(`[app]
 name = "platform"
@@ -98,6 +101,7 @@ ca_file = %q
 
 %s
 %s
+%s
 [logging]
 max_entries = 100000
 level = "debug"
@@ -113,7 +117,7 @@ collect_interval_seconds = 30
 # effort = "medium"   # unset: each credential's ai_effort tag, else medium
 # allow_writes = false
 # max_turns = 25
-`, dir, port, port, port, caCertFile, intCertFile, intKeyFile, certFile, keyFile, trustFile, controllerSection(port), queueSection(port))
+`, dir, port, port, port, caCertFile, intCertFile, intKeyFile, certFile, keyFile, trustFile, controllerSection(port), queueSection(port), gatewaySection(port))
 	if err := os.WriteFile(configFile, []byte(body), 0644); err != nil {
 		return err
 	}

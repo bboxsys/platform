@@ -3,8 +3,11 @@ import { HttpError } from '../lib/http'
 
 export function errorMessage(e: unknown): string {
   if (e instanceof HttpError) {
-    const j = e.json as { error?: string; message?: string } | undefined
-    if (j?.error) return j.error
+    const j = e.json as { error?: string | { message?: string }; message?: string } | undefined
+    // The OpenAI error shape ({"error": {"message", "type"}}), which the
+    // model gateway answers.
+    if (typeof j?.error === 'string' && j.error) return j.error
+    if (typeof j?.error === 'object' && j.error?.message) return j.error.message
     if (j?.message) return j.message
     if (e.status === 401) return 'Not authorized. Sign in again.'
     if (e.status === 403) return 'You do not have permission to do that.'

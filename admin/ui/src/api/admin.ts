@@ -4,7 +4,7 @@ import type {
   Account, AccountConfig, AccountStats, Activity, Agent, AgentConfiguration, AgentConfigurationOptions, AICredentialCheck, AIModelsInput, AIModelsResult, AICredentialKind, AIDocument, AIEvent,
   AIInstanceSummary, AISearchResult, AISession, AISessionInput, AISessionSummary, AIStatus, AIUsageGroup, AIUsageGroupBy,
   AIUsageRunsPage, AIUsageRunsQuery, APIToken, APITokenInput,
-  CertificateInfo, Invitation, InvitationAcceptRequest, InvitationConfig, LogBucket, LoginResponse, LogEntry, NatsConnz,
+  CertificateInfo, GatewayAlias, GatewayGrant, GatewayUpstream, Invitation, InvitationAcceptRequest, InvitationConfig, LogBucket, LoginResponse, LogEntry, NatsConnz,
   NatsVarz, OAuthNewUserResponse, OAuthPublicConfig, OIDCConnection, OIDCConnectionInput, PKIStatus,
   PublicInvitation, QueueRecord, Service, ServiceEndpoint, StoreMetricsEntry, User, UserConfig, UserDetail } from '@bboxsys/ui'
 
@@ -210,6 +210,18 @@ export const aiApi = {
     runs: (q: AIUsageRunsQuery = {}) => call<AIUsageRunsPage>('/api/v1/ai/usage/runs', { query: { ...q } }),
     summary: (since?: string, group?: AIUsageGroupBy) =>
       call<AIUsageGroup[]>('/api/v1/ai/usage/summary', { query: { since, group } }),
+  },
+  // The model gateway (platform ai/gateway), proxied by the admin server to
+  // the model_gateway endpoint (super admins). Without that endpoint every
+  // call answers 503, which the Gateway page shows as an empty state.
+  gateway: {
+    upstreams: () => call<GatewayUpstream[]>('/api/v1/ai/gateway/upstreams'),
+    aliases: () => call<GatewayAlias[]>('/api/v1/ai/gateway/aliases'),
+    grants: () => call<GatewayGrant[]>('/api/v1/ai/gateway/grants'),
+    putGrant: (identity: string, aliases: string[]) =>
+      call<GatewayGrant>('/api/v1/ai/gateway/grants/' + encodeURIComponent(identity), { method: 'PUT', json: { aliases } }),
+    deleteGrant: (identity: string) =>
+      call<{ identity: string; deleted: boolean }>('/api/v1/ai/gateway/grants/' + encodeURIComponent(identity), { method: 'DELETE' }),
   },
   sendMessage: (id: string, content: string, onEvent: (e: AIEvent) => void, signal?: AbortSignal) =>
     streamEvents(`${base()}/api/v1/ai/sessions/${encodeURIComponent(id)}/messages`, auth(), { content }, onEvent, signal),

@@ -1,0 +1,282 @@
+package gateway
+
+import (
+	"context"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/bboxsys/platform/apicontract"
+	"github.com/gorilla/mux"
+)
+
+// UpstreamStatus is one upstream as GET /api/v1/gateway/upstreams shows
+// it. It never carries the key.
+type UpstreamStatus struct {
+	Name    string `json:"name"`
+	Kind    string `json:"kind"`
+	BaseURL string `json:"base_url"`
+	// Credential is the vault credential's name; empty for a server that
+	// takes no key.
+	Credential string `json:"credential,omitempty"`
+	// CredentialFile is true when a file is imported into the credential.
+	CredentialFile bool `json:"credential_file"`
+	// KeyPresent is true when the vault holds a key under Credential.
+	KeyPresent bool `json:"key_present"`
+	// KeyProblem says why there is no usable key: no_key, key_type,
+	// no_vault, vault_error, credential_file_unreadable or
+	// credential_import_failed. Empty when there is one or none is needed.
+	KeyProblem     string `json:"key_problem,omitempty"`
+	ProviderPolicy bool   `json:"provider_policy"`
+	TimeoutSeconds int    `json:"timeout_seconds"`
+	// LastError is the kind of the last failed call, LastErrorAt its
+	// time; LastOKAt is the time of the last call that succeeded.
+	LastError   string     `json:"last_error,omitempty"`
+	LastErrorAt *time.Time `json:"last_error_at,omitempty"`
+	LastOKAt    *time.Time `json:"last_ok_at,omitempty"`
+	// Aliases are the aliases that call this upstream.
+	Aliases []string `json:"aliases"`
+}
+
+// AliasInfo is one alias as GET /api/v1/gateway/aliases shows it.
+type AliasInfo struct {
+	Name           string   `json:"name"`
+	Type           string   `json:"type"`
+	Upstream       string   `json:"upstream"`
+	Model          string   `json:"model"`
+	Dimensions     int      `json:"dimensions,omitempty"`
+	InputType      string   `json:"input_type,omitempty"`
+	DataCollection string   `json:"data_collection"`
+	ZDR            bool     `json:"zdr"`
+	Providers      []string `json:"providers"`
+}
+
+// GrantInfo is one grant as GET /api/v1/gateway/grants shows it. A static
+// grant comes from the host's configuration and is read-only; an identity
+// with both is listed twice.
+type GrantInfo struct {
+	Identity  string   `json:"identity"`
+	Aliases   []string `json:"aliases"`
+	Static    bool     `json:"static"`
+	UpdatedBy string   `json:"updated_by,omitempty"`
+	UpdatedAt string   `json:"updated_at,omitempty"`
+}
+
+// GrantInput is the body of PUT /api/v1/gateway/grants/{identity}.
+type GrantInput struct {
+	Aliases []string `json:"aliases"`
+}
+
+// GrantDeleted is the answer of DELETE /api/v1/gateway/grants/{identity}.
+type GrantDeleted struct {
+	Identity string `json:"identity"`
+	Deleted  bool   `json:"deleted"`
+}
+
+// requireAdmin lets through account administrators of the gateway's own
+// account (any account's when AdminAccountID is empty). Grants name
+// identities of every account, so a tenant's administrators do not manage
+// them.
+func (s *Server) requireAdmin(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		c, ok := s.callerFromRequest(w, r)
+		if !ok {
+			return
+		}
+		if !c.Admin || (s.opts.AdminAccountID != "" && c.Account != s.opts.AdminAccountID) {
+			writeError(w, http.StatusForbidden, errPermission, "only an administrator of the gateway's account may do this")
+			return
+		}
+		h(w, r.WithContext(context.WithValue(r.Context(), adminCallerKey{}, c)))
+	}
+}
+
+type adminCallerKey struct{}
+
+func adminCaller(r *http.Request) Caller {
+	c, _ := r.Context().Value(adminCallerKey{}).(Caller)
+	return c
+}
+
+// handleUpstreams serves GET /api/v1/gateway/upstreams.
+func (s *Server) handleUpstreams(w http.ResponseWriter, r *http.Request) {
+	byUpstream := map[string][]string{}
+	for _, name := range sortedKeys(s.cfg.Aliases) {
+		a := s.cfg.Aliases[name]
+		byUpstream[a.Upstream] = append(byUpstream[a.Upstream], name)
+	}
+	out := make([]UpstreamStatus, 0, len(s.upstreams))
+	for _, name := range sortedKeys(s.upstreams) {
+		up := s.upstreams[name]
+		key, problem := s.resolveKey(r.Context(), up)
+		st := UpstreamStatus{
+			Name:           name,
+			Kind:           up.cfg.Kind,
+			BaseURL:        up.base,
+			Credential:     up.cfg.Credential,
+			CredentialFile: up.file != nil,
+			KeyPresent:     key != "",
+			KeyProblem:     problem,
+			ProviderPolicy: up.cfg.SendsProviderPolicy(),
+			TimeoutSeconds: int(up.timeout / time.Second),
+			Aliases:        byUpstream[name],
+		}
+		if st.Aliases == nil {
+			st.Aliases = []string{}
+		}
+		up.mu.Lock()
+		st.LastError = up.lastError
+		if !up.lastErrAt.IsZero() {
+			t := up.lastErrAt
+			st.LastErrorAt = &t
+		}
+		if !up.lastOKAt.IsZero() {
+			t := up.lastOKAt
+			st.LastOKAt = &t
+		}
+		up.mu.Unlock()
+		out = append(out, st)
+	}
+	writeList(w, r, out)
+}
+
+// handleAliases serves GET /api/v1/gateway/aliases.
+func (s *Server) handleAliases(w http.ResponseWriter, r *http.Request) {
+	out := make([]AliasInfo, 0, len(s.cfg.Aliases))
+	for _, name := range sortedKeys(s.cfg.Aliases) {
+		a := s.cfg.Aliases[name]
+		out = append(out, AliasInfo{
+			Name: name, Type: a.Type, Upstream: a.Upstream, Model: a.Model, Dimensions: a.Dimensions,
+			InputType: a.InputType, DataCollection: a.DataPolicy(), ZDR: a.ZDR,
+			Providers: append([]string{}, a.Providers...),
+		})
+	}
+	writeList(w, r, out)
+}
+
+// handleGrants serves GET /api/v1/gateway/grants: the static grants and
+// the stored ones, by identity, static first.
+func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
+	stored, err := s.storedGrants()
+	if err != nil {
+		s.Logger.ErrorE().Err(err).Msg("gateway: listing grants")
+		writeError(w, http.StatusInternalServerError, errInternal, "the gateway could not read its grants")
+		return
+	}
+	out := make([]GrantInfo, 0, len(stored)+len(s.static))
+	for identity, aliases := range s.static {
+		out = append(out, GrantInfo{Identity: identity, Aliases: aliases, Static: true})
+	}
+	for _, g := range stored {
+		aliases := g.Aliases
+		if aliases == nil {
+			aliases = []string{}
+		}
+		out = append(out, GrantInfo{Identity: g.Identity, Aliases: aliases, UpdatedBy: g.UpdatedBy, UpdatedAt: g.UpdatedAt})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Identity != out[j].Identity {
+			return out[i].Identity < out[j].Identity
+		}
+		return out[i].Static && !out[j].Static
+	})
+	writeList(w, r, out)
+}
+
+// validIdentity accepts what a grant can be keyed by: a store id or a
+// public key, at most 256 printable characters.
+func validIdentity(id string) bool {
+	if id == "" || len(id) > 256 || strings.TrimSpace(id) != id {
+		return false
+	}
+	for _, r := range id {
+		if !unicode.IsPrint(r) || r == '/' {
+			return false
+		}
+	}
+	return true
+}
+
+// handlePutGrant serves PUT /api/v1/gateway/grants/{identity}: the
+// identity's stored grant becomes the aliases in the body ("*" for all).
+// Every alias must exist. A static grant cannot be changed here.
+func (s *Server) handlePutGrant(w http.ResponseWriter, r *http.Request) {
+	identity := mux.Vars(r)["identity"]
+	admin := adminCaller(r)
+	if !validIdentity(identity) {
+		writeError(w, http.StatusBadRequest, errInvalid, "the identity is not valid")
+		return
+	}
+	if _, ok := s.static[identity]; ok {
+		writeError(w, http.StatusConflict, errInvalid, "this identity has a static grant from the host's configuration; change it there")
+		return
+	}
+	var in GrantInput
+	if st := decodeBody(w, r, &in); st != 0 {
+		return
+	}
+	aliases := cleanAliases(in.Aliases)
+	for _, a := range aliases {
+		if _, ok := s.cfg.Aliases[a]; !ok && a != AllAliases {
+			writeError(w, http.StatusBadRequest, errInvalid, "aliases names an alias the gateway does not have: "+a)
+			return
+		}
+	}
+	g := Grant{Identity: identity, Aliases: aliases, UpdatedBy: admin.Identity, UpdatedAt: time.Now().UTC().Format(time.RFC3339)}
+	if err := s.putGrant(g); err != nil {
+		s.Logger.ErrorE().Err(err).Msg("gateway: storing a grant")
+		writeError(w, http.StatusInternalServerError, errInternal, "the gateway could not store the grant")
+		return
+	}
+	s.Logger.InfoE().Str("identity", identity).Strs("aliases", aliases).Str("by", admin.Identity).Msg("gateway: grant set")
+	writeJSON(w, http.StatusOK, GrantInfo{Identity: g.Identity, Aliases: g.Aliases, UpdatedBy: g.UpdatedBy, UpdatedAt: g.UpdatedAt})
+}
+
+// handleDeleteGrant serves DELETE /api/v1/gateway/grants/{identity}.
+func (s *Server) handleDeleteGrant(w http.ResponseWriter, r *http.Request) {
+	identity := mux.Vars(r)["identity"]
+	admin := adminCaller(r)
+	if !validIdentity(identity) {
+		writeError(w, http.StatusBadRequest, errInvalid, "the identity is not valid")
+		return
+	}
+	if _, ok := s.static[identity]; ok {
+		if _, err := s.getGrant(identity); err != nil {
+			writeError(w, http.StatusConflict, errInvalid, "this identity has a static grant from the host's configuration; change it there")
+			return
+		}
+	}
+	deleted, err := s.deleteGrant(identity)
+	if err != nil {
+		s.Logger.ErrorE().Err(err).Msg("gateway: deleting a grant")
+		writeError(w, http.StatusInternalServerError, errInternal, "the gateway could not delete the grant")
+		return
+	}
+	if deleted {
+		s.Logger.InfoE().Str("identity", identity).Str("by", admin.Identity).Msg("gateway: grant deleted")
+	}
+	writeJSON(w, http.StatusOK, GrantDeleted{Identity: identity, Deleted: deleted})
+}
+
+// ListPage is the paged form of a list route, as the admin server's list
+// routes answer it: the page position and the rows in it.
+type ListPage[T any] struct {
+	apicontract.Page
+	Items []T `json:"items"`
+}
+
+// writeList answers the complete array unless the request names limit or
+// offset, which turns the body into a ListPage (the admin's convention;
+// the contract has already checked the values).
+func writeList[T any](w http.ResponseWriter, r *http.Request, items []T) {
+	q := r.URL.Query()
+	if !q.Has("limit") && !q.Has("offset") {
+		writeJSON(w, http.StatusOK, items)
+		return
+	}
+	page := apicontract.Pagination(r, len(items))
+	start, end := page.Bounds()
+	writeJSON(w, http.StatusOK, ListPage[T]{Page: page, Items: items[start:end]})
+}

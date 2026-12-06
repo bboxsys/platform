@@ -2,7 +2,7 @@
 import { computed, onMounted } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import {
-  ActivityIcon, BotIcon, BuildingIcon, DatabaseIcon, ExternalLinkIcon, GaugeIcon, KeyRoundIcon, ListChecksIcon, LogOutIcon,
+  ActivityIcon, BotIcon, BuildingIcon, DatabaseIcon, ExternalLinkIcon, GaugeIcon, WaypointsIcon, KeyRoundIcon, ListChecksIcon, LogOutIcon,
   ScrollTextIcon, ServerIcon, ShieldCheckIcon, SquareTerminalIcon, UserIcon,
 } from '@lucide/vue'
 import logo from '@/assets/logo.svg'
@@ -70,7 +70,10 @@ const nav = computed(() => {
     items: [
       { to: '/assistant', label: 'Assistant', icon: BotIcon, match: p => p === '/assistant' },
       ...(session.isSuperAdmin
-        ? [{ to: '/ai/usage', label: 'Usage', icon: GaugeIcon, match: (p: string) => p.startsWith('/ai/usage') }]
+        ? [
+            { to: '/ai/usage', label: 'Usage', icon: GaugeIcon, match: (p: string) => p.startsWith('/ai/usage') },
+            { to: '/ai/gateway', label: 'Gateway', icon: WaypointsIcon, match: (p: string) => p.startsWith('/ai/gateway') },
+          ]
         : []),
     ],
   })

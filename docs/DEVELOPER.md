@@ -25,6 +25,7 @@ Contents:
 15. [Keyword search (search/bm25)](#15-keyword-search-searchbm25)
 16. [Vector search (ai/vector)](#16-vector-search-aivector)
 17. [Gotchas](#17-gotchas)
+18. [Model gateway (ai/gateway)](#18-model-gateway-aigateway)
 
 ---
 
@@ -115,7 +116,7 @@ type IdentityStore interface {
 unknown kind), `EndpointKinds()`. Valid kinds: login_service,
 admin_service, proxy_service, messenger_service, blackbox_service,
 media_service, queue_service, controller_service, host_service,
-comms_service, proxy. The SPA bootstraps from the unauthenticated
+comms_service, model_gateway, proxy. The SPA bootstraps from the unauthenticated
 `/serviceendpoints/` route.
 
 **Tenant lifecycle over NATS** (`admin/client/messages.go`):
@@ -1011,7 +1012,8 @@ ADMIN account, so super admins too) is served as `admin_service`.
 `cmd/admin` turns it on with `admin_server.nats_api` and the queue relay
 with `queue_server.nats_api`, served as `queue_server` inside the queue
 account; both default to true when a controller is configured and
-`admin -init` seeds them.
+`admin -init` seeds them. The model gateway (section 18) is served as
+`gateway_server` inside the admin account with `gateway_server.nats_api`.
 
 **Calling (Go):**
 
@@ -1469,3 +1471,153 @@ heuristic.
   credential that now resolves to another provider makes `SendMessage`
   answer 409; switching models or providers means a new session, never an
   edit of the stored history.
+
+---
+
+## 18. Model gateway (ai/gateway)
+
+One service in front of the model APIs a platform calls. Callers name an
+alias and authenticate with the identity they already have; the provider
+keys stay sealed in the vault and never leave the gateway. Phase G1 serves
+embeddings and rerank; chat, Anthropic messages, budgets, fallbacks and
+price tables are not built. The package is product-free: it knows
+aliases, upstreams, identities and grants, never what a text stands for.
+
+**Hosting** (the process that hosts the admin store):
+
+```go
+cfg, unknown, err := gateway.ParseConfig(c.V.GetStringMap("gateway_server"))
+if err == nil && len(unknown) > 0 { /* warn: keys, never values */ }
+gw, err := gateway.NewServer(gateway.Options{
+    Server: &server.ServerOptions{                   // Component gateway.ServiceName ("gateway_server")
+        Application: app, Component: gateway.ServiceName,
+        PrivateKey: key, Certificate: cert, CA: ca,  // or CertificateFile + PrivateKeyFile
+        HTTPPort: 9930,
+        // optional: Messenger + MessengerAccountID/JWT/Seed and NATSAPI: true
+    },
+    Config:           cfg,                            // validated by NewServer
+    AdminAccountID:   adminServer.AdminAccountID(),   // the gateway's account; trusted
+    IdentityStore:    adminServer.Store(),            // users vs agents/services, roles, accounts
+    TrustedKeys:      trustedAccounts,
+    TrustAllAccounts: false,
+    StorePath:        root + "/gateway.db",           // grants and usage records
+    Keys:             admin.NewGatewayKeyVault(adminServer.Store(), adminServer.AdminAccountID()),
+    Grants:           map[string][]string{agentKey: {"embed"}}, // static, read-only
+    UsageLocal:       adminServer.AIUsageStore(),     // in process; or UsagePublisher: messenger client
+})
+go gw.Start()        // poll gw.Ready(); gw.Close() on shutdown
+// publish it: admin.ServiceEndpoint{Kind: gateway.EndpointKind ("model_gateway"), URL: ...}
+// backup and store metrics: gw.Store(); log publishing: gw.Logger.AttachPublisher(...)
+```
+
+`cmd/admin` runs it from `[gateway_server]` with a port
+(`cmd/admin/gateway.go`); `admin -init` seeds the section on the port after
+the queue's, with an OpenRouter upstream and two aliases commented out.
+
+**Configuration.** `ParseConfig` decodes the section and reports unknown
+keys; the host's own keys (`port`, `trusted_accounts`,
+`trust_all_accounts`, `nats_api`) are skipped. `Config.Validate` errors
+name keys, never values. Names of upstreams and aliases are 1 to 64
+lower-case letters, digits, `-`, `_`, `.`.
+
+| Key | Meaning |
+|---|---|
+| `upstreams.{name}.kind` | `openai_compatible` (the only kind in G1) |
+| `upstreams.{name}.base_url` | base the routes hang off, e.g. `https://openrouter.ai/api/v1`; no user info, query or fragment |
+| `upstreams.{name}.credential` | name of the `ai_upstream` vault credential in the gateway's account; empty for a server that takes no key |
+| `upstreams.{name}.credential_file` | optional file imported into that credential at start and again when it changes (checked at most every 30 s on use); trimmed |
+| `upstreams.{name}.timeout` | per call, e.g. `"60s"` (default) |
+| `upstreams.{name}.provider_policy` | default true: send the alias's data policy as OpenRouter's `provider` object; false for a local server that refuses it |
+| `aliases.{name}.type` | `embedding` or `rerank` |
+| `aliases.{name}.upstream`, `.model` | the upstream and its model id |
+| `aliases.{name}.dimensions` | embedding only: fixed size, a guarantee (below) |
+| `aliases.{name}.input_type` | embedding only: fixed `query` or `document` |
+| `aliases.{name}.data_collection` | `deny` (default) or `allow` |
+| `aliases.{name}.zdr` | send `zdr: true` |
+| `aliases.{name}.providers` | OpenRouter provider slugs (lower-case letters, digits, `-_./`): sent as `order` and `only` with `allow_fallbacks: false`, so a call never reaches another provider |
+
+**Routes.** All bearer-authenticated; an unknown query parameter is a 400
+(`apicontract`, document at `GET /api/v1/openapi.json`).
+
+| Route | Who | What |
+|---|---|---|
+| `POST /v1/embeddings` | granted | OpenAI shape: `model` (alias), `input` (string or at most 1000 strings), `dimensions`, `input_type`, `encoding_format` (`float` only). Answer `{object: "list", data: [{object, index, embedding}], model: <upstream model>, usage: {prompt_tokens, total_tokens}}` |
+| `POST /v1/rerank` | granted | `model`, `query`, `documents` (at most 1000), `top_n`. Answer `{model: <upstream model>, results: [{index, relevance_score}], usage}`, best first; documents an upstream echoes are dropped |
+| `GET /v1/models` | granted | `{object: "list", data: [{id: alias, object: "model", owned_by: "gateway", type, model, dimensions}]}`; clients key stored vectors by `model` and `dimensions` |
+| the same three under `/api/v1/` | granted | for callers over NATS: `natsapi` bridges `/api/` paths only |
+| `GET /api/v1/gateway/upstreams` | administrators | name, kind, base URL, credential name, `key_present`, `key_problem`, last failure kind and times; never the key |
+| `GET /api/v1/gateway/aliases` | administrators | each alias with its fixed parameters, data policy and providers |
+| `GET /api/v1/gateway/grants` | administrators | stored and static grants (`static: true`, read-only) |
+| `PUT /api/v1/gateway/grants/{identity}` | administrators | body `{aliases: [...]}`, `"*"` for all; records `updated_by` and `updated_at`; unknown alias 400, static 409 |
+| `DELETE /api/v1/gateway/grants/{identity}` | administrators | `{identity, deleted}`; static 409 |
+
+The list routes answer the whole array unless `limit` or `offset` is
+named, then a `ListPage` (the admin's convention). "Administrators" are
+account administrators of `AdminAccountID`: grants name identities of
+every account, so a tenant's administrators do not manage them.
+
+**Callers.** The bearer is a user's, an agent's or a service's NATS user
+JWT, from `Authorization: Bearer` or `x-api-key`. OpenAI-style clients do
+not send `X-Blackbox-AccountID`; without it (and without `?accountID=`)
+the account is the token's issuer, and `Auth.Bearer` still requires that
+account to be trusted and validates the token against it. With
+`TrustAllAccounts` an account the identity store knows is trusted on its
+first request. The identity follows Brian's knowledge service: a user is
+`{accountID}:{email}` (looked up by public key), an agent or a service its
+public key. An account administrator (a user of the request's account
+with the administrator role; agents and services never) may call every
+alias. Anyone else needs a static grant (`Options.Grants`) or a stored
+one listing the alias. No grant is a 403; an alias the caller may not
+call answers 404 exactly like a missing one.
+
+**Upstream calls.** `POST {base_url}/embeddings` and `{base_url}/rerank`
+with `Authorization: Bearer <key>`, `model` the alias's model, the fixed
+parameters and, with `provider_policy`, `provider: {data_collection, zdr,
+order, only, allow_fallbacks}`. A caller-sent `provider` is a 400, and a
+caller `dimensions` or `input_type` that differs from the alias's fixed one
+is a 400; where the alias fixes neither, the caller's goes through. Fixed
+(or asked) dimensions are a guarantee: an upstream that answers longer
+vectors has each cut to the first N components and scaled to unit length
+(`rag.Shorten`); a shorter one fails the call (502). The key is read from
+the vault on every call, so a key entered on the Credentials page (Gateway
+keys tab) applies at once. A missing key or an unreadable credential file
+never fails the start; that upstream answers 503 and the upstreams view
+says why.
+
+| Outcome | Answer | Kind (usage `error`, log) |
+|---|---|---|
+| no key | 503 | `no_key`, `key_type`, `no_vault`, `vault_error`, `credential_file_unreadable`, `credential_import_failed` |
+| upstream 401 or 403 (about the gateway's key) | 502 | `upstream_auth` |
+| upstream timeout | 504 | `timeout` |
+| other upstream status | 502 | `status_{code}` |
+| unreachable, malformed answer | 502 | `unreachable`, `malformed` |
+
+Request bodies are at most 8 MiB. No error, log line or usage record
+carries a text, a query, a document, an upstream answer, a URL with its
+query, or a key.
+
+**Usage.** One `ai/usage` record per call that reaches the upstream stage
+(instance `gateway`, service `gateway_server`, stored in the gateway's
+store), with the identity as `user_id`, `alias`, `operation`
+(`embeddings`, `rerank`), the upstream as `provider`, its model and
+credential name, input tokens, `cost_micros` from OpenRouter's
+`usage.cost` (credits, which are US dollars), latency and outcome. It goes
+to `UsageLocal` (the admin's `AIUsageStore` in process) or out through
+`UsagePublisher`. Every call, refused ones included, logs one line:
+identity, account, alias, operation, status, outcome, latency, tokens and
+cost.
+
+**Console.** AI > Gateway (`/ai/gateway`, super admins) shows upstreams,
+aliases and grants and edits stored grants. It reads the admin's proxy,
+`GET /api/v1/ai/gateway/{upstreams,aliases,grants}` and `PUT`/`DELETE
+/api/v1/ai/gateway/grants/{identity}`, which forwards to the
+`model_gateway` endpoint with the caller's bearer and account header (a
+401 from the gateway answers 502, so the console is not signed out).
+Without the endpoint the proxy answers 503 "model gateway not configured"
+and the page shows an empty state. AI > Usage shows cost and spend per
+identity and per alias.
+
+**Clients.** `rag.NewEmbeddingClient` and `rank.NewClient` work against
+the gateway unchanged: provider `openai_compat`, endpoint the gateway's
+`/v1` base, model the alias, bearer the caller's platform token
+(`TestPlatformClientsAgainstTheGateway`).

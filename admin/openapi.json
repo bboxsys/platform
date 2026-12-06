@@ -1384,6 +1384,11 @@
           "cache_write_tokens": {
             "type": "integer",
             "format": "int64"
+          },
+          "cost_micros": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cost in millionths of a US dollar, when the provider reports one (the model gateway reads OpenRouter's usage.cost). Absent means unknown."
           }
         }
       },
@@ -1812,6 +1817,14 @@
           "credential": {
             "type": "string",
             "description": "Vault name of the model credential, never its secret."
+          },
+          "alias": {
+            "type": "string",
+            "description": "Model gateway alias the caller named; absent for an assistant run."
+          },
+          "operation": {
+            "type": "string",
+            "description": "Model gateway operation: embeddings or rerank; absent for an assistant run."
           },
           "turns": {
             "type": "integer"
@@ -6771,7 +6784,7 @@
           "AI"
         ],
         "summary": "AI usage totals by group",
-        "description": "Super admin only (ADMIN account). Totals of the runs since a time, grouped by instance ({instance}@{host}), model, account, or UTC day (YYYY-MM-DD). Days sort ascending, other groups by runs descending.",
+        "description": "Super admin only (ADMIN account). Totals of the runs since a time, grouped by instance ({instance}@{host}), model, account, UTC day (YYYY-MM-DD), identity (the caller: user_id) or alias (the model gateway alias). Days sort ascending, other groups by runs descending. Totals carry the cost the runs reported (usage.cost_micros).",
         "security": [
           {
             "bearerAuth": []
@@ -6802,7 +6815,9 @@
                 "instance",
                 "model",
                 "account",
-                "day"
+                "day",
+                "identity",
+                "alias"
               ],
               "default": "instance"
             }
@@ -6836,6 +6851,306 @@
           },
           "503": {
             "description": "AI usage store not initialized (JSON-shaped body served as text/plain)"
+          }
+        }
+      }
+    },
+    "/api/v1/ai/gateway/upstreams": {
+      "get": {
+        "operationId": "listGatewayUpstreams",
+        "tags": [
+          "AI"
+        ],
+        "summary": "Model gateway: upstreams and their state",
+        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Name, kind, base URL, credential name, whether a key is present and the kind of the last failure; never the key.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size; with limit or offset the answer is a page object with items.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Zero-based row offset.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Model gateway unreachable, or it refused the session"
+          },
+          "503": {
+            "description": "No model_gateway endpoint is published"
+          }
+        }
+      }
+    },
+    "/api/v1/ai/gateway/aliases": {
+      "get": {
+        "operationId": "listGatewayAliases",
+        "tags": [
+          "AI"
+        ],
+        "summary": "Model gateway: aliases",
+        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Each alias's type, upstream, upstream model, fixed dimensions and input type, data policy and providers.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size; with limit or offset the answer is a page object with items.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Zero-based row offset.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Model gateway unreachable, or it refused the session"
+          },
+          "503": {
+            "description": "No model_gateway endpoint is published"
+          }
+        }
+      }
+    },
+    "/api/v1/ai/gateway/grants": {
+      "get": {
+        "operationId": "listGatewayGrants",
+        "tags": [
+          "AI"
+        ],
+        "summary": "Model gateway: grants",
+        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Stored grants and the host's static grants (static: true, read-only), by identity.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size; with limit or offset the answer is a page object with items.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Zero-based row offset.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Model gateway unreachable, or it refused the session"
+          },
+          "503": {
+            "description": "No model_gateway endpoint is published"
+          }
+        }
+      }
+    },
+    "/api/v1/ai/gateway/grants/{identity}": {
+      "put": {
+        "operationId": "putGatewayGrant",
+        "tags": [
+          "AI"
+        ],
+        "summary": "Model gateway: set an identity's grant",
+        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Records who changed it and when. A static grant answers 409; an unknown alias 400.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "identity",
+            "in": "path",
+            "required": true,
+            "description": "A user's store id ({accountID}:{email}) or the public key of an agent or a service.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Model gateway unreachable, or it refused the session"
+          },
+          "503": {
+            "description": "No model_gateway endpoint is published"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "aliases": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Aliases the identity may call; \"*\" allows every alias."
+                  }
+                },
+                "required": [
+                  "aliases"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteGatewayGrant",
+        "tags": [
+          "AI"
+        ],
+        "summary": "Model gateway: remove an identity's stored grant",
+        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. A static grant answers 409.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "identity",
+            "in": "path",
+            "required": true,
+            "description": "A user's store id ({accountID}:{email}) or the public key of an agent or a service.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Model gateway unreachable, or it refused the session"
+          },
+          "503": {
+            "description": "No model_gateway endpoint is published"
           }
         }
       }

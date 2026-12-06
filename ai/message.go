@@ -99,6 +99,10 @@ type Usage struct {
 	OutputTokens     int64 `json:"output_tokens"`
 	CacheReadTokens  int64 `json:"cache_read_tokens"`
 	CacheWriteTokens int64 `json:"cache_write_tokens"`
+	// CostMicros is what the tokens cost in millionths of a US dollar,
+	// when the provider says (OpenRouter's usage.cost through the model
+	// gateway). Zero means unknown, not free.
+	CostMicros int64 `json:"cost_micros,omitempty"`
 }
 
 // Add accumulates u into the receiver.
@@ -107,4 +111,5 @@ func (u *Usage) Add(o Usage) {
 	u.OutputTokens += o.OutputTokens
 	u.CacheReadTokens += o.CacheReadTokens
 	u.CacheWriteTokens += o.CacheWriteTokens
+	u.CostMicros += o.CostMicros
 }

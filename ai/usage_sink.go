@@ -7,14 +7,25 @@ import (
 
 // RunRecord describes one run, one user message driven to completion, for
 // usage accounting. Service fills it after every run, successful or not,
-// and hands it to ServiceOptions.Usage. Package ai/usage stores and
-// reports it; any other sink works too.
+// and hands it to ServiceOptions.Usage. The model gateway (ai/gateway)
+// fills one per call it relays. Package ai/usage stores and reports it;
+// any other sink works too.
 type RunRecord struct {
 	AccountID string `json:"account_id"`
+	// UserID is the caller: the user's NATS public key for an assistant
+	// run, the caller's identity ({accountID}:{email} for a user, the
+	// public key of an agent or a service) for a gateway call.
 	UserID    string `json:"user_id"`
 	SessionID string `json:"session_id"`
-	Provider  string `json:"provider"`
-	Model     string `json:"model"`
+	// Provider is the model provider, or the gateway's upstream name.
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	// Alias is the gateway alias the caller named; empty for an assistant
+	// run.
+	Alias string `json:"alias,omitempty"`
+	// Operation is what a gateway call did (OperationEmbeddings,
+	// OperationRerank); empty for an assistant run.
+	Operation string `json:"operation,omitempty"`
 	// Credential is the vault name of the model credential, never its secret.
 	Credential string `json:"credential,omitempty"`
 	// Turns is the number of model turns; ToolCalls the tools run in them.
@@ -28,6 +39,12 @@ type RunRecord struct {
 	Started    time.Time     `json:"started"`
 	Duration   time.Duration `json:"duration"`
 }
+
+// Gateway operations, the RunRecord.Operation of a model gateway call.
+const (
+	OperationEmbeddings = "embeddings"
+	OperationRerank     = "rerank"
+)
 
 // UsageSink receives a RunRecord after every run. RecordRun must not block
 // for long: it is called on the request path after the stream has ended.

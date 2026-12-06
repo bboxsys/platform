@@ -34,6 +34,13 @@ const (
 	AIUsageGroupModel    = "model"
 	AIUsageGroupAccount  = "account"
 	AIUsageGroupDay      = "day"
+	// AIUsageGroupIdentity groups by the caller (RunRecord.UserID): a
+	// user's public key for an assistant run, the identity for a model
+	// gateway call.
+	AIUsageGroupIdentity = "identity"
+	// AIUsageGroupAlias groups by the model gateway alias; assistant runs
+	// have none and fall in the "" group.
+	AIUsageGroupAlias = "alias"
 )
 
 // AIInstanceSummary is one running AI instance ({instance}@{host}) as the
@@ -364,8 +371,10 @@ func (s *AIUsageStore) Runs(q AIRunQuery) ([]usage.Record, int, error) {
 
 // Summary totals the records at or after since by group: instance
 // ({instance}@{host}), model, account (the run's account, else the account
-// it arrived from), or day (UTC date, YYYY-MM-DD). Days sort ascending;
-// the other groups by runs, most first.
+// it arrived from), day (UTC date, YYYY-MM-DD), identity (the run's
+// user_id) or alias (the model gateway alias). Days sort ascending; the
+// other groups by runs, most first. The totals carry the cost of the runs
+// that reported one (usage.cost_micros).
 func (s *AIUsageStore) Summary(since time.Time, group string) ([]AIUsageGroup, error) {
 	keyOf, err := aiUsageGroupKey(group)
 	if err != nil {
@@ -402,7 +411,7 @@ func (s *AIUsageStore) Summary(since time.Time, group string) ([]AIUsageGroup, e
 }
 
 // errAIUsageGroup reports an unknown summary grouping.
-var errAIUsageGroup = errors.New("group must be instance, model, account, or day")
+var errAIUsageGroup = errors.New("group must be instance, model, account, day, identity, or alias")
 
 func aiUsageGroupKey(group string) (func(usage.Record) string, error) {
 	switch group {
@@ -419,6 +428,10 @@ func aiUsageGroupKey(group string) (func(usage.Record) string, error) {
 		}, nil
 	case AIUsageGroupDay:
 		return func(r usage.Record) string { return r.At.UTC().Format("2006-01-02") }, nil
+	case AIUsageGroupIdentity:
+		return func(r usage.Record) string { return r.UserID }, nil
+	case AIUsageGroupAlias:
+		return func(r usage.Record) string { return r.Alias }, nil
 	}
 	return nil, errAIUsageGroup
 }

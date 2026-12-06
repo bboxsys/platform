@@ -479,6 +479,9 @@ export interface AIUsage {
   output_tokens: number
   cache_read_tokens: number
   cache_write_tokens: number
+  // Cost in millionths of a US dollar, when the provider reports one (the
+  // model gateway reads OpenRouter's usage.cost). Absent means unknown.
+  cost_micros?: number
 }
 
 export interface AIToolCall {
@@ -672,6 +675,10 @@ export interface AIUsageRecord {
   provider: string
   model: string
   credential?: string
+  // The model gateway alias and operation (embeddings, rerank); absent for
+  // an assistant run.
+  alias?: string
+  operation?: string
   turns: number
   tool_calls: number
   usage: AIUsage
@@ -727,7 +734,9 @@ export interface AIInstanceSummary {
 }
 
 // What GET /api/v1/ai/usage/summary groups by.
-export type AIUsageGroupBy = 'instance' | 'model' | 'account' | 'day'
+// identity is the run's user_id (a gateway caller's identity); alias the
+// model gateway alias.
+export type AIUsageGroupBy = 'instance' | 'model' | 'account' | 'day' | 'identity' | 'alias'
 
 // One row of GET /api/v1/ai/usage/summary.
 export interface AIUsageGroup {
@@ -740,6 +749,52 @@ export interface AIUsageGroup {
 export interface AIUsageRunsPage {
   records: AIUsageRecord[]
   total: number
+}
+
+// The model gateway (platform/ai/gateway), as the admin's proxy under
+// /api/v1/ai/gateway serves it. These mirror ai/gateway/admin.go.
+
+// One upstream (GET /api/v1/ai/gateway/upstreams). Never carries the key.
+export interface GatewayUpstream {
+  name: string
+  kind: string
+  base_url: string
+  credential?: string
+  credential_file: boolean
+  key_present: boolean
+  // no_key, key_type, no_vault, vault_error, credential_file_unreadable,
+  // credential_import_failed; absent when there is a key or none is needed.
+  key_problem?: string
+  provider_policy: boolean
+  timeout_seconds: number
+  last_error?: string
+  last_error_at?: string
+  last_ok_at?: string
+  aliases: string[]
+}
+
+// One alias (GET /api/v1/ai/gateway/aliases).
+export interface GatewayAlias {
+  name: string
+  type: 'embedding' | 'rerank'
+  upstream: string
+  model: string
+  dimensions?: number
+  input_type?: string
+  data_collection: string
+  zdr: boolean
+  // OpenRouter providers a call may be routed to, in order; empty is any.
+  providers: string[]
+}
+
+// One grant (GET /api/v1/ai/gateway/grants). A static grant comes from the
+// host's configuration and is read-only.
+export interface GatewayGrant {
+  identity: string
+  aliases: string[]
+  static: boolean
+  updated_by?: string
+  updated_at?: string
 }
 
 // The filters and page of GET /api/v1/ai/usage/runs.

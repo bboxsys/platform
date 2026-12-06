@@ -75,7 +75,7 @@ func (adminServer *AdminServer) GetAIUsageRuns(w http.ResponseWriter, r *http.Re
 // GetAIUsageSummary totals the records since a time by a grouping.
 // GET /api/v1/ai/usage/summary
 // Query params: since (RFC 3339, default 30 days ago), group (instance,
-// model, account, day; default instance)
+// model, account, day, identity, alias; default instance)
 func (adminServer *AdminServer) GetAIUsageSummary(w http.ResponseWriter, r *http.Request) {
 	us := adminServer.aiUsageStore
 	if us == nil {

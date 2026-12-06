@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/bboxsys/platform/admin"
+	"github.com/bboxsys/platform/ai/gateway"
 	"github.com/bboxsys/platform/config"
 	"github.com/bboxsys/platform/controller"
 	"github.com/bboxsys/platform/logger"
@@ -30,7 +31,7 @@ type collectors struct {
 // collectors, attaches a NATS publisher to this process's loggers so its
 // own events reach the log store, and starts a periodic metrics publisher
 // for the admin's stores. The controller must be reachable.
-func startCollectors(c *config.Config, l *logger.Logger, adminServer *admin.AdminServer, ctrl *controller.Controller, qs *queue.QueueServer, key, cert, ca []byte) *collectors {
+func startCollectors(c *config.Config, l *logger.Logger, adminServer *admin.AdminServer, ctrl *controller.Controller, qs *queue.QueueServer, gw *gateway.Server, key, cert, ca []byte) *collectors {
 	col := &collectors{}
 	if _, err := adminServer.StartCollectors(admin.CollectorOptions{
 		Application:   c.V.GetString("app.name"),
@@ -85,6 +86,11 @@ func startCollectors(c *config.Config, l *logger.Logger, adminServer *admin.Admi
 				qs.Logger.AttachPublisher(mc, "queue_server", logPublishMaxPerSec)
 			}
 		}
+		if gw != nil {
+			if mc := sysClient("gateway_server_log"); mc != nil {
+				gw.Logger.AttachPublisher(mc, gateway.ServiceName, logPublishMaxPerSec)
+			}
+		}
 	}
 
 	// Periodic metrics for the admin's own stores.
@@ -109,6 +115,9 @@ func startCollectors(c *config.Config, l *logger.Logger, adminServer *admin.Admi
 			if base := qs.GetBaseStore(); base != nil {
 				stores = append(stores, storemetrics.StoreInfo{Name: "queue.db", Store: base})
 			}
+		}
+		if gw != nil {
+			stores = append(stores, storemetrics.StoreInfo{Name: "gateway.db", Store: gw.Store()})
 		}
 		if mc := sysClient("admin_server_metrics"); mc != nil {
 			interval := time.Duration(positive(c.V.GetInt("metrics.collect_interval_seconds"), 30)) * time.Second

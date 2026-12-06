@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// A model, embedding, rerank, or MCP server credential is an ordinary admin API
+// A model, embedding, rerank, MCP server, or gateway upstream credential is an ordinary admin API
 // token (type bearer, user or account scope) whose metadata says what it
 // opens: ResourceType selects the kind, Endpoint is the base URL, and the
 // tags below carry the provider and model. The sealed Token is the API key
@@ -27,6 +27,11 @@ const (
 	ResourceTypeRerank = "ai_rerank"
 	// ResourceTypeMCPServer marks a remote MCP server the agent may use.
 	ResourceTypeMCPServer = "mcp_server"
+	// ResourceTypeUpstream marks the API key of a model gateway upstream
+	// (ai/gateway): an account-scoped token in the gateway's account whose
+	// name is the upstream's credential. Only the gateway reads it; the
+	// assistant never offers it as a model, embedding or rerank credential.
+	ResourceTypeUpstream = "ai_upstream"
 
 	// TagProvider names the API dialect: anthropic, openai_compat, voyage,
 	// ollama.
