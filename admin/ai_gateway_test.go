@@ -164,7 +164,7 @@ func TestAIThroughModelGateway(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &st))
 	assert.True(t, st.Enabled, "no vault credential is needed")
 	require.NotNil(t, st.Model)
-	assert.Equal(t, ai.CredentialRef{Name: instance.GatewayCredentialName, Provider: ai.ProviderGateway, Model: alias}, *st.Model)
+	assert.Equal(t, ai.CredentialRef{Name: alias, Provider: ai.ProviderGateway, Model: alias}, *st.Model)
 	assert.Len(t, st.Models, 1)
 
 	rr = do(http.MethodPost, "/api/v1/ai/sessions", `{"title":"gw"}`)
