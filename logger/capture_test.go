@@ -247,3 +247,26 @@ func TestSetLevelKeepsCaptureWriter(t *testing.T) {
 	}
 	assert.True(t, found, "capture writer should survive SetLevel")
 }
+
+func TestLogRequestOmitsQueryWhenAsked(t *testing.T) {
+	pub := &fakePublisher{connected: true}
+	l := NewLogger("acme", "svc")
+	l.AttachPublisher(pub, "svc", 100)
+
+	handler := l.LogRequest(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		OmitQuery(r)
+	}))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/names?id=secret", nil))
+
+	entries := pub.waitForEntries(1)
+	var found bool
+	for _, e := range entries {
+		if e.Message == "http request" {
+			assert.Equal(t, "/api/v1/names", e.Fields["uri"])
+			found = true
+		}
+	}
+	assert.True(t, found)
+	// Outside LogRequest it does nothing.
+	OmitQuery(httptest.NewRequest(http.MethodGet, "/?id=x", nil))
+}

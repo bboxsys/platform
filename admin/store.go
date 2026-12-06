@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 
 	"github.com/bboxsys/platform/user"
@@ -208,6 +209,89 @@ func (s *Store) GetUserByPublicKey(accountID, publicKey string) (*user.User, err
 	// No identity has the key: the user lookup's result is returned as
 	// before (an empty user and no error when nothing matched).
 	return &u, err
+}
+
+// Identity kinds: what IdentitiesByPublicKey and GET
+// /api/v1/identity-names say an identity is.
+const (
+	IdentityKindUser    = "user"
+	IdentityKindAgent   = "agent"
+	IdentityKindService = "service"
+	IdentityKindUnknown = "unknown"
+)
+
+// IdentityName is the kind of an identity and the name a person reads
+// for it: a user's UserDisplayName, an agent's hostname, a
+// service's name.
+type IdentityName struct {
+	Kind string
+	Name string
+}
+
+// UserDisplayName is the name a person reads for a user: "First Last"
+// when the user has either, else the email.
+func UserDisplayName(u *user.User) string {
+	if name := strings.TrimSpace(strings.TrimSpace(u.FirstName) + " " + strings.TrimSpace(u.LastName)); name != "" {
+		return name
+	}
+	return u.Email
+}
+
+// IdentitiesByPublicKey finds which of the NATS public keys belong to an
+// identity of the account and tells the kinds apart, where
+// GetUserByPublicKey folds agents and services into a *user.User. A key
+// held by a user is the user's, else an agent's, else a service's, the
+// order GetUserByPublicKey looks them up in. It lists the account's
+// users, agents and services at most once each, however many keys are
+// asked, and skips a list once every key is found. A key no identity
+// holds is absent from the answer.
+func (s *Store) IdentitiesByPublicKey(accountID string, publicKeys []string) (map[string]IdentityName, error) {
+	found := map[string]IdentityName{}
+	want := map[string]bool{}
+	for _, k := range publicKeys {
+		if k != "" {
+			want[k] = true
+		}
+	}
+	take := func(publicKey string, id IdentityName) {
+		if want[publicKey] {
+			if _, ok := found[publicKey]; !ok {
+				found[publicKey] = id
+			}
+		}
+	}
+	if len(want) == 0 {
+		return found, nil
+	}
+	users, err := s.GetUsers(accountID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range *users {
+		u := &(*users)[i]
+		take(u.PublicKey, IdentityName{Kind: IdentityKindUser, Name: UserDisplayName(u)})
+	}
+	if len(found) == len(want) {
+		return found, nil
+	}
+	agents, err := s.GetAgents(accountID)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range *agents {
+		take(a.PublicKey, IdentityName{Kind: IdentityKindAgent, Name: a.Hostname})
+	}
+	if len(found) == len(want) {
+		return found, nil
+	}
+	services, err := s.GetServices(accountID)
+	if err != nil {
+		return nil, err
+	}
+	for _, sv := range *services {
+		take(sv.PublicKey, IdentityName{Kind: IdentityKindService, Name: sv.Name})
+	}
+	return found, nil
 }
 
 // GetUserByName returns a user by name within an account

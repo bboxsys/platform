@@ -479,6 +479,40 @@
           }
         }
       },
+      "IdentityName": {
+        "type": "object",
+        "required": [
+          "identity",
+          "kind"
+        ],
+        "properties": {
+          "identity": {
+            "type": "string",
+            "description": "The id as asked."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "user",
+              "agent",
+              "service",
+              "unknown"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "A user's first and last name, else the email; an agent's hostname; a service's name. Absent when unknown."
+          },
+          "account_id": {
+            "type": "string",
+            "description": "The identity's account. Absent when unknown."
+          },
+          "account_name": {
+            "type": "string",
+            "description": "The account's name. Absent when unknown."
+          }
+        }
+      },
       "AgentConfigurationOptions": {
         "type": "object",
         "properties": {
@@ -3671,6 +3705,66 @@
           },
           "500": {
             "description": "Internal server error (JSON-shaped body served as text/plain)"
+          },
+          "401": {
+            "description": "Unauthorized (JSON-shaped body served as text/plain)"
+          },
+          "403": {
+            "description": "Forbidden: super admin or administrator role required (JSON-shaped body served as text/plain)"
+          }
+        }
+      }
+    },
+    "/api/v1/identity-names": {
+      "get": {
+        "operationId": "listIdentityNames",
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Name stored identities",
+        "description": "Super admin only (ADMIN account). The kind and display name of each identity, for showing a name where a store keeps a user's store id ({accountID}:{email}) or the NATS public key of a user, an agent or a service; identities of every account are answered. 1 to 500 id parameters; duplicates are answered once, in the order of first appearance. An id with ':' is a user's store id, looked up in that account; anything else is a public key, looked up in every account. A malformed id or one found nowhere is kind unknown with no name. The ids are not written to the access log.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "description": "An identity: a user's store id or a NATS public key. Repeat for each, 1 to 500.",
+            "style": "form",
+            "explode": true,
+            "schema": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 500,
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK: one object per distinct id, in the order asked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/IdentityName"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No id, or more than 500 (JSON-shaped body served as text/plain)"
           },
           "401": {
             "description": "Unauthorized (JSON-shaped body served as text/plain)"

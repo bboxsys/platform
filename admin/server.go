@@ -777,6 +777,12 @@ func (adminServer *AdminServer) AddHandlers() {
 	adminServer.Router.HandleFunc("/api/v1/agents/configuration", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.NewAgentConfiguration)).Methods("POST")
 
 	/////////////////////////////////////////////////////////////////////////////////////////
+	// Identity names (super admin only): who a stored identity is, for the
+	// console's pages (identity_names.go)
+	/////////////////////////////////////////////////////////////////////////////////////////
+	adminServer.Router.HandleFunc("/api/v1/identity-names", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetIdentityNames)).Methods("GET")
+
+	/////////////////////////////////////////////////////////////////////////////////////////
 	// Account JWT (unchanged - internal)
 	/////////////////////////////////////////////////////////////////////////////////////////
 	adminServer.Router.HandleFunc("/jwt/v1/accounts/", adminServer.Ping).Methods("GET")

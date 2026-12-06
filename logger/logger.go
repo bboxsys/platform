@@ -4,6 +4,7 @@ package logger
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -173,6 +174,23 @@ func newRequestID() string {
 	return hex.EncodeToString(b[:])
 }
 
+// requestLogState is what a handler tells LogRequest about its request.
+type requestLogState struct {
+	omitQuery atomic.Bool
+}
+
+type requestLogKey struct{}
+
+// OmitQuery keeps the request's query string out of the access log line
+// LogRequest writes for it: the line names the path alone. A handler
+// whose query carries what must not be logged (identities, search text)
+// calls it. Outside LogRequest it does nothing.
+func OmitQuery(r *http.Request) {
+	if state, ok := r.Context().Value(requestLogKey{}).(*requestLogState); ok {
+		state.omitQuery.Store(true)
+	}
+}
+
 // LogRequest is HTTP middleware that emits a structured access log for each
 // request with typed fields (method, uri, status, clientIP, latencyMs,
 // requestID) instead of an interpolated string. It honors an inbound
@@ -187,13 +205,20 @@ func (l *Logger) LogRequest(next http.Handler) http.Handler {
 		w.Header().Set("X-Request-Id", requestID)
 
 		sr := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		state := &requestLogState{}
 		start := time.Now()
-		next.ServeHTTP(sr, r)
+		next.ServeHTTP(sr, r.WithContext(context.WithValue(r.Context(), requestLogKey{}, state)))
 		latency := time.Since(start)
 
+		uri := r.URL.String()
+		if state.omitQuery.Load() {
+			u := *r.URL
+			u.RawQuery, u.ForceQuery = "", false
+			uri = u.String()
+		}
 		l.InfoE().
 			Str("method", r.Method).
-			Str("uri", r.URL.String()).
+			Str("uri", uri).
 			Int("status", sr.status).
 			Str("clientIP", clientip.FromRequest(r).String()).
 			Dur("latency", latency).

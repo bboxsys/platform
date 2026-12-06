@@ -304,7 +304,24 @@ resolver), OAuth authorize/callback/config, invitation get/accept; Basic
 -- `GET /api/v1/login`; Bearer -- roles, apitokens, accounts/me/apitokens
 reads, users/me/*; RequireAdmin -- account-local user/invitation/activity
 management, accounts/me/apitokens writes; RequireSuperAdmin -- accounts,
-services, agents, serviceendpoints, pki, proxy, logs, metrics.
+services, agents, identity-names, serviceendpoints, pki, proxy, logs,
+metrics.
+
+`GET /api/v1/identity-names?id=ID&id=ID...` (super admins) names the
+identities that stores keep as ids: a user's store id
+`{accountID}:{email}`, or the NATS public key of a user, an agent or a
+service, from any account. 1 to 500 `id` parameters (else 400);
+duplicates are answered once, in the order of first appearance. The
+answer is a JSON array, not paged, of `{identity, kind, name,
+account_id, account_name}` with `kind` `user`, `agent`, `service` or
+`unknown` (a malformed id or one found nowhere) and the other fields
+omitted when unknown; `name` is a user's "First Last", else the email,
+an agent's hostname, a service's name. The accounts are listed once per
+request and each account's identities at most once
+(`Store.IdentitiesByPublicKey`, which tells the kinds apart where
+`GetUserByPublicKey` folds them into a user). Neither the ids nor the
+names are logged (`logger.OmitQuery`). The console's Gateway and Usage
+pages read it once per load.
 
 List routes (`GET /api/v1/accounts`, `users`, `activities`, `services`,
 `agents`, `serviceendpoints`, `pki/certificates`, `apitokens`,
@@ -689,7 +706,9 @@ apply_to list), proxy (SNI routes), logging, metrics.
 
 `logger.NewLogger(application, component)` -> `Debug/Info/Warn/Error/
 Panic/Fatal(msg string)`, `LogRequest` middleware, `SetLevel`,
-`ZeroLogger()`. `AttachHook` + `NewNATSHook(&NATSHookOptions{Publisher,
+`ZeroLogger()`. `LogRequest` writes each request's URI with its query;
+a handler whose query carries what must not be logged calls
+`logger.OmitQuery(r)` and the line names the path alone. `AttachHook` + `NewNATSHook(&NATSHookOptions{Publisher,
 Service, Component, MaxPerSec})` mirrors log events to NATS
 (`sys.log.{service}`, rate-limited, fire-and-forget; `*messenger.Client`
 satisfies `NATSPublisher`). Third-party libs with their own logging get
