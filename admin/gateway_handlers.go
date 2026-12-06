@@ -52,17 +52,47 @@ func (adminServer *AdminServer) GetGatewayGrants(w http.ResponseWriter, r *http.
 
 // PutGatewayGrant proxies PUT /api/v1/ai/gateway/grants/{identity}.
 func (adminServer *AdminServer) PutGatewayGrant(w http.ResponseWriter, r *http.Request) {
+	path := "/api/v1/gateway/grants/" + url.PathEscape(mux.Vars(r)["identity"])
+	adminServer.proxyGatewayBody(w, r, http.MethodPut, path)
+}
+
+// proxyGatewayBody forwards a request with its JSON body (at most 1 MiB).
+func (adminServer *AdminServer) proxyGatewayBody(w http.ResponseWriter, r *http.Request, method, path string) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
 		http.Error(w, `{"error":"the request body could not be read"}`, http.StatusBadRequest)
 		return
 	}
-	path := "/api/v1/gateway/grants/" + url.PathEscape(mux.Vars(r)["identity"])
-	adminServer.proxyEndpoint(w, r, gatewayTarget, http.MethodPut, path, bytes.NewReader(body))
+	adminServer.proxyEndpoint(w, r, gatewayTarget, method, path, bytes.NewReader(body))
 }
 
 // DeleteGatewayGrant proxies DELETE /api/v1/ai/gateway/grants/{identity}.
 func (adminServer *AdminServer) DeleteGatewayGrant(w http.ResponseWriter, r *http.Request) {
 	path := "/api/v1/gateway/grants/" + url.PathEscape(mux.Vars(r)["identity"])
 	adminServer.proxyEndpoint(w, r, gatewayTarget, http.MethodDelete, path, nil)
+}
+
+// GetGatewayKeys proxies GET /api/v1/ai/gateway/keys: the caller's gateway
+// keys, never their secrets.
+func (adminServer *AdminServer) GetGatewayKeys(w http.ResponseWriter, r *http.Request) {
+	adminServer.proxyEndpoint(w, r, gatewayTarget, http.MethodGet, gatewayListPath(r, "/api/v1/gateway/keys"), nil)
+}
+
+// PostGatewayKey proxies POST /api/v1/ai/gateway/keys. The answer carries
+// the new key once; it passes through and is not kept or logged.
+func (adminServer *AdminServer) PostGatewayKey(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	adminServer.proxyGatewayBody(w, r, http.MethodPost, "/api/v1/gateway/keys")
+}
+
+// DeleteGatewayKey proxies DELETE /api/v1/ai/gateway/keys/{id}.
+func (adminServer *AdminServer) DeleteGatewayKey(w http.ResponseWriter, r *http.Request) {
+	path := "/api/v1/gateway/keys/" + url.PathEscape(mux.Vars(r)["id"])
+	adminServer.proxyEndpoint(w, r, gatewayTarget, http.MethodDelete, path, nil)
+}
+
+// GetGatewaySpend proxies GET /api/v1/ai/gateway/spend: today's and this
+// month's spend per identity against its budget.
+func (adminServer *AdminServer) GetGatewaySpend(w http.ResponseWriter, r *http.Request) {
+	adminServer.proxyEndpoint(w, r, gatewayTarget, http.MethodGet, gatewayListPath(r, "/api/v1/gateway/spend"), nil)
 }

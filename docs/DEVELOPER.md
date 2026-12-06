@@ -255,7 +255,9 @@ adminServer, err := admin.NewAdminServer(&server.ServerOptions{
         //        UI is the host's embedded SPA, whose dist/brand-tokens.css
         //        (emitted by @bboxsys/ui/vite's brandTokens() from the SPA's
         //        src/brand.css) becomes branding_css, so the brand is written
-        //        once in the SPA and never mirrored in Go.
+        //        once in the SPA and never mirrored in Go. With a logo the
+        //        console's /favicon.svg is the host's mark: a data URI
+        //        (LogoSVG) is served as is, a URL is a redirect to it.
     },
 })
 adminServer.PutServiceEndpointsMap(serviceEndpoints)
@@ -1640,13 +1642,20 @@ cost.
 
 **Console.** AI > Gateway (`/ai/gateway`, super admins) shows upstreams,
 aliases and grants and edits stored grants. It reads the admin's proxy,
-`GET /api/v1/ai/gateway/{upstreams,aliases,grants}` and `PUT`/`DELETE
-/api/v1/ai/gateway/grants/{identity}`, which forwards to the
+`GET /api/v1/ai/gateway/{upstreams,aliases,grants,keys,spend}`, `PUT`/`DELETE
+/api/v1/ai/gateway/grants/{identity}`, `POST /api/v1/ai/gateway/keys` (the
+answer carries the new key once, `Cache-Control: no-store`) and `DELETE
+/api/v1/ai/gateway/keys/{id}`, which forwards to the
 `model_gateway` endpoint with the caller's bearer and account header (a
 401 from the gateway answers 502, so the console is not signed out).
 Without the endpoint the proxy answers 503 "model gateway not configured"
-and the page shows an empty state. AI > Usage shows cost and spend per
-identity and per alias.
+and the page shows an empty state. Its tabs add each alias's prices and
+fallback (detail in the inspector), a grant's budget in the grant editor,
+the caller's keys (created and revoked there; the secret is shown once)
+and spend against budgets per identity, whose inspector lists the
+identity's sessions. AI > Usage shows cost and spend per
+identity, per alias and per client session (`GET
+/api/v1/ai/usage/sessions`, docs/AI.md section 11).
 
 **Clients.** `rag.NewEmbeddingClient` and `rank.NewClient` work against
 the gateway unchanged: provider `openai_compat`, endpoint the gateway's

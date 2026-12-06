@@ -3,8 +3,8 @@ import { adminBase, useSessionStore } from '@/stores/session'
 import type {
   Account, AccountConfig, AccountStats, Activity, Agent, AgentConfiguration, AgentConfigurationOptions, AICredentialCheck, AIModelsInput, AIModelsResult, AICredentialKind, AIDocument, AIEvent,
   AIInstanceSummary, AISearchResult, AISession, AISessionInput, AISessionSummary, AIStatus, AIUsageGroup, AIUsageGroupBy,
-  AIUsageRunsPage, AIUsageRunsQuery, APIToken, APITokenInput,
-  CertificateInfo, GatewayAlias, GatewayGrant, GatewayUpstream, Invitation, InvitationAcceptRequest, InvitationConfig, LogBucket, LoginResponse, LogEntry, NatsConnz,
+  AIUsageRunsPage, AIUsageRunsQuery, AIUsageSession, APIToken, APITokenInput,
+  CertificateInfo, GatewayAlias, GatewayGrant, GatewayGrantInput, GatewayKey, GatewayKeyCreated, GatewayKeyInput, GatewaySpend, GatewayUpstream, Invitation, InvitationAcceptRequest, InvitationConfig, LogBucket, LoginResponse, LogEntry, NatsConnz,
   NatsVarz, OAuthNewUserResponse, OAuthPublicConfig, OIDCConnection, OIDCConnectionInput, PKIStatus,
   PublicInvitation, QueueRecord, Service, ServiceEndpoint, StoreMetricsEntry, User, UserConfig, UserDetail } from '@bboxsys/ui'
 
@@ -210,6 +210,10 @@ export const aiApi = {
     runs: (q: AIUsageRunsQuery = {}) => call<AIUsageRunsPage>('/api/v1/ai/usage/runs', { query: { ...q } }),
     summary: (since?: string, group?: AIUsageGroupBy) =>
       call<AIUsageGroup[]>('/api/v1/ai/usage/summary', { query: { since, group } }),
+    // Model gateway spend per client session, newest last call first, at
+    // most 200.
+    sessions: (since?: string, identity?: string) =>
+      call<AIUsageSession[]>('/api/v1/ai/usage/sessions', { query: { since, identity } }),
   },
   // The model gateway (platform ai/gateway), proxied by the admin server to
   // the model_gateway endpoint (super admins). Without that endpoint every
@@ -218,10 +222,18 @@ export const aiApi = {
     upstreams: () => call<GatewayUpstream[]>('/api/v1/ai/gateway/upstreams'),
     aliases: () => call<GatewayAlias[]>('/api/v1/ai/gateway/aliases'),
     grants: () => call<GatewayGrant[]>('/api/v1/ai/gateway/grants'),
-    putGrant: (identity: string, aliases: string[]) =>
-      call<GatewayGrant>('/api/v1/ai/gateway/grants/' + encodeURIComponent(identity), { method: 'PUT', json: { aliases } }),
+    // Replaces the grant: a budget left out is no budget.
+    putGrant: (identity: string, input: GatewayGrantInput) =>
+      call<GatewayGrant>('/api/v1/ai/gateway/grants/' + encodeURIComponent(identity), { method: 'PUT', json: input }),
     deleteGrant: (identity: string) =>
       call<{ identity: string; deleted: boolean }>('/api/v1/ai/gateway/grants/' + encodeURIComponent(identity), { method: 'DELETE' }),
+    // The caller's own gateway keys. create answers the secret once.
+    keys: () => call<GatewayKey[]>('/api/v1/ai/gateway/keys'),
+    createKey: (input: GatewayKeyInput) =>
+      call<GatewayKeyCreated>('/api/v1/ai/gateway/keys', { method: 'POST', json: input }),
+    deleteKey: (id: string) =>
+      call<{ id: string; deleted: boolean }>('/api/v1/ai/gateway/keys/' + encodeURIComponent(id), { method: 'DELETE' }),
+    spend: () => call<GatewaySpend[]>('/api/v1/ai/gateway/spend'),
   },
   sendMessage: (id: string, content: string, onEvent: (e: AIEvent) => void, signal?: AbortSignal) =>
     streamEvents(`${base()}/api/v1/ai/sessions/${encodeURIComponent(id)}/messages`, auth(), { content }, onEvent, signal),

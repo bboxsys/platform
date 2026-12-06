@@ -791,7 +791,9 @@ Every instance reports what it spends; nothing has to be turned on.
   (`gateway`, service `gateway_server`): one record per call it relays,
   with `user_id` the caller's identity (`{accountID}:{email}` for a user,
   the public key of an agent or a service), `alias`, `operation`
-  (`embeddings`, `rerank`), the upstream as `provider`, the upstream's
+  (`embeddings`, `rerank`, `chat`, `messages`, `count_tokens`), the
+  client's `session_id` and `agent_id` when it sends them, the upstream as
+  `provider`, the upstream's
   model, the upstream credential's name, input tokens, cost and latency;
   `error` is the outcome kind of a failed call. No record carries content.
 - **Cost.** `ai.Usage.CostMicros` (`cost_micros`, millionths of a US
@@ -801,9 +803,23 @@ Every instance reports what it spends; nothing has to be turned on.
 - **Page.** Super admins read it on AI > Usage (`/ai/usage`): tiles for
   the last 30 days (cost among them), instances (online state, totals),
   runs, models, identities and gateway aliases, each with a cost column,
-  backed by `GET /api/v1/ai/usage/{instances,runs,summary}`; `summary`
-  groups by `instance`, `model`, `account`, `day`, `identity` (the run's
-  `user_id`) or `alias`.
+  backed by `GET /api/v1/ai/usage/{instances,runs,summary,sessions}`;
+  `summary` groups by `instance`, `model`, `account`, `day`, `identity`
+  (the run's `user_id`) or `alias`. The Gateway sessions tab reads
+  `sessions`.
+- **Sessions.** A gateway record carries the client's session id
+  (`session_id`, Claude Code's `x-claude-code-session-id`) and agent id
+  (`agent_id`, `x-claude-code-agent-id`) when the client sends them.
+  `GET /api/v1/ai/usage/sessions` (`since`, RFC 3339, default 30 days
+  ago; `identity`; `limit`, default and max 200) totals the gateway's
+  records that have a session id per identity and session (a session id
+  is the client's, so two identities never share one), newest last call
+  first: `[{session_id, identity, account_id, aliases, agents, calls,
+  errors, usage: {input_tokens, output_tokens, cache_read_tokens,
+  cache_write_tokens, cost_micros}, first_seen, last_seen}]`, with
+  `aliases` sorted and `agents` the number of distinct agent ids.
+  Assistant runs and gateway calls without a session id are not
+  counted (`AIUsageStore.Sessions`).
 
 Without NATS everything still works and stays local: the instance keeps
 its records, and its outbox drains once it runs with a publisher.

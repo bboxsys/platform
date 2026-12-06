@@ -3,12 +3,14 @@ package admin
 import (
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/bboxsys/platform/ai"
+	"github.com/bboxsys/platform/ai/gateway"
 	"github.com/bboxsys/platform/ai/usage"
 	"github.com/bboxsys/platform/logger"
 	"github.com/bboxsys/platform/user"
@@ -258,7 +260,7 @@ func TestAIUsageHandlers(t *testing.T) {
 	}
 	require.NoError(t, us.PutHeartbeat(usage.Heartbeat{Instance: "admin_service", Host: "h1", At: now, IntervalSeconds: 60, Totals: usage.Totals{Runs: 3}}))
 
-	for _, target := range []string{"/api/v1/ai/usage/instances", "/api/v1/ai/usage/runs", "/api/v1/ai/usage/summary"} {
+	for _, target := range []string{"/api/v1/ai/usage/instances", "/api/v1/ai/usage/runs", "/api/v1/ai/usage/summary", "/api/v1/ai/usage/sessions"} {
 		rr := do(tenant, tenantAdmin, target)
 		assert.Equal(t, http.StatusForbidden, rr.Code, "%s for a tenant admin", target)
 	}
@@ -306,6 +308,101 @@ func TestAIUsageHandlers(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
 	rr = do(adminAccountID, superAdmin, "/api/v1/ai/usage/summary?group=color")
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
+
+	call := aiTestRecord(now.Add(-time.Minute), gateway.UsageInstance, "h1", tenant, "anthropic/claude", 100, "")
+	call.UserID, call.SessionID, call.Alias = tenant+":dev@tenant.local", "sess-1", "sonnet"
+	require.NoError(t, us.PutRecord(call))
+	rr = do(adminAccountID, superAdmin, "/api/v1/ai/usage/sessions")
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var sessions []AISessionSpend
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &sessions))
+	require.Len(t, sessions, 1)
+	assert.Equal(t, "sess-1", sessions[0].SessionID)
+	assert.Equal(t, []string{"sonnet"}, sessions[0].Aliases)
+	rr = do(adminAccountID, superAdmin, "/api/v1/ai/usage/sessions?identity=someone-else")
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	assert.JSONEq(t, "[]", rr.Body.String())
+	for _, q := range []string{"since=yesterday", "limit=0", "limit=x"} {
+		rr = do(adminAccountID, superAdmin, "/api/v1/ai/usage/sessions?"+q)
+		assert.Equal(t, http.StatusBadRequest, rr.Code, q)
+	}
+}
+
+func TestAIUsageSessions(t *testing.T) {
+	us := newTestAIUsageStore(t)
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	alice, bob := "acct:alice@example.com", "UAGENTBOB"
+	call := func(at time.Time, identity, session, agent, alias string, in, out, cacheRead, cost int64, errMsg string) {
+		r := aiTestRecord(at, gateway.UsageInstance, "h1", "acct", "anthropic/claude-sonnet", in, errMsg)
+		r.UserID, r.SessionID, r.AgentID, r.Alias = identity, session, agent, alias
+		r.Operation = ai.OperationMessages
+		r.Usage.OutputTokens = out
+		r.Usage.CacheReadTokens = cacheRead
+		r.Usage.CacheWriteTokens = 1
+		r.Usage.CostMicros = cost
+		require.NoError(t, us.PutRecord(r))
+	}
+	call(now.Add(-3*time.Hour), alice, "s1", "main", "sonnet", 100, 20, 1000, 500, "")
+	call(now.Add(-2*time.Hour), alice, "s1", "sub-1", "haiku", 50, 10, 0, 100, "status_529")
+	call(now.Add(-90*time.Minute), alice, "s1", "main", "sonnet", 10, 5, 2000, 50, "")
+	// The same session id from another identity is another session.
+	call(now.Add(-time.Hour), bob, "s1", "", "sonnet", 7, 3, 0, 9, "")
+	call(now.Add(-30*time.Minute), alice, "s2", "", "sonnet", 1, 1, 0, 1, "")
+	// Older than since, without a session, or not the gateway's: not counted.
+	call(now.Add(-40*24*time.Hour), alice, "s0", "", "sonnet", 1, 1, 0, 1, "")
+	call(now.Add(-10*time.Minute), alice, "", "", "embed", 1, 0, 0, 1, "")
+	assistant := aiTestRecord(now.Add(-5*time.Minute), "admin_service", "h1", "acct", "claude", 1, "")
+	assistant.UserID, assistant.SessionID = alice, "s3"
+	require.NoError(t, us.PutRecord(assistant))
+
+	since := now.Add(-30 * 24 * time.Hour)
+	got, err := us.Sessions(AISessionQuery{Since: since})
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+	assert.Equal(t, []string{"s2", "s1", "s1"}, []string{got[0].SessionID, got[1].SessionID, got[2].SessionID}, "newest last call first")
+	assert.Equal(t, bob, got[1].Identity)
+
+	s1 := got[2]
+	assert.Equal(t, alice, s1.Identity)
+	assert.Equal(t, "acct", s1.AccountID)
+	assert.Equal(t, []string{"haiku", "sonnet"}, s1.Aliases)
+	assert.Equal(t, 2, s1.Agents)
+	assert.Equal(t, int64(3), s1.Calls)
+	assert.Equal(t, int64(1), s1.Errors)
+	assert.Equal(t, ai.Usage{InputTokens: 160, OutputTokens: 35, CacheReadTokens: 3000, CacheWriteTokens: 3, CostMicros: 650}, s1.Usage)
+	assert.True(t, s1.FirstSeen.Equal(now.Add(-3*time.Hour)))
+	assert.True(t, s1.LastSeen.Equal(now.Add(-90*time.Minute)))
+	assert.Equal(t, 0, got[0].Agents)
+	assert.Equal(t, []string{"sonnet"}, got[0].Aliases)
+
+	got, err = us.Sessions(AISessionQuery{Since: since, Identity: bob})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, int64(9), got[0].Usage.CostMicros)
+
+	got, err = us.Sessions(AISessionQuery{Since: since, Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "s2", got[0].SessionID)
+
+	got, err = us.Sessions(AISessionQuery{})
+	require.NoError(t, err)
+	assert.Len(t, got, 4, "a zero since counts every stored record")
+}
+
+// The answer is capped, keeping the newest sessions.
+func TestAIUsageSessionsCap(t *testing.T) {
+	us := newTestAIUsageStore(t)
+	now := time.Now().UTC()
+	for i := 0; i < aiUsageMaxSessions+5; i++ {
+		r := aiTestRecord(now.Add(time.Duration(i)*time.Second), gateway.UsageInstance, "h1", "acct", "m", 1, "")
+		r.UserID, r.SessionID, r.Alias = "U1", fmt.Sprintf("s%03d", i), "sonnet"
+		require.NoError(t, us.PutRecord(r))
+	}
+	got, err := us.Sessions(AISessionQuery{Limit: 1000})
+	require.NoError(t, err)
+	require.Len(t, got, aiUsageMaxSessions)
+	assert.Equal(t, fmt.Sprintf("s%03d", aiUsageMaxSessions+4), got[0].SessionID)
 }
 
 // A record newer than the last heartbeat counts toward the instance at
