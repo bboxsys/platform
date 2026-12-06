@@ -35,9 +35,26 @@ type Caller struct {
 	// account with the administrator role. Agents and services never are,
 	// whatever their roles.
 	Admin bool
+	// KeyID is the gateway key the request authenticated with; empty for
+	// a platform token. A key may call models but never manage keys.
+	KeyID string
 }
 
 var errNoCaller = errors.New("the request carries no account or identity")
+
+type callerKey struct{}
+
+// withCaller records a caller the gateway authenticated itself (a gateway
+// key, keys.go), which resolveCaller then returns as it is.
+func withCaller(ctx context.Context, c Caller) context.Context {
+	return context.WithValue(ctx, callerKey{}, c)
+}
+
+// callerFromContext returns the caller withCaller recorded.
+func callerFromContext(ctx context.Context) (Caller, bool) {
+	c, ok := ctx.Value(callerKey{}).(Caller)
+	return c, ok
+}
 
 // resolveCaller tells who a bearer-authenticated request comes from. The
 // Bearer middleware leaves the token's subject, the identity's NATS public
@@ -46,6 +63,9 @@ var errNoCaller = errors.New("the request carries no account or identity")
 // email, keyed by its public key). This is the rule Brian's knowledge
 // service follows; keep the two alike.
 func resolveCaller(ctx context.Context, ids IdentityStore) (Caller, error) {
+	if c, ok := callerFromContext(ctx); ok {
+		return c, nil
+	}
 	c := Caller{
 		Account:  admin.AccountIDFromContext(ctx),
 		Identity: admin.UserIDFromContext(ctx),

@@ -51,6 +51,11 @@ type AliasInfo struct {
 	DataCollection string   `json:"data_collection"`
 	ZDR            bool     `json:"zdr"`
 	Providers      []string `json:"providers"`
+	// Prices are the alias's prices in US dollars per million tokens;
+	// absent when it has none.
+	Prices *Prices `json:"prices,omitempty"`
+	// Fallback is the alias tried when this one fails.
+	Fallback string `json:"fallback,omitempty"`
 }
 
 // GrantInfo is one grant as GET /api/v1/gateway/grants shows it. A static
@@ -147,11 +152,16 @@ func (s *Server) handleAliases(w http.ResponseWriter, r *http.Request) {
 	out := make([]AliasInfo, 0, len(s.cfg.Aliases))
 	for _, name := range sortedKeys(s.cfg.Aliases) {
 		a := s.cfg.Aliases[name]
-		out = append(out, AliasInfo{
+		info := AliasInfo{
 			Name: name, Type: a.Type, Upstream: a.Upstream, Model: a.Model, Dimensions: a.Dimensions,
 			InputType: a.InputType, DataCollection: a.DataPolicy(), ZDR: a.ZDR,
-			Providers: append([]string{}, a.Providers...),
-		})
+			Providers: append([]string{}, a.Providers...), Fallback: a.Fallback,
+		}
+		if a.Prices.set() {
+			p := a.Prices
+			info.Prices = &p
+		}
+		out = append(out, info)
 	}
 	writeList(w, r, out)
 }

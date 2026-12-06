@@ -79,5 +79,7 @@ func newContract() *apicontract.Contract {
 			ResponseSchema: apicontract.Schema[GrantDeleted](),
 		},
 	)
+	ops = append(ops, keyOperations()...)
+	ops = append(ops, budgetOperations()...)
 	return apicontract.New("Model gateway", "", ops...)
 }

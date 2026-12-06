@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,16 +16,37 @@ import (
 // Upstream kinds.
 const (
 	// KindOpenAICompatible is an API that serves the OpenAI /embeddings
-	// route and the Cohere and Jina /rerank route under one base URL:
-	// OpenRouter, and local servers such as llama.cpp and vLLM.
+	// and /chat/completions routes and the Cohere and Jina /rerank route
+	// under one base URL: OpenRouter, and local servers such as llama.cpp
+	// and vLLM.
 	KindOpenAICompatible = "openai_compatible"
+	// KindAnthropic is the Anthropic Messages API: /messages and
+	// /messages/count_tokens under a base URL such as
+	// https://api.anthropic.com/v1. The key goes upstream as x-api-key.
+	KindAnthropic = "anthropic"
 )
 
 // Alias types.
 const (
 	TypeEmbedding = "embedding"
 	TypeRerank    = "rerank"
+	// TypeChat is an OpenAI chat completions alias on an
+	// openai_compatible upstream (POST /v1/chat/completions).
+	TypeChat = "chat"
+	// TypeMessages is an Anthropic Messages alias on an anthropic
+	// upstream (POST /v1/messages and /v1/messages/count_tokens). Name it
+	// after the Claude model id it serves, so Claude Code needs no model
+	// overrides.
+	TypeMessages = "messages"
 )
+
+// upstreamKindOf is the upstream kind each alias type needs.
+var upstreamKindOf = map[string]string{
+	TypeEmbedding: KindOpenAICompatible,
+	TypeRerank:    KindOpenAICompatible,
+	TypeChat:      KindOpenAICompatible,
+	TypeMessages:  KindAnthropic,
+}
 
 // Embedding input types an alias may fix or a caller may send.
 const (
@@ -48,11 +70,136 @@ const DefaultUpstreamTimeout = 60 * time.Second
 type Config struct {
 	Upstreams map[string]Upstream `mapstructure:"upstreams"`
 	Aliases   map[string]Alias    `mapstructure:"aliases"`
+	// Budget is the spend limit of every caller whose grant sets none,
+	// account administrators included. Unset means no limit.
+	Budget Budget `mapstructure:"budget"`
+}
+
+// Budget limits what one identity may spend through the gateway, in US
+// dollars written as decimal strings ("25", "2.50"). A day and a month
+// are UTC. Empty or "0" means no limit. A call is refused once the spend
+// recorded in the period has reached the limit; the call that crosses it
+// is not cut short, so a period can end above its limit by one call.
+type Budget struct {
+	DailyUSD   string `mapstructure:"daily_usd" json:"daily_usd,omitempty"`
+	MonthlyUSD string `mapstructure:"monthly_usd" json:"monthly_usd,omitempty"`
+}
+
+// Limits is the budget in millionths of a US dollar; 0 is no limit. The
+// budget must have passed Validate.
+func (b Budget) Limits() (daily, monthly int64) {
+	daily, _ = ParseUSD(b.DailyUSD)
+	monthly, _ = ParseUSD(b.MonthlyUSD)
+	return daily, monthly
+}
+
+// Prices are what an alias's tokens cost, in US dollars per million
+// tokens, written as decimal strings ("4", "0.10"). They price calls whose
+// upstream reports no cost (Anthropic never does). Input and output are
+// required once any price is set; cache_read too for a messages alias.
+// cache_write_5m and cache_write_1h default to 1.25 and 2 times input,
+// Anthropic's multipliers.
+type Prices struct {
+	Input        string `mapstructure:"input" json:"input,omitempty"`
+	Output       string `mapstructure:"output" json:"output,omitempty"`
+	CacheRead    string `mapstructure:"cache_read" json:"cache_read,omitempty"`
+	CacheWrite5m string `mapstructure:"cache_write_5m" json:"cache_write_5m,omitempty"`
+	CacheWrite1h string `mapstructure:"cache_write_1h" json:"cache_write_1h,omitempty"`
+}
+
+// set reports whether any price is given.
+func (p Prices) set() bool {
+	return p.Input != "" || p.Output != "" || p.CacheRead != "" || p.CacheWrite5m != "" || p.CacheWrite1h != ""
+}
+
+// Rates are prices in millionths of a US dollar per million tokens, which
+// is also picodollars per token: cost in micros = tokens * rate / 1e6.
+type Rates struct {
+	Input, Output, CacheRead, CacheWrite5m, CacheWrite1h int64
+	// Known is false for an alias without prices: its cost is unknown,
+	// recorded as 0.
+	Known bool
+}
+
+// Rates converts the prices. They must have passed Validate.
+func (p Prices) Rates() Rates {
+	if !p.set() {
+		return Rates{}
+	}
+	r := Rates{Known: true}
+	r.Input, _ = ParseUSD(p.Input)
+	r.Output, _ = ParseUSD(p.Output)
+	r.CacheRead, _ = ParseUSD(p.CacheRead)
+	r.CacheWrite5m = r.Input * 5 / 4
+	if p.CacheWrite5m != "" {
+		r.CacheWrite5m, _ = ParseUSD(p.CacheWrite5m)
+	}
+	r.CacheWrite1h = r.Input * 2
+	if p.CacheWrite1h != "" {
+		r.CacheWrite1h, _ = ParseUSD(p.CacheWrite1h)
+	}
+	return r
+}
+
+// TokenCounts are the tokens of one call, as an upstream reports them.
+// Input excludes the cache reads and writes.
+type TokenCounts struct {
+	Input, Output, CacheRead, CacheWrite5m, CacheWrite1h int64
+}
+
+// Cost is the cost of the tokens in millionths of a US dollar, rounded to
+// the nearest. Zero when the rates are not known.
+func (r Rates) Cost(t TokenCounts) int64 {
+	if !r.Known {
+		return 0
+	}
+	pico := t.Input*r.Input + t.Output*r.Output + t.CacheRead*r.CacheRead +
+		t.CacheWrite5m*r.CacheWrite5m + t.CacheWrite1h*r.CacheWrite1h
+	return (pico + 500_000) / 1_000_000
+}
+
+// usdPattern is a non-negative decimal amount of US dollars with at most
+// six decimals: the precision of a millionth.
+var usdPattern = regexp.MustCompile(`^[0-9]{1,9}(\.[0-9]{1,6})?$`)
+
+// ParseUSD reads a decimal amount of US dollars ("4", "0.10") into
+// millionths. Empty is 0. It refuses negatives, exponents and more than
+// six decimals.
+func ParseUSD(s string) (int64, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, nil
+	}
+	if !usdPattern.MatchString(s) {
+		return 0, errors.New("must be a decimal amount of US dollars with at most six decimals")
+	}
+	whole, frac, _ := strings.Cut(s, ".")
+	frac += strings.Repeat("0", 6-len(frac))
+	w, _ := strconv.ParseInt(whole, 10, 64)
+	f, _ := strconv.ParseInt(frac, 10, 64)
+	return w*1_000_000 + f, nil
+}
+
+// FormatUSD writes millionths of a US dollar as a decimal string without
+// trailing zeros ("4", "0.1", "0.000125").
+func FormatUSD(micros int64) string {
+	neg := micros < 0
+	if neg {
+		micros = -micros
+	}
+	s := strconv.FormatInt(micros/1_000_000, 10)
+	if f := micros % 1_000_000; f != 0 {
+		s += "." + strings.TrimRight(fmt.Sprintf("%06d", f), "0")
+	}
+	if neg {
+		s = "-" + s
+	}
+	return s
 }
 
 // Upstream is one model API the gateway calls.
 type Upstream struct {
-	// Kind is the API dialect; KindOpenAICompatible is the only one.
+	// Kind is the API dialect: KindOpenAICompatible or KindAnthropic.
 	Kind string `mapstructure:"kind"`
 	// BaseURL is the base the routes hang off, for example
 	// https://openrouter.ai/api/v1. No user info, query or fragment.
@@ -68,13 +215,17 @@ type Upstream struct {
 	// Timeout bounds one call; zero means DefaultUpstreamTimeout.
 	Timeout time.Duration `mapstructure:"timeout"`
 	// ProviderPolicy sends each alias's data policy as OpenRouter's
-	// "provider" object. Nil means true; set it false for a local server
-	// that refuses unknown fields.
+	// "provider" object. Nil means true for an openai_compatible upstream;
+	// set it false for a local server that refuses unknown fields. An
+	// anthropic upstream never sends one.
 	ProviderPolicy *bool `mapstructure:"provider_policy"`
 }
 
 // SendsProviderPolicy reports whether calls carry the provider object.
 func (u Upstream) SendsProviderPolicy() bool {
+	if u.Kind == KindAnthropic {
+		return false
+	}
 	return u.ProviderPolicy == nil || *u.ProviderPolicy
 }
 
@@ -89,7 +240,7 @@ func (u Upstream) TimeoutOrDefault() time.Duration {
 // Alias is a name callers use: one upstream, one model, its fixed
 // parameters and its data policy.
 type Alias struct {
-	// Type is TypeEmbedding or TypeRerank.
+	// Type is TypeEmbedding, TypeRerank, TypeChat or TypeMessages.
 	Type string `mapstructure:"type"`
 	// Upstream names an entry of Config.Upstreams.
 	Upstream string `mapstructure:"upstream"`
@@ -110,6 +261,13 @@ type Alias struct {
 	// object's order and only, with allow_fallbacks false, so a call never
 	// reaches a provider outside the list.
 	Providers []string `mapstructure:"providers"`
+	// Prices price the alias's calls when the upstream reports no cost.
+	Prices Prices `mapstructure:"prices"`
+	// Fallback names another alias of the same type, tried once when this
+	// one fails with a 429, a 5xx, a timeout or an unreachable upstream,
+	// before anything has been sent to the caller. The fallback's own
+	// fallback is not followed.
+	Fallback string `mapstructure:"fallback"`
 }
 
 // DataPolicy is the data collection policy the alias sends: its
@@ -179,8 +337,11 @@ func (c Config) Validate() error {
 			continue
 		}
 		u := c.Upstreams[name]
-		if u.Kind != KindOpenAICompatible {
-			errs = append(errs, fmt.Errorf("%s.kind must be %s", key, KindOpenAICompatible))
+		if u.Kind != KindOpenAICompatible && u.Kind != KindAnthropic {
+			errs = append(errs, fmt.Errorf("%s.kind must be %s or %s", key, KindOpenAICompatible, KindAnthropic))
+		}
+		if u.Kind == KindAnthropic && u.ProviderPolicy != nil && *u.ProviderPolicy {
+			errs = append(errs, fmt.Errorf("%s.provider_policy applies to an %s upstream only", key, KindOpenAICompatible))
 		}
 		if err := checkBaseURL(u.BaseURL); err != nil {
 			errs = append(errs, fmt.Errorf("%s.base_url %s", key, err))
@@ -204,7 +365,7 @@ func (c Config) Validate() error {
 		a := c.Aliases[name]
 		switch a.Type {
 		case TypeEmbedding:
-		case TypeRerank:
+		case TypeRerank, TypeChat, TypeMessages:
 			if a.Dimensions != 0 {
 				errs = append(errs, fmt.Errorf("%s.dimensions applies to an embedding alias only", key))
 			}
@@ -212,12 +373,34 @@ func (c Config) Validate() error {
 				errs = append(errs, fmt.Errorf("%s.input_type applies to an embedding alias only", key))
 			}
 		default:
-			errs = append(errs, fmt.Errorf("%s.type must be %s or %s", key, TypeEmbedding, TypeRerank))
+			errs = append(errs, fmt.Errorf("%s.type must be %s, %s, %s or %s", key, TypeEmbedding, TypeRerank, TypeChat, TypeMessages))
 		}
 		if a.Upstream == "" {
 			errs = append(errs, fmt.Errorf("%s.upstream is required", key))
-		} else if _, ok := c.Upstreams[a.Upstream]; !ok {
+		} else if u, ok := c.Upstreams[a.Upstream]; !ok {
 			errs = append(errs, fmt.Errorf("%s.upstream names no upstream under gateway_server.upstreams", key))
+		} else if want, known := upstreamKindOf[a.Type]; known && validKind(u.Kind) && u.Kind != want {
+			errs = append(errs, fmt.Errorf("%s.upstream must be an %s upstream for a %s alias", key, want, a.Type))
+		}
+		if a.Type == TypeMessages {
+			if a.DataCollection != "" || a.ZDR || len(a.Providers) > 0 {
+				errs = append(errs, fmt.Errorf("%s: data_collection, zdr and providers apply to OpenRouter-style upstreams, not a messages alias", key))
+			}
+		}
+		errs = append(errs, a.Prices.validate(key+".prices", a.Type == TypeMessages)...)
+		if a.Fallback != "" {
+			f, ok := c.Aliases[a.Fallback]
+			switch {
+			case a.Fallback == name:
+				errs = append(errs, fmt.Errorf("%s.fallback must name another alias", key))
+			case !ok:
+				errs = append(errs, fmt.Errorf("%s.fallback names no alias under gateway_server.aliases", key))
+			case f.Type != a.Type:
+				errs = append(errs, fmt.Errorf("%s.fallback must name an alias of the same type", key))
+			case a.Type == TypeEmbedding && (f.Model != a.Model || f.Dimensions != a.Dimensions):
+				// Vectors of two models are never comparable.
+				errs = append(errs, fmt.Errorf("%s.fallback of an embedding alias must serve the same model and dimensions", key))
+			}
 		}
 		if strings.TrimSpace(a.Model) == "" {
 			errs = append(errs, fmt.Errorf("%s.model is required", key))
@@ -244,7 +427,38 @@ func (c Config) Validate() error {
 			seen[p] = true
 		}
 	}
+	if _, err := ParseUSD(c.Budget.DailyUSD); err != nil {
+		errs = append(errs, fmt.Errorf("gateway_server.budget.daily_usd %s", err))
+	}
+	if _, err := ParseUSD(c.Budget.MonthlyUSD); err != nil {
+		errs = append(errs, fmt.Errorf("gateway_server.budget.monthly_usd %s", err))
+	}
 	return errors.Join(errs...)
+}
+
+func validKind(k string) bool { return k == KindOpenAICompatible || k == KindAnthropic }
+
+// validate checks the prices of an alias; key names the prices table.
+func (p Prices) validate(key string, messages bool) []error {
+	if !p.set() {
+		return nil
+	}
+	var errs []error
+	for _, f := range []struct{ name, v string }{
+		{"input", p.Input}, {"output", p.Output}, {"cache_read", p.CacheRead},
+		{"cache_write_5m", p.CacheWrite5m}, {"cache_write_1h", p.CacheWrite1h},
+	} {
+		if _, err := ParseUSD(f.v); err != nil {
+			errs = append(errs, fmt.Errorf("%s.%s %s", key, f.name, err))
+		}
+	}
+	if p.Input == "" || p.Output == "" {
+		errs = append(errs, fmt.Errorf("%s needs input and output once any price is set", key))
+	}
+	if messages && p.CacheRead == "" {
+		errs = append(errs, fmt.Errorf("%s.cache_read is required for a messages alias", key))
+	}
+	return errs
 }
 
 // checkBaseURL says what is wrong with a base URL, never quoting it.

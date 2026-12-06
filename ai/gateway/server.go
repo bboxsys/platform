@@ -277,8 +277,8 @@ func (s *Server) addRoutes() {
 	id := admin.NewID(admin.IDConfig{Logger: s.Logger})
 	s.Router.Use(id.Middleware)
 
-	handle := func(method, path string, h http.HandlerFunc) {
-		s.Router.HandleFunc(path, s.auth.Bearer(s.contract.Wrap(method, path, h))).Methods(method)
+	var handle routeHandle = func(method, path string, h http.HandlerFunc) {
+		s.Router.HandleFunc(path, s.authenticate(s.contract.Wrap(method, path, h))).Methods(method)
 	}
 	for _, prefix := range modelPrefixes {
 		handle(http.MethodPost, prefix+"/embeddings", s.handleEmbeddings)
@@ -290,7 +290,32 @@ func (s *Server) addRoutes() {
 	handle(http.MethodGet, adminBase+"/grants", s.requireAdmin(s.handleGrants))
 	handle(http.MethodPut, adminBase+"/grants/{identity}", s.requireAdmin(s.handlePutGrant))
 	handle(http.MethodDelete, adminBase+"/grants/{identity}", s.requireAdmin(s.handleDeleteGrant))
+	s.addKeyRoutes(handle)
+	s.addBudgetRoutes(handle)
 	s.ServeOpenAPI(s.contract.Document())
+}
+
+// routeHandle registers one route behind authentication and the contract.
+type routeHandle func(method, path string, h http.HandlerFunc)
+
+// authenticate lets a request through with a gateway key (keys.go) or a
+// platform token (Auth.Bearer). A gateway key is recognised by its
+// prefix; one that is unknown, revoked or expired answers 401.
+func (s *Server) authenticate(h http.HandlerFunc) http.HandlerFunc {
+	bearer := s.auth.Bearer(h)
+	return func(w http.ResponseWriter, r *http.Request) {
+		token := bearerToken(r.Header.Get("Authorization"))
+		if !IsGatewayKey(token) {
+			bearer(w, r)
+			return
+		}
+		c, ok := s.keyCaller(r.Context(), token)
+		if !ok {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		h(w, r.WithContext(withCaller(r.Context(), c)))
+	}
 }
 
 // modelPrefixes are where the model routes are served: /v1 for

@@ -491,7 +491,7 @@ func TestParseConfig(t *testing.T) {
 func TestValidateNamesKeysNotValues(t *testing.T) {
 	cfg := Config{
 		Upstreams: map[string]Upstream{
-			"bad":     {Kind: "anthropic", BaseURL: "https://user:hunter2@example.com/v1?key=hunter3", Credential: "a/b"},
+			"bad":     {Kind: "hunter8", BaseURL: "https://user:hunter2@example.com/v1?key=hunter3", Credential: "a/b"},
 			"Upper":   {Kind: KindOpenAICompatible, BaseURL: "https://example.com/v1"},
 			"nofile":  {Kind: KindOpenAICompatible, BaseURL: "https://example.com/v1", CredentialFile: "/secret/path-hunter4"},
 			"timeout": {Kind: KindOpenAICompatible, BaseURL: "ftp://example.com", Timeout: -1},
@@ -499,7 +499,7 @@ func TestValidateNamesKeysNotValues(t *testing.T) {
 		Aliases: map[string]Alias{
 			"r":  {Type: TypeRerank, Upstream: "bad", Model: "m", Dimensions: 3, InputType: "query"},
 			"e":  {Type: TypeEmbedding, Upstream: "missing", Model: "", InputType: "hunter5", DataCollection: "hunter6", Providers: []string{"Hunter7"}},
-			"t":  {Type: "chat", Upstream: "bad", Model: "m"},
+			"t":  {Type: "hunter9", Upstream: "bad", Model: "m"},
 			"p2": {Type: TypeEmbedding, Upstream: "bad", Model: "m", Providers: []string{"a", "a"}},
 		},
 	}
@@ -516,7 +516,7 @@ func TestValidateNamesKeysNotValues(t *testing.T) {
 	} {
 		assert.Contains(t, msg, want)
 	}
-	for _, secret := range []string{"hunter2", "hunter3", "hunter4", "hunter5", "hunter6", "Hunter7", "anthropic", "chat"} {
+	for _, secret := range []string{"hunter2", "hunter3", "hunter4", "hunter5", "hunter6", "Hunter7", "hunter8", "hunter9"} {
 		assert.NotContains(t, msg, secret)
 	}
 }

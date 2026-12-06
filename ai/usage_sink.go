@@ -17,6 +17,10 @@ type RunRecord struct {
 	// public key of an agent or a service) for a gateway call.
 	UserID    string `json:"user_id"`
 	SessionID string `json:"session_id"`
+	// AgentID is the client's agent within a session, for a gateway call
+	// that names one (Claude Code's x-claude-code-agent-id); empty
+	// otherwise.
+	AgentID string `json:"agent_id,omitempty"`
 	// Provider is the model provider, or the gateway's upstream name.
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
@@ -42,8 +46,11 @@ type RunRecord struct {
 
 // Gateway operations, the RunRecord.Operation of a model gateway call.
 const (
-	OperationEmbeddings = "embeddings"
-	OperationRerank     = "rerank"
+	OperationEmbeddings  = "embeddings"
+	OperationRerank      = "rerank"
+	OperationChat        = "chat"
+	OperationMessages    = "messages"
+	OperationCountTokens = "count_tokens"
 )
 
 // UsageSink receives a RunRecord after every run. RecordRun must not block
