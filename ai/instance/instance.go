@@ -40,6 +40,9 @@
 // or a product that reads a key from its own configuration, uses
 // ai.StaticCredentials, or a resolver that asks the admin server over
 // natsapi (GET /api/v1/apitokens with the agent's own JWT as the bearer).
+// With ModelGateway the model is called through the platform's model
+// gateway with the host's identity token instead, and no model credential
+// is read.
 //
 // # Usage reporting
 //
@@ -113,8 +116,15 @@ type Options struct {
 	// Dir holds the instance's own store ({Dir}/ai.db) and index
 	// ({Dir}/index). Required.
 	Dir string
-	// Credentials resolves the caller's credentials. Required.
+	// Credentials resolves the caller's credentials. Required unless
+	// ModelGateway is set; then nil means no embedding, rerank or MCP
+	// server credentials.
 	Credentials ai.CredentialResolver
+	// ModelGateway, when set, sends every model call through the
+	// platform's model gateway and no model credential is read (see
+	// ModelGateway). Nil calls the model with the caller's model
+	// credential.
+	ModelGateway *ModelGateway
 	// Providers maps ai.Credential.Provider values to factories. Default:
 	// anthropic (with Effort and server-side fallbacks), ollama, and
 	// openai_compat (both ai/openai, with Effort).
@@ -239,6 +249,14 @@ func New(o Options) (*Instance, error) {
 	if o.Dir == "" {
 		return nil, errors.New("ai/instance: Dir is required")
 	}
+	if o.ModelGateway != nil {
+		if err := o.ModelGateway.validate(); err != nil {
+			return nil, fmt.Errorf("ai/instance: %w", err)
+		}
+		if o.Credentials == nil {
+			o.Credentials = ai.StaticCredentials{}
+		}
+	}
 	if o.Credentials == nil {
 		return nil, errors.New("ai/instance: Credentials is required")
 	}
@@ -267,6 +285,28 @@ func New(o Options) (*Instance, error) {
 			ai.ProviderOllama:       openai.OllamaFactory(openai.Options{Effort: o.Effort, Logger: o.Logger}),
 			ai.ProviderOpenAICompat: openai.Factory(openai.Options{Effort: o.Effort, Logger: o.Logger}),
 		}
+	}
+	// The service runs with the gateway's resolver and factory; the
+	// instance's own map (i.providers), which the credential test and the
+	// model list build from caller-given or vault credentials, never holds
+	// the gateway's factory, so no caller can point it, and the token it
+	// sends, at an endpoint of their choosing.
+	credentials, serviceProviders := o.Credentials, providers
+	if g := o.ModelGateway; g != nil {
+		serviceProviders = make(map[string]ai.ProviderFactory, len(providers)+1)
+		for k, v := range providers {
+			serviceProviders[k] = v
+		}
+		if serviceProviders[ai.ProviderGateway] == nil {
+			serviceProviders[ai.ProviderGateway] = g.factory(o.Effort, o.Logger)
+		}
+		cred := g.credential()
+		// Build one provider now, so a URL that is not a /v1 base fails
+		// the start rather than the first run.
+		if _, err := serviceProviders[ai.ProviderGateway](cred); err != nil {
+			return nil, fmt.Errorf("ai/instance: model gateway: %w", err)
+		}
+		credentials = gatewayCredentials{inner: o.Credentials, model: cred}
 	}
 	if err := os.MkdirAll(o.Dir, 0o700); err != nil {
 		return nil, fmt.Errorf("ai/instance: create %s: %w", o.Dir, err)
@@ -321,6 +361,10 @@ func New(o Options) (*Instance, error) {
 	}
 
 	provider, model := defaultModel(o.Credentials, providers)
+	if g := o.ModelGateway; g != nil {
+		provider, model = ai.ProviderGateway, g.Alias
+		i.log.InfoE().Str("alias", g.Alias).Msg("ai: the model is called through the model gateway")
+	}
 	i.recorder, err = usage.NewRecorder(usage.RecorderOptions{
 		Instance:          o.Name,
 		Service:           o.Service,
@@ -339,8 +383,8 @@ func New(o Options) (*Instance, error) {
 	}
 
 	svcOpts := ai.ServiceOptions{
-		Credentials:  o.Credentials,
-		Providers:    providers,
+		Credentials:  credentials,
+		Providers:    serviceProviders,
 		Sessions:     ai.NewStoreSessions(i.st),
 		Tools:        i.Tools,
 		Preamble:     i.preamble,

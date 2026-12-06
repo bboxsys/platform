@@ -22,10 +22,14 @@ type RunRecord struct {
 	// otherwise.
 	AgentID string `json:"agent_id,omitempty"`
 	// Provider is the model provider, or the gateway's upstream name.
+	// An assistant run whose provider called the model gateway
+	// (GatewayRouted) names ProviderGateway and leaves the cost to the
+	// gateway's own records.
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
-	// Alias is the gateway alias the caller named; empty for an assistant
-	// run.
+	// Alias is the gateway alias the caller named; for an assistant run,
+	// the alias it called through the gateway, and empty when it called
+	// the model directly.
 	Alias string `json:"alias,omitempty"`
 	// Operation is what a gateway call did (OperationEmbeddings,
 	// OperationRerank); empty for an assistant run.

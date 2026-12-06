@@ -116,18 +116,19 @@ func (g *AssistantGateway) ensureAll(inst *instance.Instance, opts AIOptions) er
 		local = us
 	}
 	created, err := instance.New(instance.Options{
-		Name:        AllAssistantInstance,
-		Dir:         filepath.Join(opts.Dir, AIDirName, AllDirName),
-		Credentials: NewAICredentialResolver(g.adminServer.st),
-		Providers:   opts.Providers,
-		Effort:      opts.Effort,
-		System:      AllSystem,
-		MaxTurns:    opts.MaxTurns,
-		AllowWrites: opts.AllowWrites,
-		Tools:       g.delegateTools,
-		Local:       local,
-		Version:     opts.Version,
-		Logger:      g.adminServer.Logger,
+		Name:         AllAssistantInstance,
+		Dir:          filepath.Join(opts.Dir, AIDirName, AllDirName),
+		Credentials:  NewAICredentialResolver(g.adminServer.st),
+		Providers:    opts.Providers,
+		Effort:       opts.Effort,
+		System:       AllSystem,
+		MaxTurns:     opts.MaxTurns,
+		AllowWrites:  opts.AllowWrites,
+		Tools:        g.delegateTools,
+		Local:        local,
+		Version:      opts.Version,
+		ModelGateway: opts.ModelGateway,
+		Logger:       g.adminServer.Logger,
 	})
 	if err != nil {
 		return fmt.Errorf("all assistant: %w", err)

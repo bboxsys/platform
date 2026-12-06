@@ -59,6 +59,17 @@ type Turn struct {
 // StopReasonToolUse is the stop reason that keeps the loop going.
 const StopReasonToolUse = "tool_use"
 
+// GatewayRouted is implemented by a provider that can call its model
+// through the platform's model gateway (ai/gateway), where the model it
+// names is a gateway alias. The gateway records every call it relays with
+// its cost, so the RunRecord of a run whose provider reports ViaGateway
+// names ProviderGateway as its provider and the model as its Alias,
+// carries no Credential and no cost: spend is counted once, by the
+// gateway.
+type GatewayRouted interface {
+	ViaGateway() bool
+}
+
 // ProviderFactory builds a provider from a resolved credential. Hosts keep
 // one factory per Credential.Provider value.
 type ProviderFactory func(cred Credential) (Provider, error)

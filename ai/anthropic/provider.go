@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -51,6 +52,18 @@ type Options struct {
 	DisableCompaction bool
 	// HTTPClient replaces the SDK's default transport, for tests and proxies.
 	HTTPClient *http.Client
+	// GatewayToken, when set, makes the provider a client of the
+	// platform's model gateway (ai/gateway), whose POST /v1/messages is the
+	// Messages API passed through: the credential's Endpoint is the
+	// gateway's /v1 base (the provider posts to {Endpoint}/messages), its
+	// Model a gateway alias of type messages, and GatewayToken returns the
+	// bearer of each request, a platform identity token sent as
+	// Authorization: Bearer. It is called for every request, retries
+	// included, so a renewed token is used from the next request on. The
+	// credential's Bearer is not used, and the SDK's environment
+	// credentials (ANTHROPIC_API_KEY and the like) are never read. Its
+	// error must not carry a token.
+	GatewayToken func(ctx context.Context) (string, error)
 	// Logger receives debug lines; nil is silent.
 	Logger *logger.Logger
 }
@@ -66,14 +79,24 @@ type Provider struct {
 
 // New builds a provider from a resolved model credential. The credential's
 // Bearer is the API key, Endpoint (when set) the base URL, and Model the
-// model id.
+// model id. With Options.GatewayToken the provider calls the model
+// gateway instead (see there).
 func New(cred ai.Credential, opts Options) (*Provider, error) {
-	if cred.Bearer == "" {
-		return nil, errors.New("anthropic: credential has no bearer")
-	}
-	ro := []option.RequestOption{option.WithAPIKey(cred.Bearer)}
-	if cred.Endpoint != "" {
-		ro = append(ro, option.WithBaseURL(cred.Endpoint))
+	var ro []option.RequestOption
+	if opts.GatewayToken != nil {
+		gw, err := gatewayOptions(cred, opts.GatewayToken)
+		if err != nil {
+			return nil, err
+		}
+		ro = gw
+	} else {
+		if cred.Bearer == "" {
+			return nil, errors.New("anthropic: credential has no bearer")
+		}
+		ro = []option.RequestOption{option.WithAPIKey(cred.Bearer)}
+		if cred.Endpoint != "" {
+			ro = append(ro, option.WithBaseURL(cred.Endpoint))
+		}
 	}
 	if opts.HTTPClient != nil {
 		ro = append(ro, option.WithHTTPClient(opts.HTTPClient))
@@ -99,6 +122,51 @@ func New(cred ai.Credential, opts Options) (*Provider, error) {
 	}
 	return p, nil
 }
+
+// gatewayOptions are the client options of a gateway client: no
+// environment credentials, the gateway's root as the SDK's base (the SDK
+// adds /v1/messages), and the bearer set on every request from token.
+func gatewayOptions(cred ai.Credential, token func(context.Context) (string, error)) ([]option.RequestOption, error) {
+	base := strings.TrimRight(strings.TrimSpace(cred.Endpoint), "/")
+	u, err := url.Parse(base)
+	if base == "" || err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return nil, errors.New("anthropic: the gateway endpoint must be an http or https URL")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("anthropic: the gateway endpoint must not carry user info, a query or a fragment")
+	}
+	if !strings.HasSuffix(u.Path, "/v1") {
+		return nil, errors.New("anthropic: the gateway endpoint must be its /v1 base")
+	}
+	if cred.Model == "" {
+		return nil, errors.New("anthropic: a gateway credential must name the alias as its model")
+	}
+	root := strings.TrimSuffix(base, "/v1") + "/"
+	bearer := func(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+		tok, err := token(req.Context())
+		if err != nil {
+			return nil, fmt.Errorf("anthropic: gateway token: %w", err)
+		}
+		if tok == "" {
+			return nil, errors.New("anthropic: gateway token: empty")
+		}
+		req.Header.Del("X-Api-Key")
+		req.Header.Set("Authorization", "Bearer "+tok)
+		return next(req)
+	}
+	return []option.RequestOption{
+		option.WithoutEnvironmentDefaults(),
+		option.WithBaseURL(root),
+		option.WithMiddleware(bearer),
+	}, nil
+}
+
+// ViaGateway reports whether the provider calls the model gateway
+// (Options.GatewayToken), so the service's usage record leaves the cost
+// to the gateway (ai.GatewayRouted).
+func (p *Provider) ViaGateway() bool { return p.opts.GatewayToken != nil }
+
+var _ ai.GatewayRouted = (*Provider)(nil)
 
 // Factory returns an ai.ProviderFactory that builds providers with opts.
 func Factory(opts Options) ai.ProviderFactory {
