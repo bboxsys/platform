@@ -300,13 +300,13 @@ func New(o Options) (*Instance, error) {
 		if serviceProviders[ai.ProviderGateway] == nil {
 			serviceProviders[ai.ProviderGateway] = g.factory(o.Effort, o.Logger)
 		}
-		cred := g.credential()
+		cred := g.credential(g.Alias)
 		// Build one provider now, so a URL that is not a /v1 base fails
 		// the start rather than the first run.
 		if _, err := serviceProviders[ai.ProviderGateway](cred); err != nil {
 			return nil, fmt.Errorf("ai/instance: model gateway: %w", err)
 		}
-		credentials = gatewayCredentials{inner: o.Credentials, model: cred}
+		credentials = gatewayCredentials{inner: o.Credentials, gw: g}
 	}
 	if err := os.MkdirAll(o.Dir, 0o700); err != nil {
 		return nil, fmt.Errorf("ai/instance: create %s: %w", o.Dir, err)

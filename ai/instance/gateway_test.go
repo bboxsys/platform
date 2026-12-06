@@ -31,11 +31,13 @@ func TestModelGateway(t *testing.T) {
 	t.Cleanup(func() { inst2.Close() })
 	assert.Len(t, host, 1, "the host's map is not changed")
 
-	creds := gatewayCredentials{inner: inst2.Options().Credentials, model: gw.credential()}
-	for _, name := range []string{"", "claude", "anything"} {
+	creds := gatewayCredentials{inner: inst2.Options().Credentials, gw: gw}
+	// Any name the gateway does not offer, the old "gateway" included, is
+	// the default alias.
+	for _, name := range []string{"", GatewayCredentialName, "claude", "anything"} {
 		c, err := creds.Model(context.Background(), "A", "U", name)
 		require.NoError(t, err)
-		assert.Equal(t, ai.Credential{Name: GatewayCredentialName, ResourceType: ai.ResourceTypeModel, Provider: ai.ProviderGateway, Endpoint: gw.URL, Model: gw.Alias}, c)
+		assert.Equal(t, ai.Credential{Name: gw.Alias, ResourceType: ai.ResourceTypeModel, Provider: ai.ProviderGateway, Endpoint: gw.URL, Model: gw.Alias}, c)
 	}
 	got, err := creds.Embedding(context.Background(), "A", "U", "")
 	require.NoError(t, err)
@@ -66,4 +68,36 @@ func TestModelGateway(t *testing.T) {
 		_, err := New(Options{Name: "gw_bad", Dir: t.TempDir(), ModelGateway: bad})
 		assert.Error(t, err)
 	}
+}
+
+// With Aliases, each is offered as its own model credential, the default
+// first, and a name among them resolves to it.
+func TestModelGatewayChoices(t *testing.T) {
+	token := func(context.Context) (string, error) { return "t", nil }
+	gw := &ModelGateway{URL: "https://gateway.example.com/v1", Alias: "claude-opus-5-5",
+		Aliases: []string{"claude-sonnet-5-5", "claude-opus-5-5", "", "claude-haiku-5-5"}, Token: token}
+	creds := gatewayCredentials{gw: gw}
+	all, err := creds.Models(context.Background(), "A", "U")
+	require.NoError(t, err)
+	var names []string
+	for _, c := range all {
+		names = append(names, c.Name)
+		assert.Equal(t, c.Name, c.Model)
+		assert.Equal(t, ai.ProviderGateway, c.Provider)
+		assert.Equal(t, gw.URL, c.Endpoint)
+	}
+	assert.Equal(t, []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"}, names)
+	c, err := creds.Model(context.Background(), "A", "U", "claude-haiku-5-5")
+	require.NoError(t, err)
+	assert.Equal(t, "claude-haiku-5-5", c.Model)
+
+	// The factory builds for the alias it is handed, and the default for
+	// one it does not offer; never another endpoint.
+	f := gw.factory("", nil)
+	p, err := f(ai.Credential{Model: "claude-haiku-5-5", Endpoint: "https://elsewhere.example.com/v1"})
+	require.NoError(t, err)
+	assert.Equal(t, "claude-haiku-5-5", p.Model())
+	p, err = f(ai.Credential{Model: "not-offered"})
+	require.NoError(t, err)
+	assert.Equal(t, "claude-opus-5-5", p.Model())
 }

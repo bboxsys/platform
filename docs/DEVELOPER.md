@@ -1144,7 +1144,7 @@ instance.New(instance.Options{Name, Service, Dir, Credentials, ModelGateway, Pro
     SetupTimeout, AllowWrites, OpenAPI, Handler, ToolPrefix, ToolFilter,
     Publisher, Local, UsageRetention, HeartbeatInterval, Version, Logger}) (*Instance, error)
     // own store {Dir}/ai.db and index {Dir}/index; usage recorder started
-instance.ModelGateway{URL, Alias, Token, HTTPClient} // model calls through the model gateway; Credentials optional then
+instance.ModelGateway{URL, Alias, Aliases, Token, HTTPClient} // model calls through the model gateway; Credentials optional then
 serverhost.New(srv *server.Server, opts) (*instance.Instance, error)  // ai/instance/serverhost: Publisher, Handler, Name, Logger from srv
 (*Instance).Mount(r *mux.Router, prefix string, bearer, requireAdmin func(http.HandlerFunc) http.HandlerFunc)
     // service routes, documents (POST requireAdmin), credentials/test, credentials/models, and /mcp
@@ -1244,14 +1244,17 @@ Messages API passed through, streaming included), `Alias` the gateway
 alias of type `messages` it names as the model (named after the Claude
 model id it serves, e.g. `claude-opus-5-5`), `Token` the bearer of each
 request, called per request, and `HTTPClient` carries the TLS roots of
-the gateway's certificate. Every caller gets that one model: `Status`
-lists it as `{name: "gateway", provider: "gateway", model: <alias>}`, and
-the service resolves it whatever credential a session names, so a session
-made before the switch goes on (its model must be the alias, or the
-gateway answers 404). Embedding, rerank and MCP server credentials still
+the gateway's certificate. `Alias` is the default model; `Aliases` are
+the other `messages` aliases a conversation may choose (grant the
+assistant's identity each one). `Status` lists one model credential per
+alias, `{name: <alias>, provider: "gateway", model: <alias>}`, the default
+first; a session starts on any of them and `PATCH /sessions/{id}` with
+`credential` switches it. A session that names no offered alias (one made
+with a vault credential, or named `gateway` before there was a choice)
+goes on with `Alias`. Embedding, rerank and MCP server credentials still
 come from `Credentials` (nil is allowed with a gateway), and the
 credential test still tests the vault's. The gateway's provider is the
-service's alone and always built from `URL` and `Alias`: the credential
+service's alone and always built from `URL` and an offered alias: the credential
 test and the model list, which build providers from what a caller names or
 sends, cannot reach it, so the token goes nowhere else. A URL that is not
 a `/v1` base, or a missing alias or token, fails `New` naming the field.
@@ -1277,7 +1280,8 @@ err = adminServer.StartAI(admin.AIOptions{
     Dir: root,
     ModelGateway: &instance.ModelGateway{
         URL:        "https://" + host + ":9930/v1",
-        Alias:      "claude-opus-5-5",
+        Alias:      "claude-opus-5-5",                       // the default
+        Aliases:    []string{"claude-sonnet-5-5", "claude-haiku-5-5"}, // also offered
         HTTPClient: gatewayClient,           // TLS roots of the gateway's certificate; nil: the system roots
         // Token nil: the admin's own identity
     },

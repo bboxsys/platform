@@ -216,10 +216,13 @@ type MessageInput struct {
 	Content string `json:"content"`
 }
 
-// SessionUpdate is the body of UpdateSession. Title is required; an empty
-// one clears the title.
+// SessionUpdate is the body of UpdateSession: at least one field. An
+// empty Title clears the title. Credential switches the session to
+// another model credential the caller may use (one Status lists), from
+// the next message on; it must be of the same provider kind.
 type SessionUpdate struct {
-	Title *string `json:"title"`
+	Title      *string `json:"title,omitempty"`
+	Credential *string `json:"credential,omitempty"`
 }
 
 // MaxTitleRunes bounds a session title.
@@ -372,9 +375,11 @@ func (s *Service) GetSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, session)
 }
 
-// UpdateSession renames one of the caller's sessions. It takes the
-// session's run lock, so it answers 409 while a run is in progress instead
-// of overwriting what the run persists.
+// UpdateSession renames one of the caller's sessions or switches its model
+// credential. It takes the session's run lock, so it answers 409 while a
+// run is in progress instead of overwriting what the run persists. A
+// credential the caller may not use is a 404; one of another provider
+// kind is a 409, since a conversation is not moved between providers.
 func (s *Service) UpdateSession(w http.ResponseWriter, r *http.Request) {
 	caller := CallerFromRequest(r)
 	if !s.requireCaller(w, caller) {
@@ -384,18 +389,21 @@ func (s *Service) UpdateSession(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if in.Title == nil {
-		writeError(w, http.StatusBadRequest, "title is required")
+	if in.Title == nil && in.Credential == nil {
+		writeError(w, http.StatusBadRequest, "title or credential is required")
 		return
 	}
-	title := strings.TrimSpace(*in.Title)
-	if utf8.RuneCountInString(title) > MaxTitleRunes {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("title is longer than %d characters", MaxTitleRunes))
-		return
+	var title string
+	if in.Title != nil {
+		title = strings.TrimSpace(*in.Title)
+		if utf8.RuneCountInString(title) > MaxTitleRunes {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("title is longer than %d characters", MaxTitleRunes))
+			return
+		}
 	}
 	key := runKey(caller, mux.Vars(r)["id"])
 	if !s.lock(key) {
-		writeError(w, http.StatusConflict, "a run is in progress on this session; rename it when the run ends")
+		writeError(w, http.StatusConflict, "a run is in progress on this session; change it when the run ends")
 		return
 	}
 	defer s.unlock(key)
@@ -403,15 +411,62 @@ func (s *Service) UpdateSession(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if session.Title != title {
+	changed := false
+	if in.Title != nil && session.Title != title {
 		session.Title = title
+		changed = true
+	}
+	if in.Credential != nil && *in.Credential != session.Credential {
+		if !s.offersModel(r.Context(), caller, *in.Credential) {
+			writeError(w, http.StatusNotFound, "no such model credential")
+			return
+		}
+		cred, provider, ok := s.resolveProvider(w, r.Context(), caller, *in.Credential)
+		if !ok {
+			return
+		}
+		if session.Provider != "" && session.Provider != provider.Name() {
+			writeError(w, http.StatusConflict, fmt.Sprintf("session was created with provider %s; start a new session for %s", session.Provider, provider.Name()))
+			return
+		}
+		session.Credential = cred.Name
+		session.Model = provider.Model()
+		changed = true
+	}
+	if changed {
 		if err := s.opts.Sessions.Put(r.Context(), session); err != nil {
-			s.logErr(err, "ai: rename session")
-			writeError(w, http.StatusInternalServerError, "renaming the session failed")
+			s.logErr(err, "ai: update session")
+			writeError(w, http.StatusInternalServerError, "updating the session failed")
 			return
 		}
 	}
 	writeJSON(w, http.StatusOK, session.Summary())
+}
+
+// offersModel reports whether name is a model credential the caller may
+// choose: the default or one the lister lists, as Status shows them.
+func (s *Service) offersModel(ctx context.Context, caller Caller, name string) bool {
+	if name == "" {
+		return false
+	}
+	if def, err := s.opts.Credentials.Model(ctx, caller.AccountID, caller.UserID, ""); err == nil && def.Name == name {
+		return true
+	}
+	lister, ok := s.opts.Credentials.(CredentialLister)
+	if !ok {
+		return false
+	}
+	all, err := lister.Models(ctx, caller.AccountID, caller.UserID)
+	if err != nil {
+		s.logErr(err, "ai: model credentials")
+		return false
+	}
+	for _, c := range all {
+		if c.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // DeleteSession removes one of the caller's sessions.

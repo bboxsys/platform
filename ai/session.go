@@ -33,6 +33,7 @@ func (s *Session) Summary() SessionSummary {
 		Title:        s.Title,
 		Provider:     s.Provider,
 		Model:        s.Model,
+		Credential:   s.Credential,
 		MessageCount: len(s.Messages),
 		Usage:        s.Usage,
 		CreatedAt:    s.CreatedAt,
@@ -46,6 +47,7 @@ type SessionSummary struct {
 	Title        string    `json:"title,omitempty"`
 	Provider     string    `json:"provider"`
 	Model        string    `json:"model"`
+	Credential   string    `json:"credential,omitempty"`
 	MessageCount int       `json:"message_count"`
 	Usage        Usage     `json:"usage"`
 	CreatedAt    time.Time `json:"created_at"`
