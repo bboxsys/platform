@@ -27,11 +27,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// testPKI is a self-signed localhost certificate on disk, used as server
-// certificate, client certificate and CA alike, as in a dev profile.
+// testPKI is a localhost certificate on disk and the CA that signed it.
+// newTestPKI makes a self-signed one, used as server certificate, client
+// certificate and CA alike, as in a dev profile.
 type testPKI struct {
-	keyFile, certFile string
-	key, cert         []byte
+	keyFile, certFile, caFile string
+	key, cert, ca             []byte
 }
 
 func newTestPKI(t *testing.T) testPKI {
@@ -61,6 +62,7 @@ func newTestPKI(t *testing.T) testPKI {
 		key:      pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}),
 		cert:     pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
 	}
+	p.caFile, p.ca = p.certFile, p.cert
 	require.NoError(t, os.WriteFile(p.keyFile, p.key, 0600))
 	require.NoError(t, os.WriteFile(p.certFile, p.cert, 0600))
 	return p
@@ -85,7 +87,7 @@ func startTestAdmin(t *testing.T, p testPKI, storeLocation string, port int) *ad
 		Component:   "admin_server",
 		PrivateKey:  p.key,
 		Certificate: p.cert,
-		CA:          p.cert,
+		CA:          p.ca,
 		HTTPPort:    port,
 		Metadata: map[string]interface{}{
 			"storeLocation":        storeLocation,
@@ -99,7 +101,7 @@ func startTestAdmin(t *testing.T, p testPKI, storeLocation string, port int) *ad
 	require.NoError(t, err)
 	go adminServer.Start()
 	pool := x509.NewCertPool()
-	pool.AppendCertsFromPEM(p.cert)
+	pool.AppendCertsFromPEM(p.ca)
 	require.Eventually(t, func() bool {
 		conn, err := tls.Dial("tcp", fmt.Sprintf("localhost:%d", port), &tls.Config{RootCAs: pool})
 		if err != nil {
@@ -111,7 +113,9 @@ func startTestAdmin(t *testing.T, p testPKI, storeLocation string, port int) *ad
 	return adminServer
 }
 
-func jetStreamControllerConfig(t *testing.T, adminServer *admin.AdminServer, p testPKI, adminPort int, storeDir string) ControllerConfig {
+// testControllerConfig is a controller in operator mode with the admin
+// server as URL account resolver.
+func testControllerConfig(t *testing.T, adminServer *admin.AdminServer, p testPKI, adminPort int) ControllerConfig {
 	t.Helper()
 	sysAccountID, err := adminServer.GetSysAccountID()
 	require.NoError(t, err)
@@ -122,14 +126,20 @@ func jetStreamControllerConfig(t *testing.T, adminServer *admin.AdminServer, p t
 		Port:            freePort(t),
 		KeyFile:         p.keyFile,
 		CertFile:        p.certFile,
-		CAFile:          p.certFile,
+		CAFile:          p.caFile,
 		OperatorJWT:     operatorJWT,
 		SystemAccountID: sysAccountID,
 		ResolverURL:     fmt.Sprintf("https://localhost:%d/jwt/v1/accounts/", adminPort),
-		JetStream:       true,
-		StoreDir:        storeDir,
-		JetStreamDomain: "test",
 	}
+}
+
+func jetStreamControllerConfig(t *testing.T, adminServer *admin.AdminServer, p testPKI, adminPort int, storeDir string) ControllerConfig {
+	t.Helper()
+	cfg := testControllerConfig(t, adminServer, p, adminPort)
+	cfg.JetStream = true
+	cfg.StoreDir = storeDir
+	cfg.JetStreamDomain = "test"
+	return cfg
 }
 
 func controllerURL(cfg ControllerConfig) string {
@@ -143,7 +153,7 @@ func connect(t *testing.T, p testPKI, url string, creds *user.Credentials) *nats
 	cert, err := tls.X509KeyPair(p.cert, p.key)
 	require.NoError(t, err)
 	pool := x509.NewCertPool()
-	pool.AppendCertsFromPEM(p.cert)
+	pool.AppendCertsFromPEM(p.ca)
 	nc, err := nats.Connect(url,
 		nats.Secure(&tls.Config{Certificates: []tls.Certificate{cert}, RootCAs: pool, ServerName: "localhost", MinVersion: tls.VersionTLS12}),
 		nats.UserJWTAndSeed(creds.JWT, creds.Seed),
@@ -282,7 +292,7 @@ func TestJetStreamMigrationReachesRunningController(t *testing.T) {
 		ControllerURL: controllerURL(cfg),
 		PrivateKey:    p.key,
 		Certificate:   p.cert,
-		CA:            p.cert,
+		CA:            p.ca,
 	})
 	require.NoError(t, err)
 

@@ -239,6 +239,10 @@ type ControllerConfig struct {
 	SystemAccountID    string `json:"system_account_id" toml:"system_account_id"`
 	OperatorID         string `json:"operator_id" toml:"operator_id"`
 	InsecureSkipVerify bool   `json:"insecure_skip_verify" toml:"insecure_skip_verify"`
+	// NoClientCertificates stops the embedded controller asking NATS clients
+	// for a TLS certificate; the user JWT still authenticates them. Off by
+	// default.
+	NoClientCertificates bool `json:"no_client_certificates" toml:"no_client_certificates"`
 	// JetStream turns on JetStream in the embedded controller; off by
 	// default. StoreDir is where it keeps streams (a host may default it
 	// under app.root_path). JetStreamMaxMemory and JetStreamMaxStore are

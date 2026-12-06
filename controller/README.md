@@ -8,6 +8,7 @@ server's `/jwt/v1/accounts/` URL. Clients connect over TLS with a user JWT.
 ctrl := controller.NewController(controller.ControllerConfig{
     Application, Port, MonitorPort, OperatorJWT, SystemAccountID,
     ResolverURL, ResolverServerName, KeyFile, CertFile, CAFile,
+    InsecureSkipVerify, NoClientCertificates,
     JetStream, StoreDir, JetStreamMaxMemory, JetStreamMaxStore, JetStreamDomain,
 })
 ctrl.Start()   // blocks until the server takes connections
@@ -15,6 +16,21 @@ defer ctrl.Close()
 ```
 
 `NewController` and `Start` exit the process on error.
+
+## Client certificates
+
+By default a client must present a TLS certificate signed by `CAFile` and
+good for client authentication, as well as its user JWT.
+`NoClientCertificates` (`controller.no_client_certificates`) turns the
+certificate off: the server still serves TLS with `CertFile` and `KeyFile`,
+asks clients for no certificate, and authenticates them by user JWT and
+nkey as before.
+
+Set it where clients have no certificate to present. On OpenShift a pod has
+a service-serving certificate, which is for server authentication only; the
+server refuses it in the TLS handshake and no client connects. The
+`messenger` client needs no change: it still takes a certificate and key,
+and does not send them to a server that does not ask.
 
 ## Signals
 

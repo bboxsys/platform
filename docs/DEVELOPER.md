@@ -497,6 +497,7 @@ controller.NewController(controller.ControllerConfig{
     Port, MonitorPort, OperatorJWT, SystemAccountID,
     ResolverURL, ResolverServerName,        // ServerName = SNI through a TCP proxy
     KeyFile, CertFile, CAFile, InsecureSkipVerify,
+    NoClientCertificates,                   // ask NATS clients for no TLS certificate
     JetStream, StoreDir,                    // off by default; StoreDir required when on
     JetStreamMaxMemory, JetStreamMaxStore,  // bytes over all streams; 0 lets the server choose
     JetStreamDomain,                        // empty is the default domain
@@ -526,6 +527,20 @@ The resolver connection trusts the system roots plus `CAFile`, so an admin
 server with a private or self-signed certificate verifies as long as that
 certificate (or its CA) is the configured `security.ca_file`.
 `InsecureSkipVerify` should not be needed outside throwaway setups.
+
+By default a NATS client must present a TLS certificate signed by `CAFile`
+and good for client authentication, on top of its user JWT.
+`NoClientCertificates` (`controller.no_client_certificates` in
+`cmd/admin`) drops that layer: the server still serves TLS with its own
+certificate, asks clients for none, and authenticates every client by its
+user JWT and nkey as before. Set it where clients have no such
+certificate. An OpenShift service-serving certificate is for server
+authentication only, and the server refuses it in the TLS handshake
+(`x509: certificate specifies an incompatible key usage`), before it looks
+at the JWT. The messenger client is unchanged: it still needs a
+certificate and key that parse, and never sends them to a server that does
+not ask. The resolver connection is the same either way.
+`controller/clientcert_test.go` pins both modes.
 
 OperatorJWT/SystemAccountID come from config or, in the all-in-one
 process, from `adminServer.GetOperatorJWT()` / `GetSysAccountID()`.

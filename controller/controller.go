@@ -32,6 +32,14 @@ type ControllerConfig struct {
 	CertFile           string `json:"cert_file"`
 	CAFile             string `json:"ca_file"`
 	InsecureSkipVerify bool   `json:"insecure_skip_verify"`
+	// NoClientCertificates stops the server asking NATS clients for a TLS
+	// certificate. It still serves TLS with CertFile and KeyFile, and every
+	// client is still authenticated by its user JWT and nkey. It is off by
+	// default: a client must then present a certificate signed by CAFile.
+	// Set it where clients have no certificate they can present, as on
+	// OpenShift, whose service-serving certificates are for server
+	// authentication only.
+	NoClientCertificates bool `json:"no_client_certificates"`
 
 	// JetStream turns on JetStream in the embedded server. It is off by
 	// default. An account uses it only when its JWT carries JetStream
@@ -107,18 +115,23 @@ func NewController(controllerConfig ControllerConfig) *Controller {
 	}
 	options.AccountResolver = accountsResolver
 
-	// TLS config for the NATS server (client connections)
+	// TLS config for the NATS server (client connections). Verify makes the
+	// server require a client certificate signed by CAFile; without it the
+	// server asks for none. The user JWT authenticates a client either way.
 	tlsConfig, err := natsd.GenTLSConfig(&natsd.TLSConfigOpts{
 		CertFile: controllerConfig.CertFile,
 		KeyFile:  controllerConfig.KeyFile,
 		CaFile:   controllerConfig.CAFile,
-		Verify:   true,
+		Verify:   !controllerConfig.NoClientCertificates,
 		Insecure: false,
 	})
 	if err != nil {
 		l.Fatal(fmt.Sprintf("new controller: error generating TLS config: %v", err))
 	}
 	options.TLSConfig = tlsConfig
+	if controllerConfig.NoClientCertificates {
+		l.Info("clients are not asked for a TLS certificate (NoClientCertificates=true); the user JWT authenticates them")
+	}
 
 	// TLS config for account resolver (fetching JWTs from admin server)
 	// In test mode, skip certificate verification for self-signed certs
@@ -128,7 +141,9 @@ func NewController(controllerConfig ControllerConfig) *Controller {
 			InsecureSkipVerify: true,
 		}
 	} else {
-		// Clone the TLS config to avoid modifying the original
+		// Clone the TLS config to avoid modifying the original. ClientAuth
+		// comes along and means nothing on an outbound connection, so the
+		// resolver is the same with and without NoClientCertificates.
 		resolverTLSConfig := tlsConfig.Clone()
 		// GenTLSConfig loads CAFile into ClientCAs only, so an outbound
 		// resolver connection would verify the admin server against the
