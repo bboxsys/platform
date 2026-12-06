@@ -154,7 +154,25 @@ const upstreamColumns: Column<GatewayUpstream>[] = [
   { key: 'aliases', label: 'Aliases', value: u => u.aliases.join(', ') },
   { key: 'last_error', label: 'Last failure', value: u => u.last_error ?? '' },
   { key: 'last_ok_at', label: 'Last success', value: u => u.last_ok_at ?? '' },
+  { key: 'balance', label: 'Budget left', value: u => u.balance?.remaining_usd ?? -1 },
 ]
+
+// balanceText says what is left of an upstream's budget: "$42.50 of $50.00",
+// "$7.50 used" without a limit, "-" when it cannot be known.
+function balanceText(b?: GatewayUpstream['balance']): string {
+  if (!b) return '-'
+  const usd = (v: number) => '$' + v.toFixed(2)
+  if (b.remaining_usd != null && b.limit_usd != null) return usd(b.remaining_usd) + ' of ' + usd(b.limit_usd)
+  return usd(b.used_usd) + ' used'
+}
+
+function balanceTitle(b?: GatewayUpstream['balance']): string {
+  if (!b) return 'No balance: OpenRouter reports one; set monthly_limit_usd for others'
+  const how = b.source === 'estimate'
+    ? 'Estimate: the monthly limit less the cost this gateway recorded this ' + b.period
+    : 'From OpenRouter, for the key (' + b.period + ')'
+  return b.error ? how + '. Last check failed: ' + b.error : how
+}
 
 // ---- Aliases --------------------------------------------------------------
 
@@ -529,6 +547,9 @@ function setTab(v: string | number) {
       </template>
       <template #cell-last_ok_at="{ row }">
         <span class="text-muted-foreground">{{ row.last_ok_at ? fmtRelative(row.last_ok_at) : '-' }}</span>
+      </template>
+      <template #cell-balance="{ row }">
+        <span :class="row.balance ? '' : 'text-muted-foreground'" :title="balanceTitle(row.balance)">{{ balanceText(row.balance) }}</span>
       </template>
     </DataTable>
 

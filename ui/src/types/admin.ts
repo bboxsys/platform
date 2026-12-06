@@ -790,6 +790,17 @@ export interface AIUsageRunsPage {
 // /api/v1/ai/gateway serves it. These mirror ai/gateway/admin.go.
 
 // One upstream (GET /api/v1/ai/gateway/upstreams). Never carries the key.
+export interface GatewayBalance {
+  source: 'openrouter' | 'estimate'
+  limit_usd?: number
+  remaining_usd?: number
+  used_usd: number
+  // daily, weekly, monthly, total (OpenRouter) or month (estimate).
+  period: string
+  checked_at: string
+  error?: string
+}
+
 export interface GatewayUpstream {
   name: string
   // openai_compatible or anthropic.
@@ -807,6 +818,9 @@ export interface GatewayUpstream {
   last_error_at?: string
   last_ok_at?: string
   aliases: string[]
+  // What is left of the upstream's budget: OpenRouter's from its API, or
+  // monthly_limit_usd less the gateway's recorded cost (an estimate).
+  balance?: GatewayBalance
 }
 
 // An alias's prices: decimal US dollars per million tokens, as strings so

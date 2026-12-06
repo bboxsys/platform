@@ -252,6 +252,16 @@ type Upstream struct {
 	// set it false for a local server that refuses unknown fields. An
 	// anthropic upstream never sends one.
 	ProviderPolicy *bool `mapstructure:"provider_policy"`
+	// MonthlyLimitUSD, a decimal amount of US dollars, is the spend limit
+	// set at the provider for a month (Anthropic's, for one, which no
+	// API reports). The upstreams view then shows it less the cost the
+	// gateway recorded for the upstream this UTC month, as an estimate.
+	// OpenRouter's limit is read from its API instead.
+	MonthlyLimitUSD string `mapstructure:"monthly_limit_usd"`
+	// BalanceAPI names the provider API the upstream's balance is read
+	// from: "openrouter" (GET {base_url}/key), "none", or empty to use
+	// OpenRouter's when base_url is openrouter.ai.
+	BalanceAPI string `mapstructure:"balance_api"`
 }
 
 // SendsProviderPolicy reports whether calls carry the provider object.
@@ -387,6 +397,12 @@ func (c Config) Validate() error {
 		}
 		if u.Timeout < 0 {
 			errs = append(errs, fmt.Errorf("%s.timeout must not be negative", key))
+		}
+		if u.BalanceAPI != "" && u.BalanceAPI != BalanceOpenRouter && u.BalanceAPI != "none" {
+			errs = append(errs, fmt.Errorf("%s.balance_api must be %s or none", key, BalanceOpenRouter))
+		}
+		if _, err := ParseUSD(u.MonthlyLimitUSD); err != nil {
+			errs = append(errs, fmt.Errorf("%s.monthly_limit_usd %s", key, err))
 		}
 	}
 	for _, name := range sortedKeys(c.Aliases) {

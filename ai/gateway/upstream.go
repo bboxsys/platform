@@ -60,6 +60,8 @@ type upstream struct {
 	lastErrAt time.Time
 	lastOKAt  time.Time
 	keyState  string
+
+	balance balanceCache
 }
 
 // keyFile follows an upstream's credential_file.

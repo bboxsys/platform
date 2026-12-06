@@ -38,6 +38,10 @@ type UpstreamStatus struct {
 	LastOKAt    *time.Time `json:"last_ok_at,omitempty"`
 	// Aliases are the aliases that call this upstream.
 	Aliases []string `json:"aliases"`
+	// Balance is what is left of the upstream's budget: OpenRouter's
+	// from its API, others from monthly_limit_usd as an estimate. Absent
+	// when there is no way to know.
+	Balance *Balance `json:"balance,omitempty"`
 }
 
 // AliasInfo is one alias as GET /api/v1/gateway/aliases shows it.
@@ -149,6 +153,7 @@ func (s *Server) handleUpstreams(w http.ResponseWriter, r *http.Request) {
 		if st.Aliases == nil {
 			st.Aliases = []string{}
 		}
+		st.Balance = s.balance(r.Context(), up)
 		up.mu.Lock()
 		st.LastError = up.lastError
 		if !up.lastErrAt.IsZero() {

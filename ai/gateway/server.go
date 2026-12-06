@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	admin "github.com/bboxsys/platform/admin/client"
 	"github.com/bboxsys/platform/ai/usage"
@@ -180,9 +181,11 @@ func NewServer(o Options) (*Server, error) {
 		return nil, err
 	}
 	rec, err := usage.NewRecorder(usage.RecorderOptions{
-		Instance:  UsageInstance,
-		Service:   ServiceName,
-		Store:     st,
+		Instance: UsageInstance,
+		Service:  ServiceName,
+		Store:    st,
+		// A month's estimate (balance.go) reads the month's records.
+		Retention: 35 * 24 * time.Hour,
 		Publisher: o.UsagePublisher,
 		Local:     o.UsageLocal,
 		Logger:    base.Logger,

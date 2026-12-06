@@ -1608,6 +1608,8 @@ lower-case letters, digits, `-`, `_`, `.`.
 | `upstreams.{name}.credential_file` | optional file imported into that credential at start and again when it changes (checked at most every 30 s on use); trimmed |
 | `upstreams.{name}.timeout` | per call, e.g. `"60s"` (default) |
 | `upstreams.{name}.provider_policy` | default true on `openai_compatible`: send the alias's data policy as OpenRouter's `provider` object; false for a local server that refuses it. Never sent to `anthropic` |
+| `upstreams.{name}.monthly_limit_usd` | the spend limit set at the provider for a month, as a decimal string; the upstreams view shows it less the cost the gateway recorded for the upstream this UTC month, as an estimate (Anthropic reports no balance to an API key) |
+| `upstreams.{name}.balance_api` | `openrouter` reads the balance from `GET {base_url}/key` with the upstream's key (the key's `limit`, `limit_remaining`, usage for its `limit_reset` period; kept 5 minutes), `none` turns balances off; empty uses OpenRouter's when `base_url` is openrouter.ai |
 | `aliases.{name}.type` | `embedding`, `rerank`, `chat` (openai_compatible) or `messages` (anthropic; name the alias after the Claude model id) |
 | `aliases.{name}.upstream`, `.model` | the upstream and its model id |
 | `aliases.{name}.dimensions` | embedding only: fixed size, a guarantee (below) |
@@ -1633,7 +1635,7 @@ lower-case letters, digits, `-`, `_`, `.`.
 | `POST /v1/messages` | granted | Anthropic Messages, passed through: the body byte for byte but for `model` when the alias names another; `anthropic-version` (default `2023-06-01`) and `anthropic-beta` forwarded unfiltered; `?beta=true` passed on; a stream relayed event by event with a flush per event, pings included. The caller's `Authorization`/`x-api-key` never goes upstream |
 | `POST /v1/messages/count_tokens` | granted | passed through like messages; logged, no usage record, no budget |
 | the same under `/api/v1/` | granted | for callers over NATS: `natsapi` bridges `/api/` paths only, and a stream arrives whole there |
-| `GET /api/v1/gateway/upstreams` | administrators | name, kind, base URL, credential name, `key_present`, `key_problem`, last failure kind and times; never the key |
+| `GET /api/v1/gateway/upstreams` | administrators | name, kind, base URL, credential name, `key_present`, `key_problem`, last failure kind and times, and `balance` `{source: openrouter|estimate, limit_usd, remaining_usd, used_usd, period, checked_at, error}` when one can be known; never the key |
 | `GET /api/v1/gateway/aliases` | administrators | each alias with its fixed parameters, data policy and providers |
 | `GET /api/v1/gateway/grants` | administrators | stored and static grants (`static: true`, read-only) |
 | `PUT /api/v1/gateway/grants/{identity}` | administrators | body `{aliases: [...]}`, `"*"` for all; records `updated_by` and `updated_at`; unknown alias 400, static 409 |
