@@ -1235,6 +1235,15 @@ in `{Dir}/ai`, into the new layout. `cmd/admin` calls it unless
 `ai.effort`, only when set, overrides every credential's `ai_effort` tag
 (otherwise the tag applies, then `medium`).
 
+`AIOptions.Tools` adds the host's own tools to every run, built per
+caller (`func(ctx, ai.Caller) ([]ai.Tool, error)`), and
+`AIOptions.Instructions` appends the host's guidance to the system prompt.
+A product service's reads fit there: `apitool.FromOpenAPI` over the
+service's OpenAPI document and its handler gives one tool per operation,
+dispatched with the caller's bearer, so the service applies the caller's
+own grants; GET operations are read-only and need no approval. They are
+offered on `/mcp` too.
+
 **Through the model gateway.** With `instance.Options.ModelGateway` (and
 `admin.AIOptions.ModelGateway`, which passes it on) the assistant calls
 its model through the platform's model gateway (section 18) and reads no

@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -101,6 +102,17 @@ type AIOptions struct {
 	// grants that identity the alias. Nil calls the model with the
 	// caller's vault credential, as before.
 	ModelGateway *instance.ModelGateway
+	// Tools adds tools of the host's own to every run, after the admin
+	// API's (a name already taken is skipped and logged): for example a
+	// product service's read operations, built with apitool from its
+	// OpenAPI document and dispatched with the caller's bearer, so the
+	// service applies the caller's own grants. Read-only tools run
+	// without approval; others follow AllowWrites. They are offered on
+	// /mcp too. Optional.
+	Tools func(ctx context.Context, c ai.Caller) ([]ai.Tool, error)
+	// Instructions are appended to the system prompt: the host's standing
+	// guidance, for example what its tools cover. Optional.
+	Instructions []string
 }
 
 // StartAI hosts the assistant as an ai/instance named AdminNATSService:
@@ -172,6 +184,8 @@ func (adminServer *AdminServer) StartAI(opts AIOptions) error {
 		Local:        local,
 		Version:      opts.Version,
 		ModelGateway: opts.ModelGateway,
+		Tools:        opts.Tools,
+		Instructions: opts.Instructions,
 		Logger:       adminServer.Logger,
 	})
 	if err != nil {
