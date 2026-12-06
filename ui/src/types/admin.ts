@@ -538,6 +538,9 @@ export interface AISessionSummary {
   title?: string
   provider: string
   model: string
+  // The vault name of the model credential (a gateway alias in gateway
+  // mode); absent from an older server.
+  credential?: string
   message_count: number
   usage: AIUsage
   created_at: string
@@ -547,6 +550,16 @@ export interface AISessionSummary {
 export interface AISessionInput {
   title?: string
   // The vault name of the model credential; empty picks the first visible.
+  credential?: string
+}
+
+// A change to a session: either field may be left out. A new credential
+// switches the conversation's model from the next message on; it must be
+// of the same provider kind as the session's (409 otherwise).
+export interface AISessionUpdate {
+  // An empty title clears it.
+  title?: string
+  // The vault name of the model credential, as status lists it.
   credential?: string
 }
 
@@ -576,8 +589,8 @@ export interface AIStatus {
   enabled: boolean
   // The credential a session gets when none is named.
   model: AICredentialRef | null
-  // Every model credential the caller may name when creating a session,
-  // the default first.
+  // Every model credential the caller may name when creating a session or
+  // switching one, the default first.
   models: AICredentialRef[]
   embedding: AICredentialRef | null
   tools: string[]

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ChevronDownIcon, ChevronRightIcon, PencilIcon, PlusIcon, SendIcon, SquareIcon, Trash2Icon, WrenchIcon } from '@lucide/vue'
-import type { AIEvent, AISession, AISessionSummary, AIStatus, AIToolCall, AIToolResult, AIUsage } from '../../types/admin'
+import type { AICredentialRef, AIEvent, AISession, AISessionSummary, AIStatus, AIToolCall, AIToolResult, AIUsage } from '../../types/admin'
 import type { AssistantApi } from '../../lib/assistantApi'
 import { errorMessage, useAsync } from '../../composables/useAsync'
 import { fmtInt, fmtRelative } from '../../lib/format'
@@ -15,7 +15,7 @@ import AssistantMarkdown from './AssistantMarkdown.vue'
 
 // A conversation with ONE assistant: its sessions, the transcript of the
 // open one with tool calls and results inline (collapsed), the streamed
-// run in progress, token usage, and the composer. The host picks the
+// run in progress, token usage, the model picker, and the composer. The host picks the
 // assistant (the api prop is bound to it) and keys this component by that
 // choice, so a switch remounts it and no reply can land in another
 // assistant's store. Two layouts share every piece of state: `page` lists
@@ -71,7 +71,10 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => controller?.abort())
 
-watch(() => sending.value || loadingSession.value || status.loading.value || sessions.loading.value, v => { busy.value = v }, { immediate: true })
+// A model switch in flight on the open session.
+const switching = ref(false)
+
+watch(() => sending.value || loadingSession.value || switching.value || status.loading.value || sessions.loading.value, v => { busy.value = v }, { immediate: true })
 
 const ready = computed(() => !!status.data.value?.enabled && !!status.data.value?.model)
 const unconfigured = computed(() => status.data.value !== null && !status.loading.value && !ready.value)
@@ -87,8 +90,58 @@ const newSessionModel = computed(() => {
   if (chosenModel.value && list.some(m => m.name === chosenModel.value)) return chosenModel.value
   return list[0]?.name ?? ''
 })
-function modelChoiceLabel(m: { name: string; model: string; provider: string }): string {
-  return `${m.name}: ${m.model || m.provider}`
+
+// The model picker, one select in the footer: before a session exists it
+// chooses the model of the next one; with a session open it switches that
+// session's model from the next message on. It always shows the open
+// session's credential. One the status does not list (a session made
+// before the picker, or on a credential removed since) shows as a disabled
+// entry of its own rather than as another model.
+const UNLISTED_MODEL = '__session_model__'
+// The credential being switched to, shown until the server answers.
+const pendingModel = ref<string | null>(null)
+
+function modelOptionLabel(m: AICredentialRef): string {
+  const id = m.model || m.provider
+  return m.name && m.name !== id ? `${id} (${m.name})` : id
+}
+
+const unlistedModel = computed<AICredentialRef | null>(() => {
+  const s = current.value
+  if (!s || models.value.some(m => m.name === s.credential)) return null
+  return { name: s.credential ?? '', provider: s.provider, model: s.model }
+})
+
+const pickerValue = computed(() => {
+  if (pendingModel.value !== null) return pendingModel.value
+  const s = current.value
+  if (!s) return newSessionModel.value
+  return unlistedModel.value ? UNLISTED_MODEL : (s.credential ?? '')
+})
+
+async function chooseModel(v: string) {
+  if (!v || v === UNLISTED_MODEL) return
+  const s = current.value
+  if (!s) {
+    chosenModel.value = v
+    return
+  }
+  if (v === s.credential || sending.value || switching.value) return
+  switching.value = true
+  pendingModel.value = v
+  try {
+    const u = await props.api.sessions.update(s.id, { credential: v })
+    const change = { credential: u.credential || v, provider: u.provider || s.provider, model: u.model || s.model }
+    if (current.value?.id === s.id) current.value = { ...current.value, ...change }
+    sessions.data.value = sessions.data.value.map(x => (x.id === s.id ? { ...x, ...change } : x))
+    // The next new session starts on the model chosen last.
+    chosenModel.value = v
+  } catch (e) {
+    emit('error', errorMessage(e))
+  } finally {
+    pendingModel.value = null
+    switching.value = false
+  }
 }
 
 // The stored transcript: assistant tool calls paired with the results the
@@ -433,27 +486,12 @@ defineExpose({ modelLabel, ready })
       <Button v-if="current" variant="ghost" size="icon-sm" aria-label="Delete session" :disabled="sending" @click="askDelete(currentSummary)"><Trash2Icon /></Button>
       <Button size="sm" variant="outline" :disabled="!ready || busy" aria-label="New session" @click="create()"><PlusIcon /> New</Button>
     </div>
-    <div v-if="layout === 'panel' && models.length > 1" class="flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-xs text-muted-foreground">
-      <span>Model</span>
-      <Select :model-value="newSessionModel" :disabled="sending" @update:model-value="v => (chosenModel = String(v))">
-        <SelectTrigger size="sm" class="min-w-0 flex-1" aria-label="Model for a new session"><SelectValue /></SelectTrigger>
-        <SelectContent>
-          <SelectItem v-for="m in models" :key="m.name" :value="m.name">{{ modelChoiceLabel(m) }}</SelectItem>
-        </SelectContent>
-      </Select>
-    </div>
 
     <div class="flex min-h-0 flex-1" :class="layout === 'page' && 'border-t'">
       <!-- Page layout: the sessions are a sidebar. -->
       <aside v-if="layout === 'page'" class="flex w-64 shrink-0 flex-col border-r" data-slot="assistant-sessions">
         <div class="flex items-center gap-1 border-b px-2 py-2">
-          <Select v-if="models.length > 1" :model-value="newSessionModel" :disabled="sending" @update:model-value="v => (chosenModel = String(v))">
-            <SelectTrigger size="sm" class="min-w-0 flex-1" aria-label="Model for a new session"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="m in models" :key="m.name" :value="m.name">{{ modelChoiceLabel(m) }}</SelectItem>
-            </SelectContent>
-          </Select>
-          <span v-else class="flex-1 px-1 text-xs text-muted-foreground">Sessions <span v-if="sessions.loading.value">(loading)</span></span>
+          <span class="flex-1 px-1 text-xs text-muted-foreground">Sessions <span v-if="sessions.loading.value">(loading)</span></span>
           <Button size="sm" :disabled="!ready || busy" @click="create()"><PlusIcon /> New session</Button>
         </div>
         <div class="min-h-0 flex-1 overflow-auto">
@@ -555,12 +593,29 @@ defineExpose({ modelLabel, ready })
               <Button v-if="sending" variant="outline" size="sm" @click="stop"><SquareIcon /> Stop</Button>
               <Button v-else size="sm" :disabled="!ready || !draft.trim()" @click="send"><SendIcon /> Send</Button>
             </div>
-            <div class="flex flex-wrap gap-x-3 text-xs tabular-nums text-muted-foreground">
+            <div class="flex flex-wrap items-center gap-x-3 text-xs tabular-nums text-muted-foreground">
               <span>{{ fmtInt(usage.input_tokens) }} in</span>
               <span>{{ fmtInt(usage.output_tokens) }} out</span>
               <span>{{ fmtInt(usage.cache_read_tokens) }} cache read</span>
               <span>{{ fmtInt(usage.cache_write_tokens) }} cache write</span>
-              <span v-if="modelLabel" class="ml-auto truncate" :title="modelLabel">{{ modelLabel }}</span>
+              <Select
+                v-if="models.length > 1"
+                :model-value="pickerValue"
+                :disabled="sending || switching || loadingSession"
+                @update:model-value="v => chooseModel(String(v))"
+              >
+                <SelectTrigger
+                  size="sm" class="ml-auto min-w-0 max-w-64 text-xs" data-slot="assistant-model"
+                  aria-label="Model" :title="current ? 'Model for this conversation' : 'Model for a new conversation'"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem v-if="unlistedModel" :value="UNLISTED_MODEL" disabled>{{ modelOptionLabel(unlistedModel) }}</SelectItem>
+                  <SelectItem v-for="m in models" :key="m.name" :value="m.name">{{ modelOptionLabel(m) }}</SelectItem>
+                </SelectContent>
+              </Select>
+              <span v-else-if="modelLabel" class="ml-auto truncate" :title="modelLabel">{{ modelLabel }}</span>
             </div>
           </div>
         </div>

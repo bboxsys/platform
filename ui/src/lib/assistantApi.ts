@@ -1,5 +1,5 @@
 import { HttpError, request, type RequestAuth, type RequestOptions } from './http'
-import type { AIEvent, AISession, AISessionInput, AISessionSummary, AIStatus, AssistantService } from '../types/admin'
+import type { AIEvent, AISession, AISessionInput, AISessionSummary, AISessionUpdate, AIStatus, AssistantService } from '../types/admin'
 
 // The browser half of the assistant conversation API (platform docs/AI.md
 // sections 12 and 17), for any SPA that signs in with the session store:
@@ -30,6 +30,14 @@ export interface AssistantApi {
     list: () => Promise<AISessionSummary[]>
     create: (input?: AISessionInput) => Promise<AISession>
     get: (id: string) => Promise<AISession>
+    // Changes a session's title, its model credential, or both. With a
+    // credential the server answers the whole session; with a title alone
+    // an older server answers the summary, so a caller reads only the
+    // fields both carry (title, provider, model, credential). 409 while a
+    // run is in progress or when the credential is of another provider
+    // kind; 404 for an unknown credential; an older server refuses a
+    // credential.
+    update: (id: string, input: AISessionUpdate) => Promise<AISession | AISessionSummary>
     // Renames a session; an empty title clears it. 409 while a run is in progress.
     rename: (id: string, title: string) => Promise<AISessionSummary>
     remove: (id: string) => Promise<void>
@@ -70,6 +78,8 @@ export function createAssistantClient(opts: AssistantClientOptions): AssistantCl
     },
     for(service: string): AssistantApi {
       const path = assistantPath(service)
+      const update = (id: string, input: AISessionUpdate) =>
+        call<AISession | AISessionSummary>(`${path}/sessions/${encodeURIComponent(id)}`, { method: 'PATCH', json: input })
       return {
         service,
         status: () => call<AIStatus>(`${path}/status`),
@@ -77,8 +87,9 @@ export function createAssistantClient(opts: AssistantClientOptions): AssistantCl
           list: () => call<AISessionSummary[] | null>(`${path}/sessions`).then(r => r ?? []),
           create: (input: AISessionInput = {}) => call<AISession>(`${path}/sessions`, { method: 'POST', json: input }),
           get: (id: string) => call<AISession>(`${path}/sessions/${encodeURIComponent(id)}`),
-          rename: (id: string, title: string) =>
-            call<AISessionSummary>(`${path}/sessions/${encodeURIComponent(id)}`, { method: 'PATCH', json: { title } }),
+          update,
+          // A title alone is answered with the summary.
+          rename: (id: string, title: string) => update(id, { title }) as Promise<AISessionSummary>,
           remove: (id: string) => call<void>(`${path}/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
         },
         sendMessage: (id, content, onEvent, signal) =>
