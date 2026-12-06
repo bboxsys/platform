@@ -105,6 +105,13 @@ type Prices struct {
 	CacheRead    string `mapstructure:"cache_read" json:"cache_read,omitempty"`
 	CacheWrite5m string `mapstructure:"cache_write_5m" json:"cache_write_5m,omitempty"`
 	CacheWrite1h string `mapstructure:"cache_write_1h" json:"cache_write_1h,omitempty"`
+	// LongPromptTokens and LongPromptFactor price long prompts: a call
+	// whose prompt (input, cache reads and cache writes together) has more
+	// than LongPromptTokens tokens pays every rate times LongPromptFactor
+	// (a decimal string). Claude Haiku 5.5, for one, costs five times as
+	// much above 100,000 tokens. Both or neither.
+	LongPromptTokens int64  `mapstructure:"long_prompt_tokens" json:"long_prompt_tokens,omitempty"`
+	LongPromptFactor string `mapstructure:"long_prompt_factor" json:"long_prompt_factor,omitempty"`
 }
 
 // set reports whether any price is given.
@@ -116,6 +123,10 @@ func (p Prices) set() bool {
 // is also picodollars per token: cost in micros = tokens * rate / 1e6.
 type Rates struct {
 	Input, Output, CacheRead, CacheWrite5m, CacheWrite1h int64
+	// LongPromptTokens is the prompt size above which every rate is
+	// multiplied by LongPromptFactor, in millionths; 0 is no tier.
+	LongPromptTokens int64
+	LongPromptFactor int64
 	// Known is false for an alias without prices: its cost is unknown,
 	// recorded as 0.
 	Known bool
@@ -138,6 +149,10 @@ func (p Prices) Rates() Rates {
 	if p.CacheWrite1h != "" {
 		r.CacheWrite1h, _ = ParseUSD(p.CacheWrite1h)
 	}
+	if p.LongPromptTokens > 0 {
+		r.LongPromptTokens = p.LongPromptTokens
+		r.LongPromptFactor, _ = ParseUSD(p.LongPromptFactor)
+	}
 	return r
 }
 
@@ -155,6 +170,11 @@ func (r Rates) Cost(t TokenCounts) int64 {
 	}
 	pico := t.Input*r.Input + t.Output*r.Output + t.CacheRead*r.CacheRead +
 		t.CacheWrite5m*r.CacheWrite5m + t.CacheWrite1h*r.CacheWrite1h
+	if r.LongPromptTokens > 0 && t.Input+t.CacheRead+t.CacheWrite5m+t.CacheWrite1h > r.LongPromptTokens {
+		// The factor is in millionths: scale in two steps to stay in range.
+		micros := float64(pico) / 1e6 * float64(r.LongPromptFactor) / 1e6
+		return int64(micros + 0.5)
+	}
 	return (pico + 500_000) / 1_000_000
 }
 
@@ -451,6 +471,15 @@ func (p Prices) validate(key string, messages bool) []error {
 		if _, err := ParseUSD(f.v); err != nil {
 			errs = append(errs, fmt.Errorf("%s.%s %s", key, f.name, err))
 		}
+	}
+	if _, err := ParseUSD(p.LongPromptFactor); err != nil {
+		errs = append(errs, fmt.Errorf("%s.long_prompt_factor %s", key, err))
+	}
+	if p.LongPromptTokens < 0 {
+		errs = append(errs, fmt.Errorf("%s.long_prompt_tokens must not be negative", key))
+	}
+	if (p.LongPromptTokens > 0) != (p.LongPromptFactor != "") {
+		errs = append(errs, fmt.Errorf("%s.long_prompt_tokens and %s.long_prompt_factor go together", key, key))
 	}
 	if p.Input == "" || p.Output == "" {
 		errs = append(errs, fmt.Errorf("%s needs input and output once any price is set", key))
