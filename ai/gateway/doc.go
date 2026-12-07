@@ -33,7 +33,10 @@
 // call; the root admin package implements one (admin.NewGatewayKeyVault).
 // An upstream whose base URL is nats://{service}/api/v1 is an
 // openai_compatible API served as that natsapi service, reached on the
-// gateway's own NATS connection.
+// gateway's own NATS connection. A bedrock or vertex upstream is a cloud
+// whose APIs the gateway translates its routes to (cloud.go): Amazon
+// Bedrock, signed in with an API key or SigV4, and Google Cloud Vertex AI,
+// with an access token minted from a Google credentials JSON.
 //
 // Every call that reaches the upstream stage leaves one usage record
 // (ai/usage, instance "gateway") with the identity, alias, operation,

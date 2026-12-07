@@ -1,0 +1,23 @@
+{
+  "system": [
+    {
+      "type": "text",
+      "text": "attribution"
+    },
+    {
+      "type": "text",
+      "text": "the-secret-text-of-a-document",
+      "cache_control": {
+        "type": "ephemeral"
+      }
+    }
+  ],
+  "max_tokens": 64,
+  "messages": [
+    {
+      "role": "user",
+      "content": "the-secret-search-query"
+    }
+  ],
+  "anthropic_version": "bedrock-2023-05-31"
+}

@@ -1,0 +1,18 @@
+{
+  "records": [
+    {
+      "id": "1",
+      "score": 0.88,
+      "content": "two"
+    },
+    {
+      "id": "2",
+      "score": 0.31,
+      "content": "three"
+    },
+    {
+      "id": "0",
+      "content": "the-secret-text-of-a-document"
+    }
+  ]
+}

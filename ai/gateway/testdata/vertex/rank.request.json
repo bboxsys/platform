@@ -1,0 +1,19 @@
+{
+  "model": "semantic-ranker-default@latest",
+  "query": "the-secret-search-query",
+  "records": [
+    {
+      "id": "0",
+      "content": "the-secret-text-of-a-document"
+    },
+    {
+      "id": "1",
+      "content": "two"
+    },
+    {
+      "id": "2",
+      "content": "three"
+    }
+  ],
+  "topN": 3
+}

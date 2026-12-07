@@ -457,11 +457,11 @@ func TestValidateG2Keys(t *testing.T) {
 	require.Error(t, err)
 	for _, want := range []string{
 		"gateway_server.upstreams.anthropic.provider_policy",
-		"gateway_server.aliases.m.upstream must be an anthropic upstream",
+		"gateway_server.aliases.m.upstream must be an anthropic, bedrock or vertex upstream",
 		"gateway_server.aliases.m: data_collection, zdr and providers",
 		"gateway_server.aliases.m.prices needs input and output",
 		"gateway_server.aliases.m.prices.cache_read is required",
-		"gateway_server.aliases.c.upstream must be an openai_compatible upstream",
+		"gateway_server.aliases.c.upstream must be an openai_compatible, bedrock or vertex upstream",
 		"gateway_server.aliases.c.fallback must name another alias",
 		"gateway_server.aliases.e2.fallback of an embedding alias must serve the same model",
 		"gateway_server.aliases.p.prices.fast_factor",

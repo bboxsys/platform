@@ -57,7 +57,8 @@ func newContract() *apicontract.Contract {
 				Summary: "Send an Anthropic Messages request with a messages alias",
 				Description: "The Anthropic Messages API, passed through: the body unchanged but for model, set to the alias's model when it differs; anthropic-version and anthropic-beta forwarded as they are; a stream relayed event by event, pings included. " +
 					"The gateway's own Anthropic key goes upstream; the caller's credential (Authorization or x-api-key: a platform token or a gateway key) never does. x-claude-code-session-id and x-claude-code-agent-id go into the usage record. " +
-					"Errors the gateway makes are in Anthropic's shape; an upstream error reaches the caller as it came, with retry-after, x-should-retry and anthropic-ratelimit-* headers, except a 401 or 403 about the gateway's key, which is a 502. Fallback and budget as for chat completions. " + over,
+					"Errors the gateway makes are in Anthropic's shape; an upstream error reaches the caller as it came, with retry-after, x-should-retry and anthropic-ratelimit-* headers, except a 401 or 403 about the gateway's key, which is a 502. Fallback and budget as for chat completions. " +
+					"On a bedrock or vertex alias the body goes to the cloud's Anthropic endpoint less model, with the cloud's anthropic_version; no request header is passed on; a Bedrock stream arrives as Anthropic server-sent events and a cloud's error in Anthropic's shape. " + over,
 				Parameters: []apicontract.Parameter{
 					{Name: "beta", In: "query", Description: "Sent by Claude Code; passed on when true.", Schema: map[string]any{"type": "string"}},
 				},
@@ -66,7 +67,7 @@ func newContract() *apicontract.Contract {
 			apicontract.Operation{
 				Method: http.MethodPost, Path: prefix + "/messages/count_tokens", ID: "countMessageTokens" + suffix,
 				Summary:     "Count the tokens of an Anthropic Messages request",
-				Description: "Passed through like messages. It costs nothing, leaves no usage record and is not held to a budget. " + over,
+				Description: "Passed through like messages. It costs nothing, leaves no usage record and is not held to a budget. A bedrock or vertex alias answers 400: count_tokens is not offered by this upstream. " + over,
 				Parameters: []apicontract.Parameter{
 					{Name: "beta", In: "query", Description: "Passed on when true.", Schema: map[string]any{"type": "string"}},
 				},

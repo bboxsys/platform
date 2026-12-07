@@ -1,0 +1,35 @@
+{
+  "predictions": [
+    {
+      "embeddings": {
+        "statistics": {
+          "truncated": false,
+          "token_count": 7
+        },
+        "values": [
+          0.5,
+          0.5,
+          0.5,
+          0.5
+        ]
+      }
+    },
+    {
+      "embeddings": {
+        "statistics": {
+          "truncated": false,
+          "token_count": 1
+        },
+        "values": [
+          0.1,
+          0.2,
+          0.3,
+          0.4
+        ]
+      }
+    }
+  ],
+  "metadata": {
+    "billableCharacterCount": 32
+  }
+}

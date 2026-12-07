@@ -26,7 +26,21 @@ const (
 	// /messages/count_tokens under a base URL such as
 	// https://api.anthropic.com/v1. The key goes upstream as x-api-key.
 	KindAnthropic = "anthropic"
+	// KindBedrock is Amazon Bedrock: InvokeModel for embeddings and
+	// messages, the Rerank API for rerank and Bedrock's OpenAI-compatible
+	// endpoint for chat (cloud.go). The credential is a Bedrock API key or
+	// an access key, whose calls are signed with SigV4.
+	KindBedrock = "bedrock"
+	// KindVertex is Google Cloud Vertex AI: predict for embeddings,
+	// rawPredict for Anthropic models, the OpenAI-compatible endpoint for
+	// chat and the Discovery Engine ranking API for rerank (cloud.go). The
+	// credential is a Google credentials JSON.
+	KindVertex = "vertex"
 )
+
+// cloudKind reports whether an upstream kind is a cloud the gateway
+// translates its routes for: bedrock or vertex.
+func cloudKind(k string) bool { return k == KindBedrock || k == KindVertex }
 
 // Alias types.
 const (
@@ -42,12 +56,27 @@ const (
 	TypeMessages = "messages"
 )
 
-// upstreamKindOf is the upstream kind each alias type needs.
-var upstreamKindOf = map[string]string{
-	TypeEmbedding: KindOpenAICompatible,
-	TypeRerank:    KindOpenAICompatible,
-	TypeChat:      KindOpenAICompatible,
-	TypeMessages:  KindAnthropic,
+// upstreamKindsOf are the upstream kinds that serve each alias type, as
+// a validation message names them.
+var upstreamKindsOf = map[string]string{
+	TypeEmbedding: KindOpenAICompatible + ", " + KindBedrock + " or " + KindVertex,
+	TypeRerank:    KindOpenAICompatible + ", " + KindBedrock + " or " + KindVertex,
+	TypeChat:      KindOpenAICompatible + ", " + KindBedrock + " or " + KindVertex,
+	TypeMessages:  KindAnthropic + ", " + KindBedrock + " or " + KindVertex,
+}
+
+// kindServes reports whether an upstream of kind k serves aliases of
+// type typ.
+func kindServes(k, typ string) bool {
+	switch k {
+	case KindBedrock, KindVertex:
+		return true
+	case KindAnthropic:
+		return typ == TypeMessages
+	case KindOpenAICompatible:
+		return typ == TypeEmbedding || typ == TypeRerank || typ == TypeChat
+	}
+	return false
 }
 
 // Embedding input types an alias may fix or a caller may send.
@@ -100,7 +129,8 @@ func (b Budget) Limits() (daily, monthly int64) {
 // upstream reports no cost (Anthropic never does). Input and output are
 // required once any price is set; cache_read too for a messages alias.
 // cache_write_5m and cache_write_1h default to 1.25 and 2 times input,
-// Anthropic's multipliers.
+// Anthropic's multipliers. Request is a price per call, for calls that
+// count no tokens (a rerank on a cloud); it may be set alone.
 type Prices struct {
 	Input        string `mapstructure:"input" json:"input,omitempty"`
 	Output       string `mapstructure:"output" json:"output,omitempty"`
@@ -118,10 +148,19 @@ type Prices struct {
 	// mode (Anthropic's usage.speed "fast"), a decimal string: "2" for
 	// Claude Opus 5.5. Unset prices fast calls at the standard rates.
 	FastFactor string `mapstructure:"fast_factor" json:"fast_factor,omitempty"`
+	// Request is US dollars per call, added to the token prices: what a
+	// rerank on bedrock or vertex costs, or an embedding whose upstream
+	// counts no tokens.
+	Request string `mapstructure:"request" json:"request,omitempty"`
 }
 
 // set reports whether any price is given.
 func (p Prices) set() bool {
+	return p.tokenPrices() || p.Request != ""
+}
+
+// tokenPrices reports whether any price per token is given.
+func (p Prices) tokenPrices() bool {
 	return p.Input != "" || p.Output != "" || p.CacheRead != "" || p.CacheWrite5m != "" || p.CacheWrite1h != ""
 }
 
@@ -135,6 +174,8 @@ type Rates struct {
 	LongPromptFactor int64
 	// FastFactor, in millionths, multiplies a fast call's cost; 0 is none.
 	FastFactor int64
+	// Request is the price of one call in millionths of a US dollar.
+	Request int64
 	// Known is false for an alias without prices: its cost is unknown,
 	// recorded as 0.
 	Known bool
@@ -162,6 +203,7 @@ func (p Prices) Rates() Rates {
 		r.LongPromptFactor, _ = ParseUSD(p.LongPromptFactor)
 	}
 	r.FastFactor, _ = ParseUSD(p.FastFactor)
+	r.Request, _ = ParseUSD(p.Request)
 	return r
 }
 
@@ -173,8 +215,9 @@ type TokenCounts struct {
 	Fast bool
 }
 
-// Cost is the cost of the tokens in millionths of a US dollar, rounded to
-// the nearest. Zero when the rates are not known.
+// Cost is the cost of one call with these tokens in millionths of a US
+// dollar, rounded to the nearest: the tokens at their rates plus the
+// price per call. Zero when the rates are not known.
 func (r Rates) Cost(t TokenCounts) int64 {
 	if !r.Known {
 		return 0
@@ -189,7 +232,7 @@ func (r Rates) Cost(t TokenCounts) int64 {
 	if t.Fast && r.FastFactor > 0 {
 		micros = micros * float64(r.FastFactor) / 1e6
 	}
-	return int64(math.Round(micros))
+	return int64(math.Round(micros)) + r.Request
 }
 
 // usdPattern is a non-negative decimal amount of US dollars with at most
@@ -233,13 +276,24 @@ func FormatUSD(micros int64) string {
 
 // Upstream is one model API the gateway calls.
 type Upstream struct {
-	// Kind is the API dialect: KindOpenAICompatible or KindAnthropic.
+	// Kind is the API dialect: KindOpenAICompatible, KindAnthropic,
+	// KindBedrock or KindVertex.
 	Kind string `mapstructure:"kind"`
 	// BaseURL is the base the routes hang off, for example
 	// https://openrouter.ai/api/v1. No user info, query or fragment.
 	// nats://{service}/api/v1 reaches an openai_compatible API served as
-	// that natsapi service, over the gateway's own NATS connection.
+	// that natsapi service, over the gateway's own NATS connection. On
+	// bedrock and vertex it is optional and overrides the hosts derived
+	// from the region or location: every call then goes to it plus the
+	// cloud's own path.
 	BaseURL string `mapstructure:"base_url"`
+	// Region is a bedrock upstream's AWS region, for example us-east-1.
+	Region string `mapstructure:"region"`
+	// Project is a vertex upstream's Google Cloud project id.
+	Project string `mapstructure:"project"`
+	// Location is a vertex upstream's location, for example us-central1
+	// or global.
+	Location string `mapstructure:"location"`
 	// Credential names the vault credential (resource type ai_upstream, in
 	// the gateway's account) that holds the API key. Empty for a server
 	// that takes no key.
@@ -269,7 +323,7 @@ type Upstream struct {
 
 // SendsProviderPolicy reports whether calls carry the provider object.
 func (u Upstream) SendsProviderPolicy() bool {
-	if u.Kind == KindAnthropic {
+	if u.Kind == KindAnthropic || cloudKind(u.Kind) {
 		return false
 	}
 	return u.ProviderPolicy == nil || *u.ProviderPolicy
@@ -387,14 +441,23 @@ func (c Config) Validate() error {
 			continue
 		}
 		u := c.Upstreams[name]
-		if u.Kind != KindOpenAICompatible && u.Kind != KindAnthropic {
-			errs = append(errs, fmt.Errorf("%s.kind must be %s or %s", key, KindOpenAICompatible, KindAnthropic))
+		if !validKind(u.Kind) {
+			errs = append(errs, fmt.Errorf("%s.kind must be %s, %s, %s or %s", key, KindOpenAICompatible, KindAnthropic, KindBedrock, KindVertex))
 		}
-		if u.Kind == KindAnthropic && u.ProviderPolicy != nil && *u.ProviderPolicy {
+		if (u.Kind == KindAnthropic || cloudKind(u.Kind)) && u.ProviderPolicy != nil && *u.ProviderPolicy {
 			errs = append(errs, fmt.Errorf("%s.provider_policy applies to an %s upstream only", key, KindOpenAICompatible))
 		}
-		if err := checkBaseURL(u.BaseURL); err != nil {
-			errs = append(errs, fmt.Errorf("%s.base_url %s", key, err))
+		if cloudKind(u.Kind) {
+			errs = append(errs, u.validateCloud(key)...)
+		} else {
+			if err := checkBaseURL(u.BaseURL); err != nil {
+				errs = append(errs, fmt.Errorf("%s.base_url %s", key, err))
+			}
+			for _, f := range []struct{ name, v string }{{"region", u.Region}, {"project", u.Project}, {"location", u.Location}} {
+				if f.v != "" {
+					errs = append(errs, fmt.Errorf("%s.%s applies to a %s or %s upstream only", key, f.name, KindBedrock, KindVertex))
+				}
+			}
 		}
 		if u.OverNATS() {
 			if u.Kind != KindOpenAICompatible {
@@ -447,8 +510,16 @@ func (c Config) Validate() error {
 			errs = append(errs, fmt.Errorf("%s.upstream is required", key))
 		} else if u, ok := c.Upstreams[a.Upstream]; !ok {
 			errs = append(errs, fmt.Errorf("%s.upstream names no upstream under gateway_server.upstreams", key))
-		} else if want, known := upstreamKindOf[a.Type]; known && validKind(u.Kind) && u.Kind != want {
+		} else if want, known := upstreamKindsOf[a.Type]; known && validKind(u.Kind) && !kindServes(u.Kind, a.Type) {
 			errs = append(errs, fmt.Errorf("%s.upstream must be an %s upstream for a %s alias", key, want, a.Type))
+		} else if cloudKind(u.Kind) {
+			// A messages alias is told below.
+			if a.Type != TypeMessages && (a.DataCollection != "" || a.ZDR || len(a.Providers) > 0) {
+				errs = append(errs, fmt.Errorf("%s: data_collection, zdr and providers do not apply to a %s or %s upstream; the data policy is the cloud account's", key, KindBedrock, KindVertex))
+			}
+			if u.Kind == KindBedrock && a.Type == TypeEmbedding && bedrockEmbedFamily(a.Model) == "" {
+				errs = append(errs, fmt.Errorf("%s.model must be a Cohere Embed (cohere.embed-*) or Titan text embeddings (amazon.titan-embed-text-*) model on a %s upstream", key, KindBedrock))
+			}
 		}
 		if a.Type == TypeMessages {
 			if a.DataCollection != "" || a.ZDR || len(a.Providers) > 0 {
@@ -504,7 +575,62 @@ func (c Config) Validate() error {
 	return errors.Join(errs...)
 }
 
-func validKind(k string) bool { return k == KindOpenAICompatible || k == KindAnthropic }
+func validKind(k string) bool {
+	return k == KindOpenAICompatible || k == KindAnthropic || cloudKind(k)
+}
+
+var (
+	// regionPattern is an AWS region or a Google Cloud location.
+	regionPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	// projectPattern is a Google Cloud project id, domain-scoped ones
+	// (example.com:project) included.
+	projectPattern = regexp.MustCompile(`^([a-z0-9.-]{1,63}:)?[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
+)
+
+// validateCloud checks the keys of a bedrock or vertex upstream; key names
+// the upstream.
+func (u Upstream) validateCloud(key string) []error {
+	var errs []error
+	if strings.TrimSpace(u.BaseURL) != "" {
+		if err := checkBaseURL(u.BaseURL); err != nil {
+			errs = append(errs, fmt.Errorf("%s.base_url %s", key, err))
+		} else if u.OverNATS() {
+			errs = append(errs, fmt.Errorf("%s.base_url must be an http or https URL on a %s upstream", key, u.Kind))
+		}
+	}
+	if u.Credential == "" {
+		errs = append(errs, fmt.Errorf("%s.credential is required on a %s upstream", key, u.Kind))
+	}
+	if u.BalanceAPI == BalanceOpenRouter {
+		errs = append(errs, fmt.Errorf("%s.balance_api must be none on a %s upstream", key, u.Kind))
+	}
+	switch u.Kind {
+	case KindBedrock:
+		if u.Region == "" {
+			errs = append(errs, fmt.Errorf("%s.region is required on a %s upstream", key, KindBedrock))
+		} else if len(u.Region) > 32 || !regionPattern.MatchString(u.Region) {
+			errs = append(errs, fmt.Errorf("%s.region must be an AWS region such as us-east-1", key))
+		}
+		if u.Project != "" || u.Location != "" {
+			errs = append(errs, fmt.Errorf("%s: project and location apply to a %s upstream, not %s", key, KindVertex, KindBedrock))
+		}
+	case KindVertex:
+		if u.Project == "" {
+			errs = append(errs, fmt.Errorf("%s.project is required on a %s upstream", key, KindVertex))
+		} else if !projectPattern.MatchString(u.Project) {
+			errs = append(errs, fmt.Errorf("%s.project must be a Google Cloud project id", key))
+		}
+		if u.Location == "" {
+			errs = append(errs, fmt.Errorf("%s.location is required on a %s upstream", key, KindVertex))
+		} else if len(u.Location) > 32 || !regionPattern.MatchString(u.Location) {
+			errs = append(errs, fmt.Errorf("%s.location must be a Google Cloud location such as us-central1 or global", key))
+		}
+		if u.Region != "" {
+			errs = append(errs, fmt.Errorf("%s.region applies to a %s upstream, not %s", key, KindBedrock, KindVertex))
+		}
+	}
+	return errs
+}
 
 // validate checks the prices of an alias; key names the prices table.
 func (p Prices) validate(key string, messages bool) []error {
@@ -526,14 +652,21 @@ func (p Prices) validate(key string, messages bool) []error {
 	if _, err := ParseUSD(p.LongPromptFactor); err != nil {
 		errs = append(errs, fmt.Errorf("%s.long_prompt_factor %s", key, err))
 	}
+	if _, err := ParseUSD(p.Request); err != nil {
+		errs = append(errs, fmt.Errorf("%s.request %s", key, err))
+	}
 	if p.LongPromptTokens < 0 {
 		errs = append(errs, fmt.Errorf("%s.long_prompt_tokens must not be negative", key))
 	}
 	if (p.LongPromptTokens > 0) != (p.LongPromptFactor != "") {
 		errs = append(errs, fmt.Errorf("%s.long_prompt_tokens and %s.long_prompt_factor go together", key, key))
 	}
+	if !p.tokenPrices() {
+		// A price per call alone: no token rates to check.
+		return errs
+	}
 	if p.Input == "" || p.Output == "" {
-		errs = append(errs, fmt.Errorf("%s needs input and output once any price is set", key))
+		errs = append(errs, fmt.Errorf("%s needs input and output once any price per token is set", key))
 	}
 	if messages && p.CacheRead == "" {
 		errs = append(errs, fmt.Errorf("%s.cache_read is required for a messages alias", key))

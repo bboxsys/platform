@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
@@ -435,7 +436,72 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	up := c.upstream
+	c.recorded = true
+	tries := s.triesOf(c.alias, alias)
+	for i, t := range tries {
+		up := s.upstreams[t.alias.Upstream]
+		c.upstream, c.model, c.served = up, t.alias.Model, t.name
+		res, e := s.embedOnce(r.Context(), up, t.alias, inputs, dims, inputType)
+		if e != nil {
+			if i < len(tries)-1 && fallbackable(e) {
+				c.fellBack = e.kind
+				continue
+			}
+			s.failCall(w, c, e)
+			return
+		}
+		c.tokens, c.cost = res.tokens, res.cost
+		up.noteResult("")
+		writeJSON(w, http.StatusOK, EmbeddingResponse{
+			Object: "list",
+			Data:   res.data,
+			Model:  t.alias.Model,
+			Usage:  TokenUsage{PromptTokens: c.tokens, TotalTokens: max(c.tokens, res.total)},
+		})
+		return
+	}
+}
+
+// callResult is what one upstream answered for an embeddings or rerank
+// call.
+type callResult struct {
+	data    []Embedding
+	results []RerankResult
+	tokens  int64
+	total   int64
+	cost    int64
+}
+
+// priced is the cost of a call: the upstream's own, when it reported one,
+// else the alias's prices for the tokens and the call.
+func priced(a Alias, u *upstreamUsage, tokens int64) int64 {
+	if u.reportsCost() {
+		return u.costMicros()
+	}
+	return a.Prices.Rates().Cost(TokenCounts{Input: tokens})
+}
+
+// embedOnce sends an embeddings call to one alias's upstream and checks
+// the answer: the vectors in input order, at the asked size.
+func (s *Server) embedOnce(ctx context.Context, up *upstream, alias Alias, inputs []string, dims int, inputType string) (callResult, *callError) {
+	malformed := func() (callResult, *callError) {
+		up.noteResult(OutcomeMalformed)
+		return callResult{}, &callError{status: http.StatusBadGateway, kind: OutcomeMalformed}
+	}
+	if cloudKind(up.cfg.Kind) {
+		out, tokens, e := s.cloudEmbed(ctx, up, alias, inputs, dims, inputType)
+		if e != nil {
+			return callResult{}, e
+		}
+		ok := true
+		if dims > 0 {
+			out, ok = fitDimensions(out, dims)
+		}
+		if !ok {
+			return malformed()
+		}
+		return callResult{data: out, tokens: tokens, total: tokens, cost: priced(alias, nil, tokens)}, nil
+	}
 	body := map[string]any{"model": alias.Model, "input": inputs, "encoding_format": "float"}
 	if dims > 0 {
 		body["dimensions"] = dims
@@ -446,7 +512,6 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 	if up.cfg.SendsProviderPolicy() {
 		body["provider"] = policy(alias)
 	}
-	c.recorded = true
 	var ans struct {
 		Data *[]struct {
 			Index     *int            `json:"index"`
@@ -454,27 +519,18 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		} `json:"data"`
 		Usage *upstreamUsage `json:"usage"`
 	}
-	if e := s.post(r.Context(), up, "/embeddings", body, &ans); e != nil {
-		s.failCall(w, c, e)
-		return
+	if e := s.post(ctx, up, "/embeddings", body, &ans); e != nil {
+		return callResult{}, e
 	}
-	c.tokens, c.cost = ans.Usage.tokens(), ans.Usage.costMicros()
 	out, ok := placeEmbeddings(ans.Data, len(inputs))
 	if ok && dims > 0 {
 		out, ok = fitDimensions(out, dims)
 	}
 	if !ok {
-		up.noteResult(OutcomeMalformed)
-		s.failCall(w, c, &callError{status: http.StatusBadGateway, kind: OutcomeMalformed})
-		return
+		return malformed()
 	}
-	up.noteResult("")
-	writeJSON(w, http.StatusOK, EmbeddingResponse{
-		Object: "list",
-		Data:   out,
-		Model:  alias.Model,
-		Usage:  TokenUsage{PromptTokens: c.tokens, TotalTokens: max(c.tokens, ans.Usage.totalOrZero())},
-	})
+	tokens := ans.Usage.tokens()
+	return callResult{data: out, tokens: tokens, total: ans.Usage.totalOrZero(), cost: priced(alias, ans.Usage, tokens)}, nil
 }
 
 func (u *upstreamUsage) totalOrZero() int64 {
@@ -613,12 +669,45 @@ func (s *Server) handleRerank(w http.ResponseWriter, r *http.Request) {
 		topN = len(req.Documents)
 	}
 
-	up := c.upstream
-	body := map[string]any{"model": alias.Model, "query": req.Query, "documents": req.Documents, "top_n": topN}
+	c.recorded = true
+	tries := s.triesOf(c.alias, alias)
+	for i, t := range tries {
+		up := s.upstreams[t.alias.Upstream]
+		c.upstream, c.model, c.served = up, t.alias.Model, t.name
+		res, e := s.rerankOnce(r.Context(), up, t.alias, req.Query, req.Documents, topN)
+		if e != nil {
+			if i < len(tries)-1 && fallbackable(e) {
+				c.fellBack = e.kind
+				continue
+			}
+			s.failCall(w, c, e)
+			return
+		}
+		c.tokens, c.cost = res.tokens, res.cost
+		up.noteResult("")
+		writeJSON(w, http.StatusOK, RerankResponse{
+			Model:   t.alias.Model,
+			Results: res.results,
+			Usage:   TokenUsage{PromptTokens: c.tokens, TotalTokens: max(c.tokens, res.total)},
+		})
+		return
+	}
+}
+
+// rerankOnce sends a rerank call to one alias's upstream and checks the
+// answer: at most topN results, best first.
+func (s *Server) rerankOnce(ctx context.Context, up *upstream, alias Alias, query string, docs []string, topN int) (callResult, *callError) {
+	if cloudKind(up.cfg.Kind) {
+		results, e := s.cloudRerank(ctx, up, alias, query, docs, topN)
+		if e != nil {
+			return callResult{}, e
+		}
+		return callResult{results: results, cost: priced(alias, nil, 0)}, nil
+	}
+	body := map[string]any{"model": alias.Model, "query": query, "documents": docs, "top_n": topN}
 	if up.cfg.SendsProviderPolicy() {
 		body["provider"] = policy(alias)
 	}
-	c.recorded = true
 	var ans struct {
 		Results *[]struct {
 			Index          *int     `json:"index"`
@@ -626,26 +715,19 @@ func (s *Server) handleRerank(w http.ResponseWriter, r *http.Request) {
 		} `json:"results"`
 		Usage *upstreamUsage `json:"usage"`
 	}
-	if e := s.post(r.Context(), up, "/rerank", body, &ans); e != nil {
-		s.failCall(w, c, e)
-		return
+	if e := s.post(ctx, up, "/rerank", body, &ans); e != nil {
+		return callResult{}, e
 	}
-	c.tokens, c.cost = ans.Usage.tokens(), ans.Usage.costMicros()
-	results, ok := checkResults(ans.Results, len(req.Documents))
+	results, ok := checkResults(ans.Results, len(docs))
 	if !ok {
 		up.noteResult(OutcomeMalformed)
-		s.failCall(w, c, &callError{status: http.StatusBadGateway, kind: OutcomeMalformed})
-		return
+		return callResult{}, &callError{status: http.StatusBadGateway, kind: OutcomeMalformed}
 	}
 	if len(results) > topN {
 		results = results[:topN]
 	}
-	up.noteResult("")
-	writeJSON(w, http.StatusOK, RerankResponse{
-		Model:   alias.Model,
-		Results: results,
-		Usage:   TokenUsage{PromptTokens: c.tokens, TotalTokens: max(c.tokens, ans.Usage.totalOrZero())},
-	})
+	tokens := ans.Usage.tokens()
+	return callResult{results: results, tokens: tokens, total: ans.Usage.totalOrZero(), cost: priced(alias, ans.Usage, tokens)}, nil
 }
 
 // checkResults validates a rerank answer: every result has an index in
