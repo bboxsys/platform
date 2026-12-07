@@ -2,12 +2,10 @@ package agent
 
 import (
 	"bytes"
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 
 	"github.com/bboxsys/platform/host"
 	"github.com/spf13/cobra"
@@ -22,7 +20,10 @@ func (a *app) newRegisterCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "register",
 		Short: "register this host with the admin service",
-		Long:  `registers this host with the admin service and saves the agent configuration and credentials it returns`,
+		Long: `registers this host with the admin service as a super administrator and
+saves the agent configuration and credentials it returns. The admin server
+is trusted through the system roots and --ca-file. pair is the way in with
+a pairing token.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return a.register(accountID, adminServerURL, authToken)
 		},
@@ -64,11 +65,12 @@ func (a *app) register(accountID, adminServerURL, authToken string) error {
 	req.Header.Set("X-Blackbox-AccountID", accountID)
 	req.Header.Set("Authorization", "Bearer "+authToken)
 
-	// Admin servers on private networks run on the internal PKI, whose CA the
-	// host does not trust until registration has delivered it.
-	client := &http.Client{Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-	}}
+	// The admin server is verified against the system roots and --ca-file:
+	// one on the internal PKI needs its CA given with --ca-file.
+	client, err := a.httpClient(nil, "")
+	if err != nil {
+		return err
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("error sending request: %w", err)
@@ -82,11 +84,8 @@ func (a *app) register(accountID, adminServerURL, authToken string) error {
 		return fmt.Errorf("registration rejected: %s: %s", resp.Status, bytes.TrimSpace(body))
 	}
 
-	if err := a.c.ConfigDirExists(); err != nil {
-		return fmt.Errorf("error with config directory: %w", err)
-	}
 	path := a.configFile
-	if err := os.WriteFile(path, body, 0600); err != nil {
+	if err := writeFileAtomic(path, body); err != nil {
 		return fmt.Errorf("error writing configuration to disk: %w", err)
 	}
 	a.l.InfoE().Str("path", path).Msg("agent configuration saved")

@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/bboxsys/platform/host"
-	"github.com/bboxsys/platform/messenger"
 	"github.com/bboxsys/platform/natsapi"
+	"github.com/bboxsys/platform/user"
 	"github.com/nats-io/nats.go"
 	"github.com/spf13/cobra"
 )
@@ -26,26 +26,19 @@ var errExit = errors.New("exit status 1")
 // Tests replace it to reach an embedded server without TLS.
 type connectFunc func(cfg *host.AgentConfig) (*nats.Conn, error)
 
-// connect dials the controller with the agent's mTLS and JWT credentials.
-func connect(cfg *host.AgentConfig) (*nats.Conn, error) {
-	if cfg.ControllerURL == "" {
-		return nil, errors.New("agent configuration has no controller_url; run register first")
+// connectNATS dials the first NATS or WebSocket transport of the
+// configuration that answers, each once.
+func (a *app) connectNATS(cfg *host.AgentConfig) (*nats.Conn, error) {
+	s := &session{a: a}
+	s.set(cfg)
+	l, err := a.connectAny(context.Background(), s, 1, user.TransportNATS, user.TransportWebsocket)
+	if errors.Is(err, errNoTransport) {
+		return nil, errors.New("agent configuration has no NATS transport; pair or register first")
 	}
-	mc, err := messenger.NewClient(&messenger.ClientOptions{
-		Application:   "bboxsys-agent",
-		Component:     "api",
-		ControllerURL: cfg.ControllerURL,
-		AccountID:     cfg.AccountID,
-		PrivateKey:    cfg.PrivateKey,
-		Certificate:   cfg.Certificate,
-		CA:            cfg.CA,
-		JWT:           cfg.JWT,
-		Seed:          cfg.Seed,
-	})
 	if err != nil {
 		return nil, err
 	}
-	return mc.Client.Conn, nil
+	return l.mc.Client.Conn, nil
 }
 
 // loadAgentConfig reads the agent configuration file the run command uses.

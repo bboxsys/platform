@@ -1,81 +1,335 @@
 package agent
 
 import (
+	"context"
+	"errors"
 	"fmt"
-	"os"
 	"os/signal"
+	"sync"
 	"syscall"
+	"time"
 
+	"github.com/bboxsys/platform/agent/secrets"
 	"github.com/bboxsys/platform/host"
 	"github.com/fsnotify/fsnotify"
+	"github.com/nats-io/nats.go"
 	"github.com/spf13/cobra"
 )
 
+// renewRetry is how long a failed renewal waits before the next try.
+const renewRetry = 30 * time.Second
+
+// httpsFailures is how many polls in a row may fail over HTTPS before the
+// agent looks for another transport.
+const httpsFailures = 3
+
 func (a *app) newRunCmd() *cobra.Command {
-	return &cobra.Command{
+	s := &session{a: a}
+	cmd := &cobra.Command{
 		Use:   "run",
 		Short: "run the agent in daemon mode",
-		Long:  `runs the agent in daemon mode, restarting it whenever its configuration file changes`,
-		Run: func(cmd *cobra.Command, args []string) {
-			a.run()
+		Long: `runs the agent in daemon mode. Without --signin it reads the paired
+configuration, renews its JWT before it expires and writes it back, and
+starts again when the file is changed by anyone else. With --signin
+kubernetes it signs in with the pod's ServiceAccount token at start and
+before each expiry, and keeps the configuration in memory.
+
+It connects over the configuration's transports in order, falls back to
+the next after three failed attempts, and tries the first again every five
+minutes. The secrets the agent is granted are written under --secrets-dir
+and kept current.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if s.signIn != "" {
+				if s.signIn != SignInKubernetes {
+					return fmt.Errorf("--signin %q: only %q is known", s.signIn, SignInKubernetes)
+				}
+				if s.adminURL == "" {
+					return errors.New("--signin needs --admin-url")
+				}
+			}
+			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
+			defer stop()
+			return a.run(ctx, s)
 		},
 	}
+	cmd.Flags().StringVar(&s.signIn, "signin", "", "sign in instead of reading a paired configuration: kubernetes")
+	cmd.Flags().StringVar(&s.adminURL, "admin-url", "", "admin server URL to sign in at (with --signin)")
+	cmd.Flags().StringVar(&s.tokenFile, "token-file", DefaultTokenFile, "ServiceAccount token to sign in with (with --signin kubernetes)")
+	a.addSecretsDirFlag(cmd)
+	return cmd
 }
 
-// run loads the agent configuration, starts the agent and blocks until the
-// process is signalled. A change to the configuration file closes the running
-// agent and the loop starts a new one from the updated file.
-func (a *app) run() {
-	restart := a.watchConfig()
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+// outcome is why serve returned.
+type outcome int
+
+const (
+	outcomeStop outcome = iota
+	outcomeReconnect
+)
+
+// run loads the configuration and keeps the agent connected until ctx ends.
+func (a *app) run(ctx context.Context, s *session) error {
+	if err := s.load(ctx); err != nil {
+		return fmt.Errorf("error loading the agent configuration: %w", err)
+	}
+	var changed <-chan struct{}
+	if s.signIn == "" {
+		changed = a.watchConfig(ctx)
+	}
+	defer a.removeStatus()
+
+	var next *link
+	for ctx.Err() == nil {
+		if next == nil && s.renewDue() {
+			if _, err := s.renew(ctx, nil); err != nil {
+				a.l.WarnE().Str("reason", errReason(err)).Msg("renewal failed")
+			} else {
+				a.l.Info("JWT renewed")
+			}
+		}
+		l := next
+		next = nil
+		if l == nil {
+			var err error
+			l, err = a.connectAny(ctx, s, a.attempts)
+			switch {
+			case errors.Is(err, errNoTransport):
+				a.l.Warn("the configuration names no transport; running without the control plane")
+			case err != nil:
+				if ctx.Err() != nil {
+					return nil
+				}
+				a.l.WarnE().Str("reason", errReason(err)).Msg("no transport connected; trying again")
+				if !sleep(ctx, a.attemptWait) {
+					return nil
+				}
+				continue
+			}
+		}
+		var out outcome
+		out, next = a.serve(ctx, s, l, changed)
+		if out == outcomeStop {
+			break
+		}
+	}
+	if next != nil {
+		next.close()
+	}
+	return nil
+}
+
+// serve runs the host agent and the secrets over l (nil: no control
+// plane) until the link is lost, the JWT changes identity, the
+// configuration file changes, the first transport is back, or ctx ends.
+// It answers the link to use next when it found one.
+func (a *app) serve(ctx context.Context, s *session, l *link, changed <-chan struct{}) (outcome, *link) {
+	cfg := s.current()
+	agent, err := host.NewAgent(cfg)
+	if err != nil {
+		a.l.ErrorE().Err(err).Msg("error creating the agent")
+		return outcomeStop, nil
+	}
+	agent.SetConfigLocation(a.configFile)
+	agent.ApplyPfConfigs()
+	onNATS := l != nil && l.mc != nil
+	if onNATS {
+		agent.StartWith(l.mc)
+		a.l.AttachPublisher(l.mc, host.LogService, host.LogPublishMaxPerSec)
+	} else {
+		agent.StartWith(nil)
+	}
+
+	sctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	teardown := func() {
+		cancel()
+		agent.SignalAndWaitAllClosed()
+		if l != nil {
+			l.close()
+		}
+		wg.Wait()
+	}
+
+	lost := make(chan struct{})
+	var lostOnce sync.Once
+	markLost := func() { lostOnce.Do(func() { close(lost) }) }
+
+	if l != nil {
+		sc := &secrets.Client{API: l, Dir: a.secretsDir, Logger: a.l}
+		syncNow := func() {
+			if err := sc.Sync(sctx); err != nil && sctx.Err() == nil {
+				a.l.WarnE().Str("reason", errReason(err)).Msg("secrets sync failed")
+			}
+		}
+		if onNATS {
+			nc := l.mc.Client.Conn
+			nc.SetClosedHandler(func(*nats.Conn) { markLost() })
+			// Notices sent while the connection was down are lost: read
+			// the list again on every reconnect.
+			nc.SetReconnectHandler(func(*nats.Conn) {
+				wg.Add(1)
+				go func() { defer wg.Done(); syncNow() }()
+			})
+			if _, err := sc.Follow(sctx, nc); err != nil {
+				a.l.WarnE().Err(err).Msg("cannot follow secret rotations")
+			}
+			wg.Add(1)
+			go func() { defer wg.Done(); syncNow() }()
+		} else {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				a.pollSecrets(sctx, sc, markLost)
+			}()
+		}
+	}
+	a.writeStatus(s, l)
+
+	renewTimer := time.NewTimer(time.Hour)
+	renewTimer.Stop()
+	resetRenew := func(d time.Duration) {
+		renewTimer.Stop()
+		if d < 0 {
+			d = 0
+		}
+		renewTimer.Reset(d)
+	}
+	if _, at := s.expiry(); !at.IsZero() {
+		resetRenew(time.Until(at))
+	}
+	defer renewTimer.Stop()
+
+	var retryFirst <-chan time.Time
+	if l != nil && l.index > 0 {
+		t := time.NewTicker(a.retryFirst)
+		defer t.Stop()
+		retryFirst = t.C
+	}
 
 	for {
-		agentConfiguration, err := host.AgentConfigFromFile(a.configFile)
-		if err != nil {
-			a.l.Fatal(fmt.Sprintf("error creating new agent configuration from file: %s error: %v", a.configFile, err))
-			return
-		}
-		a.l.InfoE().Str("configFile", a.configFile).Str("hostID", agentConfiguration.HostID).Msg("creating new agent configuration from file")
-		a.agent, err = host.NewAgent(agentConfiguration)
-		if err != nil {
-			a.l.Fatal(fmt.Sprintf("error creating new agent: %v", err))
-			return
-		}
-		a.agent.SetConfigLocation(a.c.V.ConfigFileUsed())
-		a.agent.ApplyPfConfigs()
-		a.agent.Start()
-		if mc := a.agent.Messenger; mc != nil {
-			a.l.AttachPublisher(mc, host.LogService, host.LogPublishMaxPerSec)
-		}
-
 		select {
-		case <-restart:
-			a.l.Info("configuration changed, restarting agent")
-			a.agent.SignalAndWaitAllClosed()
-			a.l.Info("all agent routines closed")
-		case sig := <-stop:
-			a.l.InfoE().Str("signal", sig.String()).Msg("shutting down agent")
-			a.agent.SignalAndWaitAllClosed()
+		case <-ctx.Done():
+			teardown()
+			return outcomeStop, nil
+		case <-lost:
+			a.l.Warn("connection lost; choosing a transport again")
+			teardown()
+			return outcomeReconnect, nil
+		case <-changed:
+			ok, err := s.reloadIfChanged()
+			if err != nil {
+				a.l.WarnE().Err(err).Msg("configuration file changed but cannot be read; keeping the running one")
+				continue
+			}
+			if ok {
+				a.l.Info("configuration changed, restarting agent")
+				teardown()
+				return outcomeReconnect, nil
+			}
+		case <-renewTimer.C:
+			r, err := s.renew(sctx, l)
+			if err != nil {
+				a.l.WarnE().Str("reason", errReason(err)).Msg("renewal failed; trying again")
+				resetRenew(a.renewRetry)
+				continue
+			}
+			a.l.Info("JWT renewed")
+			if r.identity {
+				teardown()
+				return outcomeReconnect, nil
+			}
+			if onNATS {
+				// The server ends a connection when the JWT it was opened
+				// with expires; open it again with the new one now.
+				l.mc.SetJWT(s.token())
+				if err := l.mc.Reconnect(); err != nil {
+					a.l.WarnE().Err(err).Msg("reconnect with the renewed JWT failed")
+				}
+			}
+			a.writeStatus(s, l)
+			if _, at := s.expiry(); !at.IsZero() {
+				resetRenew(time.Until(at))
+			}
+		case <-retryFirst:
+			first := transportsOf(s.current())[0]
+			nl, err := a.dial(ctx, s, first, 0)
+			if err != nil {
+				a.l.DebugE().Str("transport", first.Kind).Str("reason", errReason(err)).Msg("first transport still down")
+				continue
+			}
+			a.l.InfoE().Str("transport", first.Kind).Str("url", first.URL).Msg("first transport is back; moving to it")
+			teardown()
+			return outcomeReconnect, nl
+		}
+	}
+}
+
+// pollSecrets syncs at once and then every poll interval; after
+// httpsFailures failed calls in a row it reports the link lost.
+func (a *app) pollSecrets(ctx context.Context, sc *secrets.Client, lost func()) {
+	failures := 0
+	for {
+		if err := sc.Sync(ctx); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			failures++
+			a.l.WarnE().Str("reason", errReason(err)).Int("failures", failures).Msg("secrets sync failed")
+			if failures >= httpsFailures {
+				lost()
+				return
+			}
+		} else {
+			failures = 0
+		}
+		if !sleep(ctx, a.pollEvery) {
 			return
 		}
 	}
 }
 
-// watchConfig registers the file watcher once and returns a channel that
-// receives a value whenever the configuration file changes. The channel is
-// buffered so bursts of events while a restart is in progress collapse into
-// one extra restart instead of blocking the watcher.
-func (a *app) watchConfig() <-chan struct{} {
-	restart := make(chan struct{}, 1)
-	a.l.InfoE().Str("configFile", a.c.V.ConfigFileUsed()).Msg("watching configuration file for changes")
-	a.c.V.OnConfigChange(func(e fsnotify.Event) {
-		a.l.InfoE().Str("op", e.Op.String()).Msg("received a configuration change notification event")
-		select {
-		case restart <- struct{}{}:
-		default:
+// watchConfig returns a channel that receives a value whenever the
+// configuration file is written, by anyone: the receiver tells its own
+// writes apart.
+func (a *app) watchConfig(ctx context.Context) <-chan struct{} {
+	changed := make(chan struct{}, 1)
+	w, err := fsnotify.NewWatcher()
+	if err != nil {
+		a.l.WarnE().Err(err).Msg("cannot watch the configuration file")
+		return changed
+	}
+	// The directory, so a file replaced by rename is still seen.
+	dir := dirOf(a.configFile)
+	if err := w.Add(dir); err != nil {
+		a.l.WarnE().Err(err).Msg("cannot watch the configuration directory")
+		w.Close()
+		return changed
+	}
+	a.l.InfoE().Str("configFile", a.configFile).Msg("watching configuration file for changes")
+	go func() {
+		defer w.Close()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case e, ok := <-w.Events:
+				if !ok {
+					return
+				}
+				if cleanPath(e.Name) != cleanPath(a.configFile) || e.Op&(fsnotify.Write|fsnotify.Create) == 0 {
+					continue
+				}
+				select {
+				case changed <- struct{}{}:
+				default:
+				}
+			case _, ok := <-w.Errors:
+				if !ok {
+					return
+				}
+			}
 		}
-	})
-	a.c.V.WatchConfig()
-	return restart
+	}()
+	return changed
 }

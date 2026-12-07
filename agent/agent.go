@@ -1,35 +1,54 @@
-// Package agent is the headless host agent: a CLI that registers a workload
-// with a central admin server and then runs on that host, applying the
-// configuration the server handed back and restarting itself when that
-// configuration changes on disk.
+// Package agent is the headless host agent: a CLI that joins a host or a
+// pod to a central admin server and then runs there, applying the
+// configuration the server handed back, keeping its credentials current
+// and the secrets it is granted on disk.
 //
 // A product builds its own agent binary by wrapping the command with its
-// branding:
+// branding and its directories:
 //
 //	func main() {
-//		if err := agent.Execute(agent.Options{Name: "acme-agent"}); err != nil {
+//		if err := agent.Execute(agent.Options{
+//			Name:       "acme-agent",
+//			ConfigDir:  "/etc/acme-agent",
+//			SecretsDir: "/run/acme-agent/secrets",
+//		}); err != nil {
 //			os.Exit(1)
 //		}
 //	}
 //
-// The `register` subcommand POSTs the host's FQDN and host ID to
-// `{admin-server-url}/api/v1/agents/configuration` with a bearer token and
-// writes the returned agent configuration (credentials, controller URL, PF
-// configs) to the default agent config path for the chosen kind (`--as-service`
-// selects the system-wide config directory). The `run` subcommand loads that
-// file through host.AgentConfigFromFile, starts a host.Agent and watches the
-// file, recreating the agent whenever it changes.
+// The commands (docs/AGENT_PAIRING_AND_SECRETS.md):
 //
-// The `api` subcommand calls a service's HTTP API over NATS with the agent's
-// own credentials (`agent api GET /api/v1/users`), and `services` lists the
-// services answering in the agent's account. Both need only the controller
-// URL and credentials that `register` stored; see natsapi for the protocol.
+//   - `pair TOKEN` redeems a one-time pairing token from the console and
+//     writes the agent configuration (mode 0600).
+//   - `run` reads that configuration, connects over its transports (nats,
+//     then websocket, then https; three failed attempts move to the next
+//     and the first is tried again every five minutes), renews the JWT at
+//     three quarters of its lifetime and writes it back, and keeps the
+//     granted secrets as files under the secrets directory. With
+//     `--signin kubernetes --admin-url URL` it signs in with the pod's
+//     ServiceAccount token instead and keeps the configuration in memory.
+//   - `secret get NAME [KEY]`, `secret list` and `status` read what the
+//     running agent keeps.
+//   - `register` is the older way in: a super administrator's bearer token
+//     instead of a pairing token.
+//   - `api` calls a service's HTTP API over NATS with the agent's own
+//     credentials (`agent api GET /api/v1/users`), and `services` lists the
+//     services answering in the agent's account; see natsapi.
+//
+// Every connection verifies the server against the system roots plus the
+// configuration's CA bundle and --ca-file. Nothing logs a token, a seed, a
+// key or a secret value.
 package agent
 
 import (
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/bboxsys/platform/agent/secrets"
 	"github.com/bboxsys/platform/config"
-	"github.com/bboxsys/platform/host"
 	"github.com/bboxsys/platform/logger"
+	"github.com/bboxsys/platform/messenger"
 	"github.com/spf13/cobra"
 )
 
@@ -45,6 +64,13 @@ type Options struct {
 	// generic descriptions that mention Name.
 	Short string
 	Long  string
+	// ConfigDir is the directory of the agent configuration and its status
+	// file. Empty is the platform's: ~/.config/blackbox, or /etc/blackbox
+	// with --as-service. --config-dir and --config override it.
+	ConfigDir string
+	// SecretsDir is where run writes the granted secrets, one directory
+	// each. Empty is {config dir}/secrets. --secrets-dir overrides it.
+	SecretsDir string
 }
 
 func (o Options) withDefaults() Options {
@@ -52,7 +78,7 @@ func (o Options) withDefaults() Options {
 		o.Name = DefaultName
 	}
 	if o.Short == "" {
-		o.Short = o.Name + " registers this host with the admin server and manages its network services configuration"
+		o.Short = o.Name + " joins this host to the admin server, keeps its credentials current and its granted secrets on disk"
 	}
 	if o.Long == "" {
 		o.Long = o.Name + ` is the headless Black Box Systems host agent. It registers a
@@ -71,13 +97,28 @@ type app struct {
 	l          *logger.Logger
 	configFile string
 	asService  bool
-	agent      *host.Agent
 	// connect opens the NATS connection for the api and services commands.
 	connect connectFunc
+
+	// configDir and secretsDir are resolved by initConfig from the flags,
+	// the options and the platform defaults.
+	configDirFlag  string
+	configDir      string
+	secretsDirFlag string
+	secretsDir     string
+	caFile         string
+
+	// Transport selection and renewal; tests shorten them.
+	attempts    int
+	attemptWait time.Duration
+	retryFirst  time.Duration
+	pollEvery   time.Duration
+	renewRetry  time.Duration
+	dialNATS    func(*messenger.ClientOptions) (*messenger.Client, error)
 }
 
-// NewCommand returns the root cobra command with the `register`, `run`,
-// `api` and `services` subcommands attached. Callers that embed the agent in a larger CLI add the
+// NewCommand returns the root cobra command with the `pair`, `register`,
+// `run`, `secret`, `status`, `api` and `services` subcommands attached. Callers that embed the agent in a larger CLI add the
 // returned command to their own root.
 func NewCommand(opts Options) *cobra.Command {
 	root, _ := newCommand(opts)
@@ -87,7 +128,16 @@ func NewCommand(opts Options) *cobra.Command {
 // newCommand builds the root command and returns the app behind it, so
 // tests can swap the NATS connector before running a command.
 func newCommand(opts Options) (*cobra.Command, *app) {
-	a := &app{opts: opts.withDefaults(), connect: connect}
+	a := &app{
+		opts:        opts.withDefaults(),
+		attempts:    DefaultAttempts,
+		attemptWait: 2 * time.Second,
+		retryFirst:  DefaultRetryFirst,
+		pollEvery:   secrets.PollInterval,
+		renewRetry:  renewRetry,
+		dialNATS:    messenger.Dial,
+	}
+	a.connect = a.connectNATS
 	a.l = logger.NewLogger(a.opts.Name, "rootCmd")
 
 	root := &cobra.Command{
@@ -99,8 +149,10 @@ func newCommand(opts Options) (*cobra.Command, *app) {
 	}
 	root.PersistentFlags().StringVar(&a.configFile, "config", "", "config file with full path")
 	root.PersistentFlags().BoolVar(&a.asService, "as-service", false, "run as a service (use the system-wide config directory)")
+	root.PersistentFlags().StringVar(&a.configDirFlag, "config-dir", "", "directory of the agent configuration and status (default: the product's, else the platform's)")
+	root.PersistentFlags().StringVar(&a.caFile, "ca-file", "", "PEM file of certificate authorities to trust besides the system roots and the configuration's")
 
-	root.AddCommand(a.newRegisterCmd(), a.newRunCmd(), a.newAPICmd(), a.newServicesCmd())
+	root.AddCommand(a.newPairCmd(), a.newRegisterCmd(), a.newRunCmd(), a.newSecretCmd(), a.newStatusCmd(), a.newAPICmd(), a.newServicesCmd())
 	return root, a
 }
 
@@ -109,27 +161,61 @@ func Execute(opts Options) error {
 	return NewCommand(opts).Execute()
 }
 
-// initConfig resolves the agent config path from --config, --as-service and
-// the platform config defaults, then loads whatever is already there. A
-// missing file is not an error: `register` is what writes it.
+// initConfig resolves the configuration directory, the configuration file
+// and the secrets directory, then loads whatever configuration is already
+// there. A missing file is not an error: pair and register write it.
+//
+// The configuration directory is --config-dir, else the directory of
+// --config, else Options.ConfigDir, else the platform's default for the
+// kind. The file is --config, else {config dir}/blackbox-agent.json. The
+// secrets directory is --secrets-dir, else Options.SecretsDir, else
+// {config dir}/secrets.
 func (a *app) initConfig() error {
 	kind := "user"
 	if a.asService {
 		kind = "service"
 	}
 	a.c = config.New(kind)
-	if a.configFile == "" {
-		a.configFile = a.c.DefaultAgentConfigFullPath()
+	switch {
+	case a.configDirFlag != "":
+		a.configDir = a.configDirFlag
+	case a.configFile != "":
+		a.configDir = filepath.Dir(a.configFile)
+	case a.opts.ConfigDir != "":
+		a.configDir = a.opts.ConfigDir
+	default:
+		a.configDir = a.c.DefaultConfigDir()
 	}
-	// Pin viper to the exact file so the watcher and host.AgentConfigFromFile
-	// read the same path. The agent config is JSON (the admin server's
-	// registration response written verbatim), whatever the extension.
+	if a.configFile == "" {
+		a.configFile = filepath.Join(a.configDir, config.DefaultAgentConfigFilename)
+	}
+	switch {
+	case a.secretsDirFlag != "":
+		a.secretsDir = a.secretsDirFlag
+	case a.opts.SecretsDir != "":
+		a.secretsDir = a.opts.SecretsDir
+	default:
+		a.secretsDir = filepath.Join(a.configDir, "secrets")
+	}
+	// The agent config is JSON (the admin server's answer written
+	// verbatim), whatever the extension.
 	a.c.V.SetConfigFile(a.configFile)
 	a.c.V.SetConfigType("json")
 	a.c.Filename = a.configFile
-	if err := a.c.FromFile(); err != nil {
-		a.l.DebugE().Err(err).Str("configFile", a.configFile).Msg("agent configuration not loaded")
+	if _, err := os.Stat(a.configFile); err == nil {
+		if err := a.c.FromFile(); err != nil {
+			a.l.DebugE().Err(err).Str("configFile", a.configFile).Msg("agent configuration not loaded")
+		}
 	}
-	a.l.InfoE().Str("configFile", a.c.V.ConfigFileUsed()).Msg("using config file")
+	a.l.DebugE().Str("configFile", a.configFile).Str("secretsDir", a.secretsDir).Msg("using config file")
 	return nil
+}
+
+func dirOf(path string) string { return filepath.Dir(cleanPath(path)) }
+
+func cleanPath(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return filepath.Clean(path)
 }

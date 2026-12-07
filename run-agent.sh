@@ -36,7 +36,8 @@ for tool in curl jq; do
   command -v "$tool" >/dev/null || { echo "$tool is required" >&2; exit 1; }
 done
 
-# The test admin serves a self-signed localhost certificate, hence -k. Any
+# The test admin serves a self-signed localhost certificate, hence -k here
+# and --ca-file for the agent, which never skips verification. Any
 # HTTP answer (401 included) means the server is up; only a connection
 # failure makes curl exit non-zero here.
 if ! curl -ks -o /dev/null "$ADMIN_URL/api/v1/login"; then
@@ -70,6 +71,7 @@ if [[ "$needs_register" == "1" ]]; then
   echo "==> Registering this host under account $account_id"
   mkdir -p "$AGENT_CONFIG_DIR"
   go run ./cmd/agent register \
+    --ca-file "$HOME/.config/platform-test/localhost.cert.pem" \
     --config "$AGENT_CONFIG" \
     --account-id "$account_id" \
     --admin-server-url "$ADMIN_URL" \

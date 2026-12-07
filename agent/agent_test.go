@@ -26,13 +26,13 @@ func TestNewCommandWiring(t *testing.T) {
 	if root.Use != "test-agent" {
 		t.Fatalf("Use = %q", root.Use)
 	}
-	for _, name := range []string{"register", "run"} {
+	for _, name := range []string{"pair", "register", "run", "status"} {
 		sub, _, err := root.Find([]string{name})
 		if err != nil || sub == nil || sub.Name() != name {
 			t.Fatalf("subcommand %q not found: %v", name, err)
 		}
 	}
-	for _, flag := range []string{"config", "as-service"} {
+	for _, flag := range []string{"config", "as-service", "config-dir", "ca-file"} {
 		if root.PersistentFlags().Lookup(flag) == nil {
 			t.Fatalf("persistent flag --%s missing", flag)
 		}
@@ -41,6 +41,19 @@ func TestNewCommandWiring(t *testing.T) {
 	for _, flag := range []string{"account-id", "admin-server-url", "token"} {
 		if reg.Flags().Lookup(flag) == nil {
 			t.Fatalf("register flag --%s missing", flag)
+		}
+	}
+
+	run, _, _ := root.Find([]string{"run"})
+	for _, flag := range []string{"signin", "admin-url", "token-file", "secrets-dir"} {
+		if run.Flags().Lookup(flag) == nil {
+			t.Fatalf("run flag --%s missing", flag)
+		}
+	}
+	for _, args := range [][]string{{"secret", "get"}, {"secret", "list"}} {
+		sub, _, err := root.Find(args)
+		if err != nil || sub.Name() != args[1] || sub.Flags().Lookup("secrets-dir") == nil {
+			t.Fatalf("%v: %v", args, err)
 		}
 	}
 
