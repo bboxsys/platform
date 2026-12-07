@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -27,6 +28,9 @@ func Pair(ctx context.Context, token, hostname string, client *http.Client) (*Co
 
 // Save writes c to path, mode 0600, through a temporary file and a rename.
 func Save(path string, c *Config) error {
+	if c == nil {
+		return errors.New("node: no configuration to save")
+	}
 	b, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return err
@@ -46,6 +50,10 @@ func Save(path string, c *Config) error {
 		return err
 	}
 	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
 		f.Close()
 		return err
 	}
@@ -71,27 +79,45 @@ func Load(path string) (*Config, error) {
 	return &c, nil
 }
 
-// Remote is the controller's LeafRemote for c, binding localAccount only,
-// with nothing imported from the hub and TLS first for tls:// URLs.
+// Remote is the controller's LeafRemote for c, binding localAccount only.
+//
+// nats-server does not mix tls:// and wss:// URLs in one remote, so Remote
+// takes the scheme of the first of c.LeafURLs and the URLs of that scheme:
+// pairing answers the node_leaf URL first, and a node that must go through
+// WebSocket puts its wss:// URL first. A tls:// link starts TLS first, as a
+// passthrough route needs; the URL's host is the name the hub's
+// certificate is checked against.
+//
+// It imports nothing by permission rather than by DenyImports: the leaf
+// user the hub issues may subscribe to nothing, and the bound account holds
+// the publisher alone, so nothing on the hub has a subscriber to reach on
+// the node. DenyImports [">"] would also stop the status (nats-server
+// applies import denies to what the node sends once the hub announces an
+// overlapping wildcard; controller.TestLeafDenySilencesTheLink).
 func Remote(c *Config, localAccount string) controller.LeafRemote {
 	r := controller.LeafRemote{
-		URLs:         append([]string(nil), c.LeafURLs...),
 		LocalAccount: localAccount,
 		JWT:          c.JWT,
 		Seed:         c.Seed,
 		CertPEM:      []byte(c.Certificate),
 		KeyPEM:       []byte(c.PrivateKey),
 		CAPEM:        []byte(c.CA),
-		DenyImports:  []string{">"},
 	}
+	scheme := ""
 	for _, raw := range c.LeafURLs {
-		if u, err := url.Parse(raw); err == nil && u.Scheme == "tls" {
-			r.HandshakeFirst = true
-			if r.ServerName == "" {
-				r.ServerName = u.Hostname()
-			}
+		u, err := url.Parse(raw)
+		if err != nil {
+			continue
+		}
+		s := strings.ToLower(u.Scheme)
+		if scheme == "" {
+			scheme = s
+		}
+		if s == scheme {
+			r.URLs = append(r.URLs, raw)
 		}
 	}
+	r.HandshakeFirst = scheme == "tls"
 	return r
 }
 
@@ -107,10 +133,7 @@ type Publisher struct {
 
 // Run publishes until ctx ends.
 func (p *Publisher) Run(ctx context.Context) {
-	interval := p.Interval
-	if interval <= 0 {
-		interval = time.Minute
-	}
+	interval := p.interval()
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -123,15 +146,28 @@ func (p *Publisher) Run(ctx context.Context) {
 	}
 }
 
+// interval is Interval, or a minute when it is not set.
+func (p *Publisher) interval() time.Duration {
+	if p.Interval <= 0 {
+		return time.Minute
+	}
+	return p.Interval
+}
+
 func (p *Publisher) publish() {
 	if p.Conn == nil || p.Collect == nil {
+		return
+	}
+	// A connection that is reconnecting would buffer the message and send
+	// it late; a status is dropped instead.
+	if !p.Conn.IsConnected() {
 		return
 	}
 	st := p.Collect()
 	st.Node = p.Name
 	st.At = time.Now().UTC()
 	if st.Interval == "" {
-		st.Interval = p.Interval.String()
+		st.Interval = p.interval().String()
 	}
 	b, err := json.Marshal(st)
 	if err != nil || len(b) > MaxStatusBytes {
