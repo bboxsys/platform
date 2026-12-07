@@ -69,7 +69,8 @@ type ControllerConfig struct {
 	ExternalCertPEM []byte `json:"-"`
 	ExternalKeyPEM  []byte `json:"-"`
 	// WebsocketPort, when set, serves NATS over WebSocket with CertFile
-	// and KeyFile and no client certificate.
+	// and KeyFile (and the external pair, by SNI) and no client
+	// certificate.
 	WebsocketPort int `json:"websocket_port"`
 }
 
@@ -142,7 +143,45 @@ func NewController(controllerConfig ControllerConfig) *Controller {
 	if err != nil {
 		l.Fatal(fmt.Sprintf("new controller: error generating TLS config: %v", err))
 	}
+	// The account resolver below is a client: it takes the service pair
+	// alone, before the external pair is added.
+	resolverBase := tlsConfig.Clone()
+	external, err := externalPair(controllerConfig)
+	if err != nil {
+		l.Fatal(fmt.Sprintf("new controller: error loading the external pair: %v", err))
+	}
+	if external != nil {
+		// Go's tls picks the first certificate whose names match the
+		// client's SNI and the first one when none does, so the service
+		// pair stays the default and the external pair answers only its
+		// own names.
+		tlsConfig.Certificates = append(tlsConfig.Certificates, *external)
+		l.InfoE().Strs("names", external.Leaf.DNSNames).Msg("external certificate served to clients that name it")
+	}
 	options.TLSConfig = tlsConfig
+	if controllerConfig.HandshakeFirst {
+		options.TLSHandshakeFirst = true
+		options.TLSHandshakeFirstFallback = controllerConfig.HandshakeFirstFallback
+		if options.TLSHandshakeFirstFallback <= 0 {
+			options.TLSHandshakeFirstFallback = DefaultHandshakeFirstFallback
+		}
+	}
+	if controllerConfig.WebsocketPort != 0 {
+		// NATS over WebSocket: TLS with the same pairs and no client
+		// certificate; the user JWT and nkey authenticate in operator mode.
+		wsTLS, err := natsd.GenTLSConfig(&natsd.TLSConfigOpts{
+			CertFile: controllerConfig.CertFile,
+			KeyFile:  controllerConfig.KeyFile,
+		})
+		if err != nil {
+			l.Fatal(fmt.Sprintf("new controller: error generating websocket TLS config: %v", err))
+		}
+		if external != nil {
+			wsTLS.Certificates = append(wsTLS.Certificates, *external)
+		}
+		options.Websocket.Port = controllerConfig.WebsocketPort
+		options.Websocket.TLSConfig = wsTLS
+	}
 	if controllerConfig.NoClientCertificates {
 		l.Info("clients are not asked for a TLS certificate (NoClientCertificates=true); the user JWT authenticates them")
 	}
@@ -158,7 +197,7 @@ func NewController(controllerConfig ControllerConfig) *Controller {
 		// Clone the TLS config to avoid modifying the original. ClientAuth
 		// comes along and means nothing on an outbound connection, so the
 		// resolver is the same with and without NoClientCertificates.
-		resolverTLSConfig := tlsConfig.Clone()
+		resolverTLSConfig := resolverBase
 		// GenTLSConfig loads CAFile into ClientCAs only, so an outbound
 		// resolver connection would verify the admin server against the
 		// system roots alone. Trust the configured CA as well, on top of the
@@ -202,6 +241,27 @@ func (controller *Controller) SetReady() {
 	controller.mu.Lock()
 	defer controller.mu.Unlock()
 	controller.ready = true
+}
+
+// DefaultHandshakeFirstFallback is how long a server with HandshakeFirst
+// waits for a client's TLS before it sends INFO in the clear.
+const DefaultHandshakeFirstFallback = 300 * time.Millisecond
+
+// externalPair parses ExternalCertPEM and ExternalKeyPEM, or answers nil
+// when neither is set.
+func externalPair(cfg ControllerConfig) (*tls.Certificate, error) {
+	if len(cfg.ExternalCertPEM) == 0 && len(cfg.ExternalKeyPEM) == 0 {
+		return nil, nil
+	}
+	pair, err := tls.X509KeyPair(cfg.ExternalCertPEM, cfg.ExternalKeyPEM)
+	if err != nil {
+		return nil, err
+	}
+	pair.Leaf, err = x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return nil, err
+	}
+	return &pair, nil
 }
 
 // rootPoolWithCA returns the system root pool with the certificates in

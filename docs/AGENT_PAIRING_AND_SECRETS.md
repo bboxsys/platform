@@ -188,10 +188,16 @@ administrator sees every account): `[{"name", "account_id", "managed_by",
   client whose SNI matches one of its names (a passthrough route's host).
   The service pair stays the default.
 - `WebsocketPort`: when set, NATS over WebSocket on that port with
-  `CertFile` and `KeyFile`, no client certificate.
+  `CertFile` and `KeyFile` (and the external pair by SNI, as above), no
+  client certificate.
 
 `messenger.ClientOptions` gains `HandshakeFirst`, `ServerName` and
-`SystemRoots` (add the system roots to `CA`).
+`SystemRoots` (add the system roots to `CA`); `Certificate` and
+`PrivateKey` may be empty (a `wss://` URL needs none). `messenger.Dial`
+connects once and answers the error, for a caller that chooses among
+transports; `Client.SetJWT` replaces the JWT presented at the next
+connect, and `Client.Reconnect` moves the connection to it before the
+old one expires.
 
 ## The agent
 

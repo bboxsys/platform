@@ -4,8 +4,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
-	"net"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/bboxsys/platform/logger"
@@ -34,6 +34,10 @@ type ClientOptions struct {
 	// ServerName is the TLS server name, when it is not the URL's host.
 	ServerName string `json:"server_name,omitempty"`
 	// SystemRoots adds the system's roots to CA.
+	//
+	// A ControllerURL of scheme wss:// connects over WebSocket, where the
+	// server asks for no certificate: Certificate and PrivateKey may then
+	// be empty.
 	SystemRoots bool `json:"system_roots,omitempty"`
 }
 
@@ -42,17 +46,45 @@ type Client struct {
 	l         *logger.Logger
 	AccountID string
 	Client    *nats.EncodedConn
+
+	// jwt is the user JWT presented at each connect and reconnect;
+	// SetJWT replaces it.
+	jwtMu sync.Mutex
+	jwt   string
 }
 
 func NewClient(options *ClientOptions) (*Client, error) {
-	client := Client{
+	client := newClient(options)
+	err := client.Connect()
+	return client, err
+
+}
+
+func newClient(options *ClientOptions) *Client {
+	return &Client{
 		o:         options,
 		l:         logger.NewLogger(options.Application, options.Component),
 		AccountID: options.AccountID,
+		jwt:       options.JWT,
 	}
-	err := client.Connect()
-	return &client, err
+}
 
+// Dial connects once and answers the error instead of retrying: it is for
+// a caller that chooses among several ways to the controller. Once
+// connected the client reconnects as NewClient's does.
+func Dial(options *ClientOptions) (*Client, error) {
+	mc := newClient(options)
+	nc, err := nats.Connect(options.ControllerURL, mc.natsOptions(false)...)
+	if err != nil {
+		return nil, err
+	}
+	c, err := nats.NewEncodedConn(nc, nats.JSON_ENCODER)
+	if err != nil {
+		nc.Close()
+		return nil, err
+	}
+	mc.Client = c
+	return mc, nil
 }
 
 func (options *ClientOptions) GetCertificate() (tls.Certificate, error) {
@@ -60,24 +92,38 @@ func (options *ClientOptions) GetCertificate() (tls.Certificate, error) {
 	return certificate, err
 }
 
+// GetTLSConfig is the client's TLS: its certificate when it has one (a
+// WebSocket connection needs none), CA as roots (with the system's when
+// SystemRoots is set) and ServerName, or the URL's host.
 func (options *ClientOptions) GetTLSConfig() (*tls.Config, error) {
 	tlsConfig := tls.Config{}
-	certificate, err := options.GetCertificate()
-	if err != nil {
-		return &tlsConfig, err
+	if len(options.Certificate) > 0 || len(options.PrivateKey) > 0 {
+		certificate, err := options.GetCertificate()
+		if err != nil {
+			return &tlsConfig, err
+		}
+		tlsConfig.Certificates = append(tlsConfig.Certificates, certificate)
 	}
-	tlsConfig.Certificates = append(tlsConfig.Certificates, certificate)
-	pool := x509.NewCertPool()
+	var pool *x509.CertPool
+	if options.SystemRoots {
+		pool, _ = x509.SystemCertPool()
+	}
+	if pool == nil {
+		pool = x509.NewCertPool()
+	}
 	pool.AppendCertsFromPEM(options.CA)
 	tlsConfig.RootCAs = pool
 	tlsConfig.MinVersion = tls.VersionTLS12
 
+	if options.ServerName != "" {
+		tlsConfig.ServerName = options.ServerName
+		return &tlsConfig, nil
+	}
 	u, err := url.Parse(options.ControllerURL)
 	if err != nil {
 		return &tlsConfig, err
 	}
-	if u.Host != "" {
-		host, _, _ := net.SplitHostPort(u.Host)
+	if host := u.Hostname(); host != "" {
 		tlsConfig.ServerName = host
 	} else {
 		tlsConfig.ServerName = "localhost"
@@ -86,25 +132,37 @@ func (options *ClientOptions) GetTLSConfig() (*tls.Config, error) {
 	return &tlsConfig, nil
 }
 
-func (mc *Client) Connect() error {
+// natsOptions are the connection options; retry keeps trying a first
+// connect that fails.
+func (mc *Client) natsOptions(retry bool) []nats.Option {
 	options := make([]nats.Option, 0)
 	totalWait := 10 * time.Minute
 	reconnectDelay := time.Second
 	options = append(options, nats.Name(fmt.Sprintf("%s_%s", mc.o.Application, mc.o.Component)))
-	options = append(options, nats.RetryOnFailedConnect(true))
-	options = append(options, nats.ReconnectWait(totalWait))
+	if retry {
+		options = append(options, nats.RetryOnFailedConnect(true))
+	}
+	options = append(options, nats.ReconnectWait(reconnectDelay))
 	options = append(options, nats.MaxReconnects(int(totalWait/reconnectDelay)))
 	options = append(options, nats.ReconnectHandler(func(_ *nats.Conn) {
 		mc.l.Info("attempting to connect for 10 minutes")
 	}))
-
-	tls, err := mc.o.GetTLSConfig()
-	if err != nil {
-		return err
+	if mc.o.HandshakeFirst {
+		options = append(options, nats.TLSHandshakeFirst())
 	}
-	options = append(options, nats.Secure(tls))
+	options = append(options, func(o *nats.Options) error {
+		tls, err := mc.o.GetTLSConfig()
+		if err != nil {
+			return err
+		}
+		return nats.Secure(tls)(o)
+	})
 	options = append(options, mc.NATSCreds())
-	nc, err := nats.Connect(mc.o.ControllerURL, options...)
+	return options
+}
+
+func (mc *Client) Connect() error {
+	nc, err := nats.Connect(mc.o.ControllerURL, mc.natsOptions(true)...)
 	if err != nil {
 		mc.l.Fatal(fmt.Sprintf("messenger_client: unexpected error on connect: %v", err))
 		return err
@@ -116,6 +174,31 @@ func (mc *Client) Connect() error {
 	}
 	mc.Client = c
 	return nil
+}
+
+// SetJWT replaces the user JWT the client presents from its next connect
+// or reconnect on. The server closes a connection when the JWT it was
+// opened with expires; Reconnect after SetJWT moves it to the new one.
+func (mc *Client) SetJWT(jwt string) {
+	mc.jwtMu.Lock()
+	defer mc.jwtMu.Unlock()
+	mc.jwt = jwt
+}
+
+// JWT is the user JWT the client presents.
+func (mc *Client) JWT() string {
+	mc.jwtMu.Lock()
+	defer mc.jwtMu.Unlock()
+	return mc.jwt
+}
+
+// Reconnect closes the connection to the server and opens it again, with
+// the JWT SetJWT gave. Subscriptions carry over.
+func (mc *Client) Reconnect() error {
+	if mc.Client == nil || mc.Client.Conn == nil {
+		return fmt.Errorf("not connected")
+	}
+	return mc.Client.Conn.ForceReconnect()
 }
 
 func (mc *Client) Publish(subject string, msg interface{}) {
@@ -177,7 +260,7 @@ func (mc *Client) RegisterWorker(subject string, cb func(obj interface{})) {
 func (mc *Client) NATSCreds() nats.Option {
 	return func(o *nats.Options) error {
 		userCB := func() (string, error) {
-			return mc.o.JWT, nil
+			return mc.JWT(), nil
 		}
 		sigCB := func(nonce []byte) ([]byte, error) {
 			kp, err := nkeys.FromSeed([]byte(mc.o.Seed))
