@@ -69,6 +69,14 @@ export interface Service extends UserBase {
 export interface Agent extends UserBase {
   host_id: string
   hostname: string
+  // Pairing and managed agents (docs/AGENT_PAIRING_AND_SECRETS.md): the
+  // agent's name, a DNS label unique in its account; managed_by and kind
+  // for an agent defined outside the console, which the console shows
+  // read-only; last_seen from pairing, sign-in, renewal and secret reads.
+  name?: string
+  managed_by?: string
+  kind?: AgentKind
+  last_seen?: string
 }
 
 // One identity as GET /api/v1/identity-names answers it (super admins):
@@ -249,7 +257,121 @@ export interface AgentConfiguration {
   private_key: string
   ca: string
   controller_url: string
+  // Pairing and sign-in. Mirrors user.AgentConfiguration.
+  name?: string
+  kind?: AgentKind
+  admin_url?: string
+  transports?: AgentTransport[]
+  jwt_expires_at?: string
+  secrets?: string[]
 }
+
+// Agent pairing, sign-in and secrets: the wire types of
+// docs/AGENT_PAIRING_AND_SECRETS.md (admin/managed_agents.go,
+// admin/secrets*.go, user/agent.go).
+
+export type AgentKind = 'kubernetes' | 'host'
+
+// One way from an agent to the control plane, in the order it tries them.
+export interface AgentTransport {
+  kind: 'nats' | 'websocket' | 'https'
+  url: string
+  server_name?: string
+  handshake_first?: boolean
+}
+
+// The body of POST /api/v1/pairing-tokens. ttl_minutes defaults to 60, at
+// most 1440.
+export interface PairingTokenInput {
+  agent: string
+  ttl_minutes?: number
+}
+
+// A pairing token not yet used or expired (GET /api/v1/pairing-tokens).
+export interface PairingToken {
+  id: string
+  agent: string
+  expires_at: string
+  created_by: string
+}
+
+// The answer of POST /api/v1/pairing-tokens: the only time token is shown.
+export interface PairingTokenCreated extends PairingToken {
+  token: string
+}
+
+// A managed agent as GET /api/v1/managed-agents lists it. Mirrors
+// ManagedAgentState in admin/managed_agents.go.
+export interface ManagedAgentState {
+  name: string
+  account_id: string
+  managed_by: string
+  kind: AgentKind
+  roles?: string[]
+  secrets?: string[]
+  missing_secrets?: string[]
+  public_key: string
+  paired: boolean
+  last_seen?: string
+}
+
+// One version of a secret. readable_until is set on an earlier version
+// while its overlap after a rotation lasts.
+export interface SecretVersion {
+  version: number
+  created_at: string
+  created_by: string
+  readable_until?: string
+}
+
+// An identity (a public key) that may read a secret. A managed grant comes
+// from a managed agent and is removed only with it.
+export interface SecretGrant {
+  identity: string
+  name: string
+  managed_by?: string
+}
+
+// A secret as its administrators see it: names of keys, never values.
+export interface SecretView {
+  name: string
+  description: string
+  keys: string[]
+  version: number
+  versions: SecretVersion[]
+  grants: SecretGrant[]
+  updated_at: string
+  updated_by: string
+}
+
+// The body of PUT /api/v1/secrets/{name}. values writes a new version.
+export interface SecretInput {
+  description?: string
+  values?: Record<string, string>
+}
+
+export type SecretAuditAction = 'read' | 'write' | 'grant' | 'revoke' | 'delete'
+export type SecretAuditOutcome = 'ok' | 'denied' | 'not_found'
+
+// One line of GET /api/v1/secrets/{name}/audit, newest first. Never a value.
+export interface SecretAuditRecord {
+  at: string
+  identity: string
+  identity_name: string
+  action: SecretAuditAction
+  secret: string
+  version: number
+  transport: 'nats' | 'https' | ''
+  outcome: SecretAuditOutcome
+}
+
+// The keys of a secret value: [a-z0-9][a-z0-9_.-]{0,62}, one to
+// SECRET_MAX_KEYS per version, each value at most SECRET_MAX_VALUE_BYTES.
+export const SECRET_KEY_PATTERN = /^[a-z0-9][a-z0-9_.-]{0,62}$/
+export const SECRET_MAX_KEYS = 16
+export const SECRET_MAX_VALUE_BYTES = 64 * 1024
+// A secret's name and an agent's name are DNS labels.
+export const DNS_LABEL_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/
 
 export type APITokenType = 'cloudflare' | 'navionics' | 'thunderforest' | 'openstreetmap' | 'bearer' | 'custom'
 export const API_TOKEN_TYPES: APITokenType[] = ['cloudflare', 'navionics', 'thunderforest', 'openstreetmap', 'bearer', 'custom']
@@ -877,6 +999,8 @@ export interface GatewayGrant {
   identity: string
   aliases: string[]
   static: boolean
+  // Set on a grant a managed agent carries: read-only, like a static one.
+  managed_by?: string
   budget?: GatewayBudget
   updated_by?: string
   updated_at?: string

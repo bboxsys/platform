@@ -34,9 +34,8 @@ const tabs = computed(() => {
     { to: `${base}/invitations`, label: 'Invitations' },
     { to: `${base}/sso`, label: 'Identity provider' },
   ]
-  if (session.isSuperAdmin) {
-    t.push({ to: `${base}/services`, label: 'Services' }, { to: `${base}/agents`, label: 'Agents' })
-  }
+  if (session.isSuperAdmin) t.push({ to: `${base}/services`, label: 'Services' })
+  t.push({ to: `${base}/agents`, label: 'Agents' }, { to: `${base}/secrets`, label: 'Secrets' })
   return t
 })
 </script>

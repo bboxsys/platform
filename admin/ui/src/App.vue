@@ -2,8 +2,8 @@
 import { computed, onMounted } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import {
-  ActivityIcon, BotIcon, BuildingIcon, DatabaseIcon, ExternalLinkIcon, GaugeIcon, WaypointsIcon, KeyRoundIcon, ListChecksIcon, LogOutIcon,
-  ScrollTextIcon, ServerIcon, ShieldCheckIcon, SquareTerminalIcon, UserIcon,
+  ActivityIcon, BotIcon, BuildingIcon, CpuIcon, DatabaseIcon, ExternalLinkIcon, GaugeIcon, WaypointsIcon, KeyRoundIcon, ListChecksIcon, LogOutIcon,
+  LockKeyholeIcon, ScrollTextIcon, ServerIcon, ShieldCheckIcon, SquareTerminalIcon, UserIcon,
 } from '@lucide/vue'
 import logo from '@/assets/logo.svg'
 import { Toaster } from '@/components/ui/sonner'
@@ -39,12 +39,21 @@ const bare = computed(() => route.meta.layout === 'bare')
 
 const nav = computed(() => {
   const acct = session.accountId
+  // The agents and secrets of the signed-in account have entries of their
+  // own; the same tabs of another account belong to Accounts.
+  const agentsPath = `/accounts/${acct}/agents`
+  const secretsPath = `/accounts/${acct}/secrets`
+  const own = (p: string) => p.startsWith(agentsPath) || p.startsWith(secretsPath)
   const groups = [
     {
       label: 'Tenant',
-      items: session.isSuperAdmin
-        ? [{ to: '/accounts', label: 'Accounts', icon: BuildingIcon, match: (p: string) => p.startsWith('/accounts') }]
-        : [{ to: `/accounts/${acct}`, label: 'My account', icon: BuildingIcon, match: (p: string) => p.startsWith('/accounts') }],
+      items: [
+        session.isSuperAdmin
+          ? { to: '/accounts', label: 'Accounts', icon: BuildingIcon, match: (p: string) => p.startsWith('/accounts') && !own(p) }
+          : { to: `/accounts/${acct}`, label: 'My account', icon: BuildingIcon, match: (p: string) => p.startsWith('/accounts') && !own(p) },
+        { to: agentsPath, label: 'Agents', icon: CpuIcon, match: (p: string) => p.startsWith(agentsPath) },
+        { to: secretsPath, label: 'Secrets', icon: LockKeyholeIcon, match: (p: string) => p.startsWith(secretsPath) },
+      ],
     },
   ]
   if (session.isSuperAdmin) {

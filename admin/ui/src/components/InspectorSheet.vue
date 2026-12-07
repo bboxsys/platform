@@ -15,7 +15,8 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 // The detail of a row, opened beside the table: a heading, its facts, and
 // anything the view adds in the default slot.
 const open = defineModel<boolean>('open', { default: false })
-defineProps<{ title: string; subtitle?: string; facts: Fact[] }>()
+// wide makes room for the tables a view puts in the slot.
+defineProps<{ title: string; subtitle?: string; facts: Fact[]; wide?: boolean }>()
 
 function shown(v: Fact['value']): string {
   return v === undefined || v === null || v === '' ? '-' : String(v)
@@ -24,7 +25,7 @@ function shown(v: Fact['value']): string {
 
 <template>
   <Sheet v-model:open="open">
-    <SheetContent class="w-full overflow-y-auto sm:max-w-md">
+    <SheetContent class="w-full overflow-y-auto" :class="wide ? 'sm:max-w-2xl' : 'sm:max-w-md'">
       <SheetHeader>
         <SheetTitle class="break-all pr-8">{{ title }}</SheetTitle>
         <SheetDescription v-if="subtitle">{{ subtitle }}</SheetDescription>
