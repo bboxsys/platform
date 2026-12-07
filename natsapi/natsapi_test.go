@@ -492,3 +492,55 @@ func TestSubjectAndResourceToken(t *testing.T) {
 		t.Error("missing handler accepted")
 	}
 }
+
+// TestTransportUsesTheConnectionsInboxPrefix: an agent's JWT may subscribe
+// to its own inbox alone (_INBOX.{publicKey}.>), so the reply and body
+// subjects of a request follow the connection's inbox prefix.
+func TestTransportUsesTheConnectionsInboxPrefix(t *testing.T) {
+	f := newFixture(t, natsapi.Options{ChunkSize: 4096})
+	const prefix = "_INBOX.UOWNPREFIX"
+	nc, err := nats.Connect(f.srv.ClientURL(), nats.CustomInboxPrefix(prefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(nc.Close)
+	sniff, err := f.serverNC.SubscribeSync("_INBOX.>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.serverNC.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	client := natsapi.NewClient(nc)
+	client.Transport.(*natsapi.Transport).ChunkSize = 4096
+	payload := bytes.Repeat([]byte("0123456789"), 1000) // pulled in chunks
+	resp, err := client.Do(f.request(t, "POST", "/api/v1/size", bytes.NewReader(payload)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(body) != "10000" {
+		t.Fatalf("service read %s bytes, want 10000", body)
+	}
+	// The service's own pulls of the body come back to its inbox.
+	ri := f.serverNC.NewRespInbox()
+	serverInbox := ri[:strings.LastIndex(ri, ".")+1]
+	seen := 0
+	for {
+		m, err := sniff.NextMsg(200 * time.Millisecond)
+		if err != nil {
+			break
+		}
+		switch {
+		case strings.HasPrefix(m.Subject, prefix+"."):
+			seen++
+		case strings.HasPrefix(m.Subject, serverInbox):
+		default:
+			t.Errorf("a message went to %q, outside the client's inbox prefix", m.Subject)
+		}
+	}
+	if seen < 2 {
+		t.Fatalf("%d messages under the client's prefix, want the body pulls and the reply", seen)
+	}
+}
