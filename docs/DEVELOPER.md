@@ -1879,7 +1879,7 @@ lower-case letters, digits, `-`, `_`, `.`.
 
 | Key | Meaning |
 |---|---|
-| `upstreams.{name}.kind` | `openai_compatible` (OpenRouter, llama.cpp, vLLM: embeddings, rerank, chat) or `anthropic` (the Messages API; the key goes as `x-api-key`) |
+| `upstreams.{name}.kind` | `openai_compatible` (OpenRouter, llama.cpp, vLLM: embeddings, rerank, chat), `anthropic` (the Messages API; the key goes as `x-api-key`), `bedrock` or `vertex` (every type; below) |
 | `upstreams.{name}.base_url` | base the routes hang off, e.g. `https://openrouter.ai/api/v1`; no user info, query or fragment. `nats://{service}/api/v1` reaches an `openai_compatible` API over natsapi (below) |
 | `upstreams.{name}.credential` | name of the `ai_upstream` vault credential in the gateway's account; empty for a server that takes no key |
 | `upstreams.{name}.credential_file` | optional file imported into that credential at start and again when it changes (checked at most every 30 s on use); trimmed |
@@ -1896,6 +1896,7 @@ lower-case letters, digits, `-`, `_`, `.`.
 | `aliases.{name}.providers` | OpenRouter provider slugs (lower-case letters, digits, `-_./`): sent as `order` and `only` with `allow_fallbacks: false`, so a call never reaches another provider |
 | `aliases.{name}.prices.{input,output,cache_read,cache_write_5m,cache_write_1h}` | US dollars per million tokens as decimal strings; price calls whose upstream reports no cost. Input and output once any is set; `cache_read` too on a messages alias; cache writes default to 1.25 and 2 times input |
 | `aliases.{name}.prices.long_prompt_tokens`, `.long_prompt_factor` | every rate times the factor when the prompt (input plus cache reads and writes) passes the threshold (Claude Haiku 5.5: 100000, "5") |
+| `aliases.{name}.prices.request` | US dollars per call, added to the token prices; may be set alone (a rerank on a cloud) |
 | `aliases.{name}.prices.fast_factor` | every rate times the factor for a call run in fast mode (`usage.speed: "fast"`; Claude Opus 5.5: "2") |
 | `aliases.{name}.fallback` | another alias of the same type, tried once on a 429, a 5xx, a timeout, an unreachable upstream or the upstream refusing the gateway's key, before anything reached the caller; not followed further. An embedding fallback must serve the same model and dimensions |
 | `budget.daily_usd`, `budget.monthly_usd` | the spend limit of every caller whose grant sets none, administrators included; UTC periods; empty or "0" is none |
@@ -1978,6 +1979,7 @@ says why.
 | upstream timeout | 504 | `timeout` |
 | other upstream status | 502 | `status_{code}` |
 | unreachable, malformed answer | 502 | `unreachable`, `malformed` |
+| a bedrock or vertex credential that does not parse | 502 | `credential` |
 | upstream over NATS: no connection or no instance | 503 | `unreachable` |
 
 Request bodies are at most 8 MiB (32 MiB for chat and messages). No
@@ -2080,72 +2082,165 @@ Two more `kind`s for clouds whose model APIs are not OpenAI-shaped and
 whose sign-in is not a static key: `bedrock` (Amazon Bedrock) and
 `vertex` (Google Cloud Vertex AI). The gateway translates its own routes
 (`/v1/embeddings`, `/v1/rerank`, `/v1/messages`, `/v1/chat/completions`)
-to each cloud's API and back; callers see no difference. Neither sends a
-`provider` object (`provider_policy` is refused on them); an alias's
-`data_collection`, `zdr` and `providers` are refused too: the data policy
-is the cloud account's own.
+to each cloud's API and back (`ai/gateway/cloud.go`); callers see no
+difference. Both kinds serve all four alias types. Neither sends a
+`provider` object: `provider_policy = true` is refused on them, and so are
+an alias's `data_collection`, `zdr` and `providers`; the data policy is
+the cloud account's own.
 
-New `Upstream` keys:
+```toml
+[gateway_server.upstreams.bedrock]
+kind = "bedrock"
+region = "us-east-1"
+credential = "bedrock"                  # an ai_upstream credential, as for any upstream
+
+[gateway_server.upstreams.vertex]
+kind = "vertex"
+project = "my-project"
+location = "us-east5"
+credential = "vertex"
+credential_file = "/run/secrets/vertex.json"
+
+[gateway_server.aliases."claude-opus-5-5"]
+type = "messages"
+upstream = "bedrock"
+model = "anthropic.claude-opus-5-5-v1:0"
+prices = { input = "5", output = "25", cache_read = "0.5" }
+
+[gateway_server.aliases.rerank]
+type = "rerank"
+upstream = "bedrock"
+model = "cohere.rerank-v3-5:0"
+prices = { request = "0.002" }
+```
+
+`Upstream` keys:
 
 | Key | Kinds | Meaning |
 |-----|-------|---------|
-| `region` | bedrock (required) | e.g. `us-east-1`; the hosts are `bedrock-runtime.{region}.amazonaws.com` and `bedrock-agent-runtime.{region}.amazonaws.com` |
-| `project` | vertex (required) | the Google Cloud project id |
+| `region` | bedrock (required) | an AWS region, e.g. `us-east-1`; the hosts are `bedrock-runtime.{region}.amazonaws.com` and `bedrock-agent-runtime.{region}.amazonaws.com`, and the region is SigV4's and the rerank model ARN's |
+| `project` | vertex (required) | the Google Cloud project id (a domain-scoped `example.com:project` too) |
 | `location` | vertex (required) | e.g. `us-central1` or `global`; the host is `{location}-aiplatform.googleapis.com` (`aiplatform.googleapis.com` for `global`) |
-| `base_url` | both (optional) | overrides the derived hosts: a test's fake server, or a private endpoint. With it set every call goes to `{base_url}` plus the cloud's own path |
+| `base_url` | both (optional) | an http or https URL (never `nats://`) that replaces the derived hosts, the rerank host included: a test's fake server, or a private endpoint. Every call then goes to `{base_url}` plus the cloud's own path |
+| `credential` | both (required) | the vault credential, below |
 
-The credential (`credential`, `credential_file`, as today: one vault value)
-is, for `bedrock`, one of:
+`region` on a vertex upstream, `project` or `location` on a bedrock one,
+and any of the three on another kind are refused, as is `balance_api =
+"openrouter"`; `monthly_limit_usd` works as for any upstream. Validation
+names keys, never values.
+
+The credential (`credential`, `credential_file`, as for any upstream: one
+vault value) is, for `bedrock`, one of:
 
 - a Bedrock API key (the bare value, `ABSK...`, long- or short-term): sent
   as `Authorization: Bearer`;
 - JSON `{"api_key": "..."}`: the same;
 - JSON `{"access_key_id": "...", "secret_access_key": "...",
-  "session_token": "..."}` (`session_token` optional): requests are signed
-  with SigV4 (service `bedrock`, the upstream's region), with
-  `aws-sdk-go-v2`'s signer.
+  "session_token": "..."}` (`session_token` optional): every request is
+  signed with SigV4 by `aws-sdk-go-v2`'s signer (service `bedrock`, the
+  upstream's region, a SHA-256 of the body), after every other header is
+  set. Model ids go into the path escaped as the AWS SDKs escape them
+  (`anthropic.claude-...-v1%3A0`), and the signer escapes that once more,
+  as AWS expects.
 
 and for `vertex`, a Google credentials JSON as Google writes it:
 
-- `"type": "service_account"` (a key file);
+- `"type": "service_account"` (a key file: `client_email` and a PEM
+  `private_key` are checked before use);
 - `"type": "authorized_user"` (what `gcloud auth application-default
-  login` writes: a client id, secret and refresh token);
+  login` writes: `client_id`, `client_secret`, `refresh_token`).
 
-from which `golang.org/x/oauth2/google` mints an access token (scope
-`https://www.googleapis.com/auth/cloud-platform`), cached and renewed
-before it expires, sent as `Authorization: Bearer`. A credential that
-does not parse fails the call with kind `credential` (502 at the caller,
-the alias's fallback applies) and is reported by the upstreams view; the
-error never carries the value. A short-term Bedrock key that expired, or
-a refresh token revoked, is an upstream 401/403: kind `upstream_auth`, as
-today.
+Any other type (an external account above all, which names URLs or
+commands to run) is refused. The token source is
+`google.CredentialsFromJSONWithTypeAndParams` with that type and the scope
+`https://www.googleapis.com/auth/cloud-platform`, built once per value
+(keyed by its SHA-256, so a new value in the vault builds a new one) and
+kept on the upstream: `oauth2` caches the access token and mints a new one
+when it is within 10 s of expiry. The token exchange goes to the JSON's
+`token_uri` (Google's endpoint when absent; tests point it at a fake)
+through the upstream's HTTP client, bounded by its timeout. The token goes
+as `Authorization: Bearer`; `X-Goog-User-Project` is the JSON's
+`quota_project_id`, else the upstream's project for an authorized user,
+else absent.
+
+A value that does not parse fails the call with kind `credential` (502 at
+the caller; the alias's fallback applies) and the upstreams view reports
+`key_problem: "credential"`; no error, log line or record carries the
+value or why it did not parse. A short-term Bedrock key that expired is an
+upstream 401/403, and a token endpoint that refuses the grant (a revoked
+refresh token, a deleted key: any 4xx) is too: kind `upstream_auth`, 502.
+The token endpoint's answer is never read into an error.
 
 What each alias type reaches (the alias's `model` is the cloud's model id):
 
 | Type | bedrock | vertex |
 |------|---------|--------|
-| `embedding` | `POST /model/{model}/invoke`. Cohere Embed (`cohere.embed-*`): `{"texts", "input_type": "search_query"/"search_document", "embedding_types": ["float"], "output_dimension"?}`; Titan (`amazon.titan-embed-text-*`): one call per input, `{"inputText", "dimensions"?, "normalize": true}`. Token counts from `X-Amzn-Bedrock-Input-Token-Count` (summed) or Titan's `inputTextTokenCount` | `POST /v1/projects/{p}/locations/{l}/publishers/google/models/{model}:predict` with `{"instances": [{"content", "task_type": "RETRIEVAL_QUERY"/"RETRIEVAL_DOCUMENT"}], "parameters": {"outputDimensionality"?}}`; tokens from `predictions[].embeddings.statistics.token_count` |
-| `rerank` | `POST https://bedrock-agent-runtime.{region}.amazonaws.com/rerank` with the `Rerank` API body (`queries` one text query, `sources` inline text documents, `rerankingConfiguration` of type `BEDROCK_RERANKING_MODEL` with `modelArn` `arn:aws:bedrock:{region}::foundation-model/{model}` and `numberOfResults` = `top_n` or all); `results[].index`, `relevanceScore` | `POST https://discoveryengine.googleapis.com/v1/projects/{p}/locations/global/rankingConfigs/default_ranking_config:rank` with `{"model", "query", "records": [{"id": "{i}", "content"}], "topN"}`; `records[].id`, `score` |
-| `messages` | `POST /model/{model}/invoke` with the Anthropic body less `model`, plus `"anthropic_version": "bedrock-2023-05-31"`; streamed through `invoke-with-response-stream`, whose AWS event-stream frames (`chunk.bytes`, base64 Anthropic events) are relayed as Anthropic server-sent events | `POST .../publishers/anthropic/models/{model}:rawPredict` (`:streamRawPredict` when streamed, already server-sent events) with the body less `model`, plus `"anthropic_version": "vertex-2023-10-16"` |
-| `chat` | `POST /openai/v1/chat/completions` on the runtime host (Bedrock's OpenAI-compatible endpoint), body as sent | `POST /v1/projects/{p}/locations/{l}/endpoints/openapi/chat/completions`, `model` as `google/{model}` unless it has a publisher |
+| `embedding` | `POST /model/{model}/invoke`. Cohere Embed (`cohere.embed-*`, inference profiles such as `us.cohere.embed-v4:0` too): `{"texts", "input_type": "search_query"/"search_document" (document when the call names none), "embedding_types": ["float"], "output_dimension"?}`, at most 96 texts per request, `output_dimension` not sent to a `-v3` model; Titan (`amazon.titan-embed-text-*`): one request per text, `{"inputText", "dimensions"?, "normalize": true}` (v1 gets `inputText` alone). Requests of one call run 4 at a time (Titan 8). Tokens from `X-Amzn-Bedrock-Input-Token-Count`, summed, else Titan's `inputTextTokenCount`. Other models are refused by validation | `POST /v1/projects/{p}/locations/{l}/publishers/google/models/{model}:predict` with `{"instances": [{"content", "task_type": "RETRIEVAL_QUERY"/"RETRIEVAL_DOCUMENT"}], "parameters": {"outputDimensionality"}}` (`task_type` absent when the call names no input type, `parameters` without dimensions), 16 texts per request (one for `gemini-embedding-*`); tokens from `predictions[].embeddings.statistics.token_count` |
+| `rerank` | `POST {agent runtime}/rerank`: `queries` one text query, `sources` inline text documents, `rerankingConfiguration` of type `BEDROCK_RERANKING_MODEL` with `modelArn` `arn:aws:bedrock:{region}::foundation-model/{model}` (a model that is already an ARN as it is) and `numberOfResults` = `top_n` or all; `results[].index`, `relevanceScore` | `POST https://discoveryengine.googleapis.com/v1/projects/{p}/locations/global/rankingConfigs/default_ranking_config:rank` with `{"model", "query", "records": [{"id": "{i}", "content"}], "topN"}`, at most 200 records per request (the scores are absolute, so runs merge); `records[].id`, `score` (absent is 0) |
+| `messages` | `POST /model/{model}/invoke` with the Anthropic body less `model` and `stream`, plus `"anthropic_version": "bedrock-2023-05-31"`; streamed through `/model/{model}/invoke-with-response-stream` | `POST /v1/projects/{p}/locations/{l}/publishers/anthropic/models/{model}:rawPredict` (`:streamRawPredict` when streamed) with the body less `model`, plus `"anthropic_version": "vertex-2023-10-16"` |
+| `chat` | `POST /openai/v1/chat/completions` on the runtime host (Bedrock's OpenAI-compatible endpoint), body as for any chat upstream without `provider` | `POST /v1/projects/{p}/locations/{l}/endpoints/openapi/chat/completions`, `model` as `google/{model}` unless it names a publisher |
+
+The body edits keep every other value byte for byte (`editTopLevel`); a
+caller's `anthropic_version` is replaced. No request header of the caller
+goes to a cloud (no `anthropic-version`, no `anthropic-beta`, no
+`?beta=true`).
+
+Answers. An embedding is checked and fitted to the asked dimensions as on
+any upstream; a rerank's indexes must be in range and seen once. A
+messages or chat answer passes as the cloud gave it, metered as today.
+Bedrock's stream (`application/vnd.amazon.eventstream`) is decoded frame
+by frame with `aws-sdk-go-v2/aws/protocol/eventstream`, which checks both
+CRCs of every frame; each `chunk` event's `bytes` (base64) is one Anthropic
+event, written to the caller as `event: {type}` and `data: {event}` and
+flushed. An `exception` or `error` frame ends the stream with an Anthropic
+`error` event naming the exception's type (`throttlingException` is
+`rate_limit_error`, `serviceUnavailableException` `overloaded_error`,
+`validationException` `invalid_request_error`, others `api_error`), never
+its message; it and a frame that fails its CRC are recorded as
+`stream_broken`. Vertex's `streamRawPredict` is already server-sent events
+and is relayed as any stream. A cloud's answer other than 200 on the
+messages route reaches the caller with the cloud's status in Anthropic's
+shape: an Anthropic error as it came, else the cloud's `message` (or
+Google's `error.message`) under the type its status stands for. On chat it
+passes as it came. A 401 or 403 stays a 502 `upstream_auth`.
 
 `count_tokens` answers 400 `count_tokens is not offered by this upstream`
-on both. Upstream headers are not passed through (no `anthropic-beta`).
+on a bedrock or vertex alias, and a cloud fallback is never tried for it.
 
-Cost: as for an `anthropic` upstream, from the alias's `prices` and the
-token counts. A rerank (and an embedding with no token count) is priced
-by a new price key, `prices.request`: US dollars per call. With no prices
-the call costs zero and the upstreams view says the price is unknown.
-The balance is never read from either cloud (`balance_api` is `none`;
-`monthly_limit_usd` works as for any upstream).
+Fallbacks apply on these kinds as on any other, and on every alias type:
+embeddings and rerank now try the alias's fallback once too, on the same
+failures as chat and messages (judged by the upstream's own status when it
+answered one), before anything reached the caller.
 
-Tests: fake servers per cloud built from each API's documented request
-and response shapes (recorded in `testdata/`), covering every type, both
-sign-ins of each kind (the SigV4 `Authorization` header checked against
-the signer's known answer for a fixed time; the OAuth token minted from a
-fake token endpoint and renewed after expiry), streaming of messages
-(event-stream frames and server-sent events), fallbacks, usage and cost,
-and errors that must not carry a credential.
+Cost: no cloud reports one. A call is priced from the alias's `prices` and
+its token counts, plus `prices.request`, US dollars per call, a new price
+key that may be set alone (a rerank counts no tokens). `Rates.Cost` adds
+it to every priced call of the alias. With no prices the call costs zero,
+and the upstreams view lists the alias under `unpriced_aliases` (for every
+upstream that reports no cost: anthropic, bedrock, vertex). Embeddings and
+rerank on any upstream are now priced from the alias when the upstream
+reports no `usage.cost`. The balance is never read from either cloud
+(`balance` is absent unless `monthly_limit_usd` gives an estimate).
+
+The upstreams view adds `region`, `project` and `location`, shows the
+derived runtime host as `base_url`, and reports `key_problem:
+"credential"` for a value that is there but does not parse. The console's
+Gateway page shows that problem and the price per call.
+
+Tests (`ai/gateway/cloud_test.go`): one fake server stands in for Bedrock,
+Vertex, Discovery Engine and Google's token endpoint, built from each
+API's documented request and response shapes (recorded in
+`testdata/bedrock` and `testdata/vertex`; bodies are compared as JSON).
+They cover every type on both kinds; both Bedrock sign-ins, the SigV4
+`Authorization` checked by a hand-written implementation of AWS's
+algorithm for a fixed clock (`Server.now`), which with the SDK's signer
+reproduces a published SigV4 test answer; both Vertex credential types,
+the service account's JWT checked against its key, the token cached while
+valid and renewed after it expires, a refused refresh token; streaming of
+messages (event-stream frames, an exception frame, a corrupt CRC, and
+server-sent events); fallbacks across kinds on a bad credential, a 429 and
+a 503; usage and cost; the upstreams view; validation; and that no answer,
+log line or usage record carries a credential, a token or a text.
 
 ### Gateway keys
 
