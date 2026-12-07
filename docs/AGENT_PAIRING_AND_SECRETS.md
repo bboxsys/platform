@@ -427,7 +427,9 @@ replies sent to every other client of its account. The agent asks for
 its replies under `user.AgentInboxPrefix(key)` on every NATS connection
 (`messenger.ClientOptions.InboxPrefix`), so an agent older than v0.34.0
 cannot use NATS once its JWT is restricted. Deny lists are kept. An apply that changes them
-takes effect at the agent's next renewal; the admin does not end a
-connection. A product that restricts publishing must also restrict
+(or the roles) publishes the agent's config notice, and an agent on NATS
+renews its JWT on that notice (v0.34.1), so the change reaches it in
+seconds; an agent over HTTPS gets it at its next renewal. The admin does
+not end a connection. A product that restricts publishing must also restrict
 subscribing: an empty subscribe allow list is unrestricted.
 `user.AgentSessionPermissions(p)` is the same without a key.

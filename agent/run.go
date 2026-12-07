@@ -11,6 +11,7 @@ import (
 
 	"github.com/bboxsys/platform/agent/secrets"
 	"github.com/bboxsys/platform/host"
+	"github.com/bboxsys/platform/user"
 	"github.com/fsnotify/fsnotify"
 	"github.com/nats-io/nats.go"
 	"github.com/spf13/cobra"
@@ -235,6 +236,26 @@ func (a *app) serve(ctx context.Context, s *session, l *link, changed <-chan str
 	}
 	defer renewTimer.Stop()
 
+	// A config notice also means the admin may issue a different JWT now
+	// (its permissions or roles changed): renew at once, so a tightened
+	// permission reaches a paired agent in seconds and not at its next
+	// renewal, up to hours away.
+	var renewNow chan struct{}
+	if onNATS {
+		renewNow = make(chan struct{}, 1)
+		sub, err := l.mc.Client.Conn.Subscribe(user.AgentConfigSubject(s.publicKey()), func(*nats.Msg) {
+			select {
+			case renewNow <- struct{}{}:
+			default:
+			}
+		})
+		if err != nil {
+			a.l.WarnE().Err(err).Msg("cannot follow configuration notices")
+		} else {
+			defer sub.Unsubscribe()
+		}
+	}
+
 	var retryFirst <-chan time.Time
 	if l != nil && l.index > 0 {
 		t := time.NewTicker(a.retryFirst)
@@ -269,6 +290,8 @@ func (a *app) serve(ctx context.Context, s *session, l *link, changed <-chan str
 				teardown()
 				return outcomeReconnect, nil, 0
 			}
+		case <-renewNow:
+			resetRenew(0)
 		case <-renewTimer.C:
 			r, err := s.renew(sctx, l)
 			if err != nil {

@@ -728,3 +728,32 @@ func TestRunNoticesDeadNATS(t *testing.T) {
 	f.put("token", map[string]string{"value": "two"})
 	eventually(t, "polled over https", func() bool { return secrets.LocalVersion(secretsDir, "token") == 2 })
 }
+
+// A config notice renews the JWT at once: the admin sends one when the
+// agent's permissions change, and a paired agent's next renewal can be
+// hours away.
+func TestConfigNoticeRenews(t *testing.T) {
+	pki := newTestPKI(t)
+	f := newFakeAdmin(t, pki)
+	f.startNATS(0, 0)
+	f.lifetime = time.Hour
+	f.transports = []user.Transport{{Kind: user.TransportNATS, URL: f.natsURL()}}
+	dir := t.TempDir()
+	cfgFile := filepath.Join(dir, "blackbox-agent.json")
+	f.writeConfig(cfgFile)
+
+	startAgent(t, nil, "--config-dir", dir, "run", "--secrets-dir", filepath.Join(dir, "secrets"))
+	eventually(t, "connected", func() bool { return readStatusFile(t, dir).Transport == user.TransportNATS })
+	f.mu.Lock()
+	before := f.renewals
+	f.mu.Unlock()
+
+	nc := f.serverConn()
+	nc.Publish(user.AgentConfigSubject(f.publicKey), nil)
+	nc.Flush()
+	eventually(t, "renewed on the notice", func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.renewals > before
+	})
+}

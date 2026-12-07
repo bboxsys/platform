@@ -102,6 +102,10 @@ func (adminServer *AdminServer) ApplyManagedAgent(m ManagedAgent) (ManagedAgentS
 	defer adminServer.st.agentNames.Unlock()
 	agent, err := adminServer.st.GetAgentByName(m.AccountID, m.Name)
 	configChanged := false
+	// reissued: the agent's roles or permissions changed, so the JWT it
+	// holds is not what the admin would issue now. The config notice tells
+	// a connected agent to renew at once rather than at its next renewal.
+	reissued := false
 	switch {
 	case err == nil && agent.ManagedBy == "":
 		return ManagedAgentState{}, ErrAgentNameTaken
@@ -112,6 +116,7 @@ func (adminServer *AdminServer) ApplyManagedAgent(m ManagedAgent) (ManagedAgentS
 		agent.ManagedBy, agent.Kind, agent.ManagedSecrets = m.ManagedBy, m.Kind, secrets
 		agent.ManagedConfig = config
 		if rolesChanged || permsChanged {
+			reissued = true
 			agent.Roles = slices.Clone(m.Roles)
 			agent.Permissions = perms
 			kp, err := adminServer.st.GetAccountKeyPair(m.AccountID)
@@ -147,7 +152,7 @@ func (adminServer *AdminServer) ApplyManagedAgent(m ManagedAgent) (ManagedAgentS
 	if err := adminServer.syncManagedGrants(m.AccountID, agent); err != nil {
 		return ManagedAgentState{}, err
 	}
-	if configChanged {
+	if configChanged || reissued {
 		adminServer.publishConfigNotice(m.AccountID, agent.PublicKey)
 	}
 	adminServer.Logger.InfoE().Str("accountID", m.AccountID).Str("agent", m.Name).Str("kind", m.Kind).Str("managedBy", m.ManagedBy).

@@ -120,6 +120,12 @@ func TestManagedAgentConfig(t *testing.T) {
 	require.NoError(t, err)
 	noNotice("none to none")
 
+	// New permissions are announced too, so the agent renews its JWT now.
+	_, err = f.as.ApplyManagedAgent(ManagedAgent{AccountID: f.tenant, Name: "runner", ManagedBy: by, Kind: AgentKindKubernetes,
+		Permissions: &user.NATSPermissions{PublishAllow: []string{"api.brian.>"}, SubscribeAllow: []string{"jobs.>"}}})
+	require.NoError(t, err)
+	notice(st.PublicKey)
+
 	// Only an object, and at most 64 KiB; the error names no value.
 	for _, bad := range []string{`[1,2]`, `"text"`, `42`, `{"open":`, `{"a":1} {"b":2}`, `{"big":"` + strings.Repeat("v", MaxManagedConfigBytes) + `"}`} {
 		_, err := apply(bad)
