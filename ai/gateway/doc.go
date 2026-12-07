@@ -31,6 +31,9 @@
 // loosen it. Upstream keys are vault credentials of resource type
 // ai_upstream in the gateway's account, read through a KeyVault on every
 // call; the root admin package implements one (admin.NewGatewayKeyVault).
+// An upstream whose base URL is nats://{service}/api/v1 is an
+// openai_compatible API served as that natsapi service, reached on the
+// gateway's own NATS connection.
 //
 // Every call that reaches the upstream stage leaves one usage record
 // (ai/usage, instance "gateway") with the identity, alias, operation,

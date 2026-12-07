@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bboxsys/platform/natsapi"
 	"github.com/mitchellh/mapstructure"
 )
 
@@ -236,6 +237,8 @@ type Upstream struct {
 	Kind string `mapstructure:"kind"`
 	// BaseURL is the base the routes hang off, for example
 	// https://openrouter.ai/api/v1. No user info, query or fragment.
+	// nats://{service}/api/v1 reaches an openai_compatible API served as
+	// that natsapi service, over the gateway's own NATS connection.
 	BaseURL string `mapstructure:"base_url"`
 	// Credential names the vault credential (resource type ai_upstream, in
 	// the gateway's account) that holds the API key. Empty for a server
@@ -271,6 +274,10 @@ func (u Upstream) SendsProviderPolicy() bool {
 	}
 	return u.ProviderPolicy == nil || *u.ProviderPolicy
 }
+
+// OverNATS reports whether the upstream is reached over natsapi: its
+// base URL has the nats scheme.
+func (u Upstream) OverNATS() bool { return isNATSBase(u.BaseURL) }
 
 // TimeoutOrDefault is Timeout, or DefaultUpstreamTimeout when it is zero.
 func (u Upstream) TimeoutOrDefault() time.Duration {
@@ -388,6 +395,18 @@ func (c Config) Validate() error {
 		}
 		if err := checkBaseURL(u.BaseURL); err != nil {
 			errs = append(errs, fmt.Errorf("%s.base_url %s", key, err))
+		}
+		if u.OverNATS() {
+			if u.Kind != KindOpenAICompatible {
+				errs = append(errs, fmt.Errorf("%s.kind must be %s for a nats base_url", key, KindOpenAICompatible))
+			}
+			// Nothing about its balance can be read over NATS.
+			if u.BalanceAPI == BalanceOpenRouter {
+				errs = append(errs, fmt.Errorf("%s.balance_api must not be %s for a nats base_url", key, BalanceOpenRouter))
+			}
+			if u.MonthlyLimitUSD != "" {
+				errs = append(errs, fmt.Errorf("%s.monthly_limit_usd does not apply to a nats base_url", key))
+			}
 		}
 		if u.Credential != "" && !validCredentialName(u.Credential) {
 			errs = append(errs, fmt.Errorf("%s.credential must be 1 to 128 characters without ':', '/', '\\', '?' or '#'", key))
@@ -522,14 +541,27 @@ func (p Prices) validate(key string, messages bool) []error {
 	return errs
 }
 
+// natsBasePath is the only path of a nats base URL.
+const natsBasePath = "/api/v1"
+
+// isNATSBase reports whether a base URL has the nats scheme.
+func isNATSBase(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && u.Scheme == "nats"
+}
+
 // checkBaseURL says what is wrong with a base URL, never quoting it.
 func checkBaseURL(raw string) error {
 	if strings.TrimSpace(raw) == "" {
 		return errors.New("is required")
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return errors.New("must be an http or https URL")
+	if err == nil && u.Scheme == "nats" {
+		if !natsapi.ValidService(u.Host) || strings.TrimSuffix(u.Path, "/") != natsBasePath || u.RawPath != "" {
+			return errors.New("must be nats://{service}/api/v1 with a natsapi service name")
+		}
+	} else if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("must be an http or https URL, or nats://{service}/api/v1")
 	}
 	if u.User != nil {
 		return errors.New("must not carry user info; the key is a vault credential")

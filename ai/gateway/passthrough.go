@@ -46,12 +46,16 @@ func (st *sendState) end() {
 
 // transportError classifies a failed read or send: the caller went away,
 // the upstream's timeout ran out, or the upstream could not be reached.
-func (st *sendState) transportError() *callError {
+// Over NATS, no connection or no instance of the service is a 503, and
+// natsapi's wait for a message running out is a timeout.
+func (st *sendState) transportError(err error) *callError {
 	switch {
 	case st.parent.Err() != nil:
 		return &callError{status: 499, kind: OutcomeCanceled}
-	case st.timedOut.Load():
+	case st.timedOut.Load(), errors.Is(err, context.DeadlineExceeded):
 		return &callError{status: http.StatusGatewayTimeout, kind: OutcomeTimeout}
+	case natsUnavailable(err):
+		return &callError{status: http.StatusServiceUnavailable, kind: OutcomeUnreachable}
 	}
 	return &callError{status: http.StatusBadGateway, kind: OutcomeUnreachable}
 }
@@ -94,7 +98,7 @@ func (s *Server) send(ctx context.Context, up *upstream, route string, body []by
 	}
 	resp, err := up.http.Do(req)
 	if err != nil {
-		e := st.transportError()
+		e := st.transportError(err)
 		st.end()
 		if e.kind != OutcomeCanceled {
 			up.noteResult(e.kind)
@@ -237,7 +241,7 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request, c *call, a Alias,
 	if !stream {
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes+1))
 		if err != nil {
-			e := st.transportError()
+			e := st.transportError(err)
 			if e.kind != OutcomeCanceled {
 				up.noteResult(e.kind)
 			}

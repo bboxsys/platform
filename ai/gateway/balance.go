@@ -60,6 +60,9 @@ type balanceCache struct {
 // OpenRouter's API: balance_api says so, or names nothing and the base URL
 // is OpenRouter's.
 func isOpenRouter(u *upstream) bool {
+	if u.nats {
+		return false
+	}
 	switch u.cfg.BalanceAPI {
 	case BalanceOpenRouter:
 		return true
@@ -75,6 +78,9 @@ func isOpenRouter(u *upstream) bool {
 // else with monthly_limit_usd as an estimate from the usage records.
 func (s *Server) balance(ctx context.Context, up *upstream) *Balance {
 	switch {
+	case up.nats:
+		// Nothing about its balance can be read over NATS.
+		return nil
 	case isOpenRouter(up) && up.cfg.Credential != "":
 		return s.openRouterBalance(ctx, up)
 	case up.cfg.MonthlyLimitUSD != "" && up.cfg.BalanceAPI != "none":
