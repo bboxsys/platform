@@ -140,13 +140,29 @@ func AgentSessionPermissionsFor(p *NATSPermissions, publicKey string) *NATSPermi
 		out.PublishAllow = appendMissing(out.PublishAllow, AgentSessionPublishSubjects...)
 	}
 	if len(out.SubscribeAllow) > 0 {
-		out.SubscribeAllow = appendMissing(out.SubscribeAllow, AgentSessionSubscribeSubjects...)
-		if publicKey != "" {
-			out.SubscribeAllow = appendMissing(out.SubscribeAllow, AgentConfigSubject(publicKey))
+		if publicKey == "" {
+			out.SubscribeAllow = appendMissing(out.SubscribeAllow, AgentSessionSubscribeSubjects...)
+		} else {
+			// Replies come to the agent's own inbox alone: with the whole
+			// of _INBOX.> it could read the replies sent to every other
+			// client of its account.
+			kept := out.SubscribeAllow[:0]
+			for _, s := range out.SubscribeAllow {
+				if s != "_INBOX.>" {
+					kept = append(kept, s)
+				}
+			}
+			out.SubscribeAllow = appendMissing(kept, "secrets.rotated.>", AgentInboxPrefix(publicKey)+".>", AgentConfigSubject(publicKey))
 		}
 	}
 	return out
 }
+
+// AgentInboxPrefix is the inbox prefix of the agent with the public key:
+// its connections ask for replies under it (messenger.ClientOptions
+// InboxPrefix), and a JWT that restricts subscribing allows only that
+// inbox (AgentSessionPermissionsFor).
+func AgentInboxPrefix(publicKey string) string { return "_INBOX." + publicKey }
 
 func appendMissing(list []string, subjects ...string) []string {
 	for _, s := range subjects {

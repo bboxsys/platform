@@ -50,6 +50,10 @@ type ClientOptions struct {
 	MaxPingsOut   int           `json:"-"`
 	MaxReconnects int           `json:"-"`
 	ReconnectWait time.Duration `json:"-"`
+	// InboxPrefix replaces nats.go's _INBOX for the replies this client
+	// asks for: an identity whose JWT may subscribe to its own inbox
+	// alone (_INBOX.{publicKey}.>) must use that prefix.
+	InboxPrefix string `json:"-"`
 }
 
 type Client struct {
@@ -157,6 +161,9 @@ func (mc *Client) natsOptions(retry bool) []nats.Option {
 		maxReconnects = mc.o.MaxReconnects
 	}
 	options = append(options, nats.Name(fmt.Sprintf("%s_%s", mc.o.Application, mc.o.Component)))
+	if mc.o.InboxPrefix != "" {
+		options = append(options, nats.CustomInboxPrefix(mc.o.InboxPrefix))
+	}
 	if retry {
 		options = append(options, nats.RetryOnFailedConnect(true))
 	}

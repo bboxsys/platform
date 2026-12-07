@@ -420,8 +420,13 @@ the agent's own permissions. Nil (or empty) keeps today's behaviour
 session's subjects to each allow list that exists: to publishing the
 admin API (`api.admin_service.>`) and the baseline every agent uses
 (`user.BaselinePublishSubjects`: replies and body pulls, its logs and
-metrics); to subscribing the rotation notices, `_INBOX.>` and its own
-`agents.config.{key}`. Deny lists are kept. An apply that changes them
+metrics); to subscribing the rotation notices, its own inbox
+`_INBOX.{key}.>` and its own `agents.config.{key}`. A subscribe allow
+list never keeps `_INBOX.>`: with every inbox an agent could read the
+replies sent to every other client of its account. The agent asks for
+its replies under `user.AgentInboxPrefix(key)` on every NATS connection
+(`messenger.ClientOptions.InboxPrefix`), so an agent older than v0.34.0
+cannot use NATS once its JWT is restricted. Deny lists are kept. An apply that changes them
 takes effect at the agent's next renewal; the admin does not end a
 connection. A product that restricts publishing must also restrict
 subscribing: an empty subscribe allow list is unrestricted.

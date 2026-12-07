@@ -13,6 +13,7 @@ import (
 	"github.com/bboxsys/platform/messenger"
 	"github.com/bboxsys/platform/natsapi"
 	"github.com/bboxsys/platform/user"
+	"github.com/nats-io/nkeys"
 )
 
 // Transport selection (docs/AGENT_PAIRING_AND_SECRETS.md).
@@ -118,6 +119,7 @@ func (a *app) dial(ctx context.Context, s *session, t user.Transport, index int)
 			MaxPingsOut:    natsMaxPingsOut,
 			MaxReconnects:  max(a.attempts, 1),
 			ReconnectWait:  a.reconnectWait,
+			InboxPrefix:    inboxPrefix(cfg.Seed),
 		}
 		// Over WebSocket the server asks for no certificate.
 		if t.Kind == user.TransportNATS {
@@ -153,6 +155,22 @@ func (a *app) dial(ctx context.Context, s *session, t user.Transport, index int)
 	default:
 		return nil, fmt.Errorf("unknown transport kind %q", t.Kind)
 	}
+}
+
+// inboxPrefix is the agent's own inbox prefix, from the public key of its
+// seed: a managed agent's JWT may subscribe to that inbox alone. Empty
+// (nats.go's default) when the seed cannot be read.
+func inboxPrefix(seed string) string {
+	kp, err := nkeys.FromSeed([]byte(seed))
+	if err != nil {
+		return ""
+	}
+	defer kp.Wipe()
+	pk, err := kp.PublicKey()
+	if err != nil {
+		return ""
+	}
+	return user.AgentInboxPrefix(pk)
 }
 
 // connectAny tries the transports in order, each attempts times, and

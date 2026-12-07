@@ -190,7 +190,7 @@ func TestManagedAgentPermissions(t *testing.T) {
 	require.Equal(t, http.StatusOK, r.status, string(r.body))
 	var ac user.AgentConfiguration
 	r.decode(t, &ac)
-	checkClaims(ac.JWT, append(session(), "api.brian.>"), []string{"jobs.>", "secrets.rotated.>", "_INBOX.>", "agents.config." + st.PublicKey})
+	checkClaims(ac.JWT, append(session(), "api.brian.>"), []string{"jobs.>", "secrets.rotated.>", "_INBOX." + st.PublicKey + ".>", "agents.config." + st.PublicKey})
 	claims, _ := jwt.DecodeUserClaims(ac.JWT)
 	assert.Equal(t, []string{"api.admin_service.DELETE.>"}, []string(claims.Permissions.Pub.Deny), "deny lists are kept")
 

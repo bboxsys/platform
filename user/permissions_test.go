@@ -213,16 +213,24 @@ func TestAgentSessionPermissionsFor(t *testing.T) {
 	if AgentSessionPermissionsFor(nil, pk) != nil {
 		t.Fatal("an unrestricted agent stays unrestricted")
 	}
-	out := AgentSessionPermissionsFor(&NATSPermissions{PublishAllow: []string{"api.brian.>"}, SubscribeAllow: []string{"jobs.>"}}, pk)
+	out := AgentSessionPermissionsFor(&NATSPermissions{PublishAllow: []string{"api.brian.>"}, SubscribeAllow: []string{"jobs.>", "_INBOX.>"}}, pk)
 	for _, s := range append(BaselinePublishSubjects(), "api.admin_service.>", "api.brian.>") {
 		if !slices.Contains(out.PublishAllow, s) {
 			t.Fatalf("publish allow %v lacks %s", out.PublishAllow, s)
 		}
 	}
-	for _, s := range []string{"jobs.>", "secrets.rotated.>", "_INBOX.>", AgentConfigSubject(pk)} {
+	for _, s := range []string{"jobs.>", "secrets.rotated.>", "_INBOX." + pk + ".>", AgentConfigSubject(pk)} {
 		if !slices.Contains(out.SubscribeAllow, s) {
 			t.Fatalf("subscribe allow %v lacks %s", out.SubscribeAllow, s)
 		}
+	}
+	// Replies come to the agent's own inbox alone, even when the product
+	// asked for every inbox.
+	if slices.Contains(out.SubscribeAllow, "_INBOX.>") {
+		t.Fatalf("subscribe allow %v has every inbox", out.SubscribeAllow)
+	}
+	if AgentInboxPrefix(pk) != "_INBOX."+pk {
+		t.Fatal(AgentInboxPrefix(pk))
 	}
 	if AgentConfigSubject(pk) != "agents.config."+pk {
 		t.Fatal(AgentConfigSubject(pk))
