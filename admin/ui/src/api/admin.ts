@@ -39,10 +39,18 @@ export const accountsApi = {
   remove: (id: string) => call<void>(`/api/v1/accounts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 }
 
+// The user detail with whether the user has a two-factor enrolment
+// (platform docs/TELEGRAM.md section 3).
+export type UserDetailWithTOTP = UserDetail & { totp_enrolled?: boolean }
+
 export const usersApi = {
   list: (accountId?: string) => call<User[]>('/api/v1/users', { query: scoped(accountId) }),
   get: (userId: string, accountId?: string) =>
-    call<UserDetail>(`/api/v1/users/${encodeURIComponent(userId)}`, { query: scoped(accountId) }),
+    call<UserDetailWithTOTP>(`/api/v1/users/${encodeURIComponent(userId)}`, { query: scoped(accountId) }),
+  // Removes another user's two-factor enrolment, for a lost device
+  // (account administrators; a super admin for any account).
+  resetTOTP: (userId: string, accountId?: string) =>
+    call<void>(`/api/v1/users/${encodeURIComponent(userId)}/totp`, { method: 'DELETE', query: scoped(accountId) }),
   create: (cfg: UserConfig) => call<User>('/api/v1/users', { method: 'POST', json: cfg }),
   remove: (id: string) => call<void>(`/api/v1/users/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   unlock: (accountId: string, userId: string) =>
@@ -51,7 +59,28 @@ export const usersApi = {
   roles: () => call<string[]>('/api/v1/roles'),
 }
 
+// The caller's two-factor (TOTP) state and enrolment. The secret, the
+// otpauth URI and the QR image are answered by startTOTP once and never
+// again; nothing here keeps them beyond the dialog that shows them.
+export interface TOTPState {
+  enrolled: boolean
+  enrolled_at: string | null
+  pending: boolean
+}
+
+export interface TOTPEnrolment {
+  secret: string
+  otpauth_uri: string
+  /** The otpauth URI as a PNG QR code, base64. */
+  qr_png: string
+  expires_at: string
+}
+
 export const meApi = {
+  totp: () => call<TOTPState>('/api/v1/users/me/totp'),
+  startTOTP: () => call<TOTPEnrolment>('/api/v1/users/me/totp', { method: 'POST' }),
+  confirmTOTP: (code: string) => call<void>('/api/v1/users/me/totp/confirm', { method: 'POST', json: { code } }),
+  removeTOTP: (code: string) => call<void>('/api/v1/users/me/totp/remove', { method: 'POST', json: { code } }),
   changePassword: (current_password: string, new_password: string) =>
     call<{ status: string }>('/api/v1/users/me/password', { method: 'PUT', json: { current_password, new_password } }),
   setTheme: (theme_preference: 'system' | 'dark' | 'light') =>

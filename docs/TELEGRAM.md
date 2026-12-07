@@ -95,8 +95,11 @@ type TelegramLink struct {
 }
 ```
 
-Call `EnableTelegram` before `Start`, as `StartAI`. Without it the routes
-answer 404 and the methods `admin.ErrTelegramDisabled`.
+Call `EnableTelegram` before `Start`, as `StartAI` (the routes are always
+registered, so a later call also works; a second call replaces the
+options). Without it the routes answer 404 and the methods
+`admin.ErrTelegramDisabled`. `SetTelegramBot` before `EnableTelegram` is
+ignored; a leading `@` is dropped.
 
 **Routes**, every one tagged `Auth` in `openapi.json` (never an assistant
 tool, never on `/mcp`) and listed in `aiDeniedRoutes`:
@@ -104,26 +107,43 @@ tool, never on `/mcp`) and listed in `aiDeniedRoutes`:
 | Route | Who | Answer |
 |-------|-----|--------|
 | `GET /api/v1/telegram` | any signed-in user | `{"enabled", "bot_username", "may_link", "link": TelegramLink or null, "code_expires_at": time or null}` |
-| `POST /api/v1/telegram/codes` | a user `MayLink` allows (403 otherwise) | 201 `{"code", "expires_at", "bot_username", "start_url"}`; `start_url` is `https://t.me/{bot}?start={code}` when the bot's name is known |
+| `POST /api/v1/telegram/codes` | a user `MayLink` allows (403 otherwise) | 201 `{"code", "expires_at", "bot_username", "start_url"}`; `start_url` is `https://t.me/{bot}?start={code}` when the bot's name is known, absent otherwise |
 | `DELETE /api/v1/telegram/link` | the caller | 204; unlinks the caller (204 when there was none) |
-| `GET /api/v1/telegram/links` | super administrators | every link, sorted by email |
+| `GET /api/v1/telegram/links` | super administrators | every link, sorted by email; paged with `limit` and `offset` like every admin list |
 | `DELETE /api/v1/telegram/links/{telegramUserID}` | super administrators | 204, 404 when unknown |
+
+Every route answers 404 while Telegram is off (before any check of the
+caller), 401 without a valid bearer, and 403 to an agent or a service:
+links are for users. The routes are in `admin/telegram.go`.
 
 - **The code.** 10 characters of `ABCDEFGHJKMNPQRSTUVWXYZ23456789`, from
   `crypto/rand`, valid 10 minutes, spent once. The store keeps its
-  SHA-256 alone. A user has at most one open code: a new one replaces it.
-  The code is in the answer of `POST` and nowhere else (no log, no list).
+  SHA-256 alone (`telegram_code:{accountID}:{userID}`, so a user has at
+  most one open code: a new one replaces it). The code is in the answer
+  of `POST` and nowhere else (no log, no list). Redeem accepts it in
+  either case and with spaces or dashes, as a person types it.
 - **Redeem.** `RedeemTelegramCode` spends the code and links its user to
   `tg`, replacing that user's earlier link and any link `tg` had to
   another user. An unknown, expired or spent code is
-  `admin.ErrTelegramCode`, all alike. Five failed redeems by one Telegram
-  id within 10 minutes make the next ones `admin.ErrTelegramRateLimited`
-  until the 10 minutes pass. `MayLink` is checked again at redeem.
+  `admin.ErrTelegramCode`, all alike; so is a code whose user is gone or
+  no longer passes `MayLink` (checked again at redeem), and a sender that
+  is a bot. A code that matched is deleted even when it had expired.
+  Five failed redeems by one Telegram id within 10 minutes make the next
+  ones `admin.ErrTelegramRateLimited`, a right code included, until the
+  oldest of them is 10 minutes old (a sliding window, kept in memory: a
+  restart forgets it). A success clears the id's failures.
 - **Lookups.** `TelegramLinkFor` and `TelegramLinks` leave out (and
   delete) a link whose user no longer exists or no longer passes
-  `MayLink`. Deleting a user deletes their link and code.
+  `MayLink`; so does `GET /api/v1/telegram`. Deleting a user
+  (`Store.DeleteUser`) deletes their link and code, and deleting an
+  account's data (`Store.DeleteAccountData`) its users' links and codes,
+  whether or not Telegram is enabled. `UnlinkTelegram` of an id with no
+  link returns nil. Links are kept under `telegram_link:{telegramUserID}`,
+  so a Telegram id has one link; a redeem deletes the user's others.
 - **Audit.** Link, unlink and redeem are logged with the user's id and
-  the Telegram id: never the code.
+  the Telegram id (`telegram redeem`, `telegram unlink`, with an
+  `outcome`; a refused redeem names a reason such as `expired`), and a
+  code's making with the user's id (`telegram code`): never the code.
 
 ## 3. TOTP
 
@@ -136,14 +156,25 @@ key (`secretBox`) like API token secrets, read only by `VerifyTOTP`.
 | Route | Answer |
 |-------|--------|
 | `GET /api/v1/users/me/totp` | `{"enrolled": bool, "enrolled_at": time or null, "pending": bool}` |
-| `POST /api/v1/users/me/totp` | 201 `{"secret" (base32), "otpauth_uri", "qr_png" (base64 PNG), "expires_at"}`: a pending enrolment, valid 10 minutes, replacing an earlier pending one; 409 when enrolled |
-| `POST /api/v1/users/me/totp/confirm` `{"code"}` | 204 when the code matches the pending secret, which becomes the user's; 400 otherwise |
-| `POST /api/v1/users/me/totp/remove` `{"code"}` | 204 with a current code; 400 otherwise |
-| `DELETE /api/v1/users/{id}/totp` | 204; an administrator of the user's account or a super administrator removes another user's enrolment (for a lost device) |
+| `POST /api/v1/users/me/totp` | 201 `{"secret" (base32, no padding), "otpauth_uri", "qr_png" (base64 PNG), "expires_at"}`: a pending enrolment, valid 10 minutes, replacing an earlier pending one; 409 when enrolled |
+| `POST /api/v1/users/me/totp/confirm` `{"code"}` | 204 when the code matches the pending secret, which becomes the user's; 400 for a wrong code or no pending enrolment (none or expired), 409 when enrolled, 429 while locked |
+| `POST /api/v1/users/me/totp/remove` `{"code"}` | 204 with a current code; 400 for a wrong or used code, 404 when not enrolled, 429 while locked |
+| `DELETE /api/v1/users/{id}/totp` | 204, also when there was no enrolment; an administrator of the user's account or a super administrator removes another user's enrolment (for a lost device); 404 for a user not in the account, 403 for anyone else |
+
+The `/users/me/totp` routes answer 403 to an agent or a service. The reset
+works in the caller's account; a super administrator's is `?account_id=`
+or else the account part of the id (`{accountID}:{email}`), as `GET
+/api/v1/users/{userID}` does, which also answers `"totp_enrolled"` so the
+console knows whether there is anything to reset. A user removes their
+own enrolment with a code, never through the reset. The routes are in
+`admin/totp.go`.
 
 The `otpauth_uri` is `otpauth://totp/{issuer}:{email}?secret=...&issuer={issuer}&digits=6&period=30`,
-the issuer the host's branding name (`HostBranding`), else "Black Box".
-The secret is shown at `POST` only, never again.
+the issuer the host's branding name (`HostBranding`), else "Black Box"
+(path-escaped in the label, query-escaped in `issuer`).
+The secret is shown at `POST` only, never again. The QR code is drawn by
+`rsc.io/qr` (BSD, no dependencies), error correction level M, 6 pixels a
+module with the quiet zone.
 
 **For a host:**
 
@@ -153,17 +184,27 @@ adminServer.VerifyTOTP(accountID, userID, code string) error
 // nil, admin.ErrTOTPNotEnrolled, admin.ErrTOTPInvalid, admin.ErrTOTPRateLimited
 ```
 
-- A step that verified once is refused after (a code is used once).
+- A step that verified once is refused after (a code is used once): the
+  record keeps the last step accepted and a code of that step or an
+  earlier one is `ErrTOTPInvalid`. The confirmation's step counts.
 - Five failures for one user within 15 minutes refuse every code, right
   or wrong, for the next 15 minutes (`ErrTOTPRateLimited`); the routes
-  that take a code count toward it too.
+  that take a code count toward it too, and so does a code that is not
+  six digits (spaces are dropped first). The fifth failure starts the
+  lockout; refusals during it do not count; a success clears the
+  failures. The failures and the lockout are kept in the user's record,
+  so a restart does not clear them; the reset and the removal do.
+- Deleting a user, or an account's data, deletes the enrolment.
 - Never logged or returned: the secret, a code, the URI, the PNG. Log
   lines name the user and the outcome.
 
 **The console.** The admin SPA's own profile page (where a user changes
 their password) gets a "Two-factor" card: the state, "Set up" (the QR
 code, the secret to copy, a field for the first code), "Remove" (asks for
-a code). An administrator's user inspector gets "Reset two-factor". No
+a code) (`admin/ui/src/components/TwoFactorCard.vue`). The console has no
+user inspector: "Reset two-factor" is on the user's page
+(`/accounts/{accountID}/users/{userID}`, `UserView.vue`), beside the
+two-factor state, shown when the user is enrolled and confirmed first. No
 kit component: Brian links to this page.
 
 ## 4. A user's token for the host
@@ -265,4 +306,9 @@ effective budget and source, sorted by identity.
   profile page's Two-factor card and the reset in the user inspector,
   tests for every route and caller kind.
 
-`notify/telegram` is built.
+`notify/telegram` is built, and so is P2 (sections 2 and 3). Where P2
+had to be more specific than the first draft of this document, the text
+above says what it does: the 404, 409 and 429 answers of the TOTP
+routes, 403 for agents and services, `totp_enrolled` on `GET
+/api/v1/users/{userID}`, and the reset on the user's page rather than an
+inspector.

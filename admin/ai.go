@@ -57,6 +57,9 @@ var aiDeniedRoutes = []string{
 	"/api/v1/invitations/*",
 	"/jwt",
 	"/serviceendpoints",
+	// Telegram link codes and TOTP (docs/TELEGRAM.md).
+	"/api/v1/telegram",
+	"/api/v1/users/*/totp",
 }
 
 // aiDeniedTag is the OpenAPI tag whose operations are never tools.
