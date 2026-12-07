@@ -283,3 +283,25 @@ func rootPoolWithCA(caFile string) (*x509.CertPool, error) {
 	}
 	return pool, nil
 }
+
+// LeafRemote is one leaf link this server opens to a hub (docs/NODES.md).
+// It binds a single local account; nothing is written to disk.
+type LeafRemote struct {
+	// URLs: tls://host:port (TLS first when HandshakeFirst) or
+	// wss://host:port (a leaf link over WebSocket).
+	URLs []string
+	// LocalAccount is the public key of the one local account bound to the
+	// hub. Never the system account.
+	LocalAccount string
+	// JWT and Seed sign the connection through the remote's signature
+	// callback.
+	JWT, Seed string
+	// The client pair and the hub's CA, PEM. ServerName defaults to the
+	// URL's host.
+	CertPEM, KeyPEM, CAPEM []byte
+	ServerName             string
+	HandshakeFirst         bool
+	// DenyImports and DenyExports as nats-server's. A node sets
+	// DenyImports [">"].
+	DenyImports, DenyExports []string
+}

@@ -2074,6 +2074,79 @@ refuses user info, a query or a fragment. The upstreams view and
 view's `balance` is absent and nothing is asked of the service), so
 `balance_api = "openrouter"` and `monthly_limit_usd` are refused on it.
 
+### Bedrock and Vertex upstreams (v0.35.0)
+
+Two more `kind`s for clouds whose model APIs are not OpenAI-shaped and
+whose sign-in is not a static key: `bedrock` (Amazon Bedrock) and
+`vertex` (Google Cloud Vertex AI). The gateway translates its own routes
+(`/v1/embeddings`, `/v1/rerank`, `/v1/messages`, `/v1/chat/completions`)
+to each cloud's API and back; callers see no difference. Neither sends a
+`provider` object (`provider_policy` is refused on them); an alias's
+`data_collection`, `zdr` and `providers` are refused too: the data policy
+is the cloud account's own.
+
+New `Upstream` keys:
+
+| Key | Kinds | Meaning |
+|-----|-------|---------|
+| `region` | bedrock (required) | e.g. `us-east-1`; the hosts are `bedrock-runtime.{region}.amazonaws.com` and `bedrock-agent-runtime.{region}.amazonaws.com` |
+| `project` | vertex (required) | the Google Cloud project id |
+| `location` | vertex (required) | e.g. `us-central1` or `global`; the host is `{location}-aiplatform.googleapis.com` (`aiplatform.googleapis.com` for `global`) |
+| `base_url` | both (optional) | overrides the derived hosts: a test's fake server, or a private endpoint. With it set every call goes to `{base_url}` plus the cloud's own path |
+
+The credential (`credential`, `credential_file`, as today: one vault value)
+is, for `bedrock`, one of:
+
+- a Bedrock API key (the bare value, `ABSK...`, long- or short-term): sent
+  as `Authorization: Bearer`;
+- JSON `{"api_key": "..."}`: the same;
+- JSON `{"access_key_id": "...", "secret_access_key": "...",
+  "session_token": "..."}` (`session_token` optional): requests are signed
+  with SigV4 (service `bedrock`, the upstream's region), with
+  `aws-sdk-go-v2`'s signer.
+
+and for `vertex`, a Google credentials JSON as Google writes it:
+
+- `"type": "service_account"` (a key file);
+- `"type": "authorized_user"` (what `gcloud auth application-default
+  login` writes: a client id, secret and refresh token);
+
+from which `golang.org/x/oauth2/google` mints an access token (scope
+`https://www.googleapis.com/auth/cloud-platform`), cached and renewed
+before it expires, sent as `Authorization: Bearer`. A credential that
+does not parse fails the call with kind `credential` (502 at the caller,
+the alias's fallback applies) and is reported by the upstreams view; the
+error never carries the value. A short-term Bedrock key that expired, or
+a refresh token revoked, is an upstream 401/403: kind `upstream_auth`, as
+today.
+
+What each alias type reaches (the alias's `model` is the cloud's model id):
+
+| Type | bedrock | vertex |
+|------|---------|--------|
+| `embedding` | `POST /model/{model}/invoke`. Cohere Embed (`cohere.embed-*`): `{"texts", "input_type": "search_query"/"search_document", "embedding_types": ["float"], "output_dimension"?}`; Titan (`amazon.titan-embed-text-*`): one call per input, `{"inputText", "dimensions"?, "normalize": true}`. Token counts from `X-Amzn-Bedrock-Input-Token-Count` (summed) or Titan's `inputTextTokenCount` | `POST /v1/projects/{p}/locations/{l}/publishers/google/models/{model}:predict` with `{"instances": [{"content", "task_type": "RETRIEVAL_QUERY"/"RETRIEVAL_DOCUMENT"}], "parameters": {"outputDimensionality"?}}`; tokens from `predictions[].embeddings.statistics.token_count` |
+| `rerank` | `POST https://bedrock-agent-runtime.{region}.amazonaws.com/rerank` with the `Rerank` API body (`queries` one text query, `sources` inline text documents, `rerankingConfiguration` of type `BEDROCK_RERANKING_MODEL` with `modelArn` `arn:aws:bedrock:{region}::foundation-model/{model}` and `numberOfResults` = `top_n` or all); `results[].index`, `relevanceScore` | `POST https://discoveryengine.googleapis.com/v1/projects/{p}/locations/global/rankingConfigs/default_ranking_config:rank` with `{"model", "query", "records": [{"id": "{i}", "content"}], "topN"}`; `records[].id`, `score` |
+| `messages` | `POST /model/{model}/invoke` with the Anthropic body less `model`, plus `"anthropic_version": "bedrock-2023-05-31"`; streamed through `invoke-with-response-stream`, whose AWS event-stream frames (`chunk.bytes`, base64 Anthropic events) are relayed as Anthropic server-sent events | `POST .../publishers/anthropic/models/{model}:rawPredict` (`:streamRawPredict` when streamed, already server-sent events) with the body less `model`, plus `"anthropic_version": "vertex-2023-10-16"` |
+| `chat` | `POST /openai/v1/chat/completions` on the runtime host (Bedrock's OpenAI-compatible endpoint), body as sent | `POST /v1/projects/{p}/locations/{l}/endpoints/openapi/chat/completions`, `model` as `google/{model}` unless it has a publisher |
+
+`count_tokens` answers 400 `count_tokens is not offered by this upstream`
+on both. Upstream headers are not passed through (no `anthropic-beta`).
+
+Cost: as for an `anthropic` upstream, from the alias's `prices` and the
+token counts. A rerank (and an embedding with no token count) is priced
+by a new price key, `prices.request`: US dollars per call. With no prices
+the call costs zero and the upstreams view says the price is unknown.
+The balance is never read from either cloud (`balance_api` is `none`;
+`monthly_limit_usd` works as for any upstream).
+
+Tests: fake servers per cloud built from each API's documented request
+and response shapes (recorded in `testdata/`), covering every type, both
+sign-ins of each kind (the SigV4 `Authorization` header checked against
+the signer's known answer for a fixed time; the OAuth token minted from a
+fake token endpoint and renewed after expiry), streaming of messages
+(event-stream frames and server-sent events), fallbacks, usage and cost,
+and errors that must not carry a credential.
+
 ### Gateway keys
 
 A gateway key is a long-lived, revocable bearer for one identity, so a
