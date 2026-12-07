@@ -277,6 +277,21 @@ func TestSpendListing(t *testing.T) {
 	require.Len(t, mine, 1)
 	assert.Equal(t, f.user.identity, mine[0].Identity)
 
+	// Spend is what the route answers an administrator, sorted, for the
+	// month of the time it is given.
+	direct, err := f.gw.Spend(now.In(time.FixedZone("x", -11*3600)))
+	require.NoError(t, err)
+	assert.Equal(t, all, direct)
+	for i := 1; i < len(direct); i++ {
+		assert.Less(t, direct[i-1].Identity, direct[i].Identity)
+	}
+	nextMonth := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+	later, err := f.gw.Spend(nextMonth)
+	require.NoError(t, err)
+	require.Len(t, later, 1, "a month later only the grant budget is listed")
+	assert.Equal(t, f.nobody.identity, later[0].Identity)
+	assert.Equal(t, nextMonth.Format("2006-01"), later[0].Month)
+
 	// Paging.
 	var page ListPage[SpendInfo]
 	f.do(t, f.admin, "GET", "/api/v1/gateway/spend?limit=2&offset=2", nil, true).decode(t, &page)

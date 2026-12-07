@@ -119,13 +119,62 @@ func FromOpenAPI(spec []byte, h http.Handler, o Options) ([]ai.Tool, error) {
 		}
 		op := op
 		exec := &executor{h: h, o: o}
-		tools = append(tools, ai.NewTool(op.name, op.description, op.schema, op.readOnly,
-			func(ctx context.Context, input json.RawMessage) (ai.Result, error) {
-				return exec.runOperation(ctx, op, input)
-			}))
+		tools = append(tools, &apiTool{
+			FuncTool: ai.NewTool(op.name, op.description, op.schema, op.readOnly,
+				func(ctx context.Context, input json.RawMessage) (ai.Result, error) {
+					return exec.runOperation(ctx, op, input)
+				}),
+			request: op.request,
+		})
 	}
 	return tools, nil
 }
+
+// Request is what a call of an API tool would send (Describe): the path
+// as it is dispatched, its template filled and its segments escaped.
+type Request struct {
+	Method string
+	Path   string
+	Query  url.Values
+	Body   json.RawMessage
+}
+
+// apiTool is a tool of this package: a FuncTool that can also say what a
+// call would send without sending it.
+type apiTool struct {
+	*ai.FuncTool
+	request func(input json.RawMessage) (Request, *ai.Result)
+}
+
+// Describe reports what a call of t with input would dispatch, for an
+// approval that shows the exact request: t is a tool FromOpenAPI built or
+// NewRequestTool's api_request, possibly wrapped by tools that implement
+// Unwrap() ai.Tool and run the tool they wrap with the input unchanged.
+// It is false for any other tool and for input the tool would refuse
+// without sending a request. Nothing is sent.
+func Describe(t ai.Tool, input json.RawMessage) (Request, bool) {
+	for depth := 0; t != nil && depth < maxUnwrap; depth++ {
+		if at, ok := t.(*apiTool); ok {
+			req, refused := at.request(input)
+			if refused != nil {
+				return Request{}, false
+			}
+			if len(req.Query) == 0 {
+				req.Query = nil
+			}
+			return req, true
+		}
+		u, ok := t.(interface{ Unwrap() ai.Tool })
+		if !ok {
+			break
+		}
+		t = u.Unwrap()
+	}
+	return Request{}, false
+}
+
+// maxUnwrap bounds Describe's walk through wrappers.
+const maxUnwrap = 16
 
 // requestToolSchema is the input of the generic request tool.
 const requestToolSchema = `{
@@ -149,12 +198,15 @@ const requestToolSchema = `{
 func NewRequestTool(h http.Handler, o Options) ai.Tool {
 	o = o.withDefaults()
 	exec := &executor{h: h, o: o}
-	return ai.NewTool(o.Prefix+"api_request",
-		"Call any route of the HTTP API with the caller's own identity. Prefer a specific tool when one exists; use this for routes that have none.\nInput: method, path, optional query object and JSON body.",
-		json.RawMessage(requestToolSchema), false,
-		func(ctx context.Context, input json.RawMessage) (ai.Result, error) {
-			return exec.runRequest(ctx, input)
-		})
+	return &apiTool{
+		FuncTool: ai.NewTool(o.Prefix+"api_request",
+			"Call any route of the HTTP API with the caller's own identity. Prefer a specific tool when one exists; use this for routes that have none.\nInput: method, path, optional query object and JSON body.",
+			json.RawMessage(requestToolSchema), false,
+			func(ctx context.Context, input json.RawMessage) (ai.Result, error) {
+				return exec.runRequest(ctx, input)
+			}),
+		request: exec.request,
+	}
 }
 
 // executor dispatches synthetic requests through a handler.
@@ -165,15 +217,25 @@ type executor struct {
 
 // runOperation executes one generated operation.
 func (e *executor) runOperation(ctx context.Context, op operation, input json.RawMessage) (ai.Result, error) {
+	req, refused := op.request(input)
+	if refused != nil {
+		return *refused, nil
+	}
+	return e.do(ctx, req.Method, req.Path, req.Query, req.Body)
+}
+
+// request is the request a call of the operation sends, or the result
+// that refuses the input. runOperation and Describe both build it here.
+func (op operation) request(input json.RawMessage) (Request, *ai.Result) {
 	args, err := decodeInput(input)
 	if err != nil {
-		return ai.ErrorResult("invalid input: %v", err), nil
+		return Request{}, refuse("invalid input: %v", err)
 	}
 	path := op.path
 	for _, name := range op.pathParams {
 		raw, ok := args[name]
 		if !ok || isNull(raw) {
-			return ai.ErrorResult("missing path parameter %q", name), nil
+			return Request{}, refuse("missing path parameter %q", name)
 		}
 		path = strings.ReplaceAll(path, "{"+name+"}", url.PathEscape(scalarString(raw)))
 	}
@@ -191,7 +253,13 @@ func (e *executor) runOperation(ctx context.Context, op operation, input json.Ra
 			body = compact(raw)
 		}
 	}
-	return e.do(ctx, op.method, path, query, body)
+	return Request{Method: op.method, Path: path, Query: query, Body: body}, nil
+}
+
+// refuse is an error result for input a tool refuses.
+func refuse(format string, args ...any) *ai.Result {
+	r := ai.ErrorResult(format, args...)
+	return &r
 }
 
 // requestInput is the generic tool's input.
@@ -204,31 +272,41 @@ type requestInput struct {
 
 // runRequest executes the generic request tool.
 func (e *executor) runRequest(ctx context.Context, input json.RawMessage) (ai.Result, error) {
+	req, refused := e.request(input)
+	if refused != nil {
+		return *refused, nil
+	}
+	return e.do(ctx, req.Method, req.Path, req.Query, req.Body)
+}
+
+// request is the request a call of the generic tool sends, or the result
+// that refuses the input. runRequest and Describe both build it here.
+func (e *executor) request(input json.RawMessage) (Request, *ai.Result) {
 	var in requestInput
 	if len(input) > 0 {
 		if err := json.Unmarshal(input, &in); err != nil {
-			return ai.ErrorResult("invalid input: %v", err), nil
+			return Request{}, refuse("invalid input: %v", err)
 		}
 	}
 	method := strings.ToUpper(strings.TrimSpace(in.Method))
 	if method == "" {
-		return ai.ErrorResult("method is required"), nil
+		return Request{}, refuse("method is required")
 	}
 	if !strings.HasPrefix(in.Path, "/") {
-		return ai.ErrorResult("path must start with /"), nil
+		return Request{}, refuse("path must start with /")
 	}
 	u, err := url.ParseRequestURI(in.Path)
 	if err != nil {
-		return ai.ErrorResult("invalid path: %v", err), nil
+		return Request{}, refuse("invalid path: %v", err)
 	}
 	if !strings.HasPrefix(u.Path, "/api/") {
-		return ai.ErrorResult("path must start with /api/"), nil
+		return Request{}, refuse("path must start with /api/")
 	}
 	if canonicalPath(u.Path) != u.Path {
-		return ai.ErrorResult("path must be canonical (no dot segments or repeated slashes)"), nil
+		return Request{}, refuse("path must be canonical (no dot segments or repeated slashes)")
 	}
 	if e.o.Include != nil && !e.o.Include(method, u.Path) {
-		return ai.ErrorResult("%s %s is not available to the assistant", method, u.Path), nil
+		return Request{}, refuse("%s %s is not available to the assistant", method, u.Path)
 	}
 	query := u.Query()
 	for name, raw := range in.Query {
@@ -243,7 +321,7 @@ func (e *executor) runRequest(ctx context.Context, input json.RawMessage) (ai.Re
 	}
 	// The escaped form is dispatched so the handler sees exactly u.Path,
 	// the path Include checked.
-	return e.do(ctx, method, u.EscapedPath(), query, body)
+	return Request{Method: method, Path: u.EscapedPath(), Query: query, Body: body}, nil
 }
 
 // canonicalPath cleans p, keeping a trailing slash.

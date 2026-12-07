@@ -189,6 +189,9 @@ type closingTool struct {
 
 func (t *closingTool) Close() error { return t.closer.Close() }
 
+// Unwrap returns the remote tool, for apitool.Describe.
+func (t *closingTool) Unwrap() ai.Tool { return t.Tool }
+
 // pathSegments splits a route into its segments, ignoring a trailing slash.
 func pathSegments(route string) []string {
 	return strings.Split(strings.Trim(route, "/"), "/")

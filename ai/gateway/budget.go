@@ -284,35 +284,57 @@ func (s *Server) addBudgetRoutes(handle routeHandle) {
 	handle(http.MethodGet, adminBase+"/spend", s.handleSpend)
 }
 
+// Spend is what GET /api/v1/gateway/spend answers an administrator of the
+// gateway's account: every identity with spend in the UTC month of now or
+// a budget on its stored grant, with its spend in the UTC day and month of
+// now, its effective budget and the budget's source, sorted by identity.
+// For a host that reports spend itself (a chat bot's /spend).
+func (s *Server) Spend(now time.Time) ([]SpendInfo, error) {
+	now = now.UTC()
+	identities, err := s.spendIdentities(now)
+	if err != nil {
+		return nil, err
+	}
+	return s.spendInfos(identities, now)
+}
+
+// spendInfos reads the spend of each identity, sorted by identity.
+func (s *Server) spendInfos(identities []string, now time.Time) ([]SpendInfo, error) {
+	out := make([]SpendInfo, 0, len(identities))
+	for _, identity := range identities {
+		info, err := s.spendInfo(identity, now)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, info)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Identity < out[j].Identity })
+	return out, nil
+}
+
 // handleSpend serves GET /api/v1/gateway/spend: for an administrator of
 // the gateway's account every identity with spend this month or a budget
-// on its grant, for anyone else their own.
+// on its grant (Spend), for anyone else their own.
 func (s *Server) handleSpend(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.callerFromRequest(w, r)
 	if !ok {
 		return
 	}
 	now := time.Now().UTC()
-	identities := []string{c.Identity}
+	var (
+		out []SpendInfo
+		err error
+	)
 	if s.gatewayAdmin(c) {
-		var err error
-		if identities, err = s.spendIdentities(now); err != nil {
-			s.Logger.ErrorE().Err(err).Msg("gateway: listing spend")
-			writeError(w, http.StatusInternalServerError, errInternal, "the gateway could not read its spend")
-			return
-		}
+		out, err = s.Spend(now)
+	} else {
+		out, err = s.spendInfos([]string{c.Identity}, now)
 	}
-	out := make([]SpendInfo, 0, len(identities))
-	for _, identity := range identities {
-		info, err := s.spendInfo(identity, now)
-		if err != nil {
-			s.Logger.ErrorE().Err(err).Msg("gateway: reading spend")
-			writeError(w, http.StatusInternalServerError, errInternal, "the gateway could not read its spend")
-			return
-		}
-		out = append(out, info)
+	if err != nil {
+		s.Logger.ErrorE().Err(err).Msg("gateway: reading spend")
+		writeError(w, http.StatusInternalServerError, errInternal, "the gateway could not read its spend")
+		return
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Identity < out[j].Identity })
 	writeList(w, r, out)
 }
 

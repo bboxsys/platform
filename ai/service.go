@@ -40,6 +40,11 @@ const (
 // the caller has no model credential.
 const ErrNoModel = "no AI model credential configured"
 
+// ErrNoModelCredential is the error Turn returns when the caller has no
+// model credential, or names a model the service does not offer them. Its
+// text is ErrNoModel.
+var ErrNoModelCredential = errors.New(ErrNoModel)
+
 // ServiceOptions configures a Service.
 type ServiceOptions struct {
 	// Credentials resolves the caller's model, embedding, and MCP server
@@ -60,7 +65,9 @@ type ServiceOptions struct {
 	Tools func(ctx context.Context, c Caller) ([]Tool, error)
 	// System returns the system prompt for a caller; it must be stable
 	// within a session so the provider can cache it. nil uses
-	// DefaultSystem.
+	// DefaultSystem. A System that adds ChartGuidance itself leaves it off
+	// when PlainText(ctx) reports a turn whose client shows plain text
+	// (TurnInput.Plain).
 	System func(ctx context.Context, c Caller) string
 	// Preamble returns text prepended to the user's prompt for this turn
 	// (recalled memory, for example); nil or "" prepends nothing. The
@@ -89,11 +96,16 @@ type ServiceOptions struct {
 	// scope, such as the memory tools, so the assistant keeps memory
 	// without being allowed to change the tenant's records.
 	AllowTools []string
-	// Usage receives one RunRecord after every run SendMessage starts,
-	// however it ends (done, error, cancellation, a setup failure after the
+	// Usage receives one RunRecord after every run SendMessage or Turn
+	// starts, however it ends (done, error, cancellation, a setup failure after the
 	// model credential resolved, a panic). Requests rejected before a run
 	// (validation, 404, 409, 412) are not recorded. nil records nothing.
 	Usage UsageSink
+	// RunContext, when set, derives the context of every run (SendMessage
+	// and Turn) from the one the service built, which carries the Caller:
+	// ai/instance installs the API tools' per-run failure guard
+	// (apitool.WithRunState) here. Optional.
+	RunContext func(ctx context.Context) context.Context
 	// Logger receives operational lines; nil is silent.
 	Logger *logger.Logger
 }
@@ -500,7 +512,7 @@ func (s *Service) DeleteSession(w http.ResponseWriter, r *http.Request) {
 // bounded by SetupTimeout (504 when it fires). A panic in the run ends it
 // with an error event; the session is still persisted and unlocked. Every
 // run that got past resolving the model credential is reported to
-// ServiceOptions.Usage.
+// ServiceOptions.Usage. Turn is the same run for a host, without HTTP.
 func (s *Service) SendMessage(w http.ResponseWriter, r *http.Request) {
 	caller := CallerFromRequest(r)
 	if !s.requireCaller(w, caller) {
@@ -534,44 +546,17 @@ func (s *Service) SendMessage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if session.Provider != "" && session.Provider != provider.Name() {
-		writeError(w, http.StatusConflict, fmt.Sprintf("session was created with provider %s; start a new session for %s", session.Provider, provider.Name()))
+	if err := sameProvider(session, provider); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
 	// From here on the request is a run, and it is recorded however it
 	// ends. Deferred after the unlock, so it runs before it.
 	stats := &runStats{started: time.Now()}
 	defer s.recordRun(r.Context(), caller, session, provider, cred, stats)
-	// A previous run that stopped while its tools ran left tool_use blocks
-	// with no results; answer them before the new prompt so the history
-	// stays valid. It is persisted with this run.
-	if RepairDanglingToolCalls(session, provider) {
-		s.logInfo("ai: answered the dangling tool calls of an interrupted run", session.ID)
-	}
+	s.repair(session, provider)
 
-	// Setup reaches remote MCP servers and the embedding endpoint while the
-	// session is locked, so it is bounded by SetupTimeout and by the
-	// client staying connected.
-	setupCtx, cancelSetup := context.WithTimeout(WithCaller(r.Context(), caller), s.opts.SetupTimeout)
-	setup, err := s.bounded(setupCtx, func(ctx context.Context) (setupResult, error) {
-		var out setupResult
-		if s.opts.Tools != nil {
-			tools, err := s.opts.Tools(ctx, caller)
-			if err != nil {
-				return setupResult{}, fmt.Errorf("tools: %w", err)
-			}
-			out.tools = tools
-		}
-		out.system = s.system(ctx, caller)
-		out.prompt = prompt
-		if s.opts.Preamble != nil {
-			if pre := strings.TrimSpace(s.opts.Preamble(ctx, caller, prompt)); pre != "" {
-				out.prompt = pre + "\n\n" + prompt
-			}
-		}
-		return out, nil
-	})
-	cancelSetup()
+	setup, err := s.prepare(r.Context(), caller, prompt, runSetup{})
 	if err != nil {
 		switch {
 		case r.Context().Err() != nil:
@@ -588,25 +573,10 @@ func (s *Service) SendMessage(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	tools := setup.tools
-	defer closeTools(tools)
-	fullPrompt := setup.prompt
+	defer closeTools(setup.tools)
 
-	// The run outlives the request's own cancellation only long enough to
-	// finish the current tool results and persist; it is cancelled
-	// explicitly below when the client disconnects.
-	runCtx, cancel := context.WithCancel(WithCaller(context.WithoutCancel(r.Context()), caller))
-	defer cancel()
-
-	agent, err := New(Options{
-		Provider: provider,
-		Tools:    tools,
-		System:   setup.system,
-		MaxTurns: s.opts.MaxTurns,
-		Approve: func(_ context.Context, _ ToolCall, t Tool) bool {
-			return t.ReadOnly() || s.opts.AllowWrites || s.allowed(t.Name())
-		},
-		Logger: s.opts.Logger,
+	agent, err := s.newAgent(provider, setup, func(_ context.Context, _ ToolCall, t Tool) bool {
+		return t.ReadOnly() || s.opts.AllowWrites || s.allowed(t.Name())
 	})
 	if err != nil {
 		s.logErr(err, "ai: new agent")
@@ -615,39 +585,14 @@ func (s *Service) SendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	userIndex := len(session.Messages)
-
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 	flush(w)
 
-	// The loop runs in its own goroutine and hands every event over the
-	// channel; persistence on usage happens inside emit, on the loop's
-	// goroutine, so the session is never read while it is appended to.
-	events := make(chan Event, 16)
-	go func() {
-		defer close(events)
-		// A panic in a provider (or anywhere in the loop) must not take
-		// down the hosting process. It ends the run with an error event;
-		// the handler then persists what the session holds and the
-		// deferred unlock releases the session.
-		defer func() {
-			if v := recover(); v != nil {
-				err := fmt.Errorf("ai: run panicked: %v", v)
-				s.logErr(err, "ai: run")
-				events <- Event{Type: EventError, Error: "the run failed unexpectedly"}
-			}
-		}()
-		emit := func(e Event) {
-			if e.Type == EventUsage {
-				s.persist(runCtx, session, userIndex, prompt, fullPrompt)
-			}
-			events <- e
-		}
-		agent.Run(runCtx, session, fullPrompt, emit) //nolint:errcheck // the error is also emitted as EventError
-	}()
+	run := s.startRun(r.Context(), caller, agent, session, prompt, setup.prompt)
+	defer run.cancel()
 
 	ticker := time.NewTicker(HeartbeatInterval)
 	defer ticker.Stop()
@@ -658,7 +603,7 @@ func (s *Service) SendMessage(w http.ResponseWriter, r *http.Request) {
 	open := true
 	for open {
 		select {
-		case e, ok := <-events:
+		case e, ok := <-run.events:
 			if !ok {
 				open = false
 				break
@@ -675,12 +620,144 @@ func (s *Service) SendMessage(w http.ResponseWriter, r *http.Request) {
 		case <-gone:
 			// The client went away: stop the run and drain what it still
 			// emits so the goroutine ends, then persist.
-			cancel()
+			run.cancel()
 			connected = false
 			gone = nil
 		}
 	}
-	s.persist(context.WithoutCancel(runCtx), session, userIndex, prompt, fullPrompt)
+	run.persist()
+}
+
+// sameProvider refuses a session created with another provider kind: a
+// conversation is not moved between providers.
+func sameProvider(session *Session, provider Provider) error {
+	if session.Provider != "" && session.Provider != provider.Name() {
+		return fmt.Errorf("session was created with provider %s; start a new session for %s", session.Provider, provider.Name())
+	}
+	return nil
+}
+
+// repair answers the tool calls a previous run left without results when
+// it stopped while its tools ran, before the new prompt, so the history
+// stays valid. It is persisted with this run.
+func (s *Service) repair(session *Session, provider Provider) {
+	if RepairDanglingToolCalls(session, provider) {
+		s.logInfo("ai: answered the dangling tool calls of an interrupted run", session.ID)
+	}
+}
+
+// runSetup is what a run adds to the service's options: Turn's fields.
+// The zero value is SendMessage's run.
+type runSetup struct {
+	plain        bool
+	instructions []string
+	rewrite      func([]Tool) []Tool
+}
+
+// prepare builds the run's tool set, system prompt and prompt. It reaches
+// remote MCP servers and the embedding endpoint while the session is
+// locked, so it is bounded by SetupTimeout and by ctx.
+func (s *Service) prepare(ctx context.Context, caller Caller, prompt string, rs runSetup) (setupResult, error) {
+	setupCtx := WithCaller(ctx, caller)
+	if rs.plain {
+		setupCtx = WithPlainText(setupCtx)
+	}
+	setupCtx, cancel := context.WithTimeout(setupCtx, s.opts.SetupTimeout)
+	defer cancel()
+	return s.bounded(setupCtx, func(ctx context.Context) (setupResult, error) {
+		var out setupResult
+		if s.opts.Tools != nil {
+			tools, err := s.opts.Tools(ctx, caller)
+			if err != nil {
+				return setupResult{}, fmt.Errorf("tools: %w", err)
+			}
+			out.tools = tools
+		}
+		out.runTools = out.tools
+		if rs.rewrite != nil {
+			out.runTools = rs.rewrite(append([]Tool(nil), out.tools...))
+		}
+		out.system = s.system(ctx, caller)
+		for _, e := range rs.instructions {
+			if e = strings.TrimSpace(e); e != "" {
+				out.system += "\n" + e + "\n"
+			}
+		}
+		out.prompt = prompt
+		if s.opts.Preamble != nil {
+			if pre := strings.TrimSpace(s.opts.Preamble(ctx, caller, prompt)); pre != "" {
+				out.prompt = pre + "\n\n" + prompt
+			}
+		}
+		return out, nil
+	})
+}
+
+// newAgent builds the loop for one run.
+func (s *Service) newAgent(provider Provider, setup setupResult, approve func(context.Context, ToolCall, Tool) bool) (*Agent, error) {
+	return New(Options{
+		Provider: provider,
+		Tools:    setup.runTools,
+		System:   setup.system,
+		MaxTurns: s.opts.MaxTurns,
+		Approve:  approve,
+		Logger:   s.opts.Logger,
+	})
+}
+
+// activeRun is a run started by startRun.
+type activeRun struct {
+	// events carries every event of the run and is closed when it ends.
+	events <-chan Event
+	// cancel stops the run; the caller still drains events.
+	cancel context.CancelFunc
+	// persist stores the session once events is closed.
+	persist func()
+	// userIndex is the index of the run's user message in the session.
+	userIndex int
+}
+
+// startRun runs agent on session in its own goroutine. The run outlives
+// parent's cancellation, so it can finish the current tool results and
+// persist; the caller cancels it explicitly (activeRun.cancel) when its
+// client goes away. The session is persisted on every usage event, on
+// the run's goroutine, so it is never read while it is appended to. A
+// panic in a provider, or anywhere in the loop, must not take down the
+// hosting process: it ends the run with an error event; the caller then
+// persists what the session holds and its deferred unlock releases the
+// session.
+func (s *Service) startRun(parent context.Context, caller Caller, agent *Agent, session *Session, prompt, fullPrompt string) *activeRun {
+	runCtx, cancel := context.WithCancel(WithCaller(context.WithoutCancel(parent), caller))
+	if s.opts.RunContext != nil {
+		runCtx = s.opts.RunContext(runCtx)
+	}
+	userIndex := len(session.Messages)
+	events := make(chan Event, 16)
+	go func() {
+		defer close(events)
+		defer func() {
+			if v := recover(); v != nil {
+				err := fmt.Errorf("ai: run panicked: %v", v)
+				s.logErr(err, "ai: run")
+				events <- Event{Type: EventError, Error: "the run failed unexpectedly"}
+			}
+		}()
+		emit := func(e Event) {
+			if e.Type == EventUsage {
+				s.persist(runCtx, session, userIndex, prompt, fullPrompt)
+			}
+			events <- e
+		}
+		agent.Run(runCtx, session, fullPrompt, emit) //nolint:errcheck // the error is also emitted as EventError
+	}()
+	return &activeRun{
+		events: events,
+		cancel: cancel,
+		persist: func() {
+			s.persist(context.WithoutCancel(runCtx), session, userIndex, prompt, fullPrompt)
+		},
+		userIndex: userIndex,
+	}
 }
 
 // runStats counts what one run did, from its events. It is only touched
@@ -796,23 +873,46 @@ func (s *Service) persist(ctx context.Context, session *Session, userIndex int, 
 // picks the first) and builds or reuses its provider, answering 412 when
 // there is none.
 func (s *Service) resolveProvider(w http.ResponseWriter, ctx context.Context, caller Caller, name string) (Credential, Provider, bool) {
+	cred, provider, err := s.resolveModel(ctx, caller, name)
+	var perr *providerError
+	switch {
+	case err == nil:
+		return cred, provider, true
+	case errors.Is(err, ErrNoModelCredential):
+		writeError(w, http.StatusPreconditionFailed, ErrNoModel)
+	case errors.As(err, &perr):
+		writeError(w, http.StatusPreconditionFailed, err.Error())
+	default:
+		writeError(w, http.StatusInternalServerError, "resolving the model credential failed")
+	}
+	return Credential{}, nil, false
+}
+
+// providerError is a model credential whose provider cannot be built.
+type providerError struct{ err error }
+
+func (e *providerError) Error() string { return e.err.Error() }
+func (e *providerError) Unwrap() error { return e.err }
+
+// resolveModel resolves the caller's model credential by name ("" picks
+// the first) and builds or reuses its provider: ErrNoModelCredential when
+// there is none, a *providerError when its provider cannot be built. Both
+// failures other than ErrNoModelCredential are logged.
+func (s *Service) resolveModel(ctx context.Context, caller Caller, name string) (Credential, Provider, error) {
 	cred, err := s.opts.Credentials.Model(ctx, caller.AccountID, caller.UserID, name)
 	if err != nil {
 		if errors.Is(err, ErrNoCredential) {
-			writeError(w, http.StatusPreconditionFailed, ErrNoModel)
-		} else {
-			s.logErr(err, "ai: model credential")
-			writeError(w, http.StatusInternalServerError, "resolving the model credential failed")
+			return Credential{}, nil, ErrNoModelCredential
 		}
-		return Credential{}, nil, false
+		s.logErr(err, "ai: model credential")
+		return Credential{}, nil, fmt.Errorf("ai: resolving the model credential failed")
 	}
 	provider, err := s.provider(cred)
 	if err != nil {
 		s.logErr(err, "ai: provider")
-		writeError(w, http.StatusPreconditionFailed, err.Error())
-		return Credential{}, nil, false
+		return Credential{}, nil, &providerError{err: err}
 	}
-	return cred, provider, true
+	return cred, provider, nil
 }
 
 // provider returns the cached provider for a credential, keyed by the
@@ -857,10 +957,26 @@ func (s *Service) system(ctx context.Context, caller Caller) string {
 		return s.opts.System(ctx, caller)
 	}
 	system := DefaultSystem(caller)
-	if s.opts.Charts {
+	if s.opts.Charts && !PlainText(ctx) {
 		system += "\n" + ChartGuidance
 	}
 	return system
+}
+
+type plainKey struct{}
+
+// WithPlainText marks ctx as the setup of a run whose client shows plain
+// text, as Turn does for TurnInput.Plain: the system prompt then carries
+// no chart guidance.
+func WithPlainText(ctx context.Context) context.Context {
+	return context.WithValue(ctx, plainKey{}, true)
+}
+
+// PlainText reports whether ctx was marked by WithPlainText. A
+// ServiceOptions.System that adds ChartGuidance checks it.
+func PlainText(ctx context.Context) bool {
+	plain, _ := ctx.Value(plainKey{}).(bool)
+	return plain
 }
 
 // ChartGuidance is appended to the default system prompt when
@@ -938,9 +1054,12 @@ func (s *Service) unlock(id string) {
 
 // setupResult is what a run needs before it starts.
 type setupResult struct {
-	tools  []Tool
-	system string
-	prompt string
+	// tools is the set ServiceOptions.Tools built; the run closes it.
+	tools []Tool
+	// runTools is what the run offers: tools, or TurnInput.Tools' rewrite.
+	runTools []Tool
+	system   string
+	prompt   string
 }
 
 // bounded runs fn in its own goroutine and returns when it does or when

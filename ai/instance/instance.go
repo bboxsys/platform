@@ -394,7 +394,10 @@ func New(o Options) (*Instance, error) {
 		AllowWrites:  o.AllowWrites,
 		AllowTools:   memoryTools,
 		Usage:        i.recorder,
-		Logger:       o.Logger,
+		// Each run gets its own API tool failure guard, a Turn as well as
+		// a run started through Mount's routes.
+		RunContext: apitool.WithRunState,
+		Logger:     o.Logger,
 	}
 	extras := append([]string(nil), o.Instructions...)
 	for _, corpus := range o.Docs {
@@ -404,11 +407,11 @@ func New(o Options) (*Instance, error) {
 	}
 	if o.System != "" || len(extras) > 0 {
 		base, charts := o.System, o.Charts
-		svcOpts.System = func(_ context.Context, c ai.Caller) string {
+		svcOpts.System = func(ctx context.Context, c ai.Caller) string {
 			system := base
 			if system == "" {
 				system = ai.DefaultSystem(c)
-				if charts {
+				if charts && !ai.PlainText(ctx) {
 					system += "\n" + ai.ChartGuidance
 				}
 			}

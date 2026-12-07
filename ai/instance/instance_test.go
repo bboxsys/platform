@@ -519,3 +519,44 @@ func TestRedact(t *testing.T) {
 	assert.Equal(t, "bad key [redacted] here", Redact("bad key sk-ant-12345678 here", "sk-ant-12345678"))
 	assert.Equal(t, "short abc", Redact("short abc", "abc"), "very short secrets are not substituted")
 }
+
+// TestPlainTurnSystemPrompt checks the instance's own system prompt (built
+// when a host sets Instructions or Docs): a turn with Plain gets no chart
+// guidance, and the host's instructions either way.
+func TestPlainTurnSystemPrompt(t *testing.T) {
+	h := newHarness(t, func(o *Options) {
+		o.Charts = true
+		o.Instructions = []string{"Host guidance."}
+	})
+	system := h.inst.Service().Options().System
+	require.NotNil(t, system)
+	caller := ai.Caller{AccountID: "ACCT", UserID: "alice"}
+	charted := system(context.Background(), caller)
+	plain := system(ai.WithPlainText(context.Background()), caller)
+	assert.Contains(t, charted, ai.ChartGuidance)
+	assert.NotContains(t, plain, "echarts")
+	assert.Contains(t, plain, "Host guidance.")
+	assert.Contains(t, charted, "Host guidance.")
+}
+
+// TestTurnRunsWithAFailureGuard checks that a Turn's API tool calls run
+// under a run state of their own, as a run started through Mount does.
+func TestTurnRunsWithAFailureGuard(t *testing.T) {
+	h := newHarness(t, nil)
+	run := h.inst.Service().Options().RunContext
+	require.NotNil(t, run)
+	caller := ai.Caller{AccountID: "ACCT", UserID: "alice", Bearer: "tok-alice"}
+	get := func(ctx context.Context) string {
+		res, err := h.inst.RequestTool().Execute(ctx, json.RawMessage(`{"method":"GET","path":"/api/v1/missing"}`))
+		require.NoError(t, err)
+		return res.Content
+	}
+	// Within one run the third identical failed read never reaches the
+	// handler; a new run starts over.
+	ctx := run(ai.WithCaller(context.Background(), caller))
+	for i := 0; i < 2; i++ {
+		assert.Contains(t, get(ctx), "404")
+	}
+	assert.Contains(t, get(ctx), "already failed in this run")
+	assert.Contains(t, get(run(ai.WithCaller(context.Background(), caller))), "404")
+}

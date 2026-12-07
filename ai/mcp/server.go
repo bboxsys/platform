@@ -167,6 +167,9 @@ type callerTool struct {
 	caller ai.Caller
 }
 
+// Unwrap returns the wrapped tool, for apitool.Describe.
+func (c *callerTool) Unwrap() ai.Tool { return c.Tool }
+
 func (c *callerTool) Execute(ctx context.Context, input json.RawMessage) (ai.Result, error) {
 	if _, ok := ai.CallerFromContext(ctx); !ok {
 		ctx = ai.WithCaller(ctx, c.caller)
