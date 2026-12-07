@@ -358,6 +358,8 @@ func policy(a Alias) map[string]any {
 func (s *Server) failCall(w http.ResponseWriter, c *call, e *callError) {
 	c.status, c.outcome = e.status, e.kind
 	switch {
+	case e.status == http.StatusServiceUnavailable && e.kind == OutcomeUnreachable:
+		s.writeCallError(w, c, e.status, errUnavailable, "the upstream of this model is not available (unreachable)")
 	case e.status == http.StatusServiceUnavailable:
 		s.writeCallError(w, c, e.status, errUnavailable, "the upstream of this model has no usable key ("+e.kind+")")
 	case e.status == http.StatusGatewayTimeout:

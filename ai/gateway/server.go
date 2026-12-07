@@ -16,6 +16,7 @@ import (
 	"github.com/bboxsys/platform/server"
 	"github.com/bboxsys/platform/user"
 	"github.com/bboxsys/store"
+	"github.com/nats-io/nats.go"
 )
 
 const (
@@ -115,7 +116,8 @@ type Options struct {
 	UsageLocal usage.Local
 	// HTTPClient sends the upstream calls; nil means a client per upstream
 	// with the system roots. Each call is bounded by its upstream's
-	// timeout either way.
+	// timeout either way. An upstream over NATS never uses it: its calls
+	// go through natsapi on the server's messenger connection.
 	HTTPClient *http.Client
 }
 
@@ -212,7 +214,7 @@ func NewServer(o Options) (*Server, error) {
 	}
 	s.putLastState = s.writeLastState
 	for name, u := range o.Config.Upstreams {
-		s.upstreams[name] = newUpstream(name, u, o.HTTPClient)
+		s.upstreams[name] = newUpstream(name, u, o.HTTPClient, s.natsConn)
 	}
 	s.attachLastState()
 	s.addRoutes()
@@ -223,6 +225,16 @@ func NewServer(o Options) (*Server, error) {
 		}
 	}
 	return s, nil
+}
+
+// natsConn is the gateway's own NATS connection, the messenger's, which
+// the upstreams over NATS use; nil without one.
+func (s *Server) natsConn() *nats.Conn {
+	mc := s.MessengerClient
+	if mc == nil || mc.Client == nil {
+		return nil
+	}
+	return mc.Client.Conn
 }
 
 // Start starts the usage heartbeat, marks the server ready and serves

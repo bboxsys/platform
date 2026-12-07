@@ -231,7 +231,10 @@ wiring a new service or changing any exported surface.
   Upstream keys are `ai_upstream` credentials in the gateway's account,
   read per call through `gateway.KeyVault` (`admin.NewGatewayKeyVault`);
   a missing key or credential file never fails the start (503 until
-  fixed). An upstream 401/403 answers 502. No error, log line or usage
+  fixed). An upstream 401/403 answers 502. An upstream whose `base_url`
+  is `nats://{service}/api/v1` goes through `natsapi.Transport` on the
+  gateway's messenger connection with its `timeout` per message; no
+  connection or no instance is a 503 `unreachable`. No error, log line or usage
   record carries a text, a query, a document, an upstream answer, a URL
   with its query, or a key. One usage record per call (`ai.RunRecord`
   `Alias`, `Operation`, `Usage.CostMicros` from OpenRouter's

@@ -15,6 +15,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bboxsys/platform/natsapi"
+	"github.com/nats-io/nats.go"
 )
 
 // Outcome kinds: what went wrong with a call, as the usage record's error,
@@ -54,6 +57,9 @@ type upstream struct {
 	timeout time.Duration
 	http    *http.Client
 	file    *keyFile
+	// nats is set for an upstream reached over natsapi (base_url
+	// nats://{service}/api/v1).
+	nats bool
 
 	mu        sync.Mutex
 	lastError string
@@ -84,13 +90,20 @@ type keyFile struct {
 	problem  string
 }
 
-func newUpstream(name string, u Upstream, client *http.Client) *upstream {
+// newUpstream builds an upstream. Over HTTPS its calls go through client
+// (a new one when nil); over NATS through natsapi on the connection conn
+// returns at each call.
+func newUpstream(name string, u Upstream, client *http.Client, conn func() *nats.Conn) *upstream {
 	up := &upstream{
 		name:    name,
 		cfg:     u,
 		base:    strings.TrimRight(strings.TrimSpace(u.BaseURL), "/"),
 		timeout: u.TimeoutOrDefault(),
 		http:    client,
+		nats:    u.OverNATS(),
+	}
+	if up.nats {
+		up.http = &http.Client{Transport: &natsTransport{conn: conn, timeout: up.timeout}}
 	}
 	if up.http == nil {
 		up.http = &http.Client{}
@@ -99,6 +112,38 @@ func newUpstream(name string, u Upstream, client *http.Client) *upstream {
 		up.file = &keyFile{path: u.CredentialFile}
 	}
 	return up
+}
+
+// natsTransport carries an upstream's calls over natsapi on the gateway's
+// own NATS connection, in the gateway's account. The connection is looked
+// up for each call: a host may attach its messenger after NewServer. The
+// upstream's timeout is the wait for each message of the answer, so a long
+// first answer is not cut at natsapi's default.
+type natsTransport struct {
+	conn    func() *nats.Conn
+	timeout time.Duration
+}
+
+func (t *natsTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	var nc *nats.Conn
+	if t.conn != nil {
+		nc = t.conn()
+	}
+	if nc == nil || !nc.IsConnected() {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, natsapi.ErrNotConnected
+	}
+	return (&natsapi.Transport{Conn: nc, Timeout: t.timeout}).RoundTrip(req)
+}
+
+// natsUnavailable reports whether a call over NATS failed because there is
+// no connection or no instance of the service answered: the upstream is
+// unavailable (503) and its alias's fallback applies.
+func natsUnavailable(err error) bool {
+	return errors.Is(err, natsapi.ErrNoService) || errors.Is(err, natsapi.ErrNotConnected) ||
+		errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrConnectionDraining)
 }
 
 // syncKeyFile imports the upstream's credential file into the vault when
@@ -273,18 +318,20 @@ func (s *Server) post(ctx context.Context, up *upstream, route string, body any,
 		}
 		return &callError{status: status, kind: kind}
 	}
-	transport := func() *callError {
+	transport := func(err error) *callError {
 		switch {
 		case parent.Err() != nil:
 			return fail(OutcomeCanceled, 499)
-		case ctx.Err() != nil:
+		case ctx.Err() != nil, errors.Is(err, context.DeadlineExceeded):
 			return fail(OutcomeTimeout, http.StatusGatewayTimeout)
+		case natsUnavailable(err):
+			return fail(OutcomeUnreachable, http.StatusServiceUnavailable)
 		}
 		return fail(OutcomeUnreachable, http.StatusBadGateway)
 	}
 	resp, err := up.http.Do(req)
 	if err != nil {
-		return transport()
+		return transport(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -298,7 +345,7 @@ func (s *Server) post(ctx context.Context, up *upstream, route string, body any,
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes+1))
 	if err != nil {
-		return transport()
+		return transport(err)
 	}
 	if len(raw) > maxAnswerBytes || json.Unmarshal(raw, out) != nil {
 		return fail(OutcomeMalformed, http.StatusBadGateway)

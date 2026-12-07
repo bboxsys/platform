@@ -1880,7 +1880,7 @@ lower-case letters, digits, `-`, `_`, `.`.
 | Key | Meaning |
 |---|---|
 | `upstreams.{name}.kind` | `openai_compatible` (OpenRouter, llama.cpp, vLLM: embeddings, rerank, chat) or `anthropic` (the Messages API; the key goes as `x-api-key`) |
-| `upstreams.{name}.base_url` | base the routes hang off, e.g. `https://openrouter.ai/api/v1`; no user info, query or fragment |
+| `upstreams.{name}.base_url` | base the routes hang off, e.g. `https://openrouter.ai/api/v1`; no user info, query or fragment. `nats://{service}/api/v1` reaches an `openai_compatible` API over natsapi (below) |
 | `upstreams.{name}.credential` | name of the `ai_upstream` vault credential in the gateway's account; empty for a server that takes no key |
 | `upstreams.{name}.credential_file` | optional file imported into that credential at start and again when it changes (checked at most every 30 s on use); trimmed |
 | `upstreams.{name}.timeout` | per call, e.g. `"60s"` (default) |
@@ -1978,6 +1978,7 @@ says why.
 | upstream timeout | 504 | `timeout` |
 | other upstream status | 502 | `status_{code}` |
 | unreachable, malformed answer | 502 | `unreachable`, `malformed` |
+| upstream over NATS: no connection or no instance | 503 | `unreachable` |
 
 Request bodies are at most 8 MiB (32 MiB for chat and messages). No
 error, log line or usage record carries a text, a query, a document, an
@@ -2038,25 +2039,40 @@ the gateway unchanged: provider `openai_compat`, endpoint the gateway's
 `/v1` base, model the alias, bearer the caller's platform token
 (`TestPlatformClientsAgainstTheGateway`).
 
-### Upstreams over NATS (v0.34.0, contract)
+### Upstreams over NATS (v0.34.0)
 
 An upstream whose `base_url` is `nats://{service}/api/v1` is reached over
-natsapi on the gateway's own NATS connection, in the gateway's account:
-a request for `{base}/chat/completions` goes to
-`nats://{service}/api/v1/chat/completions` through `natsapi.Transport`,
-with the upstream's `timeout` as the wait for each message (so a long
-first answer is not cut at natsapi's 30 s). It is the way to a model on a
-host the gateway cannot dial: an agent there serves the host's
-OpenAI-compatible server as that natsapi service. `kind` is
-`openai_compatible`; `credential` may be empty; set `provider_policy`
-false. Streaming answers pass through as natsapi carries them, chunk by
-chunk. With no NATS connection, or no instance answering
-(`natsapi.ErrNoService`), the call fails as an unreachable upstream
-(503, kind `upstream_unavailable`) and fallbacks apply. Only `nats` is a
-new scheme: `base_url` validation accepts it with a service token that
-`natsapi.ValidService` accepts and a path of `/api/v1`. The upstreams
-view and `/v1/models` show it as any other upstream; its balance is
-unknown.
+natsapi on the gateway's own NATS connection (its messenger's, the one it
+is served over), in the gateway's account: a request for
+`{base}/chat/completions` goes to `nats://{service}/api/v1/chat/completions`
+through `natsapi.Transport` (`natsTransport` in `upstream.go`, which looks
+the connection up for each call, so a host may attach its messenger after
+`NewServer`; `Options.HTTPClient` is never used for it). The upstream's
+`timeout` is the transport's `Timeout`, the wait for each message: before
+the first one it is the call's 504 `timeout`, and between two messages of
+a stream a wait that runs out breaks the stream (`stream_broken`), so a
+long first answer is not cut at natsapi's 30 s and a stalled one is not
+held longer than the upstream allows. It is the way to a model on a host
+the gateway cannot dial: an agent there serves the host's
+OpenAI-compatible server as that natsapi service. `kind` must be
+`openai_compatible`; `credential` may be empty, and then no
+`Authorization` goes with the call; set `provider_policy` false, and no
+`provider` or `usage` object is sent. Streaming answers pass through as
+natsapi carries them, chunk by chunk: each message the service flushes
+reaches the caller as it arrives, and usage is read from the final chunk
+as for an HTTPS upstream.
+
+With no NATS connection (none attached, or not connected), or no
+instance answering (`natsapi.ErrNoService`), the call fails as an
+unreachable upstream: 503 with kind `unreachable` (the kind the gateway
+already uses for an upstream it cannot reach; over HTTPS that is a 502),
+and the alias's fallback applies. Only `nats` is a new scheme: `base_url`
+validation accepts it with a host that `natsapi.ValidService` accepts (so
+no port) and the path `/api/v1` (a trailing slash is dropped), and still
+refuses user info, a query or a fragment. The upstreams view and
+`/v1/models` show it as any other upstream; its balance is unknown (the
+view's `balance` is absent and nothing is asked of the service), so
+`balance_api = "openrouter"` and `monthly_limit_usd` are refused on it.
 
 ### Gateway keys
 
