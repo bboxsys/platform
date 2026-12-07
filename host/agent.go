@@ -132,6 +132,20 @@ func (a *Agent) Start() {
 	a.Supervisor.Ready = true
 }
 
+// StartWith starts the agent on a connection its caller opened, as the
+// agent command does after choosing a transport. mc may be nil: the agent
+// then runs without NATS and its logs stay local. The agent closes mc in
+// SignalAndWaitAllClosed.
+func (a *Agent) StartWith(mc *messenger.Client) {
+	agentLogger.InfoE().Str("hostID", a.Config.HostID).Msg("starting agent for host")
+	if mc != nil {
+		a.Messenger = mc
+		agentLogger.AttachPublisher(mc, LogService, LogPublishMaxPerSec)
+		supervisor.Logger().AttachPublisher(mc, LogService, LogPublishMaxPerSec)
+	}
+	a.Supervisor.Ready = true
+}
+
 // connectController opens the NATS connection with the credentials the
 // admin server issued at registration and attaches a log publisher to the
 // agent's loggers, so its events reach the admin server's log store under
