@@ -450,6 +450,11 @@ func TestServeManyConnections(t *testing.T) {
 	if err := f.svc.Stop("second-account"); err != nil {
 		t.Fatal(err)
 	}
+	// The server must have processed the unsubscribe before the request,
+	// or it may still deliver it to the stopped account's handler (401).
+	if err := second.Flush(); err != nil {
+		t.Fatal(err)
+	}
 	if n := len(f.svc.Accounts()); n != 1 {
 		t.Fatalf("accounts after stop %d", n)
 	}
