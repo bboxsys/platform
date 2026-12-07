@@ -558,11 +558,16 @@ func TestLeafNodeStartsWithTheHubDown(t *testing.T) {
 	node, nodeCfg := w.startNode(t, w.remote(hubCfg, w.leafUser))
 	require.True(t, node.Ready())
 	require.Equal(t, 0, node.natsdserver.NumLeafNodes())
+	// A node pings its hub often enough to notice a dead link held open
+	// by a router.
+	require.Equal(t, LeafPingInterval, node.Options.PingInterval)
+	require.Equal(t, 2, node.Options.MaxPingsOut)
 	link := client(t, nodeCfg, w.nodePKI, w.linkClient)
 	require.NoError(t, link.Publish(leafSubject, []byte("nobody")))
 	require.NoError(t, link.Flush())
 
-	startTestController(t, hubCfg)
+	hub, _ := startTestController(t, hubCfg)
+	require.NotEqual(t, LeafPingInterval, hub.Options.PingInterval)
 	requireLinked(t, node, 1, 20*time.Second)
 	publishUntilSeen(t, link, leafSubject, watch(t, client(t, hubCfg, w.hubPKI, w.hubClient)))
 }

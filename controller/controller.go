@@ -220,6 +220,14 @@ func NewController(controllerConfig ControllerConfig) *Controller {
 		options.LeafNode.Remotes = append(options.LeafNode.Remotes, o)
 		l.InfoE().Int("remote", i).Str("account", remote.LocalAccount).Int("urls", len(o.URLs)).Msg("leaf remote bound")
 	}
+	if len(controllerConfig.LeafRemotes) > 0 {
+		// A leaf link pings at the server's interval. Through a TLS
+		// passthrough the router may hold a dead link open, and NATS's
+		// default (2 minutes, 2 missed) takes up to 6 minutes to notice;
+		// a node pings its hub more often, so it relinks within a minute.
+		options.PingInterval = LeafPingInterval
+		options.MaxPingsOut = 2
+	}
 	if controllerConfig.NoClientCertificates {
 		l.Info("clients are not asked for a TLS certificate (NoClientCertificates=true); the user JWT authenticates them")
 	}
@@ -321,6 +329,9 @@ func rootPoolWithCA(caFile string) (*x509.CertPool, error) {
 	}
 	return pool, nil
 }
+
+// LeafPingInterval is the ping interval of a server with leaf remotes.
+const LeafPingInterval = 15 * time.Second
 
 // LeafRemote is one leaf link this server opens to a hub (docs/NODES.md).
 // It binds a single local account; nothing is written to disk.

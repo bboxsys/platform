@@ -97,6 +97,11 @@ refuses a remote without a client pair unless `NoClientCertificates`.
 `wss://` links through the WebSocket port. A node started with its hub
 down links when the hub comes up.
 
+A server with leaf remotes pings at `LeafPingInterval` (15 s, two
+missed pings) instead of NATS's 2 minutes: through a TLS passthrough the
+router can hold a dead link open, and the node should notice within a
+minute and dial again (v0.35.1; seen in the lab's first link cut).
+
 ## 2. The hub's nodes account
 
 The host turns the hub on with `AdminServer.EnableNodes()` when its
