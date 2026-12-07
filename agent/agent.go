@@ -44,6 +44,7 @@
 package agent
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sync"
@@ -75,6 +76,18 @@ type Options struct {
 	// SecretsDir is where run writes the granted secrets, one directory
 	// each. Empty is {config dir}/secrets. --secrets-dir overrides it.
 	SecretsDir string
+	// Run is the product's own work, run by `run` on the agent's
+	// connection (docs/AGENT_PAIRING_AND_SECRETS.md, "Products on the
+	// agent"). It is called in its own goroutine once a connection is up
+	// and the product section was read; ctx is cancelled (and Run waited
+	// for) before the connection is torn down, before a restart for a
+	// changed configuration file or identity, and when the section's
+	// version changes, after which Run is called again with the new
+	// section. An error return is logged and Run called again after 30 s
+	// while the connection lasts; nil is "nothing to do" until one of
+	// those events. Without a transport Run is not called. Nil runs
+	// nothing.
+	Run func(ctx context.Context, env *Env) error
 }
 
 func (o Options) withDefaults() Options {

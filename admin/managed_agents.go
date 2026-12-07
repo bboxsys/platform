@@ -1,7 +1,11 @@
 package admin
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -35,12 +39,32 @@ type ManagedAgent struct {
 	Roles     []string `json:"roles,omitempty"`
 	// Secrets are the names of the secrets of its account it may read.
 	Secrets []string `json:"secrets,omitempty"`
+	// Config is the product section: a JSON object of at most
+	// MaxManagedConfigBytes, opaque to the platform, stored with the agent
+	// and replaced by every apply. Empty or null is no section. The agent
+	// reads it at GET /api/v1/agents/me/config.
+	Config json.RawMessage `json:"config,omitempty"`
+	// Permissions restricts the NATS subjects the agent may use; nil is
+	// unrestricted in its account. Every JWT issued to the agent carries
+	// them with the session's subjects added (user.AgentSessionPermissionsFor);
+	// a change takes effect at the agent's next renewal.
+	Permissions *user.NATSPermissions `json:"permissions,omitempty"`
 }
+
+// MaxManagedConfigBytes is the largest product section of a managed agent.
+const MaxManagedConfigBytes = 64 << 10
+
+// SubjectAgentConfig prefixes the notice that an agent's product section
+// changed, published empty in its account as agents.config.{publicKey}.
+const SubjectAgentConfig = user.AgentConfigSubjectPrefix
 
 // ManagedAgentState is a managed agent as the admin holds it.
 type ManagedAgentState struct {
 	ManagedAgent
-	PublicKey      string    `json:"public_key"`
+	PublicKey string `json:"public_key"`
+	// ConfigVersion is the lowercase hex SHA-256 of the stored section,
+	// "" when there is none.
+	ConfigVersion  string    `json:"config_version,omitempty"`
 	Paired         bool      `json:"paired"`
 	LastSeen       time.Time `json:"last_seen,omitzero"`
 	MissingSecrets []string  `json:"missing_secrets,omitempty"`
@@ -52,13 +76,21 @@ type SignInVerifier interface {
 	VerifySignIn(ctx context.Context, kind, credential string) (accountID, name string, err error)
 }
 
-// ApplyManagedAgent creates or updates a managed agent: its identity and
-// its secret grants (managed; grants it no longer lists go). A name an
-// unmanaged agent of the account has is ErrAgentNameTaken.
+// ApplyManagedAgent creates or updates a managed agent: its identity, its
+// secret grants (managed; grants it no longer lists go), its product
+// section and its NATS permissions. A name an unmanaged agent of the
+// account has is ErrAgentNameTaken. When the section of an existing agent
+// changes, an empty message on agents.config.{publicKey} in its account
+// tells the agent to read it again.
 func (adminServer *AdminServer) ApplyManagedAgent(m ManagedAgent) (ManagedAgentState, error) {
 	if err := validManagedAgent(m); err != nil {
 		return ManagedAgentState{}, err
 	}
+	config, err := normalizeManagedConfig(m.Config)
+	if err != nil {
+		return ManagedAgentState{}, err
+	}
+	perms := clonePermissions(m.Permissions)
 	if a, err := adminServer.st.GetAccountByID(m.AccountID); err != nil || a.ID == "" {
 		return ManagedAgentState{}, fmt.Errorf("managed agent %s: no such account", m.Name)
 	}
@@ -69,14 +101,19 @@ func (adminServer *AdminServer) ApplyManagedAgent(m ManagedAgent) (ManagedAgentS
 	adminServer.st.agentNames.Lock()
 	defer adminServer.st.agentNames.Unlock()
 	agent, err := adminServer.st.GetAgentByName(m.AccountID, m.Name)
+	configChanged := false
 	switch {
 	case err == nil && agent.ManagedBy == "":
 		return ManagedAgentState{}, ErrAgentNameTaken
 	case err == nil:
 		rolesChanged := !slices.Equal(agent.Roles, m.Roles)
+		permsChanged := !samePermissions(agent.Permissions, perms)
+		configChanged = !bytes.Equal(agent.ManagedConfig, config)
 		agent.ManagedBy, agent.Kind, agent.ManagedSecrets = m.ManagedBy, m.Kind, secrets
-		if rolesChanged {
+		agent.ManagedConfig = config
+		if rolesChanged || permsChanged {
 			agent.Roles = slices.Clone(m.Roles)
+			agent.Permissions = perms
 			kp, err := adminServer.st.GetAccountKeyPair(m.AccountID)
 			if err != nil {
 				return ManagedAgentState{}, err
@@ -91,14 +128,16 @@ func (adminServer *AdminServer) ApplyManagedAgent(m ManagedAgent) (ManagedAgentS
 			return ManagedAgentState{}, err
 		}
 		agent, err = user.NewAgent(&user.UserConfig{
-			AccountID: m.AccountID,
-			HostID:    adminServer.st.freeAgentKey(m.AccountID, m.Name),
-			Roles:     slices.Clone(m.Roles),
+			AccountID:   m.AccountID,
+			HostID:      adminServer.st.freeAgentKey(m.AccountID, m.Name),
+			Roles:       slices.Clone(m.Roles),
+			Permissions: perms,
 		}, kp)
 		if err != nil {
 			return ManagedAgentState{}, err
 		}
 		agent.Name, agent.ManagedBy, agent.Kind, agent.ManagedSecrets = m.Name, m.ManagedBy, m.Kind, secrets
+		agent.ManagedConfig = config
 	default:
 		return ManagedAgentState{}, err
 	}
@@ -108,8 +147,69 @@ func (adminServer *AdminServer) ApplyManagedAgent(m ManagedAgent) (ManagedAgentS
 	if err := adminServer.syncManagedGrants(m.AccountID, agent); err != nil {
 		return ManagedAgentState{}, err
 	}
-	adminServer.Logger.InfoE().Str("accountID", m.AccountID).Str("agent", m.Name).Str("kind", m.Kind).Str("managedBy", m.ManagedBy).Int("secrets", len(secrets)).Msg("managed agent applied")
+	if configChanged {
+		adminServer.publishConfigNotice(m.AccountID, agent.PublicKey)
+	}
+	adminServer.Logger.InfoE().Str("accountID", m.AccountID).Str("agent", m.Name).Str("kind", m.Kind).Str("managedBy", m.ManagedBy).
+		Int("secrets", len(secrets)).Bool("config", config != nil).Bool("permissions", perms != nil).Msg("managed agent applied")
 	return adminServer.managedAgentState(m.AccountID, agent), nil
+}
+
+// normalizeManagedConfig answers the section as it is stored: nil for
+// none (empty or null), else the object compacted. Anything but an object,
+// or one larger than MaxManagedConfigBytes, is an error that names no
+// value.
+func normalizeManagedConfig(raw json.RawMessage) (json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	if trimmed[0] != '{' {
+		return nil, errors.New("managed agent: config is a JSON object")
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return nil, errors.New("managed agent: config is not valid JSON")
+	}
+	var b bytes.Buffer
+	if err := json.Compact(&b, trimmed); err != nil {
+		return nil, errors.New("managed agent: config is not valid JSON")
+	}
+	if b.Len() > MaxManagedConfigBytes {
+		return nil, fmt.Errorf("managed agent: config is larger than %d KiB", MaxManagedConfigBytes>>10)
+	}
+	return json.RawMessage(b.Bytes()), nil
+}
+
+// ConfigVersion is the version of a stored product section: the lowercase
+// hex SHA-256 of its bytes, "" for none.
+func ConfigVersion(config json.RawMessage) string {
+	if len(config) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(config)
+	return hex.EncodeToString(sum[:])
+}
+
+// clonePermissions copies p; empty permissions are nil.
+func clonePermissions(p *user.NATSPermissions) *user.NATSPermissions {
+	if p.IsEmpty() {
+		return nil
+	}
+	return &user.NATSPermissions{
+		PublishAllow:   slices.Clone(p.PublishAllow),
+		PublishDeny:    slices.Clone(p.PublishDeny),
+		SubscribeAllow: slices.Clone(p.SubscribeAllow),
+		SubscribeDeny:  slices.Clone(p.SubscribeDeny),
+	}
+}
+
+func samePermissions(a, b *user.NATSPermissions) bool {
+	if a.IsEmpty() || b.IsEmpty() {
+		return a.IsEmpty() == b.IsEmpty()
+	}
+	return slices.Equal(a.PublishAllow, b.PublishAllow) && slices.Equal(a.PublishDeny, b.PublishDeny) &&
+		slices.Equal(a.SubscribeAllow, b.SubscribeAllow) && slices.Equal(a.SubscribeDeny, b.SubscribeDeny)
 }
 
 func validManagedAgent(m ManagedAgent) error {
@@ -210,16 +310,19 @@ func (adminServer *AdminServer) managedAgentStatesOf(accountID string) ([]Manage
 func (adminServer *AdminServer) managedAgentState(accountID string, a *user.Agent) ManagedAgentState {
 	st := ManagedAgentState{
 		ManagedAgent: ManagedAgent{
-			AccountID: accountID,
-			Name:      a.Name,
-			ManagedBy: a.ManagedBy,
-			Kind:      a.Kind,
-			Roles:     a.Roles,
-			Secrets:   a.ManagedSecrets,
+			AccountID:   accountID,
+			Name:        a.Name,
+			ManagedBy:   a.ManagedBy,
+			Kind:        a.Kind,
+			Roles:       a.Roles,
+			Secrets:     a.ManagedSecrets,
+			Config:      a.ManagedConfig,
+			Permissions: clonePermissions(a.Permissions),
 		},
-		PublicKey: a.PublicKey,
-		Paired:    !a.PairedAt.IsZero(),
-		LastSeen:  adminServer.st.agentLastSeen(accountID, a.PublicKey),
+		PublicKey:     a.PublicKey,
+		ConfigVersion: ConfigVersion(a.ManagedConfig),
+		Paired:        !a.PairedAt.IsZero(),
+		LastSeen:      adminServer.st.agentLastSeen(accountID, a.PublicKey),
 	}
 	for _, name := range a.ManagedSecrets {
 		if _, err := adminServer.getSecret(accountID, name); err != nil {
@@ -279,4 +382,54 @@ func refuseManagedAgent(w http.ResponseWriter, a *user.Agent) bool {
 	}
 	writeErrorJSON(w, http.StatusConflict, "managed by "+a.ManagedBy)
 	return true
+}
+
+// publishConfigNotice publishes agents.config.{publicKey} in the agent's
+// account on the account's collector connection. Without one the notice is
+// skipped: an agent over NATS reads the section again at its next
+// connection, one over HTTPS at its next poll.
+func (adminServer *AdminServer) publishConfigNotice(accountID, publicKey string) {
+	var nc interface {
+		Publish(string, []byte) error
+	}
+	if col := adminServer.collectors; col != nil {
+		if c := col.Conn(accountID); c != nil {
+			nc = c
+		}
+	}
+	if nc == nil {
+		adminServer.Logger.InfoE().Str("accountID", accountID).Str("publicKey", publicKey).Msg("managed agent: no connection in the account; config notice skipped")
+		return
+	}
+	if err := nc.Publish(SubjectAgentConfig+publicKey, nil); err != nil {
+		adminServer.Logger.ErrorE().Err(err).Str("accountID", accountID).Str("publicKey", publicKey).Msg("managed agent: config notice failed")
+	}
+}
+
+// AgentConfigResponse is the answer of GET /api/v1/agents/me/config.
+type AgentConfigResponse struct {
+	// Config is the product section, null when there is none.
+	Config json.RawMessage `json:"config"`
+	// Version is its version (ConfigVersion), "" when there is none.
+	Version string `json:"version"`
+}
+
+// GetMyConfig serves GET /api/v1/agents/me/config: the caller's product
+// section and its version. Only a managed agent has one; any other
+// identity on record gets {"config": null, "version": ""}.
+func (adminServer *AdminServer) GetMyConfig(w http.ResponseWriter, r *http.Request) {
+	c := adminServer.callerOf(r)
+	if !c.onRecord() {
+		writeErrorJSON(w, http.StatusUnauthorized, "the identity is not on record")
+		return
+	}
+	ans := AgentConfigResponse{Config: json.RawMessage("null")}
+	if c.agent != nil {
+		adminServer.st.touchAgent(c.Account, c.PublicKey)
+		if c.agent.ManagedBy != "" && len(c.agent.ManagedConfig) > 0 {
+			ans = AgentConfigResponse{Config: c.agent.ManagedConfig, Version: ConfigVersion(c.agent.ManagedConfig)}
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSONBody(w, http.StatusOK, ans)
 }
