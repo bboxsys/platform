@@ -12,6 +12,9 @@ export interface Branding {
   brand?: string
   // A host's own brand token block, injected after the console's stylesheet.
   css?: string
+  // The host's agent binary, for the commands the console shows; when
+  // absent, {product}-agent under a host brand and agent without one.
+  agentCommand?: string
 }
 
 // Branding is served unauthenticated by the admin server so the host
@@ -66,6 +69,7 @@ export const useBrandingStore = defineStore('branding', () => {
   const name = ref(DEFAULT_NAME)
   const logoUrl = ref('')
   const brand = ref(DEFAULT_BRAND)
+  const agentCommandServed = ref('')
   const loaded = ref(false)
 
   // True when the host set no custom brand. The bundled Black Box logo is the
@@ -78,6 +82,15 @@ export const useBrandingStore = defineStore('branding', () => {
     const parts = name.value.trim().split(/\s+/).filter(Boolean)
     const letters = parts.length > 1 ? parts[0][0] + parts[1][0] : parts[0]?.slice(0, 2) ?? '?'
     return letters.toUpperCase()
+  })
+
+  // The agent binary a host installs: the unbranded build is agent, a
+  // product's is named after it (brian-agent).
+  const agentCommand = computed(() => {
+    if (agentCommandServed.value) return agentCommandServed.value
+    if (isDefault.value) return 'agent'
+    const slug = name.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+    return slug ? `${slug}-agent` : 'agent'
   })
 
   function documentTitle(pageTitle?: string): string {
@@ -97,6 +110,7 @@ export const useBrandingStore = defineStore('branding', () => {
       const b = await request<Branding>(`${adminBase()}/branding/`)
       if (b?.name) name.value = b.name
       logoUrl.value = b?.logoUrl ?? ''
+      agentCommandServed.value = b?.agentCommand ?? ''
       const next = { brand: b?.brand, css: b?.css }
       setBrand(next)
       cacheBrand(next)
@@ -107,5 +121,5 @@ export const useBrandingStore = defineStore('branding', () => {
     }
   }
 
-  return { name, logoUrl, brand, isDefault, monogram, documentTitle, load }
+  return { name, logoUrl, brand, isDefault, monogram, agentCommand, documentTitle, load }
 })
