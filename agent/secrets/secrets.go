@@ -450,47 +450,75 @@ func Local(dir string) ([]Ref, error) {
 
 // Read reads the files of name under dir; ErrNotFound when there are none.
 // It reads one version's directory, so its values belong together: a swap
-// that removes the directory under it makes it read the new one.
+// moves the link before it removes the old directory, so a read that finds
+// the link unchanged afterwards read a whole directory, and one that does
+// not reads again.
 func Read(dir, name string) (*Secret, error) {
 	if !ValidName(name) {
 		return nil, ErrNotFound
 	}
 	var err error
-	for range 3 {
+	for range readAttempts {
 		var s *Secret
-		s, err = readOnce(dir, name)
-		if err == nil || errors.Is(err, ErrNotFound) {
-			return s, err
+		var stable bool
+		s, stable, err = readOnce(dir, name)
+		if err == nil && stable {
+			return s, nil
 		}
-		if !errors.Is(err, os.ErrNotExist) {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
+	}
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		err = errSwapping
 	}
 	return nil, err
 }
 
-func readOnce(dir, name string) (*Secret, error) {
-	sdir, err := filepath.EvalSymlinks(filepath.Join(dir, name))
+// readAttempts bounds the reads one Read makes while versions are being
+// swapped under it.
+const readAttempts = 50
+
+var errSwapping = errors.New("secret: versions kept changing while it was read")
+
+// readOnce reads the directory the link of name points at. stable reports
+// that the link still pointed there after the read. A link or directory
+// that went away during the read is an error wrapping os.ErrNotExist, so
+// Read tries again; ErrNotFound means there is no secret of that name.
+func readOnce(dir, name string) (*Secret, bool, error) {
+	link := filepath.Join(dir, name)
+	info, err := os.Lstat(link)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, ErrNotFound
+		return nil, true, ErrNotFound
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	sdir, target := link, ""
+	if info.Mode()&os.ModeSymlink != 0 {
+		if target, err = os.Readlink(link); err != nil {
+			return nil, false, err
+		}
+		if filepath.IsAbs(target) {
+			sdir = target
+		} else {
+			sdir = filepath.Join(dir, target)
+		}
 	}
 	data, err := os.ReadFile(filepath.Join(sdir, VersionFile))
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) && sdir == filepath.Join(dir, name) {
-			return nil, ErrNotFound
+		if errors.Is(err, os.ErrNotExist) && target == "" {
+			return nil, true, ErrNotFound
 		}
-		return nil, err
+		return nil, false, err
 	}
 	version, err := strconv.Atoi(strings.TrimSpace(string(data)))
 	if err != nil || version <= 0 {
-		return nil, ErrNotFound
+		return nil, true, ErrNotFound
 	}
 	entries, err := os.ReadDir(sdir)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	s := &Secret{Name: name, Version: version, Values: map[string]string{}}
 	for _, e := range entries {
@@ -499,11 +527,18 @@ func readOnce(dir, name string) (*Secret, error) {
 		}
 		data, err := os.ReadFile(filepath.Join(sdir, e.Name()))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		s.Values[e.Name()] = string(data)
 	}
-	return s, nil
+	if target == "" {
+		return s, true, nil
+	}
+	now, err := os.Readlink(link)
+	if err != nil {
+		return nil, false, err
+	}
+	return s, now == target, nil
 }
 
 // Value picks one value of s: key, or the only one when key is empty.
