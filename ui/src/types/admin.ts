@@ -939,14 +939,19 @@ export interface GatewayBalance {
 
 export interface GatewayUpstream {
   name: string
-  // openai_compatible or anthropic.
+  // openai_compatible, anthropic, bedrock or vertex.
   kind: string
   base_url: string
+  // A bedrock upstream's region; a vertex upstream's project and location.
+  region?: string
+  project?: string
+  location?: string
   credential?: string
   credential_file: boolean
   key_present: boolean
   // no_key, key_type, no_vault, vault_error, credential_file_unreadable,
-  // credential_import_failed; absent when there is a key or none is needed.
+  // credential_import_failed, or credential when a bedrock or vertex value
+  // does not parse; absent when there is a usable key or none is needed.
   key_problem?: string
   provider_policy: boolean
   timeout_seconds: number
@@ -954,6 +959,9 @@ export interface GatewayUpstream {
   last_error_at?: string
   last_ok_at?: string
   aliases: string[]
+  // Aliases of an upstream that reports no cost and that have no prices:
+  // their calls are recorded at 0, the price unknown.
+  unpriced_aliases?: string[]
   // What is left of the upstream's budget: OpenRouter's from its API, or
   // monthly_limit_usd less the gateway's recorded cost (an estimate).
   balance?: GatewayBalance
@@ -967,6 +975,8 @@ export interface GatewayPrices {
   cache_read?: string
   cache_write_5m?: string
   cache_write_1h?: string
+  // US dollars per call, added to the token prices.
+  request?: string
 }
 
 // One alias (GET /api/v1/ai/gateway/aliases).
