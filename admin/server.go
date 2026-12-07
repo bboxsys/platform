@@ -28,6 +28,7 @@ import (
 	"github.com/bboxsys/platform/user"
 	"github.com/bboxsys/store"
 	"github.com/gorilla/mux"
+	"github.com/nats-io/jwt/v2"
 	"golang.org/x/image/draw"
 )
 
@@ -77,6 +78,9 @@ type AdminServer struct {
 	renewProofs   map[string]time.Time
 	vaultMu       sync.Mutex
 	secretOverlap atomic.Int64
+	// Nodes (nodes.go): nil until EnableNodes.
+	nodesHub      atomic.Pointer[nodeHub]
+	nodesEnableMu sync.Mutex
 }
 
 func (adminServer *AdminServer) Ready() bool {
@@ -774,6 +778,18 @@ func (adminServer *AdminServer) AddHandlers() {
 	adminServer.Router.HandleFunc("/api/v1/managed-agents", adminServer.auth.Bearer(adminServer.GetManagedAgents)).Methods("GET")
 
 	/////////////////////////////////////////////////////////////////////////////////////////
+	// Nodes (nodes.go, docs/NODES.md): super administrators; pair carries
+	// no bearer. Every route answers 503 until the host calls EnableNodes.
+	/////////////////////////////////////////////////////////////////////////////////////////
+	adminServer.Router.HandleFunc("/api/v1/nodes/pair", adminServer.PairNode).Methods("POST")
+	adminServer.Router.HandleFunc("/api/v1/nodes/pairing-tokens", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetNodePairingTokens)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/nodes/pairing-tokens", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.CreateNodePairingToken)).Methods("POST")
+	adminServer.Router.HandleFunc("/api/v1/nodes/pairing-tokens/{id}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.DeleteNodePairingToken)).Methods("DELETE")
+	adminServer.Router.HandleFunc("/api/v1/nodes", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetNodes)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/nodes/{name}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetNode)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/nodes/{name}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.DeleteNode)).Methods("DELETE")
+
+	/////////////////////////////////////////////////////////////////////////////////////////
 	// Secrets (secrets_vault.go): account administrators manage, granted
 	// identities read values. The handlers decide who may do what.
 	/////////////////////////////////////////////////////////////////////////////////////////
@@ -1124,7 +1140,7 @@ func (adminServer *AdminServer) NewAccount(w http.ResponseWriter, r *http.Reques
 				adminServer.Logger.InfoE().Err(err).Msg("new account: error updating user activity")
 			}
 			w.WriteHeader(http.StatusCreated)
-			json.NewEncoder(w).Encode(a)
+			json.NewEncoder(w).Encode(accountView(a))
 
 		}
 	} else {
@@ -1142,7 +1158,11 @@ func (adminServer *AdminServer) GetAccounts(w http.ResponseWriter, r *http.Reque
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		return
 	}
-	writeList(w, r, *accounts, func(a, b user.Account) bool { return nameOrder(a.Name, a.ID, b.Name, b.ID) })
+	views := make([]AccountView, 0, len(*accounts))
+	for _, a := range *accounts {
+		views = append(views, accountView(a))
+	}
+	writeList(w, r, views, func(a, b AccountView) bool { return nameOrder(a.Name, a.ID, b.Name, b.ID) })
 }
 func (adminServer *AdminServer) GetAccountByName(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
@@ -1155,7 +1175,7 @@ func (adminServer *AdminServer) GetAccountByName(w http.ResponseWriter, r *http.
 		return
 	}
 
-	json.NewEncoder(w).Encode(account)
+	json.NewEncoder(w).Encode(accountView(account))
 
 }
 func (adminServer *AdminServer) DeleteAccount(w http.ResponseWriter, r *http.Request) {
@@ -1203,7 +1223,33 @@ func (adminServer *AdminServer) GetMyAccount(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(account)
+	json.NewEncoder(w).Encode(accountView(account))
+}
+
+// AccountView is a user.Account as the routes answer it: everything but
+// the account's seed, which the store keeps and no route answers.
+type AccountView struct {
+	ID          string             `json:"id"`
+	CreatedAt   time.Time          `json:"created_at"`
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	Owner       string             `json:"owner"`
+	PublicKey   string             `json:"public_key"`
+	Token       string             `json:"token"`
+	Claims      *jwt.AccountClaims `json:"claims"`
+}
+
+func accountView(a user.Account) AccountView {
+	return AccountView{
+		ID:          a.ID,
+		CreatedAt:   a.CreatedAt,
+		Name:        a.Name,
+		Description: a.Description,
+		Owner:       a.Owner,
+		PublicKey:   a.PublicKey,
+		Token:       a.Token,
+		Claims:      a.Claims,
+	}
 }
 
 // //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
