@@ -45,6 +45,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"sync"
@@ -131,6 +132,10 @@ type app struct {
 	retryFirst  time.Duration
 	pollEvery   time.Duration
 	renewRetry  time.Duration
+	// runRetry is how long after Run failed it is called again;
+	// configPoll how often the product section is read over HTTPS.
+	runRetry   time.Duration
+	configPoll time.Duration
 	// pingInterval and reconnectWait tune how a NATS connection is
 	// watched (zero reconnectWait is the messenger's default).
 	pingInterval  time.Duration
@@ -143,6 +148,8 @@ type app struct {
 	statusMu sync.Mutex
 	synced   bool
 	ready    bool
+	// product is the product's last report (Env.Report).
+	product json.RawMessage
 }
 
 // NewCommand returns the root cobra command with the `pair`, `register`,
@@ -163,6 +170,8 @@ func newCommand(opts Options) (*cobra.Command, *app) {
 		retryFirst:   DefaultRetryFirst,
 		pollEvery:    secrets.PollInterval,
 		renewRetry:   renewRetry,
+		runRetry:     DefaultRunRetry,
+		configPoll:   DefaultConfigPoll,
 		pingInterval: DefaultPingInterval,
 		dialNATS:     messenger.Dial,
 	}

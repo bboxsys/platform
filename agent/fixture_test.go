@@ -6,10 +6,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/big"
@@ -142,6 +144,19 @@ type fakeAdmin struct {
 	proofs     int
 	transports []user.Transport
 	vault      map[string]*secrets.Secret
+	// config is the product section GET agents/me/config answers.
+	config json.RawMessage
+}
+
+// setConfig replaces the product section; nil is none.
+func (f *fakeAdmin) setConfig(v any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if v == nil {
+		f.config = nil
+		return
+	}
+	f.config, _ = json.Marshal(v)
 }
 
 func newFakeAdmin(t *testing.T, pki *testPKI) *fakeAdmin {
@@ -365,6 +380,17 @@ func (f *fakeAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			refs = append(refs, secrets.Ref{Name: name, Version: s.Version})
 		}
 		writeJSON(w, http.StatusOK, refs)
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/agents/me/config":
+		if !authorized() {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		if f.config == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"config": nil, "version": ""})
+			return
+		}
+		sum := sha256.Sum256(f.config)
+		writeJSON(w, http.StatusOK, map[string]any{"config": f.config, "version": hex.EncodeToString(sum[:])})
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/secrets/") && strings.HasSuffix(r.URL.Path, "/value"):
 		if !authorized() {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
