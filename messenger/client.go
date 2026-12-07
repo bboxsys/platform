@@ -29,6 +29,12 @@ type ClientOptions struct {
 	JWT           string `json:"jwt"`
 	Seed          string `json:"seed"`
 	ControllerURL string `json:"controller_url"`
+	// HandshakeFirst starts TLS before reading the server's INFO.
+	HandshakeFirst bool `json:"handshake_first,omitempty"`
+	// ServerName is the TLS server name, when it is not the URL's host.
+	ServerName string `json:"server_name,omitempty"`
+	// SystemRoots adds the system's roots to CA.
+	SystemRoots bool `json:"system_roots,omitempty"`
 }
 
 type Client struct {

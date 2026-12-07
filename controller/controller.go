@@ -57,6 +57,20 @@ type ControllerConfig struct {
 	// default domain. Set it on a server that joins another as a leaf node,
 	// so the streams of each stay apart.
 	JetStreamDomain string `json:"jetstream_domain"`
+
+	// NATS from outside (docs/AGENT_PAIRING_AND_SECRETS.md).
+	//
+	// HandshakeFirst makes the server wait for the client's TLS first,
+	// falling back to INFO after HandshakeFirstFallback (300 ms when zero).
+	HandshakeFirst         bool          `json:"handshake_first"`
+	HandshakeFirstFallback time.Duration `json:"handshake_first_fallback"`
+	// ExternalCertPEM and ExternalKeyPEM are a second server pair,
+	// presented to clients whose SNI matches its names.
+	ExternalCertPEM []byte `json:"-"`
+	ExternalKeyPEM  []byte `json:"-"`
+	// WebsocketPort, when set, serves NATS over WebSocket with CertFile
+	// and KeyFile and no client certificate.
+	WebsocketPort int `json:"websocket_port"`
 }
 
 type Controller struct {

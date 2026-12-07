@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/bboxsys/platform/logger"
 	"github.com/bboxsys/platform/messenger"
 	"github.com/bboxsys/platform/pki"
 	"github.com/bboxsys/platform/supervisor"
+	"github.com/bboxsys/platform/user"
 )
 
 const (
@@ -49,6 +51,14 @@ type AgentConfig struct {
 
 	// PF configurations for SR-IOV
 	PfConfigs []PfConfig `json:"pf_configs"`
+
+	// Pairing and sign-in (docs/AGENT_PAIRING_AND_SECRETS.md).
+	Name         string           `json:"name,omitempty"`
+	Kind         string           `json:"kind,omitempty"`
+	AdminURL     string           `json:"admin_url,omitempty"`
+	Transports   []user.Transport `json:"transports,omitempty"`
+	JWTExpiresAt time.Time        `json:"jwt_expires_at,omitzero"`
+	Secrets      []string         `json:"secrets,omitempty"`
 }
 
 // Agent represents the host agent runtime that manages

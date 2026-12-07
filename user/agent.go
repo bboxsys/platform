@@ -1,6 +1,8 @@
 package user
 
 import (
+	"time"
+
 	"github.com/bboxsys/platform/pki"
 	"github.com/nats-io/nkeys"
 )
@@ -19,6 +21,29 @@ type AgentConfiguration struct {
 	CA          pki.Certificate `json:"ca"`
 
 	ControllerURL string `json:"controller_url"`
+
+	// Pairing and sign-in (docs/AGENT_PAIRING_AND_SECRETS.md).
+	Name         string      `json:"name,omitempty"`
+	Kind         string      `json:"kind,omitempty"`
+	AdminURL     string      `json:"admin_url,omitempty"`
+	Transports   []Transport `json:"transports,omitempty"`
+	JWTExpiresAt time.Time   `json:"jwt_expires_at,omitzero"`
+	Secrets      []string    `json:"secrets,omitempty"`
+}
+
+// Transport kinds.
+const (
+	TransportNATS      = "nats"
+	TransportWebsocket = "websocket"
+	TransportHTTPS     = "https"
+)
+
+// Transport is one way from an agent to the control plane.
+type Transport struct {
+	Kind           string `json:"kind"`
+	URL            string `json:"url"`
+	ServerName     string `json:"server_name,omitempty"`
+	HandshakeFirst bool   `json:"handshake_first,omitempty"`
 }
 
 type AgentConfigurationOptions struct {

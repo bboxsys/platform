@@ -167,7 +167,18 @@ type Grant struct {
 	Budget    *Budget `json:"budget,omitempty"`
 	UpdatedBy string  `json:"updated_by,omitempty"`
 	UpdatedAt string  `json:"updated_at,omitempty"`
+	// ManagedBy names what defines a managed grant (a BrianAgent); the
+	// grant routes refuse to change one.
+	ManagedBy string `json:"managed_by,omitempty"`
 }
+
+// PutManagedGrant writes a managed grant. Contract stub.
+func (s *Server) PutManagedGrant(g Grant) error { return errNotImplemented }
+
+// DeleteManagedGrant removes a managed grant. Contract stub.
+func (s *Server) DeleteManagedGrant(identity string) error { return errNotImplemented }
+
+var errNotImplemented = errors.New("gateway: not implemented")
 
 const grantPrefix = "gateway_grant:"
 
