@@ -27,8 +27,11 @@
 //     granted secrets as files under the secrets directory. With
 //     `--signin kubernetes --admin-url URL` it signs in with the pod's
 //     ServiceAccount token instead and keeps the configuration in memory.
+//     With `--bearer-file PATH` it also keeps its current JWT in PATH for
+//     programs beside it.
 //   - `secret get NAME [KEY]`, `secret list` and `status` read what the
-//     running agent keeps.
+//     running agent keeps; `status --check` exits 0 only once a running
+//     agent is ready (a startup probe).
 //   - `register` is the older way in: a super administrator's bearer token
 //     instead of a pairing token.
 //   - `api` calls a service's HTTP API over NATS with the agent's own
@@ -43,6 +46,7 @@ package agent
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/bboxsys/platform/agent/secrets"
@@ -114,7 +118,18 @@ type app struct {
 	retryFirst  time.Duration
 	pollEvery   time.Duration
 	renewRetry  time.Duration
-	dialNATS    func(*messenger.ClientOptions) (*messenger.Client, error)
+	// pingInterval and reconnectWait tune how a NATS connection is
+	// watched (zero reconnectWait is the messenger's default).
+	pingInterval  time.Duration
+	reconnectWait time.Duration
+	dialNATS      func(*messenger.ClientOptions) (*messenger.Client, error)
+
+	// statusMu orders the writes of the status file and guards the
+	// readiness below: synced once a sync wrote every granted secret,
+	// ready once that, a JWT and the bearer file were there together.
+	statusMu sync.Mutex
+	synced   bool
+	ready    bool
 }
 
 // NewCommand returns the root cobra command with the `pair`, `register`,
@@ -129,13 +144,14 @@ func NewCommand(opts Options) *cobra.Command {
 // tests can swap the NATS connector before running a command.
 func newCommand(opts Options) (*cobra.Command, *app) {
 	a := &app{
-		opts:        opts.withDefaults(),
-		attempts:    DefaultAttempts,
-		attemptWait: 2 * time.Second,
-		retryFirst:  DefaultRetryFirst,
-		pollEvery:   secrets.PollInterval,
-		renewRetry:  renewRetry,
-		dialNATS:    messenger.Dial,
+		opts:         opts.withDefaults(),
+		attempts:     DefaultAttempts,
+		attemptWait:  2 * time.Second,
+		retryFirst:   DefaultRetryFirst,
+		pollEvery:    secrets.PollInterval,
+		renewRetry:   renewRetry,
+		pingInterval: DefaultPingInterval,
+		dialNATS:     messenger.Dial,
 	}
 	a.connect = a.connectNATS
 	a.l = logger.NewLogger(a.opts.Name, "rootCmd")

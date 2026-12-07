@@ -41,6 +41,9 @@ type session struct {
 	signIn    string
 	adminURL  string
 	tokenFile string
+	// bearerFile is where the JWT is kept for programs beside the agent;
+	// empty for none.
+	bearerFile string
 
 	mu  sync.Mutex
 	cfg *host.AgentConfig
@@ -49,6 +52,8 @@ type session struct {
 	// written is the file content this process wrote last, so the file
 	// watcher can tell its own renewal from an edit.
 	written []byte
+	// bearerWritten is set while the bearer file holds the current JWT.
+	bearerWritten bool
 }
 
 // errSignInRefused is the admin's 401 to a sign-in.
@@ -62,6 +67,7 @@ func (s *session) load(ctx context.Context) error {
 			return err
 		}
 		s.set(cfg)
+		s.writeBearer()
 		return nil
 	}
 	cfg, err := host.AgentConfigFromFile(s.a.configFile)
@@ -69,6 +75,7 @@ func (s *session) load(ctx context.Context) error {
 		return err
 	}
 	s.set(cfg)
+	s.writeBearer()
 	return nil
 }
 
@@ -161,6 +168,7 @@ func (s *session) renew(ctx context.Context, l *link) (renewed, error) {
 		}
 		old := s.current()
 		s.set(cfg)
+		s.writeBearer()
 		return renewed{identity: identityChanged(old, cfg)}, nil
 	}
 
@@ -185,6 +193,7 @@ func (s *session) renew(ctx context.Context, l *link) (renewed, error) {
 	s.cfg.JWTExpiresAt = ans.ExpiresAt
 	s.loadedAt = time.Now()
 	s.mu.Unlock()
+	s.writeBearer()
 	if err := s.save(ans); err != nil {
 		return renewed{}, fmt.Errorf("renewed, but the configuration was not written: %w", err)
 	}
@@ -414,7 +423,45 @@ func (s *session) reloadIfChanged() (bool, error) {
 		return false, err
 	}
 	s.set(cfg)
+	s.writeBearer()
 	return true, nil
+}
+
+// writeBearer writes the current JWT to the bearer file, when one is set:
+// the JWT alone, mode 0600, replaced by a rename.
+func (s *session) writeBearer() {
+	if s.bearerFile == "" {
+		return
+	}
+	err := writeFileAtomic(s.bearerFile, []byte(s.token()))
+	s.mu.Lock()
+	s.bearerWritten = err == nil
+	s.mu.Unlock()
+	if err != nil {
+		s.a.l.WarnE().Err(err).Msg("bearer file not written")
+		return
+	}
+	s.a.l.DebugE().Str("bearerFile", s.bearerFile).Msg("bearer file written")
+}
+
+// bearerReady reports whether the bearer file, if any, holds the JWT.
+func (s *session) bearerReady() bool {
+	if s.bearerFile == "" {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.bearerWritten
+}
+
+// removeBearer removes the bearer file when the agent stops.
+func (s *session) removeBearer() {
+	if s.bearerFile == "" {
+		return
+	}
+	if err := os.Remove(s.bearerFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.a.l.WarnE().Err(err).Msg("bearer file not removed")
+	}
 }
 
 // writeFileAtomic writes data to path (mode 0600) through a temporary file

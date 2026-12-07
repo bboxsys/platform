@@ -36,8 +36,15 @@ before each expiry, and keeps the configuration in memory.
 
 It connects over the configuration's transports in order, falls back to
 the next after three failed attempts, and tries the first again every five
-minutes. The secrets the agent is granted are written under --secrets-dir
-and kept current.`,
+minutes. A NATS connection is pinged every 20 s; two unanswered pings drop
+it, and three failed reconnects move the agent to the next transport. The
+secrets the agent is granted are written under --secrets-dir and kept
+current, each as a link to a directory of one version.
+
+With --bearer-file the current JWT is kept in that file (mode 0600,
+replaced by rename) for programs beside the agent, and removed when the
+agent stops. Once the agent holds a JWT, has written the bearer file and
+every granted secret, its status says ready (status --check).`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if s.signIn != "" {
@@ -56,6 +63,7 @@ and kept current.`,
 	cmd.Flags().StringVar(&s.signIn, "signin", "", "sign in instead of reading a paired configuration: kubernetes")
 	cmd.Flags().StringVar(&s.adminURL, "admin-url", "", "admin server URL to sign in at (with --signin)")
 	cmd.Flags().StringVar(&s.tokenFile, "token-file", DefaultTokenFile, "ServiceAccount token to sign in with (with --signin kubernetes)")
+	cmd.Flags().StringVar(&s.bearerFile, "bearer-file", "", "file to keep the agent's current JWT in, for programs beside it")
 	a.addSecretsDirFlag(cmd)
 	return cmd
 }
@@ -70,9 +78,13 @@ const (
 
 // run loads the configuration and keeps the agent connected until ctx ends.
 func (a *app) run(ctx context.Context, s *session) error {
+	// A status left by an agent that did not stop cleanly says nothing of
+	// this one.
+	a.removeStatus()
 	if err := s.load(ctx); err != nil {
 		return fmt.Errorf("error loading the agent configuration: %w", err)
 	}
+	defer s.removeBearer()
 	var changed <-chan struct{}
 	if s.signIn == "" {
 		changed = a.watchConfig(ctx)
@@ -80,6 +92,9 @@ func (a *app) run(ctx context.Context, s *session) error {
 	defer a.removeStatus()
 
 	var next *link
+	// from is the transport to try first: the one after a transport that
+	// was lost, else the first.
+	from := 0
 	for ctx.Err() == nil {
 		if next == nil && s.renewDue() {
 			if _, err := s.renew(ctx, nil); err != nil {
@@ -92,7 +107,8 @@ func (a *app) run(ctx context.Context, s *session) error {
 		next = nil
 		if l == nil {
 			var err error
-			l, err = a.connectAny(ctx, s, a.attempts)
+			l, err = a.connectFrom(ctx, s, a.attempts, from)
+			from = 0
 			switch {
 			case errors.Is(err, errNoTransport):
 				a.l.Warn("the configuration names no transport; running without the control plane")
@@ -108,7 +124,7 @@ func (a *app) run(ctx context.Context, s *session) error {
 			}
 		}
 		var out outcome
-		out, next = a.serve(ctx, s, l, changed)
+		out, next, from = a.serve(ctx, s, l, changed)
 		if out == outcomeStop {
 			break
 		}
@@ -122,13 +138,14 @@ func (a *app) run(ctx context.Context, s *session) error {
 // serve runs the host agent and the secrets over l (nil: no control
 // plane) until the link is lost, the JWT changes identity, the
 // configuration file changes, the first transport is back, or ctx ends.
-// It answers the link to use next when it found one.
-func (a *app) serve(ctx context.Context, s *session, l *link, changed <-chan struct{}) (outcome, *link) {
+// It answers the link to use next when it found one, else the index of
+// the transport to try first.
+func (a *app) serve(ctx context.Context, s *session, l *link, changed <-chan struct{}) (outcome, *link, int) {
 	cfg := s.current()
 	agent, err := host.NewAgent(cfg)
 	if err != nil {
 		a.l.ErrorE().Err(err).Msg("error creating the agent")
-		return outcomeStop, nil
+		return outcomeStop, nil, 0
 	}
 	agent.SetConfigLocation(a.configFile)
 	agent.ApplyPfConfigs()
@@ -157,10 +174,15 @@ func (a *app) serve(ctx context.Context, s *session, l *link, changed <-chan str
 
 	if l != nil {
 		sc := &secrets.Client{API: l, Dir: a.secretsDir, Logger: a.l}
+		synced := func() { a.secretsSynced(s, l) }
 		syncNow := func() {
-			if err := sc.Sync(sctx); err != nil && sctx.Err() == nil {
-				a.l.WarnE().Str("reason", errReason(err)).Msg("secrets sync failed")
+			if err := sc.Sync(sctx); err != nil {
+				if sctx.Err() == nil {
+					a.l.WarnE().Str("reason", errReason(err)).Msg("secrets sync failed")
+				}
+				return
 			}
+			synced()
 		}
 		if onNATS {
 			nc := l.mc.Client.Conn
@@ -180,7 +202,7 @@ func (a *app) serve(ctx context.Context, s *session, l *link, changed <-chan str
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				a.pollSecrets(sctx, sc, markLost)
+				a.pollSecrets(sctx, sc, markLost, synced)
 			}()
 		}
 	}
@@ -211,11 +233,18 @@ func (a *app) serve(ctx context.Context, s *session, l *link, changed <-chan str
 		select {
 		case <-ctx.Done():
 			teardown()
-			return outcomeStop, nil
+			return outcomeStop, nil, 0
 		case <-lost:
-			a.l.Warn("connection lost; choosing a transport again")
+			// nats.go closes the connection after its reconnects failed;
+			// HTTPS after failed polls. Either way the next transport is
+			// tried first, as at start.
+			from := l.index + 1
+			if from >= len(transportsOf(s.current())) {
+				from = 0
+			}
+			a.l.WarnE().Str("transport", l.kind).Msg("connection lost; trying the next transport")
 			teardown()
-			return outcomeReconnect, nil
+			return outcomeReconnect, nil, from
 		case <-changed:
 			ok, err := s.reloadIfChanged()
 			if err != nil {
@@ -225,7 +254,7 @@ func (a *app) serve(ctx context.Context, s *session, l *link, changed <-chan str
 			if ok {
 				a.l.Info("configuration changed, restarting agent")
 				teardown()
-				return outcomeReconnect, nil
+				return outcomeReconnect, nil, 0
 			}
 		case <-renewTimer.C:
 			r, err := s.renew(sctx, l)
@@ -237,7 +266,7 @@ func (a *app) serve(ctx context.Context, s *session, l *link, changed <-chan str
 			a.l.Info("JWT renewed")
 			if r.identity {
 				teardown()
-				return outcomeReconnect, nil
+				return outcomeReconnect, nil, 0
 			}
 			if onNATS {
 				// The server ends a connection when the JWT it was opened
@@ -260,14 +289,15 @@ func (a *app) serve(ctx context.Context, s *session, l *link, changed <-chan str
 			}
 			a.l.InfoE().Str("transport", first.Kind).Str("url", first.URL).Msg("first transport is back; moving to it")
 			teardown()
-			return outcomeReconnect, nl
+			return outcomeReconnect, nl, 0
 		}
 	}
 }
 
-// pollSecrets syncs at once and then every poll interval; after
-// httpsFailures failed calls in a row it reports the link lost.
-func (a *app) pollSecrets(ctx context.Context, sc *secrets.Client, lost func()) {
+// pollSecrets syncs at once and then every poll interval, calling synced
+// after each sync that wrote every granted secret; after httpsFailures
+// failed calls in a row it reports the link lost.
+func (a *app) pollSecrets(ctx context.Context, sc *secrets.Client, lost, synced func()) {
 	failures := 0
 	for {
 		if err := sc.Sync(ctx); err != nil {
@@ -282,6 +312,7 @@ func (a *app) pollSecrets(ctx context.Context, sc *secrets.Client, lost func()) 
 			}
 		} else {
 			failures = 0
+			synced()
 		}
 		if !sleep(ctx, a.pollEvery) {
 			return
