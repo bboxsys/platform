@@ -97,7 +97,7 @@ func (a *app) services(cmd *cobra.Command, asJSON bool, wait time.Duration) erro
 // document and collects the replies for the wait window. Several instances
 // of one service answer separately; they are collapsed by name and sorted.
 func discoverServices(nc *nats.Conn, wait time.Duration) ([]serviceInfo, error) {
-	inbox := nats.NewInbox()
+	inbox := nc.NewInbox()
 	sub, err := nc.SubscribeSync(inbox)
 	if err != nil {
 		return nil, fmt.Errorf("error subscribing for replies: %w", err)

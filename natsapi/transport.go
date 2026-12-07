@@ -102,7 +102,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		msg.Data = first
 		if rest {
 			server := &bodyServer{body: req.Body, chunk: chunk}
-			bodySubject := nats.NewInbox()
+			bodySubject := t.Conn.NewInbox()
 			bodySub, err = t.Conn.Subscribe(bodySubject, server.serve)
 			if err != nil {
 				return nil, fmt.Errorf("natsapi: body subscription: %w", err)
@@ -111,7 +111,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 
-	inbox := nats.NewInbox()
+	inbox := t.Conn.NewInbox()
 	sub, err := t.Conn.SubscribeSync(inbox)
 	if err != nil {
 		unsubscribe(bodySub)
