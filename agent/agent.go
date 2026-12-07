@@ -38,6 +38,11 @@
 //     credentials (`agent api GET /api/v1/users`), and `services` lists the
 //     services answering in the agent's account; see natsapi.
 //
+// A product's own work runs inside `run` through Options.Run, which gets an
+// Env with the product section the admin holds for the agent and the
+// connection to reach services over (docs/AGENT_PAIRING_AND_SECRETS.md,
+// "Products on the agent").
+//
 // Every connection verifies the server against the system roots plus the
 // configuration's CA bundle and --ca-file. Nothing logs a token, a seed, a
 // key or a secret value.

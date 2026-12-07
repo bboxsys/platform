@@ -84,7 +84,12 @@ wiring a new service or changing any exported surface.
   or `run --signin kubernetes`; `secret`, `status`, `api`, `services`).
   `docs/AGENT_PAIRING_AND_SECRETS.md` is its contract with the admin.
   Products build their own binary with `agent.Execute(agent.Options{Name,
-  ConfigDir, SecretsDir})`; `cmd/agent` is the unbranded build. Keep the
+  ConfigDir, SecretsDir, Run})`; `cmd/agent` is the unbranded build.
+  `Options.Run` gets an `agent.Env` with the managed agent's product
+  section (`admin.ManagedAgent.Config`, opaque to the platform, read at
+  `GET /api/v1/agents/me/config`) and is cancelled and waited for before
+  any teardown; `schedule` is the cron parser and runner products use
+  with it (no third-party dependency). Keep the
   agent free of product imports. It never skips TLS verification (system
   roots plus the configuration's CA plus `--ca-file`) and never logs a
   token, seed, key or secret value; `agent/secrets` writes each granted
@@ -273,7 +278,7 @@ wiring a new service or changing any exported surface.
 
 ```
 go build ./...
-go test ./admin/ ./admin/client/ ./user/ ./controller/ ./server/ ./config/ ./logger/ ./agent/ ./job/ ./worker/ ./queue/ ./workqueue/ ./natsapi/ ./search/... ./docsite/ ./ai/...
+go test ./admin/ ./admin/client/ ./user/ ./controller/ ./server/ ./config/ ./logger/ ./agent/... ./schedule/ ./job/ ./worker/ ./queue/ ./workqueue/ ./natsapi/ ./search/... ./docsite/ ./ai/...
 cd ui && npm run typecheck && npm test   # shared Vue kit
 cd admin/ui && npm run build        # admin SPA (needed before -tags adminui)
 go build -tags adminui ./...        # verify the embed
