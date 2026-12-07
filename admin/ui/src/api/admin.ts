@@ -6,7 +6,8 @@ import type {
   AIUsageRunsPage, AIUsageRunsQuery, AIUsageSession, APIToken, APITokenInput,
   CertificateInfo, GatewayAlias, GatewayGrant, GatewayGrantInput, GatewayKey, GatewayKeyCreated, GatewayKeyInput, GatewaySpend, GatewayUpstream, IdentityName, Invitation, InvitationAcceptRequest, InvitationConfig, LogBucket, LoginResponse, LogEntry, NatsConnz,
   NatsVarz, OAuthNewUserResponse, OAuthPublicConfig, OIDCConnection, OIDCConnectionInput, PKIStatus,
-  PublicInvitation, QueueRecord, Service, ServiceEndpoint, StoreMetricsEntry, User, UserConfig, UserDetail } from '@bboxsys/ui'
+  ManagedAgentState, PairingToken, PairingTokenCreated, PairingTokenInput, PublicInvitation, QueueRecord, SecretAuditRecord,
+  SecretInput, SecretView, Service, ServiceEndpoint, StoreMetricsEntry, User, UserConfig, UserDetail } from '@bboxsys/ui'
 
 // The SPA is served by the admin server, so the API is always same-origin
 // (or VITE_ADMIN_URL in development). The service endpoint map is only
@@ -113,6 +114,53 @@ export const agentsApi = {
   remove: (id: string) => call<void>(`/api/v1/agents/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   configuration: (opts: AgentConfigurationOptions) =>
     call<AgentConfiguration>('/api/v1/agents/configuration', { method: 'POST', json: opts }),
+}
+
+// Pairing tokens (account administrators): one token lets one host become
+// the named agent, once. The token itself is in the create answer only.
+export const pairingApi = {
+  list: (accountId?: string) =>
+    call<PairingToken[] | null>('/api/v1/pairing-tokens', { query: scoped(accountId) }).then(l => l ?? []),
+  create: (input: PairingTokenInput, accountId?: string) =>
+    call<PairingTokenCreated>('/api/v1/pairing-tokens', { method: 'POST', json: input, query: scoped(accountId) }),
+  revoke: (id: string, accountId?: string) =>
+    call<{ id: string; deleted: boolean }>(`/api/v1/pairing-tokens/${encodeURIComponent(id)}`, { method: 'DELETE', query: scoped(accountId) }),
+}
+
+// Agents defined outside the console (a host's resources). A super admin
+// is answered every account's; the console filters to the one it shows.
+export const managedAgentsApi = {
+  list: () => call<ManagedAgentState[] | null>('/api/v1/managed-agents').then(l => l ?? []),
+}
+
+// Go answers a nil slice as null; the console reads empty lists.
+function secretView(s: SecretView): SecretView {
+  return { ...s, keys: s.keys ?? [], versions: s.versions ?? [], grants: s.grants ?? [] }
+}
+
+function secretPath(name: string): string {
+  return `/api/v1/secrets/${encodeURIComponent(name)}`
+}
+
+// Secrets of an account (its administrators; a super admin for any).
+// Values are written and never read back here.
+export const secretsApi = {
+  list: (accountId?: string) =>
+    call<SecretView[] | null>('/api/v1/secrets', { query: scoped(accountId) }).then(l => (l ?? []).map(secretView)),
+  get: (name: string, accountId?: string) =>
+    call<SecretView>(secretPath(name), { query: scoped(accountId) }).then(secretView),
+  // Creates the secret, changes its description, or with values writes a
+  // new version.
+  put: (name: string, input: SecretInput, accountId?: string) =>
+    call<SecretView>(secretPath(name), { method: 'PUT', json: input, query: scoped(accountId) }).then(secretView),
+  remove: (name: string, accountId?: string) =>
+    call<{ name: string; deleted: boolean }>(secretPath(name), { method: 'DELETE', query: scoped(accountId) }),
+  grant: (name: string, identity: string, accountId?: string) =>
+    call<unknown>(`${secretPath(name)}/grants/${encodeURIComponent(identity)}`, { method: 'PUT', json: {}, query: scoped(accountId) }),
+  revoke: (name: string, identity: string, accountId?: string) =>
+    call<unknown>(`${secretPath(name)}/grants/${encodeURIComponent(identity)}`, { method: 'DELETE', query: scoped(accountId) }),
+  audit: (name: string, limit = 100, accountId?: string) =>
+    call<SecretAuditRecord[] | null>(`${secretPath(name)}/audit`, { query: { limit, ...scoped(accountId) } }).then(l => l ?? []),
 }
 
 export const endpointsApi = {
