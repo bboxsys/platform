@@ -300,6 +300,17 @@ Host-process integration methods you will actually call:
 messenger wiring), `AgentConfiguration(...)`, `LogStore()`,
 `MetricsStore()`, `SetConfigPersister(fn)`.
 
+`UserToken(accountID, userID string, ttl time.Duration) (string, error)`
+is for a host that acts as a user it authenticated another way (a chat
+bot, for a linked user; `docs/TELEGRAM.md` section 4): a user JWT like a
+sign-in's (the stored claims and roles, signed and issued by the
+account), valid `ttl`, more than zero and at most `admin.MaxUserTokenTTL`
+(one hour; `admin.ErrUserTokenTTL` otherwise). `userID` is the store id
+`GetUserByID` takes. It writes nothing (no user record, activity or login
+count), logs nothing, and is never a route or a tool; an unknown account
+or user is an error. With it a host runs the assistant as that user
+through `AI().Turn` (`docs/AI.md` section 20).
+
 Route auth tiers (as registered in AddHandlers): unauthenticated --
 openapi.json, `/serviceendpoints/`, `/jwt/v1/accounts/*` (NATS account
 resolver), OAuth authorize/callback/config, invitation get/accept; Basic
@@ -1525,7 +1536,10 @@ from the embedded OpenAPI document over `Srv.Handler`, and mounts it under
 `/jwt`, `/serviceendpoints`, the assistant's own routes, `/mcp`) and every
 operation tagged `Auth`; `admin_api_request` refuses the same.
 `AIOptions.ModelGateway` sends its model calls (and the All assistant's)
-through the model gateway; see below. `AIInstance()` and `AIStore()`
+through the model gateway; see below. `AI()` is its `ai.Service`, whose
+`Turn` runs one turn for a caller without HTTP, with a per-call approval
+hook and `apitool.Describe` to show a write's exact request (`docs/AI.md`
+section 20). `AIInstance()` and `AIStore()`
 expose it (the store metrics list
 `ai/ai.db` and `ai_usage.db`). On first start it moves sessions and notes
 an earlier release kept in `admin.db`, and index collections kept directly
@@ -2343,4 +2357,7 @@ monthly_usd = "50"
   anyone else sees their own entry. Each entry: `{identity, day, month,
   daily_micros, monthly_micros, budget: {daily_usd, monthly_usd},
   budget_source}`, `budget_source` `grant`, `default` or empty for none.
-  Paging as on the other list routes.
+  Paging as on the other list routes. A host reads the administrator's
+  answer without a request through `gateway.Server.Spend(now)`
+  (`[]SpendInfo` for the UTC day and month of `now`, sorted by identity);
+  the route calls it.

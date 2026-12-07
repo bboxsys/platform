@@ -31,6 +31,7 @@ the same `ai.Service` on its own router.
 - [17. Service assistants over NATS (ai/instance/natshost, admin.AssistantGateway)](#17-service-assistants-over-nats)
 - [18. Documentation corpora (ai/docsearch)](#18-documentation-corpora-aidocsearch)
 - [19. Fusion and reranking (ai/rank)](#19-fusion-and-reranking-airank)
+- [20. One turn for a host](#20-one-turn-for-a-host)
 
 ## 1. Shape
 
@@ -328,6 +329,18 @@ says, so it runs only when writes are allowed. It refuses a path outside
 `/api/`, a path that is not canonical (dot segments, repeated slashes),
 and any method and path `Include` rejects, so a route excluded from the
 generated tools cannot be reached through it.
+
+`apitool.Describe(tool, input) (apitool.Request, bool)` says what a call
+would send without sending it: `Method`, `Path` (the template filled and
+each value escaped, or `api_request`'s path in its escaped form, exactly
+as dispatched), `Query` (nil when empty) and `Body` (compacted JSON). The
+request is built by the same code the executor runs, so what an approval
+shows is what goes out. It answers for tools of `FromOpenAPI` and
+`NewRequestTool`, through any wrapper that implements `Unwrap() ai.Tool`
+and runs the tool it wraps with the input unchanged (the instance's
+remote MCP wrapper and the MCP server's caller wrapper do); false for
+every other tool and for input the tool would refuse (a missing path
+parameter, a path `Include` rejects, input that is not an object).
 
 The admin server offers its own API this way with the prefix `admin_`:
 `listAgents` becomes `admin_list_agents`, `listAPITokens` becomes
@@ -741,14 +754,15 @@ JWT. A resolver never returns a bearer to a client.
 | `Providers` | required; factory per `Credential.Provider` (empty provider means `anthropic`). Providers are cached per credential name, endpoint, model, and bearer hash, at most `ai.MaxCachedProviders` (256), oldest evicted first |
 | `Sessions` | required; `ai.NewStoreSessions(st)` (`{accountID}:ai_session:{userID}:{id}`, ULID ids) or `ai.NewMemorySessions()` for tests |
 | `Tools` | the caller's tools, called once per run and once per status request; tools implementing `io.Closer` are closed after. Its context ends when it returns; `Execute` gets the run's own |
-| `System` | system prompt per caller; nil uses `ai.DefaultSystem` |
+| `System` | system prompt per caller; nil uses `ai.DefaultSystem`. One that appends `ai.ChartGuidance` itself leaves it off when `ai.PlainText(ctx)` (a `Turn` with `Plain`; the instance's does) |
 | `Charts` | the client draws a fenced block tagged `echarts` with Apache ECharts, so the default prompt appends `ai.ChartGuidance` (how to write the option as JSON). The admin SPA's Assistant page renders them; `cmd/admin` sets it |
 | `Preamble` | text prepended to the turn's prompt (recalled facts) |
 | `MaxTurns` | default `ai.DefaultMaxTurns` (25) |
 | `SetupTimeout` | bounds `Tools`, `System`, and `Preamble` before a run (and `Tools` in `Status`), which may reach remote MCP servers or the embedding endpoint while the session is locked; default `ai.DefaultSetupTimeout` (20 s). When it fires `SendMessage` answers 504 without running |
 | `AllowWrites` | run tools that are not read-only |
 | `AllowTools` | names that may run even when `AllowWrites` is off |
-| `Usage` | `ai.UsageSink` receiving one `ai.RunRecord` per run (the instance's recorder) |
+| `Usage` | `ai.UsageSink` receiving one `ai.RunRecord` per run, `SendMessage`'s and `Turn`'s (the instance's recorder) |
+| `RunContext` | derives each run's context (`SendMessage` and `Turn`); the instance installs `apitool.WithRunState`, so a `Turn` gets the API tools' per-run failure guard as a run through `Mount` does |
 | `Logger` | operational lines |
 
 `SendMessage` takes the run lock before it loads the session, so a run
@@ -1165,3 +1179,64 @@ documents, nothing of the account's): a 401 or 403 is `auth`, a 404
 `not_found`, a malformed answer or another status `rejected`, a transport
 failure `unreachable`. The console's Credentials page has a Rerankers tab.
 
+## 20. One turn for a host
+
+`ai.Service.Turn` runs one prompt for a caller and returns when the run
+ends: the run `SendMessage` streams, for a host that is not answering an
+HTTP request (a chat bot answering a linked user; `docs/TELEGRAM.md`
+section 5). The admin's service is `AdminServer.AI()`.
+
+```go
+res, err := adminServer.AI().Turn(ctx, ai.Caller{AccountID, UserID: publicKey, Bearer: token}, ai.TurnRequest{
+    SessionID:    "",           // continue a session of the caller; "" creates one
+    Title:        "Telegram",   // a new session's title
+    Model:        "",           // a new session's model credential, one Status lists; "" the default
+    Prompt:       text,         // required, at most ai.MaxPromptBytes
+    Instructions: []string{...},// appended to the system prompt; keep them the same for a session
+    Plain:        true,         // the client shows plain text: no chart guidance
+    Tools:        func([]ai.Tool) []ai.Tool { ... }, // drop or wrap tools for this run; nil keeps them
+    Approve:      func(ctx context.Context, call ai.ToolCall, t ai.Tool) bool { ... },
+    Emit:         func(ai.Event) { ... },            // every event, in order, on Turn's goroutine
+})
+// res: SessionID, Text (the last assistant message's text), StopReason,
+// Usage (summed over the run), ToolCalls, Error (the run's error event)
+```
+
+- **The same run.** `SendMessage` and `Turn` share the core in
+  `ai/service.go`: the session store, the run lock (per caller and
+  session id, taken before the session is read), `SetupTimeout`, the
+  repair of dangling tool calls, persistence on every usage event and at
+  the end, and one `RunRecord` per run. A conversation held through
+  `Turn` is an ordinary session of the user and shows in the console's
+  history; the console can continue it, and the other way round.
+- **Errors before a run.** `ai.ErrSessionBusy` (a run in progress on the
+  session: `SendMessage`'s 409), `ai.ErrSessionNotFound` (no session of
+  this caller has the id, whoever else's it is), `ai.ErrNoModelCredential`
+  (no model credential, or `Model` is not one the caller is offered; its
+  text is the `ai.ErrNoModel` message), an invalid request (no caller, no
+  prompt, a title over `MaxTitleRunes`), a session of another provider
+  kind, or a setup failure (wrapping `context.DeadlineExceeded` when
+  `SetupTimeout` fired; `ctx`'s error when `ctx` ended). A run that fails
+  reports it in `Error` with a nil error; a setup failure after the model
+  credential resolved is recorded, as in `SendMessage`. No error carries a
+  prompt, a tool's input or a token; `Error` has the caller's and the
+  credential's bearers removed.
+- **Approval.** With `Approve` set, every call of a tool that is not
+  read-only and not in `AllowTools` goes to it and `AllowWrites` is not
+  consulted; read-only and allowed tools run without it. It gets the run's
+  context, which ends when `ctx` does, so it may block on a button press;
+  a call it approves after that context ended is refused all the same.
+  A refused call is answered to the model as not approved
+  (`ToolResult.Denied`), as with `AllowWrites` off. Show the user what
+  would be sent with `apitool.Describe(t, call.Input)` (section 5).
+- **Cancellation.** When `ctx` ends the run is cancelled, what it produced
+  is persisted, the lock is released and `Turn` returns with the run's
+  error in `Error`.
+- **Prompt.** `Plain` builds the system prompt as if `Charts` were false
+  (`ai.WithPlainText` on the setup context; a host `System` checks
+  `ai.PlainText`). `Instructions` are appended after it, one block each.
+- **Tools.** `Tools` gets a copy of the run's tool set and returns the one
+  the run offers. The service closes the tools it built, kept or not; a
+  wrapper that should stay describable implements `Unwrap() ai.Tool`.
+- **Usage.** The record is the same as `SendMessage`'s; `Turn` adds
+  nothing of its own to it.

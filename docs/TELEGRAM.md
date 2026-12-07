@@ -184,9 +184,9 @@ account is gone.
 ## 5. One turn of the assistant
 
 ```go
-func (s *ai.Service) Turn(ctx context.Context, caller ai.Caller, in ai.TurnInput) (ai.TurnResult, error)
+func (s *ai.Service) Turn(ctx context.Context, caller ai.Caller, in ai.TurnRequest) (ai.TurnResult, error)
 
-type TurnInput struct {
+type TurnRequest struct {   // ai.TurnInput is the provider's model request
     SessionID    string   // continue this session of the caller; "" creates one
     Title        string   // a new session's title
     Model        string   // a new session's model, one the service offers the caller; "" is the default
@@ -197,9 +197,11 @@ type TurnInput struct {
     Tools   func([]ai.Tool) []ai.Tool
     // Approve decides each call of a tool that is not read-only and not in
     // ServiceOptions.AllowTools; AllowWrites is not consulted. It may block
-    // (a button press) until ctx ends. nil keeps the service's policy.
+    // (a button press) until ctx ends; a call approved after ctx ended is
+    // refused all the same. nil keeps the service's policy.
     Approve func(ctx context.Context, call ai.ToolCall, t ai.Tool) bool
-    // Emit receives every event of the run, on the run's goroutine. Optional.
+    // Emit receives every event of the run, in order, on the goroutine
+    // that called Turn. Optional.
     Emit func(ai.Event)
 }
 
@@ -217,9 +219,12 @@ The same session store, lock, setup timeout, dangling-call repair, usage
 record and persistence as `SendMessage`: a Telegram conversation is an
 ordinary session of the user and shows in the console's history.
 Errors before a run: `ai.ErrSessionBusy` (a run in progress),
-`ai.ErrSessionNotFound` (not the caller's), `ai.ErrNoModel`, a setup
-failure; a run that fails reports it in `Error` with a nil error.
-`SendMessage` is unchanged. The admin's service is `AdminServer.AI()`.
+`ai.ErrSessionNotFound` (not the caller's), `ai.ErrNoModelCredential`
+(no model credential, or `Model` not offered; its text is the
+`ai.ErrNoModel` message, which stays a string), a setup failure; a run
+that fails reports it in `Error` with a nil error. `SendMessage` is
+unchanged. The admin's service is `AdminServer.AI()`. `docs/AI.md`
+section 20 is the reference.
 
 ```go
 func apitool.Describe(t ai.Tool, input json.RawMessage) (apitool.Request, bool)
@@ -234,8 +239,9 @@ type Request struct {
 
 What a call of an API tool (from `FromOpenAPI`, or `NewRequestTool`'s
 `api_request`) would send, through whatever wrapping the admin and
-`instance` apply; false for any other tool and for input the tool would
-refuse. For an approval that shows the exact request.
+`instance` apply (a wrapper implements `Unwrap() ai.Tool`); false for any
+other tool and for input the tool would refuse. For an approval that
+shows the exact request.
 
 ## 6. Spend for a host
 
