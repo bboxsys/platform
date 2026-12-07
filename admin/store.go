@@ -322,6 +322,14 @@ func (s *Store) DeleteUser(accountID, userID string) error {
 			}
 		}
 	}
+	// Their Telegram link, link code and TOTP enrolment go with them
+	// (docs/TELEGRAM.md).
+	if err := s.deleteTelegramOf(accountID, userID); err != nil {
+		return err
+	}
+	if err := s.deleteTOTP(accountID, userID); err != nil {
+		return err
+	}
 	return s.DeleteScoped(accountID, "user", userID)
 }
 
@@ -1245,7 +1253,10 @@ func (s *Store) DeleteAccountData(accountID string) error {
 		"user", "userPassword", "agent", "service",
 		"apitoken", "invitation", "oauth", "activity", "oidcconn",
 		secretPrefix, secretVersionPrefix, secretGrantPrefix, secretAuditPrefix,
-		pairingPrefix, lastSeenPrefix,
+		pairingPrefix, lastSeenPrefix, totpPrefix,
+	}
+	if err := s.deleteTelegramOf(accountID, ""); err != nil {
+		return fmt.Errorf("failed to delete telegram links: %v", err)
 	}
 	for _, prefix := range prefixes {
 		err := s.DeleteScopedByPrefix(accountID, prefix)

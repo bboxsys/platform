@@ -14,6 +14,7 @@ import { Badge } from '@/components/ui/badge'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import TwoFactorCard from '@/components/TwoFactorCard.vue'
 
 const session = useSessionStore()
 const isDark = useDark()
@@ -158,6 +159,8 @@ const initials = computed(() => {
           </form>
         </CardContent>
       </Card>
+
+      <TwoFactorCard />
     </div>
   </div>
 </template>

@@ -547,6 +547,19 @@ routes that carry credentials or values (pair, sign-in, renew, minting a
 pairing token, `PUT` of a secret, its value) are tagged `Auth`, so the
 assistant never calls them.
 
+### Telegram links and TOTP (telegram.go, totp.go)
+
+`docs/TELEGRAM.md` sections 2 and 3 are the reference. A host turns links
+on with `EnableTelegram(admin.TelegramOptions{MayLink})` and names its bot
+with `SetTelegramBot`; it spends `/start CODE` with `RedeemTelegramCode`
+and finds who wrote with `TelegramLinkFor` (whose `PublicKey` is the
+user's `ai.Caller.UserID`). TOTP is always on: users enrol from the
+console's profile page, a host checks a code with `VerifyTOTP` (a step
+once, five failures in 15 minutes lock for 15). Link codes and TOTP
+secrets are kept as a SHA-256 and sealed with the secrets key; the
+routes (`/api/v1/telegram...`, `/api/v1/users/{me,id}/totp...`) are
+tagged `Auth` and in `aiDeniedRoutes`.
+
 ---
 
 ## 4. Identity model (user)

@@ -81,6 +81,10 @@ type AdminServer struct {
 	// Nodes (nodes.go): nil until EnableNodes.
 	nodesHub      atomic.Pointer[nodeHub]
 	nodesEnableMu sync.Mutex
+	// Telegram links and TOTP (telegram.go, totp.go; docs/TELEGRAM.md):
+	// telegram is nil until EnableTelegram.
+	telegram atomic.Pointer[telegramState]
+	totp     totpState
 }
 
 func (adminServer *AdminServer) Ready() bool {
@@ -961,6 +965,8 @@ func (adminServer *AdminServer) AddHandlers() {
 	/////////////////////////////////////////////////////////////////////////////////////////
 	adminServer.Router.HandleFunc("/api/v1/config/logmaxentries", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetLogMaxEntries)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/config/logmaxentries", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.SetLogMaxEntries)).Methods("PUT")
+
+	adminServer.addTwoFactorHandlers()
 }
 
 func (adminServer *AdminServer) SetOperatorID(operatorID string) {
@@ -1598,11 +1604,15 @@ func (adminServer *AdminServer) GetUser(w http.ResponseWriter, r *http.Request) 
 	type UserDetailResponse struct {
 		User     *user.User     `json:"user"`
 		Activity *user.Activity `json:"activity,omitempty"`
+		// TOTPEnrolled tells an administrator whether there is a
+		// two-factor enrolment to reset (docs/TELEGRAM.md section 3).
+		TOTPEnrolled bool `json:"totp_enrolled"`
 	}
 
 	response := UserDetailResponse{
 		User: u,
 	}
+	response.TOTPEnrolled, _ = adminServer.TOTPEnrolled(accountID, userID)
 	if activity.ID != "" {
 		response.Activity = &activity
 	}

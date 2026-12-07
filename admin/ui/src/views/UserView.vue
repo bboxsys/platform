@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import { LockOpenIcon } from '@lucide/vue'
-import { usersApi } from '@/api/admin'
+import { LockOpenIcon, ShieldOffIcon } from '@lucide/vue'
+import { usersApi, type UserDetailWithTOTP } from '@/api/admin'
 import { useAsync, errorMessage } from '@bboxsys/ui'
-import type { UserDetail } from '@bboxsys/ui'
+import { ConfirmDialog } from '@bboxsys/ui'
+import ToneLabel from '@/components/ToneLabel.vue'
 import { fmtDateTime, fmtRelative, shortKey } from '@bboxsys/ui'
 import { PageHeader } from '@bboxsys/ui'
 import { StatusBadge } from '@bboxsys/ui'
@@ -19,7 +20,7 @@ const router = useRouter()
 const accountId = computed(() => String(route.params.accountId))
 const userId = computed(() => String(route.params.userId))
 
-const detail = useAsync(() => usersApi.get(userId.value, accountId.value), null as UserDetail | null)
+const detail = useAsync(() => usersApi.get(userId.value, accountId.value), null as UserDetailWithTOTP | null)
 onMounted(() => detail.run())
 watch(userId, () => detail.run())
 
@@ -34,6 +35,16 @@ async function unlock() {
   } catch (e) {
     toast.error(errorMessage(e))
   }
+}
+
+// Reset two-factor: for a user who lost their device (platform
+// docs/TELEGRAM.md section 3). They set it up again from their profile.
+const resetOpen = ref(false)
+
+async function resetTOTP() {
+  await usersApi.resetTOTP(userId.value, accountId.value)
+  toast.success('Two-factor removed')
+  detail.run()
 }
 
 const facts = computed(() => {
@@ -88,6 +99,15 @@ const facts = computed(() => {
           <Badge v-for="r in user?.roles ?? []" :key="r" variant="outline" class="mr-1 capitalize">{{ r }}</Badge>
         </div>
         <div>
+          <div class="mb-1 text-muted-foreground">Two-factor</div>
+          <div class="flex items-center gap-3">
+            <ToneLabel :tone="detail.data.value?.totp_enrolled ? 'good' : 'muted'" :label="detail.data.value?.totp_enrolled ? 'On' : 'Off'" />
+            <Button v-if="detail.data.value?.totp_enrolled" variant="outline" size="sm" @click="resetOpen = true">
+              <ShieldOffIcon /> Reset two-factor
+            </Button>
+          </div>
+        </div>
+        <div>
           <div class="mb-1 text-muted-foreground">Status</div>
           <StatusBadge :status="activity?.locked ? 'locked' : 'active'" />
           <p v-if="activity?.locked" class="mt-2 text-xs text-muted-foreground">
@@ -97,4 +117,14 @@ const facts = computed(() => {
       </CardContent>
     </Card>
   </div>
+
+  <ConfirmDialog
+    v-model:open="resetOpen"
+    title="Reset two-factor?"
+    :description="`${user?.email} will have no second factor until they set it up again from their profile.`"
+    confirm-text="Reset"
+    destructive
+    :action="resetTOTP"
+    @error="m => toast.error(m)"
+  />
 </template>
