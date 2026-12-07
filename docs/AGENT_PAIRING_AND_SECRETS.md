@@ -251,3 +251,31 @@ old one expires.
 `{config-dir}/secrets`), and the root command `--ca-file`. `register`
 verifies the admin server like every other call: system roots plus
 `--ca-file`.
+
+### For programs beside the agent (v0.33.0)
+
+A program in the same pod or on the same host, that is not built on this
+package, reaches the host's services with the agent's identity:
+
+- `run --bearer-file PATH` writes the identity's current JWT there: the
+  JWT alone, no newline, mode 0600, replaced atomically (a temporary file
+  in the same directory, then a rename), after each sign-in and renewal.
+  A JWT is renewed at 75% of its lifetime, so the file always holds one
+  with at least a quarter of its life left. The file is removed when the
+  agent stops cleanly. The program reads it at each request and sends it
+  as `Authorization: Bearer`.
+- The first time after start that the agent holds a JWT, has written the
+  bearer file (when set) and every granted secret, its status file gains
+  `"ready": true`. `status --check` prints nothing and exits 0 when a
+  running agent's status says ready, 1 otherwise: the `startupProbe` of a
+  Kubernetes native sidecar, so the pod's other containers start once
+  the files are there.
+- A dead NATS connection is noticed within a minute (a ping every 20 s,
+  two missed close it). After three failed reconnects the agent moves to
+  the next transport, as at start, and tries the first again every five
+  minutes.
+- A secret's keys change together: `{secrets-dir}/{name}` is a symbolic
+  link to `{secrets-dir}/.{name}.{version}/`, which holds the keys and
+  `.version`. A new version is written in full in its own directory, then
+  the link is replaced by a rename and the previous directory removed.
+  Readers keep the paths `{secrets-dir}/{name}/{key}`.
