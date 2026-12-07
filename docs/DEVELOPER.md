@@ -1965,6 +1965,26 @@ the gateway unchanged: provider `openai_compat`, endpoint the gateway's
 `/v1` base, model the alias, bearer the caller's platform token
 (`TestPlatformClientsAgainstTheGateway`).
 
+### Upstreams over NATS (v0.34.0, contract)
+
+An upstream whose `base_url` is `nats://{service}/api/v1` is reached over
+natsapi on the gateway's own NATS connection, in the gateway's account:
+a request for `{base}/chat/completions` goes to
+`nats://{service}/api/v1/chat/completions` through `natsapi.Transport`,
+with the upstream's `timeout` as the wait for each message (so a long
+first answer is not cut at natsapi's 30 s). It is the way to a model on a
+host the gateway cannot dial: an agent there serves the host's
+OpenAI-compatible server as that natsapi service. `kind` is
+`openai_compatible`; `credential` may be empty; set `provider_policy`
+false. Streaming answers pass through as natsapi carries them, chunk by
+chunk. With no NATS connection, or no instance answering
+(`natsapi.ErrNoService`), the call fails as an unreachable upstream
+(503, kind `upstream_unavailable`) and fallbacks apply. Only `nats` is a
+new scheme: `base_url` validation accepts it with a service token that
+`natsapi.ValidService` accepts and a path of `/api/v1`. The upstreams
+view and `/v1/models` show it as any other upstream; its balance is
+unknown.
+
 ### Gateway keys
 
 A gateway key is a long-lived, revocable bearer for one identity, so a

@@ -287,3 +287,97 @@ package, reaches the host's services with the agent's identity:
   layout is replaced at the first sync, even at the same version; a
   rename cannot put a link over a directory, so the directory steps
   aside first and `{name}` is missing for that moment.
+
+## Products on the agent (v0.34.0, contract)
+
+What a product (Brian's `brian-agent`) needs to run its own work inside
+the agent: a configuration section it defines, a hook that runs it on
+the agent's connection, a schedule, and NATS permissions it chooses. The
+platform never reads the section.
+
+### The product section
+
+- `admin.ManagedAgent` gains `Config json.RawMessage`: a JSON object of
+  at most 64 KiB, opaque to the platform, stored with the agent and
+  replaced by every apply. Empty or `null` is no section.
+  `ManagedAgentState` carries it back, with `ConfigVersion`, the
+  lowercase hex SHA-256 of the stored bytes ("" when none).
+- `GET /api/v1/agents/me/config` (the agent's bearer; over HTTPS and
+  natsapi like `agents/me/secrets`): `{"config": {...} | null,
+  "version": "..."}`. Only a managed agent has one; any other identity
+  gets `{"config": null, "version": ""}`.
+- When an apply changes the section, the admin publishes an empty
+  message on `agents.config.{publicKey}` in the agent's account. The
+  agent's JWT may subscribe to its own subject
+  (`AgentSessionPermissions` adds `agents.config.{its key}` when it
+  restricts subscriptions).
+- The agent reads the section after each connection, on that notice,
+  and every five minutes over HTTPS. The configuration file and the
+  status file never hold it.
+
+### The run hook
+
+`agent.Options` gains `Run func(ctx context.Context, env *agent.Env) error`.
+Nil runs nothing (every agent today). The agent calls it in its own
+goroutine once a connection is up and the section was read, and cancels
+`ctx` (then waits for `Run` to return) before the connection is torn
+down, before a restart for a changed configuration file or identity,
+and when the section's version changes, after which it calls `Run` again
+with the new section. `Run` returning early with an error is logged and
+called again after 30 s while the connection lasts; returning nil is
+"nothing to do" and is not called again until one of the events above.
+With no transport at all `Run` is not called.
+
+```go
+type Env struct {
+    Name       string          // the agent's name ("" for an unnamed agent)
+    AccountID  string
+    PublicKey  string
+    Config     json.RawMessage // the product section; nil when none
+    Version    string          // its version
+    Transport  string          // "nats", "websocket" or "https"
+    NATS       *nats.Conn      // nil over https
+    SecretsDir string
+    Logger     *logger.Logger
+}
+
+// Token is the identity's current JWT (renewals are seen at once).
+func (e *Env) Token() string
+// Client returns an HTTP client for a service's API and the base its
+// request URLs start with. On NATS it is natsapi to {service} (base
+// "nats://{service}"); over HTTPS it is httpsBase with the agent's CA
+// bundle, or nil and ErrNotOverHTTPS when httpsBase is "". Every request
+// it sends carries the agent's bearer and account header.
+func (e *Env) Client(service, httpsBase string) (*http.Client, string, error)
+// Report records the product's own status under "product" in the status
+// file (`status` prints it, `status --json` returns it). v must marshal
+// to a JSON object of at most 16 KiB; it never holds a secret.
+func (e *Env) Report(v any)
+```
+
+### Schedules
+
+New package `schedule`: `Parse(spec string, loc *time.Location)
+(Schedule, error)` with `Schedule.Next(after time.Time) time.Time` (the
+first instant strictly after `after`, in `loc`; zero when none within
+five years). A spec is five cron fields (minute, hour, day of month,
+month, day of week; `*`, lists, ranges, steps, names `jan`..`dec` and
+`sun`..`sat`, day of week 0 or 7 Sunday; when both day fields are
+restricted either matches, as cron does) or `@every DURATION` (at least
+one minute, counted from the previous run) or `@hourly`, `@daily`,
+`@weekly`. A nil `loc` is UTC. Daylight saving: a local time that does
+not exist is skipped; one that occurs twice runs once. `schedule.Run(ctx,
+s, fn)` calls `fn` at each `Next`, never two at once: a run that is
+still going when the next is due skips that one. Missed runs (the host
+asleep, the agent stopped) are not caught up.
+
+### Permissions of a managed agent
+
+`admin.ManagedAgent` gains `Permissions *user.NATSPermissions`. Nil
+keeps today's behaviour (unrestricted in its account). When set, every
+JWT issued to the agent (pairing, sign-in, renewal) carries it through
+`AgentSessionPermissions`, which adds the session's subjects to each
+allow list that exists. An apply that changes them takes effect at the
+agent's next renewal; the admin does not end a connection. A product
+that restricts publishing must also restrict subscribing: an empty
+subscribe allow list is unrestricted.
