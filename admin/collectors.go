@@ -41,6 +41,8 @@ type Collectors struct {
 	mu      sync.Mutex
 	clients map[string]*messenger.Client // by account ID
 	closed  bool
+	// stop ends the claims retry; nil when none runs.
+	stop chan struct{}
 }
 
 // StartCollectors subscribes to the log and metrics subjects in every
@@ -75,6 +77,10 @@ func (adminServer *AdminServer) StartCollectors(opts CollectorOptions) (*Collect
 			}
 		}
 	}
+	// What the controller did not take, now or later, is pushed again
+	// without waiting for the next start.
+	col.stop = make(chan struct{})
+	go col.retryClaimsLoop(col.stop)
 	return col, nil
 }
 
@@ -189,6 +195,9 @@ func (col *Collectors) Accounts() []string {
 func (col *Collectors) Close() {
 	col.mu.Lock()
 	defer col.mu.Unlock()
+	if col.stop != nil && !col.closed {
+		close(col.stop)
+	}
 	col.closed = true
 	for id, mc := range col.clients {
 		mc.Close()

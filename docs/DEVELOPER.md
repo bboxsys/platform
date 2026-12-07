@@ -370,6 +370,17 @@ SecretsKey`, else `SecretsKeyFile`, else `secrets.key` beside the store,
 created on first run). Records written before sealing existed read back
 unchanged and are sealed on their next write.
 
+`admin.VerifySealed(st, secretsKey)` opens every sealed value of an admin
+store with a key and reports how many opened (`SealedReport`: API token
+secrets, vault secret versions and two-factor secrets, in every account,
+with the values stored in clear and the records that do not parse; never
+a name or a value). It takes a plain `store.Store` and reads only: a host
+that restores a backup into a scratch directory uses it to show that the
+copy can be read with the key it keeps, before anything depends on it.
+`SealedReport.Failed()` is the number of sealed values the key did not
+open. `admin.ReadSecretsKey(path)` reads the key file as the store does,
+without ever creating it.
+
 `Scope` is `user` (owner only; the default, and what every pre-scope record
 normalizes to) or `account` (visible to and usable by everyone in the
 account, managed by administrators). The scope is fixed by the route, never

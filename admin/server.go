@@ -1187,6 +1187,11 @@ func (adminServer *AdminServer) GetAccountByName(w http.ResponseWriter, r *http.
 func (adminServer *AdminServer) DeleteAccount(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	accountID := vars["accountID"]
+	if owned := adminServer.platformAccount(accountID); owned != "" {
+		adminServer.Logger.WarnE().Str("accountID", accountID).Str("account", owned).Msg("account not deleted: the platform depends on it")
+		writeErrorJSON(w, http.StatusConflict, "the "+owned+" account cannot be deleted: the platform depends on it")
+		return
+	}
 	// Capture the name before deletion so the notification can carry it.
 	var accountName string
 	if a, err := adminServer.st.GetAccountByID(accountID); err == nil {
@@ -1213,6 +1218,27 @@ func (adminServer *AdminServer) DeleteAccount(w http.ResponseWriter, r *http.Req
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// platformAccount names the account when it is one the platform itself
+// depends on (the system account, the admin account, the hub's nodes
+// account), and is "" for every other. DeleteAccount refuses these: without
+// the first two nothing connects or signs in, and without the third every
+// node's link fails and each must pair again.
+func (adminServer *AdminServer) platformAccount(accountID string) string {
+	if accountID == "" {
+		return ""
+	}
+	if accountID == adminServer.AdminAccountID() {
+		return "admin"
+	}
+	if sys, err := adminServer.GetSysAccountID(); err == nil && accountID == sys {
+		return "system"
+	}
+	if accountID == adminServer.st.nodesAccountID() {
+		return "nodes"
+	}
+	return ""
 }
 
 // GetMyAccount returns the authenticated user's own account

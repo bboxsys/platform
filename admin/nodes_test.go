@@ -572,3 +572,108 @@ func TestNodeTypesMatch(t *testing.T) {
 	b2, _ := json.Marshal(mid)
 	assert.JSONEq(t, string(b), string(b2))
 }
+
+// TestQueuedRevocationIsPushedWithoutARestart: a removal whose push the
+// controller did not take is pushed again when the system connection is
+// back, and every claimsRetryEvery while it is up.
+func TestQueuedRevocationIsPushedWithoutARestart(t *testing.T) {
+	f, nodes, _, sink := nodesFixture(t)
+	cfg := f.pairNode(t, f.nodeToken(t, "edge-1").Token, "edge-1.example.com")
+	key := mustPublicKey(t, cfg.Seed)
+	col := f.as.collectors
+	sys, err := f.as.GetSysAccountID()
+	require.NoError(t, err)
+
+	// The system connection is gone when the node is removed.
+	sysMC := col.clients[sys]
+	col.mu.Lock()
+	delete(col.clients, sys)
+	col.mu.Unlock()
+	var del map[string]any
+	f.as_(f.super, f.adminAccount, "DELETE", "/api/v1/nodes/edge-1", nil, t).decode(t, &del)
+	assert.Equal(t, false, del["pushed"])
+	assert.Equal(t, []string{nodes}, f.as.claimUpdates)
+	revoked := func() bool {
+		claims, err := jwt.DecodeAccountClaims(sink.get(nodes))
+		if err != nil {
+			return false
+		}
+		_, ok := claims.Revocations[key]
+		return ok
+	}
+	assert.False(t, revoked())
+
+	// Nothing to push over: the queue waits.
+	var r claimsRetry
+	now := time.Now()
+	col.retryClaims(&r, now)
+	assert.Equal(t, []string{nodes}, f.as.claimUpdates)
+
+	// The connection is back: the next look pushes at once.
+	col.mu.Lock()
+	col.clients[sys] = sysMC
+	col.mu.Unlock()
+	col.retryClaims(&r, now.Add(time.Second))
+	assert.Empty(t, f.as.claimUpdates)
+	assert.True(t, revoked(), "the controller was told without a restart")
+
+	// A push the controller refuses stays queued, and is tried again only
+	// a claimsRetryEvery later.
+	f.as.claimUpdates = []string{"no-such-account"}
+	col.retryClaims(&r, now.Add(2*time.Second))
+	assert.Equal(t, []string{"no-such-account"}, f.as.claimUpdates, "within the minute nothing is tried")
+	f.as.claimUpdates = []string{nodes}
+	col.retryClaims(&r, now.Add(time.Second+claimsRetryEvery))
+	assert.Empty(t, f.as.claimUpdates)
+}
+
+// TestCollectorsRetryLoopStops: the loop StartCollectors starts ends with
+// Close, and pushes what is queued meanwhile.
+func TestCollectorsRetryLoopStops(t *testing.T) {
+	f, nodes, _, sink := nodesFixture(t)
+	old := claimsRetryPoll
+	claimsRetryPoll = 10 * time.Millisecond
+	t.Cleanup(func() { claimsRetryPoll = old })
+	col := f.as.collectors
+	col.stop = make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		col.retryClaimsLoop(col.stop)
+	}()
+	sink.mu.Lock()
+	delete(sink.jwts, nodes)
+	sink.mu.Unlock()
+	f.as.claimUpdatesMu.Lock()
+	f.as.claimUpdates = []string{nodes}
+	f.as.claimUpdatesMu.Unlock()
+	require.Eventually(t, func() bool { return sink.get(nodes) != "" }, 5*time.Second, 10*time.Millisecond)
+	col.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the retry loop did not stop")
+	}
+	col.Close() // a second close is harmless
+}
+
+// TestPlatformAccountsCannotBeDeleted: the accounts API refuses the
+// system account, the admin account and the nodes account, and still
+// deletes any other.
+func TestPlatformAccountsCannotBeDeleted(t *testing.T) {
+	f, nodes, _, _ := nodesFixture(t)
+	sys, err := f.as.GetSysAccountID()
+	require.NoError(t, err)
+	for name, id := range map[string]string{"system": sys, "admin": f.adminAccount, "nodes": nodes} {
+		r := f.as_(f.super, f.adminAccount, "DELETE", "/api/v1/accounts/"+id, nil, t)
+		assert.Equal(t, http.StatusConflict, r.status, name)
+		assert.Contains(t, errorBody(t, r), "the "+name+" account cannot be deleted")
+		_, err := f.as.Store().GetAccountByID(id)
+		assert.NoError(t, err, "%s is still there", name)
+	}
+	assert.Equal(t, nodes, f.as.NodesAccountID())
+	r := f.as_(f.super, f.adminAccount, "DELETE", "/api/v1/accounts/"+f.other, nil, t)
+	assert.Equal(t, http.StatusNoContent, r.status)
+	_, err = f.as.Store().GetAccountByID(f.other)
+	assert.Error(t, err)
+}

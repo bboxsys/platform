@@ -113,7 +113,9 @@ account named `nodes` (`NodesAccountName`) without JetStream
 of that name with JetStream is signed again without it and pushed. The
 store remembers which account it is (`nodes_hub`), so
 `EnableAccountsJetStream` leaves it alone at every start. A node's user
-lives in it. `NodesAccountID()` names it.
+lives in it. `NodesAccountID()` names it. The accounts API does not
+delete it: `DELETE /api/v1/accounts/{id}` answers 409 for the `nodes`
+account, as for the system account and the admin account.
 
 The admin does not import package `node`: `node` imports the controller,
 whose tests import the admin. `admin.NodeStatus`, `NodeServiceState`,
@@ -212,9 +214,11 @@ claims to the controller (`$SYS.REQ.ACCOUNT.{id}.CLAIMS.UPDATE` on the
 collectors' SYS connection), which drops the link and refuses it after;
 then deletes the record, its last seen, its pairing tokens and its status.
 Without a SYS connection, or when the push fails, the new account JWT is
-stored and queued for the next `PushAccountClaims`, and the answer says
-`"pushed": false`. A renewal does not exist: a node pairs again within the
-year.
+stored and queued, and the answer says `"pushed": false`. The collectors
+push the queue again when the SYS connection is back and every minute
+while anything is queued (`Collectors.retryClaims`, looking every 2 s), so
+the link drops without a restart. A renewal does not exist: a node pairs
+again within the year.
 
 The test `TestNodeLeafLink` runs a hub in operator mode with the admin as
 its resolver and a node server whose remote signs in with the pairing

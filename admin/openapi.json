@@ -3216,7 +3216,7 @@
           "Accounts"
         ],
         "summary": "Delete an account",
-        "description": "Super admin only (ADMIN account). Deletes the account and everything scoped to it. The X-Blackbox-AccountID header still carries the caller's own account.",
+        "description": "Super admin only (ADMIN account). Deletes the account and everything scoped to it, unless the platform depends on it (409). The X-Blackbox-AccountID header still carries the caller's own account.",
         "security": [
           {
             "bearerAuth": []
@@ -3239,6 +3239,9 @@
         "responses": {
           "204": {
             "description": "Deleted"
+          },
+          "409": {
+            "description": "The account is one the platform depends on (the system account, the admin account, the hub's nodes account) and cannot be deleted"
           },
           "500": {
             "description": "Internal server error (JSON-shaped body served as text/plain)"

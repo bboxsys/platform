@@ -53,14 +53,16 @@ type claimUpdateResponse struct {
 	} `json:"error,omitempty"`
 }
 
-// PushAccountClaims sends the JWT of every account signed again at start
-// (migrateAccountsJetStream) to the NATS servers over nc, which must be a
+// PushAccountClaims sends the JWT of every queued account (signed again
+// at start by migrateAccountsJetStream, or changed since and not yet
+// taken: pushAccountNow) to the NATS servers over nc, which must be a
 // connection in the system account. A server that has already loaded such
 // an account keeps its old JWT, without JetStream, until it hears of the
 // new one; a server that has not loaded it fetches the new one from the
 // resolver and skips the update. StartCollectors calls it on its system
-// account connection. Accounts whose update fails stay pending for the next
-// call.
+// account connection, and the collectors call it again while any account
+// stays queued (retryClaims). Accounts whose update fails stay pending for
+// the next call.
 func (adminServer *AdminServer) PushAccountClaims(nc *nats.Conn) error {
 	if nc == nil {
 		return errors.New("push account claims: no connection")
@@ -75,10 +77,67 @@ func (adminServer *AdminServer) PushAccountClaims(nc *nats.Conn) error {
 			pending = append(pending, accountID)
 			continue
 		}
-		adminServer.Logger.InfoE().Str("accountID", accountID).Msg("jetstream migration: account JWT pushed to the controller")
+		adminServer.Logger.InfoE().Str("accountID", accountID).Msg("account JWT pushed to the controller")
 	}
 	adminServer.claimUpdates = pending
 	return errors.Join(errs...)
+}
+
+// claimsRetryPoll is how often the collectors look at the queue of
+// account JWTs the controller has not taken, and claimsRetryEvery how
+// often they push it again while the system connection stays up.
+var (
+	claimsRetryPoll  = 2 * time.Second
+	claimsRetryEvery = time.Minute
+)
+
+// claimsRetry is what the retry remembers between looks.
+type claimsRetry struct {
+	connected bool      // the system connection was up at the last look
+	last      time.Time // the last push
+}
+
+// retryClaims pushes the queued account JWTs again when the system
+// connection has come back since the last look, and every
+// claimsRetryEvery while it is up: a revocation that could not be pushed
+// (pushAccountNow) reaches the controller without a restart.
+func (col *Collectors) retryClaims(r *claimsRetry, now time.Time) {
+	adminServer := col.adminServer
+	var nc *nats.Conn
+	if sys, err := adminServer.GetSysAccountID(); err == nil && sys != "" {
+		nc = col.Conn(sys)
+	}
+	connected := nc != nil && nc.IsConnected()
+	back := connected && !r.connected
+	r.connected = connected
+	adminServer.claimUpdatesMu.Lock()
+	queued := len(adminServer.claimUpdates)
+	adminServer.claimUpdatesMu.Unlock()
+	if queued == 0 || !connected {
+		return
+	}
+	if !back && now.Sub(r.last) < claimsRetryEvery {
+		return
+	}
+	r.last = now
+	if err := adminServer.PushAccountClaims(nc); err != nil {
+		adminServer.Logger.ErrorE().Err(err).Msg("pushing queued account claims failed; they stay queued")
+	}
+}
+
+// retryClaimsLoop runs retryClaims until stop closes.
+func (col *Collectors) retryClaimsLoop(stop <-chan struct{}) {
+	t := time.NewTicker(claimsRetryPoll)
+	defer t.Stop()
+	var r claimsRetry
+	for {
+		select {
+		case <-stop:
+			return
+		case now := <-t.C:
+			col.retryClaims(&r, now)
+		}
+	}
 }
 
 func pushAccountClaims(nc *nats.Conn, st *Store, accountID string) error {
