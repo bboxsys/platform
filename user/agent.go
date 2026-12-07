@@ -1,6 +1,7 @@
 package user
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/bboxsys/platform/pki"
@@ -74,6 +75,9 @@ type Agent struct {
 	ManagedBy string `json:"managed_by,omitempty"`
 	// ManagedSecrets are the secrets a managed agent may read.
 	ManagedSecrets []string `json:"managed_secrets,omitempty"`
+	// ManagedConfig is a managed agent's product section: a JSON object
+	// the platform stores and hands back without reading it.
+	ManagedConfig json.RawMessage `json:"managed_config,omitempty"`
 	// PairedAt is when the agent first received its configuration by
 	// pairing or sign-in.
 	PairedAt time.Time `json:"paired_at,omitzero"`

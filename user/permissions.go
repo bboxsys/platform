@@ -95,20 +95,38 @@ func ReadOnlyAPIPermissions(services ...string) *NATSPermissions {
 }
 
 // Subjects an agent session needs beyond its own permissions: rotation
-// notices and replies to subscribe to, the admin API to call
-// (docs/AGENT_PAIRING_AND_SECRETS.md).
+// notices and replies to subscribe to, the admin API to call, and the
+// baseline every agent publishes on (its logs, request replies and body
+// pulls; docs/AGENT_PAIRING_AND_SECRETS.md).
 var (
 	AgentSessionSubscribeSubjects = []string{"secrets.rotated.>", "_INBOX.>"}
-	AgentSessionPublishSubjects   = []string{"api.admin_service.>"}
+	AgentSessionPublishSubjects   = append(BaselinePublishSubjects(), "api.admin_service.>")
 )
 
-// AgentSessionPermissions returns the permissions written into an agent
-// JWT that pairing, sign-in or renewal issues: the agent's own, with
-// AgentSessionSubscribeSubjects and AgentSessionPublishSubjects added to
-// an allow list that exists. An unrestricted agent (nil or empty) stays
+// AgentConfigSubjectPrefix prefixes the notice that a managed agent's
+// product section changed: agents.config.{publicKey}, empty, in the
+// agent's account.
+const AgentConfigSubjectPrefix = "agents.config."
+
+// AgentConfigSubject is the config notice subject of the agent with the
+// public key.
+func AgentConfigSubject(publicKey string) string { return AgentConfigSubjectPrefix + publicKey }
+
+// AgentSessionPermissions is AgentSessionPermissionsFor without a public
+// key: no config notice subject is added.
+func AgentSessionPermissions(p *NATSPermissions) *NATSPermissions {
+	return AgentSessionPermissionsFor(p, "")
+}
+
+// AgentSessionPermissionsFor returns the permissions written into the JWT
+// that pairing, sign-in or renewal issues to the agent with the public
+// key: the agent's own, with AgentSessionPublishSubjects added to a
+// publish allow list that exists, and AgentSessionSubscribeSubjects and
+// AgentConfigSubject(publicKey) (when publicKey is set) to a subscribe
+// allow list that exists. An unrestricted agent (nil or empty) stays
 // unrestricted, since it may use those subjects already. Deny lists are
 // kept as they are.
-func AgentSessionPermissions(p *NATSPermissions) *NATSPermissions {
+func AgentSessionPermissionsFor(p *NATSPermissions, publicKey string) *NATSPermissions {
 	if p.IsEmpty() {
 		return nil
 	}
@@ -123,6 +141,9 @@ func AgentSessionPermissions(p *NATSPermissions) *NATSPermissions {
 	}
 	if len(out.SubscribeAllow) > 0 {
 		out.SubscribeAllow = appendMissing(out.SubscribeAllow, AgentSessionSubscribeSubjects...)
+		if publicKey != "" {
+			out.SubscribeAllow = appendMissing(out.SubscribeAllow, AgentConfigSubject(publicKey))
+		}
 	}
 	return out
 }

@@ -1,6 +1,8 @@
 package user
 
 import (
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -203,5 +205,36 @@ func TestIssueTokenExpires(t *testing.T) {
 	}
 	if !claims.Tags.Contains(RoleUser) || len(claims.Permissions.Pub.Allow) != 1 {
 		t.Fatal("roles and permissions are carried")
+	}
+}
+
+func TestAgentSessionPermissionsFor(t *testing.T) {
+	const pk = "UAGENTKEY"
+	if AgentSessionPermissionsFor(nil, pk) != nil {
+		t.Fatal("an unrestricted agent stays unrestricted")
+	}
+	out := AgentSessionPermissionsFor(&NATSPermissions{PublishAllow: []string{"api.brian.>"}, SubscribeAllow: []string{"jobs.>"}}, pk)
+	for _, s := range append(BaselinePublishSubjects(), "api.admin_service.>", "api.brian.>") {
+		if !slices.Contains(out.PublishAllow, s) {
+			t.Fatalf("publish allow %v lacks %s", out.PublishAllow, s)
+		}
+	}
+	for _, s := range []string{"jobs.>", "secrets.rotated.>", "_INBOX.>", AgentConfigSubject(pk)} {
+		if !slices.Contains(out.SubscribeAllow, s) {
+			t.Fatalf("subscribe allow %v lacks %s", out.SubscribeAllow, s)
+		}
+	}
+	if AgentConfigSubject(pk) != "agents.config."+pk {
+		t.Fatal(AgentConfigSubject(pk))
+	}
+	// Without a subscribe allow list nothing is added there.
+	out = AgentSessionPermissionsFor(&NATSPermissions{PublishAllow: []string{"x"}}, pk)
+	if len(out.SubscribeAllow) != 0 {
+		t.Fatalf("subscribe stays unrestricted: %v", out.SubscribeAllow)
+	}
+	// Without a key, as AgentSessionPermissions: no config subject.
+	out = AgentSessionPermissions(&NATSPermissions{SubscribeAllow: []string{"jobs.>"}})
+	if slices.ContainsFunc(out.SubscribeAllow, func(s string) bool { return strings.HasPrefix(s, AgentConfigSubjectPrefix) }) {
+		t.Fatalf("a config subject without a key: %v", out.SubscribeAllow)
 	}
 }

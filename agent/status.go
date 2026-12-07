@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +35,8 @@ type status struct {
 	// and had written the bearer file (when set) and every granted secret;
 	// it stays set until the agent stops.
 	Ready bool `json:"ready,omitempty"`
+	// Product is the product's own status (Env.Report), a JSON object.
+	Product json.RawMessage `json:"product,omitempty"`
 }
 
 func statusOf(cfg *host.AgentConfig) status {
@@ -69,10 +72,20 @@ func (a *app) writeStatus(s *session, l *link) {
 	st.UpdatedAt = time.Now().UTC()
 	st.PID = os.Getpid()
 	st.Ready = a.ready
+	st.Product = a.product
 	data, _ := json.MarshalIndent(st, "", "  ")
 	if err := writeFileAtomic(a.statusFile(), data); err != nil {
 		a.l.DebugE().Err(err).Msg("status not written")
 	}
+}
+
+// reportProduct records the product's status and writes the status file
+// with it.
+func (a *app) reportProduct(s *session, l *link, data json.RawMessage) {
+	a.statusMu.Lock()
+	a.product = data
+	a.statusMu.Unlock()
+	a.writeStatus(s, l)
 }
 
 // secretsSynced records that a sync wrote every granted secret, and the
@@ -115,7 +128,8 @@ func (a *app) newStatusCmd() *cobra.Command {
 		Use:   "status",
 		Short: "show the agent's identity and how it is connected",
 		Long: `prints the agent's name, account, public key and JWT expiry, and the
-transport the running agent is connected over (from its status file).
+transport the running agent is connected over (from its status file),
+and the product's own status when the product reports one.
 
 With --check it prints nothing and exits 0 when a running agent says it is
 ready (it holds a JWT and has written its bearer file and every granted
@@ -201,4 +215,10 @@ func printStatus(out io.Writer, st status) {
 		row("ready", ready)
 	}
 	w.Flush()
+	if len(st.Product) > 0 {
+		var b bytes.Buffer
+		if json.Indent(&b, st.Product, "  ", "  ") == nil {
+			fmt.Fprintf(out, "\nproduct\n  %s\n", b.String())
+		}
+	}
 }

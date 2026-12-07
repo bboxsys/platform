@@ -214,7 +214,7 @@ func (s *Service) handle(sv *served, req micro.Request) {
 	r, body, code, reason := s.buildRequest(sv, req)
 	if code != 0 {
 		http.Error(w, reason, code)
-		s.log(sv, req.Subject(), http.Header(req.Headers()).Get(HeaderPath), code, start)
+		s.log(sv, req.Subject(), pathOnly(http.Header(req.Headers()).Get(HeaderPath)), code, start)
 		return
 	}
 	if body != nil {
@@ -224,7 +224,16 @@ func (s *Service) handle(sv *served, req micro.Request) {
 	if !w.wroteHeader {
 		w.WriteHeader(http.StatusOK)
 	}
-	s.log(sv, req.Subject(), r.URL.RequestURI(), w.status, start)
+	s.log(sv, req.Subject(), r.URL.Path, w.status, start)
+}
+
+// pathOnly drops the query of a request path: a query can carry what a
+// caller searched for, and the log line never holds it.
+func pathOnly(p string) string {
+	if i := strings.IndexByte(p, '?'); i >= 0 {
+		return p[:i]
+	}
+	return p
 }
 
 func (s *Service) log(sv *served, subject, path string, status int, start time.Time) {

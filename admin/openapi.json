@@ -2128,6 +2128,19 @@
               "type": "string"
             }
           },
+          "config": {
+            "type": "object",
+            "nullable": true,
+            "additionalProperties": true,
+            "description": "The product section, opaque to the platform"
+          },
+          "config_version": {
+            "type": "string",
+            "description": "Lowercase hex SHA-256 of the stored section; absent when there is none"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/NATSPermissions"
+          },
           "public_key": {
             "type": "string"
           },
@@ -2348,6 +2361,21 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "AgentConfig": {
+        "type": "object",
+        "properties": {
+          "config": {
+            "type": "object",
+            "nullable": true,
+            "additionalProperties": true,
+            "description": "The managed agent's product section; null for any other identity"
+          },
+          "version": {
+            "type": "string",
+            "description": "Lowercase hex SHA-256 of the section; empty when there is none"
           }
         }
       },
@@ -8536,6 +8564,48 @@
                   "items": {
                     "$ref": "#/components/schemas/GrantedSecret"
                   }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/me/config": {
+      "get": {
+        "operationId": "getMyAgentConfig",
+        "tags": [
+          "Agents"
+        ],
+        "summary": "The caller's product section",
+        "description": "Any identity on record: a managed agent's product section and its version; null and an empty version for any other identity. An agent reads it after each connection, on agents.config.{public key}, and every five minutes over HTTPS.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentConfig"
                 }
               }
             }

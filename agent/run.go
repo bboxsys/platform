@@ -159,13 +159,23 @@ func (a *app) serve(ctx context.Context, s *session, l *link, changed <-chan str
 
 	sctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
+	// prod runs Options.Run on the link; it is stopped, and Run waited
+	// for, before anything else is torn down.
+	var prod *product
 	teardown := func() {
 		cancel()
+		if prod != nil {
+			prod.wait()
+		}
 		agent.SignalAndWaitAllClosed()
 		if l != nil {
 			l.close()
 		}
 		wg.Wait()
+	}
+
+	if l != nil && a.opts.Run != nil {
+		prod = a.startProduct(sctx, s, l)
 	}
 
 	lost := make(chan struct{})
@@ -190,6 +200,9 @@ func (a *app) serve(ctx context.Context, s *session, l *link, changed <-chan str
 			// Notices sent while the connection was down are lost: read
 			// the list again on every reconnect.
 			nc.SetReconnectHandler(func(*nats.Conn) {
+				if prod != nil {
+					prod.notify()
+				}
 				wg.Add(1)
 				go func() { defer wg.Done(); syncNow() }()
 			})

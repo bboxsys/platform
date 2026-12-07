@@ -448,7 +448,10 @@ this is how the admin builds it.
 st, err := adminServer.ApplyManagedAgent(admin.ManagedAgent{
     AccountID: accountID, Name: "reader", ManagedBy: "BrianAgent brian/reader",
     Kind: admin.AgentKindKubernetes, Roles: nil, Secrets: []string{"db"},
+    Config:      json.RawMessage(`{"jobs":["sweep"]}`),          // the product section, opaque; nil for none
+    Permissions: &user.NATSPermissions{PublishAllow: []string{"api.brian.>"}}, // nil: unrestricted
 })
+// st.ConfigVersion is the hex SHA-256 of the stored (compacted) section
 adminServer.DeleteManagedAgent(accountID, "reader") // identity, grants, pairing tokens
 adminServer.SetSignInVerifier(verifier)             // POST /api/v1/agents/signin
 ```
@@ -456,7 +459,16 @@ adminServer.SetSignInVerifier(verifier)             // POST /api/v1/agents/signi
 Apply keeps the identity (its nkey) across calls, reissues its stored
 token when the roles change, and makes its secret grants exactly the
 `Secrets` it lists (managed grants; a secret created later is granted at
-once). A name an unmanaged agent has is `ErrAgentNameTaken`. The gateway
+once). A name an unmanaged agent has is `ErrAgentNameTaken`. `Config`
+is the product's section (a JSON object of at most 64 KiB, stored
+compacted in `user.Agent.ManagedConfig`, replaced by every apply); a
+change to it on an existing agent publishes an empty message on
+`agents.config.{publicKey}` in its account, on the collector connection
+as rotation notices are, and the agent reads it at
+`GET /api/v1/agents/me/config`. `Permissions` become the agent's own
+(a change reissues the stored token) and reach its JWTs at the next
+pairing, sign-in or renewal. AGENT_PAIRING_AND_SECRETS.md, "Products on
+the agent", has the rules. The gateway
 grant of a managed agent is the host's: `gateway.Server.PutManagedGrant`
 and `DeleteManagedGrant` (section 18). The console's and the API's writes
 to a managed agent (`DELETE /api/v1/agents/{id}`,
@@ -470,9 +482,11 @@ account (the grant picker), and agents carry `name`, `kind`,
 **Agent sessions.** Pairing, sign-in and renewal issue an expiring JWT
 (`KubernetesJWTLifetime` 60 min, `HostJWTLifetime` 24 h) from the agent's
 roles and permissions (`UserBase.IssueToken`); a restricted agent's allow
-lists gain `secrets.rotated.>`, `_INBOX.>` (subscribe) and
-`api.admin_service.>` (publish) (`user.AgentSessionPermissions`), an
-unrestricted one stays unrestricted. The stored token and
+lists gain `secrets.rotated.>`, `_INBOX.>` and its own
+`agents.config.{publicKey}` (subscribe), and `api.admin_service.>` with
+`user.BaselinePublishSubjects` (publish)
+(`user.AgentSessionPermissionsFor(p, publicKey)`), an unrestricted one
+stays unrestricted. The stored token and
 `POST /api/v1/agents/configuration` are unchanged and do not expire.
 `AgentConfiguration` gains `name`, `kind`, `admin_url`, `transports`,
 `jwt_expires_at` and `secrets`. Transports come from the endpoint kinds:
@@ -487,7 +501,8 @@ for hosts, else (and always for kubernetes) `controller_service` and
 | `POST /api/v1/agents/pair` | no bearer | `{token, hostname, host_id}`: `AgentConfiguration`; every failure the same 401 `pairing token not valid` |
 | `POST /api/v1/agents/signin` | no bearer | `{kind: "kubernetes", credential}` through the verifier; else 401 `sign-in refused` |
 | `POST /api/v1/agents/renew` | the agent's bearer, or a seed proof | `{jwt, jwt_expires_at}`; the account header is required |
-| `GET /api/v1/managed-agents` | account administrators; super admins all accounts | `ManagedAgentState` list |
+| `GET /api/v1/managed-agents` | account administrators; super admins all accounts | `ManagedAgentState` list (with `config`, `config_version`, `permissions`) |
+| `GET /api/v1/agents/me/config` | the agent's bearer (any identity on record) | `{config, version}`; a managed agent's section, else `{"config": null, "version": ""}` |
 
 A token is `bbp1.` + base64url(`{"u","a","s"}`); the store keeps the
 SHA-256 of `s`, and the first pairing deletes the record. A token for a
@@ -747,6 +762,7 @@ func main() {
         Name:       "acme-agent",              // binary name, logger application
         ConfigDir:  "/etc/acme-agent",          // default: ~/.config/blackbox, /etc/blackbox with --as-service
         SecretsDir: "/run/acme-agent/secrets",  // default: {config dir}/secrets
+        Run:        runProduct,                 // optional: the product's own work on the connection
     }); err != nil {
         os.Exit(1)
     }
@@ -807,7 +823,8 @@ The subcommands:
   value once with the paired configuration and writes nothing.
   `secret list` prints names and versions from the files, else the
   granted list. `status [--json]` prints name, kind, account, public key,
-  JWT expiry, transport and readiness. `status --check` prints nothing and
+  JWT expiry, transport and readiness, and the product's report when
+  there is one (`Env.Report`). `status --check` prints nothing and
   exits 0 when the status file says ready and its `pid` runs, 1
   otherwise (a startup probe).
 - `register -a <accountID> -u <adminServerURL> -t <token>` is the older way
@@ -821,6 +838,62 @@ configuration's `ca` and `--ca-file`; nothing skips verification, so
 CA in `--ca-file`. No log line carries a token, a seed, a key or a secret
 value. The PF configs of a configuration are applied at each start.
 `cmd/agent` is the unbranded build; a product wraps it under its own name.
+
+**The run hook.** `Options.Run func(ctx, *agent.Env) error` is the
+product's own work. `run` calls it in its own goroutine once a connection
+is up and the product section was read (`GET /api/v1/agents/me/config`
+over the link), cancels and waits for it before any teardown (a lost
+link, a changed configuration file or identity, the first transport
+back, a stop), calls it again when the section's version changes
+(`agents.config.{key}` over NATS, a read on every reconnect, a
+five-minute poll over HTTPS), and 30 s after an error return while the
+connection lasts; nil is "nothing to do" until one of those events. A
+panic counts as an error. Without a transport it is not called.
+
+```go
+func runProduct(ctx context.Context, env *agent.Env) error {
+    var cfg productConfig
+    if env.Config != nil {
+        if err := json.Unmarshal(env.Config, &cfg); err != nil {
+            return err                              // logged; called again in 30 s
+        }
+    }
+    c, base, err := env.Client("knowledge_server", cfg.KnowledgeURL) // natsapi on NATS; HTTPS base else
+    if errors.Is(err, agent.ErrNotOverHTTPS) {
+        return nil                                  // wait for a NATS connection
+    }
+    s, err := schedule.Parse(cfg.Every, time.Local)
+    if err != nil {
+        return err
+    }
+    schedule.Run(ctx, s, func(ctx context.Context) {
+        // requests to base+"/api/v1/..." carry the bearer and account
+        env.Report(map[string]any{"last_run": time.Now().UTC()})
+    })
+    return nil
+}
+```
+
+`Env` carries `Name`, `AccountID`, `PublicKey`, `Config` (nil when
+none), `Version`, `Transport`, `NATS` (nil over HTTPS), `SecretsDir` and
+`Logger`. `Token()` is the current JWT. `Client(service, httpsBase)`
+answers a client and its base: natsapi to `nats://{service}` on NATS,
+`httpsBase` with the agent's CA bundle over HTTPS (or
+`ErrNotOverHTTPS` when it is ""); every request carries the bearer at
+send time and `X-Blackbox-AccountID`, and the client has no timeout of
+its own. `Report(v)` writes a JSON object of at most 16 KiB under
+`product` in the status file; `status` prints it under a `product`
+heading and `status --json` returns it.
+
+**schedule** -- cron-style schedules for products (no third-party
+dependency): `schedule.Parse(spec, loc)` reads five fields (minute,
+hour, day of month, month, day of week; lists, ranges, steps, `jan`..`dec`,
+`sun`..`sat`, 0 or 7 Sunday, cron's either-day rule) or `@every D` (at
+least 1m), `@hourly`, `@daily`, `@weekly`; `Schedule.Next(after)` is the
+next instant in `loc` (UTC when nil), skipping local times a clock change
+skips and running a repeated one once; `schedule.Run(ctx, s, fn)` calls
+`fn` at each, never two at once, without catching up missed runs, and
+waits for a running call when `ctx` ends.
 
 `api METHOD PATH` calls any service's HTTP API over the controller with
 the agent's own credentials (section 12): `--data` takes inline JSON,

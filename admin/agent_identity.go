@@ -317,7 +317,7 @@ func (adminServer *AdminServer) issueAgentJWT(accountID string, agent *user.Agen
 		return "", time.Time{}, err
 	}
 	expires := time.Now().Add(agentLifetime(agent.Kind)).Truncate(time.Second).UTC()
-	token, err := agent.IssueToken(kp, user.AgentSessionPermissions(agent.Permissions), expires)
+	token, err := agent.IssueToken(kp, user.AgentSessionPermissionsFor(agent.Permissions, agent.PublicKey), expires)
 	return token, expires, err
 }
 

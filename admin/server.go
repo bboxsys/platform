@@ -767,6 +767,7 @@ func (adminServer *AdminServer) AddHandlers() {
 	adminServer.Router.HandleFunc("/api/v1/agents/signin", adminServer.SignInAgent).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/agents/renew", adminServer.RenewAgent).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/agents/me/secrets", adminServer.auth.Bearer(adminServer.GetMySecrets)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/agents/me/config", adminServer.auth.Bearer(adminServer.GetMyConfig)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/pairing-tokens", adminServer.auth.Bearer(adminServer.GetPairingTokens)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/pairing-tokens", adminServer.auth.Bearer(adminServer.CreatePairingToken)).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/pairing-tokens/{id}", adminServer.auth.Bearer(adminServer.DeletePairingToken)).Methods("DELETE")

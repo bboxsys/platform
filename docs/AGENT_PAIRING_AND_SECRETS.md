@@ -288,7 +288,7 @@ package, reaches the host's services with the agent's identity:
   rename cannot put a link over a directory, so the directory steps
   aside first and `{name}` is missing for that moment.
 
-## Products on the agent (v0.34.0, contract)
+## Products on the agent (v0.34.0)
 
 What a product (Brian's `brian-agent`) needs to run its own work inside
 the agent: a configuration section it defines, a hook that runs it on
@@ -297,36 +297,48 @@ platform never reads the section.
 
 ### The product section
 
-- `admin.ManagedAgent` gains `Config json.RawMessage`: a JSON object of
-  at most 64 KiB, opaque to the platform, stored with the agent and
-  replaced by every apply. Empty or `null` is no section.
-  `ManagedAgentState` carries it back, with `ConfigVersion`, the
-  lowercase hex SHA-256 of the stored bytes ("" when none).
+- `admin.ManagedAgent` has `Config json.RawMessage`: a JSON object of
+  at most 64 KiB (`admin.MaxManagedConfigBytes`), opaque to the
+  platform, stored with the agent (`user.Agent.ManagedConfig`) and
+  replaced by every apply. Empty or `null` is no section; anything but
+  one object is refused with an error that names no value. It is stored
+  compacted (`json.Compact`; keys keep their order), so whitespace alone
+  is no change. `ManagedAgentState` carries it back, with
+  `ConfigVersion` (`admin.ConfigVersion`), the lowercase hex SHA-256 of
+  the stored bytes ("" when none).
 - `GET /api/v1/agents/me/config` (the agent's bearer; over HTTPS and
   natsapi like `agents/me/secrets`): `{"config": {...} | null,
-  "version": "..."}`. Only a managed agent has one; any other identity
-  gets `{"config": null, "version": ""}`.
-- When an apply changes the section, the admin publishes an empty
-  message on `agents.config.{publicKey}` in the agent's account. The
-  agent's JWT may subscribe to its own subject
-  (`AgentSessionPermissions` adds `agents.config.{its key}` when it
-  restricts subscriptions).
-- The agent reads the section after each connection, on that notice,
-  and every five minutes over HTTPS. The configuration file and the
-  status file never hold it.
+  "version": "..."}` (`admin.AgentConfigResponse`). Only a managed agent
+  has one; any other identity on record gets `{"config": null,
+  "version": ""}`. An identity not on record is 401.
+- When an apply changes the section of an agent that exists, the admin
+  publishes an empty message on `agents.config.{publicKey}`
+  (`user.AgentConfigSubject`) in the agent's account, on the account's
+  collector connection as the rotation notices are; without one the
+  notice is skipped and logged. Creating an agent publishes nothing: no
+  agent holds its key yet. The agent's JWT may subscribe to its own
+  subject (`user.AgentSessionPermissionsFor` adds
+  `agents.config.{its key}` when it restricts subscriptions).
+- The agent reads the section after each connection, on that notice, on
+  every NATS reconnect (a notice sent while it was down is lost), and
+  every five minutes over HTTPS. An admin that answers 404 (older than
+  v0.34.0) has no section for it. The configuration file and the status
+  file never hold it.
 
 ### The run hook
 
-`agent.Options` gains `Run func(ctx context.Context, env *agent.Env) error`.
-Nil runs nothing (every agent today). The agent calls it in its own
-goroutine once a connection is up and the section was read, and cancels
-`ctx` (then waits for `Run` to return) before the connection is torn
-down, before a restart for a changed configuration file or identity,
-and when the section's version changes, after which it calls `Run` again
-with the new section. `Run` returning early with an error is logged and
-called again after 30 s while the connection lasts; returning nil is
-"nothing to do" and is not called again until one of the events above.
-With no transport at all `Run` is not called.
+`agent.Options` has `Run func(ctx context.Context, env *agent.Env) error`.
+Nil runs nothing. The agent calls it in its own goroutine once a
+connection is up and the section was read, and cancels `ctx` (then waits
+for `Run` to return) before the connection is torn down, before a
+restart for a changed configuration file or identity, and when the
+section's version changes, after which it calls `Run` again with the new
+section. `Run` returning early with an error is logged and called again
+after 30 s while the connection lasts; returning nil is "nothing to do"
+and is not called again until one of the events above. A panic in `Run`
+is recovered and counts as an error. When the first read of the section
+fails, `Run` waits for it and the read is tried again after 30 s. With
+no transport at all `Run` is not called.
 
 ```go
 type Env struct {
@@ -355,9 +367,20 @@ func (e *Env) Client(service, httpsBase string) (*http.Client, string, error)
 func (e *Env) Report(v any)
 ```
 
+- `Client` sets the bearer (the JWT current when each request is sent)
+  and `X-Blackbox-AccountID` on every request, over either transport.
+  Over HTTPS it trusts the system roots, the configuration's CA bundle
+  and `--ca-file`, as the agent's own client does; a trailing `/` of
+  `httpsBase` is dropped. The client sets no timeout: bound each request
+  with its context. A service name natsapi cannot address is an error.
+- `Report` logs and drops a value that does not marshal to one object
+  of at most 16 KiB (`agent.MaxReportBytes`). The last report stays in
+  the status file until the agent stops; `status` prints it indented
+  under a `product` heading.
+
 ### Schedules
 
-New package `schedule`: `Parse(spec string, loc *time.Location)
+Package `schedule`: `Parse(spec string, loc *time.Location)
 (Schedule, error)` with `Schedule.Next(after time.Time) time.Time` (the
 first instant strictly after `after`, in `loc`; zero when none within
 five years). A spec is five cron fields (minute, hour, day of month,
@@ -371,13 +394,35 @@ s, fn)` calls `fn` at each `Next`, never two at once: a run that is
 still going when the next is due skips that one. Missed runs (the host
 asleep, the agent stopped) are not caught up.
 
+- A field is restricted when it does not start with `*`: `*/7` in the
+  day of month leaves the day of week alone to decide. `5/10` is 5 to
+  the field's end every 10. Names are case-insensitive. A day of month
+  that occurs in none of the months (`0 0 30 2 *`) is refused by
+  `Parse`.
+- A time that occurs twice runs at its first occurrence; `Next` from
+  between the two goes on to the next day's.
+- `@every` is `after` plus the interval. `Run` counts each run from the
+  one before (a late wake-up does not shift the next), unless the one
+  after it is already past.
+- `Run` reads the wall clock at least once a minute (a monotonic timer
+  may not count a host's sleep) and skips a run it finds more than a
+  minute late. The first run is the first instant after `Run` is
+  called. When `ctx` ends, `Run` waits for a call still going and
+  returns; `fn` gets `ctx`.
+
 ### Permissions of a managed agent
 
-`admin.ManagedAgent` gains `Permissions *user.NATSPermissions`. Nil
-keeps today's behaviour (unrestricted in its account). When set, every
-JWT issued to the agent (pairing, sign-in, renewal) carries it through
-`AgentSessionPermissions`, which adds the session's subjects to each
-allow list that exists. An apply that changes them takes effect at the
-agent's next renewal; the admin does not end a connection. A product
-that restricts publishing must also restrict subscribing: an empty
-subscribe allow list is unrestricted.
+`admin.ManagedAgent` has `Permissions *user.NATSPermissions`, stored as
+the agent's own permissions. Nil (or empty) keeps today's behaviour
+(unrestricted in its account). When set, every JWT issued to the agent
+(pairing, sign-in, renewal) carries it through
+`user.AgentSessionPermissionsFor(permissions, publicKey)`, which adds the
+session's subjects to each allow list that exists: to publishing the
+admin API (`api.admin_service.>`) and the baseline every agent uses
+(`user.BaselinePublishSubjects`: replies and body pulls, its logs and
+metrics); to subscribing the rotation notices, `_INBOX.>` and its own
+`agents.config.{key}`. Deny lists are kept. An apply that changes them
+takes effect at the agent's next renewal; the admin does not end a
+connection. A product that restricts publishing must also restrict
+subscribing: an empty subscribe allow list is unrestricted.
+`user.AgentSessionPermissions(p)` is the same without a key.

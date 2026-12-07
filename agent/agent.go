@@ -38,12 +38,19 @@
 //     credentials (`agent api GET /api/v1/users`), and `services` lists the
 //     services answering in the agent's account; see natsapi.
 //
+// A product's own work runs inside `run` through Options.Run, which gets an
+// Env with the product section the admin holds for the agent and the
+// connection to reach services over (docs/AGENT_PAIRING_AND_SECRETS.md,
+// "Products on the agent").
+//
 // Every connection verifies the server against the system roots plus the
 // configuration's CA bundle and --ca-file. Nothing logs a token, a seed, a
 // key or a secret value.
 package agent
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"sync"
@@ -75,6 +82,18 @@ type Options struct {
 	// SecretsDir is where run writes the granted secrets, one directory
 	// each. Empty is {config dir}/secrets. --secrets-dir overrides it.
 	SecretsDir string
+	// Run is the product's own work, run by `run` on the agent's
+	// connection (docs/AGENT_PAIRING_AND_SECRETS.md, "Products on the
+	// agent"). It is called in its own goroutine once a connection is up
+	// and the product section was read; ctx is cancelled (and Run waited
+	// for) before the connection is torn down, before a restart for a
+	// changed configuration file or identity, and when the section's
+	// version changes, after which Run is called again with the new
+	// section. An error return is logged and Run called again after 30 s
+	// while the connection lasts; nil is "nothing to do" until one of
+	// those events. Without a transport Run is not called. Nil runs
+	// nothing.
+	Run func(ctx context.Context, env *Env) error
 }
 
 func (o Options) withDefaults() Options {
@@ -118,6 +137,10 @@ type app struct {
 	retryFirst  time.Duration
 	pollEvery   time.Duration
 	renewRetry  time.Duration
+	// runRetry is how long after Run failed it is called again;
+	// configPoll how often the product section is read over HTTPS.
+	runRetry   time.Duration
+	configPoll time.Duration
 	// pingInterval and reconnectWait tune how a NATS connection is
 	// watched (zero reconnectWait is the messenger's default).
 	pingInterval  time.Duration
@@ -130,6 +153,8 @@ type app struct {
 	statusMu sync.Mutex
 	synced   bool
 	ready    bool
+	// product is the product's last report (Env.Report).
+	product json.RawMessage
 }
 
 // NewCommand returns the root cobra command with the `pair`, `register`,
@@ -150,6 +175,8 @@ func newCommand(opts Options) (*cobra.Command, *app) {
 		retryFirst:   DefaultRetryFirst,
 		pollEvery:    secrets.PollInterval,
 		renewRetry:   renewRetry,
+		runRetry:     DefaultRunRetry,
+		configPoll:   DefaultConfigPoll,
 		pingInterval: DefaultPingInterval,
 		dialNATS:     messenger.Dial,
 	}
