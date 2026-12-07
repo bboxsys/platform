@@ -261,11 +261,23 @@ function budgetSummary(b?: GatewayBudget): string {
   return [b.daily_usd && `${fmtUsd(b.daily_usd)} a day`, b.monthly_usd && `${fmtUsd(b.monthly_usd)} a month`].filter(Boolean).join(', ')
 }
 
+// A static grant comes from the host configuration, a managed one from a
+// managed agent; neither is changed here.
+function grantSource(g: GatewayGrant): string {
+  return g.static ? 'static' : g.managed_by ? 'managed' : 'stored'
+}
+
+function grantSourceTitle(g: GatewayGrant): string {
+  if (g.static) return 'From the host configuration; read-only'
+  if (g.managed_by) return `Managed by ${g.managed_by}; read-only`
+  return ''
+}
+
 const grantColumns: Column<GatewayGrant>[] = [
   { key: 'identity', label: 'Identity', sortable: true, value: g => `${grantLabel(g.identity)} ${g.identity}` },
   { key: 'aliases', label: 'Aliases', value: g => g.aliases.join(', ') },
   { key: 'budget', label: 'Budget', value: g => budgetSummary(g.budget) },
-  { key: 'source', label: 'Source', sortable: true, value: g => (g.static ? 'static' : 'stored') },
+  { key: 'source', label: 'Source', sortable: true, value: g => grantSource(g) },
   { key: 'updated', label: 'Changed', value: g => g.updated_at ?? '' },
 ]
 
@@ -636,13 +648,13 @@ function setTab(v: string | number) {
         <span v-else class="text-muted-foreground">-</span>
       </template>
       <template #cell-source="{ row }">
-        <Badge :variant="row.static ? 'secondary' : 'outline'" :title="row.static ? 'From the host configuration; read-only' : ''">{{ row.static ? 'static' : 'stored' }}</Badge>
+        <Badge :variant="row.static || row.managed_by ? 'secondary' : 'outline'" :title="grantSourceTitle(row)">{{ grantSource(row) }}</Badge>
       </template>
       <template #cell-updated="{ row }">
         <span v-if="row.updated_at" class="text-muted-foreground" :title="identityTitle(row.updated_by)">{{ fmtRelative(row.updated_at) }}</span>
       </template>
       <template #actions="{ row }">
-        <template v-if="!row.static">
+        <template v-if="!row.static && !row.managed_by">
           <Button variant="ghost" size="icon-sm" aria-label="Edit" @click="openEdit(row)"><PencilIcon /></Button>
           <Button variant="ghost" size="icon-sm" aria-label="Delete" @click="pendingDelete = row; confirmOpen = true"><Trash2Icon /></Button>
         </template>

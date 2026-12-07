@@ -999,6 +999,8 @@ export interface GatewayGrant {
   identity: string
   aliases: string[]
   static: boolean
+  // Set on a grant a managed agent carries: read-only, like a static one.
+  managed_by?: string
   budget?: GatewayBudget
   updated_by?: string
   updated_at?: string
