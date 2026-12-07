@@ -468,6 +468,16 @@ with the server.
 public key) stands for, with `name`, `account_id` and `account_name`
 absent when unknown.
 
+Agent pairing and secrets (`docs/AGENT_PAIRING_AND_SECRETS.md`):
+`SecretView` (with `SecretVersion` and `SecretGrant`; names of keys, never
+values), `SecretInput` (the body of `PUT /api/v1/secrets/{name}`; `values`
+writes a new version), `SecretAuditRecord`, `PairingToken`,
+`PairingTokenInput` and `PairingTokenCreated` (the one answer with
+`token`), `ManagedAgentState`, `AgentTransport`, and the checks
+`SECRET_KEY_PATTERN`, `SECRET_MAX_KEYS`, `SECRET_MAX_VALUE_BYTES` and
+`DNS_LABEL_PATTERN`. `Agent` and `GatewayGrant` carry an optional
+`managed_by`: such a record is read-only in a console.
+
 `APIToken` is the server's response shape (`APITokenView` in Go): it has
 `scope`, `metadata`, and `has_token`, and no `token` field, because the
 stored secret is never returned. Send `APITokenInput` on create and a
