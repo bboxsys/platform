@@ -270,7 +270,7 @@ func TestTelegramRedeemRateLimit(t *testing.T) {
 	_, ok, err := f.as.TelegramLinkFor(tg.ID)
 	require.NoError(t, err)
 	assert.True(t, ok)
-	assert.Contains(t, f.logs.all(), "rate_limited")
+	assert.Eventually(t, func() bool { return strings.Contains(f.logs.all(), "rate_limited") }, 5*time.Second, 10*time.Millisecond)
 }
 
 func TestTelegramLinkReplacement(t *testing.T) {
@@ -311,7 +311,8 @@ func TestTelegramLinkReplacement(t *testing.T) {
 	r := f.as_(f.otherAdmin, f.other, "DELETE", "/api/v1/telegram/link", nil, t)
 	assert.Equal(t, http.StatusNoContent, r.status)
 	assert.Equal(t, "", owner(2))
-	assert.Contains(t, f.logs.all(), "unlinked")
+	// Log lines are published from the logger's own goroutine.
+	assert.Eventually(t, func() bool { return strings.Contains(f.logs.all(), "unlinked") }, 5*time.Second, 10*time.Millisecond)
 
 	// UnlinkTelegram of a link that is not there is not an error.
 	redeem(f.member, f.tenant, 3)

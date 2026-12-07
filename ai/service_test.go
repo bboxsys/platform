@@ -389,12 +389,18 @@ func TestServiceConcurrentRunAndDisconnect(t *testing.T) {
 		defer close(done)
 		h.router.ServeHTTP(first, h.request(ctx, "alice", http.MethodPost, "/api/v1/ai/sessions/"+session.ID+"/messages", `{"content":"slow"}`))
 	}()
+	// Wait until the run is in the provider, not only holding the lock: a
+	// client that goes away during setup ends the request before any run,
+	// and nothing is persisted then.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		h.svc.runsMu.Lock()
 		_, running := h.svc.runs[runKey(Caller{AccountID: "ACCT", UserID: "alice"}, session.ID)]
 		h.svc.runsMu.Unlock()
-		if running {
+		h.provider.mu.Lock()
+		inProvider := len(h.provider.inputs) > 0
+		h.provider.mu.Unlock()
+		if running && inProvider {
 			break
 		}
 		if time.Now().After(deadline) {

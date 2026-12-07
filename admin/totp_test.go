@@ -245,7 +245,7 @@ func TestTOTPLockout(t *testing.T) {
 	}
 	clock.add(TOTPPeriod)
 	require.NoError(t, f.as.VerifyTOTP(acct, f.tenantAdmin.user.ID, codeAt(t, other, clock.now(), 0)))
-	assert.Contains(t, f.logs.all(), "rate_limited")
+	assert.Eventually(t, func() bool { return strings.Contains(f.logs.all(), "rate_limited") }, 5*time.Second, 10*time.Millisecond)
 	f.noLeak(t, []string{secret, other, right})
 }
 
@@ -338,7 +338,7 @@ func TestTOTPRouteCallers(t *testing.T) {
 	r = f.as_(f.super, f.adminAccount, "DELETE", "/api/v1/users/me/totp", nil, t)
 	assert.Equal(t, http.StatusNotFound, r.status)
 	assert.True(t, f.totpState(t, f.super, f.adminAccount).Enrolled)
-	assert.Contains(t, f.logs.all(), `"step":"reset"`)
+	assert.Eventually(t, func() bool { return strings.Contains(f.logs.all(), `"step":"reset"`) }, 5*time.Second, 10*time.Millisecond)
 
 	// Deleting a user deletes their enrolment.
 	enrolled, err := f.as.TOTPEnrolled(f.adminAccount, f.super.user.ID)
