@@ -72,6 +72,17 @@ type ControllerConfig struct {
 	// and KeyFile (and the external pair, by SNI) and no client
 	// certificate.
 	WebsocketPort int `json:"websocket_port"`
+
+	// LeafPort, when > 0, opens a leaf listener (docs/NODES.md) with the
+	// server's TLS: the pair from CertFile/KeyFile, the external pair by
+	// SNI, client certificates unless NoClientCertificates. The WebSocket
+	// port then also accepts leaf links.
+	LeafPort int `json:"leaf_port"`
+	// LeafHandshakeFirst makes the leaf listener expect TLS first. Nil
+	// follows HandshakeFirst.
+	LeafHandshakeFirst *bool `json:"leaf_handshake_first,omitempty"`
+	// LeafRemotes are the leaf links this server opens to hubs.
+	LeafRemotes []LeafRemote `json:"-"`
 }
 
 type Controller struct {

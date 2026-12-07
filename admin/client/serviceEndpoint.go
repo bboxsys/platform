@@ -25,6 +25,10 @@ var (
 		"agent_nats",
 		"agent_websocket",
 		"agent_https",
+		// The URLs a node dials for its leaf link (docs/NODES.md): TLS
+		// first behind a passthrough, or WebSocket.
+		"node_leaf",
+		"node_leaf_websocket",
 	}
 )
 

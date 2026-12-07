@@ -125,10 +125,10 @@ user key pair, signs its JWT with the `nodes` account (one year;
 permissions: publish `node.{name}.status` only; subscribe nothing but what
 the leaf protocol itself needs, which the two-server test establishes),
 and issues a client pair from the intermediate CA for the hostname (or the
-name). `LeafURLs` are the admin's `NodeLeafURLs` option (the host sets
-them, for example `tls://hub-leaf.example.com:443` and
-`wss://hub-ws.example.com:443`); with none set pairing answers 503
-`pairing is not configured`, as it does without an intermediate CA.
+name). `LeafURLs` are the service endpoints of kinds `node_leaf` and
+`node_leaf_websocket`, in that order (the host sets them, for example
+`tls://hub-leaf.example.com:443` and `wss://hub-ws.example.com:443`);
+with neither set pairing answers 503 `pairing is not configured`, as it does without an intermediate CA.
 
 Removal (`DELETE nodes/{name}`) adds the node's public key to the `nodes`
 account's revocations, signs the account again and pushes the claims to
