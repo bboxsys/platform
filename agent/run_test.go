@@ -417,8 +417,9 @@ func TestDirectories(t *testing.T) {
 		args                  []string
 		configFile, secretDir string
 	}{
-		{Options{ConfigDir: "/etc/acme", SecretsDir: "/run/acme/secrets"}, nil, "/etc/acme/blackbox-agent.json", "/run/acme/secrets"},
-		{Options{ConfigDir: "/etc/acme"}, []string{"--config-dir", "/tmp/x"}, "/tmp/x/blackbox-agent.json", "/tmp/x/secrets"},
+		{Options{Name: "acme-agent", ConfigDir: "/etc/acme", SecretsDir: "/run/acme/secrets"}, nil, "/etc/acme/acme-agent.json", "/run/acme/secrets"},
+		{Options{Name: "acme-agent", ConfigDir: "/etc/acme"}, []string{"--config-dir", "/tmp/x"}, "/tmp/x/acme-agent.json", "/tmp/x/secrets"},
+		{Options{}, []string{"--config-dir", "/tmp/z"}, "/tmp/z/blackbox-agent.json", "/tmp/z/secrets"},
 		{Options{ConfigDir: "/etc/acme"}, []string{"--config", "/tmp/y/agent.json"}, "/tmp/y/agent.json", "/tmp/y/secrets"},
 	}
 	for _, c := range cases {

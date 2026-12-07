@@ -758,7 +758,8 @@ func main() {
 `--ca-file` (certificate authorities to trust besides the system roots and
 the configuration's `ca`). The configuration directory is `--config-dir`,
 else the directory of `--config`, else `Options.ConfigDir`, else the
-platform default; the file is `--config`, else
+platform default; the file is `--config`, else `{config dir}/{Name}.json`
+when the product sets `Options.ConfigDir`, else
 `{config dir}/blackbox-agent.json`; the secrets directory is
 `--secrets-dir`, else `Options.SecretsDir`, else `{config dir}/secrets`.
 The subcommands:

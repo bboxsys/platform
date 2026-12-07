@@ -167,7 +167,9 @@ func Execute(opts Options) error {
 //
 // The configuration directory is --config-dir, else the directory of
 // --config, else Options.ConfigDir, else the platform's default for the
-// kind. The file is --config, else {config dir}/blackbox-agent.json. The
+// kind. The file is --config, else {config dir}/{Name}.json when the product
+// sets Options.ConfigDir (a directory of its own), else
+// {config dir}/blackbox-agent.json, as before. The
 // secrets directory is --secrets-dir, else Options.SecretsDir, else
 // {config dir}/secrets.
 func (a *app) initConfig() error {
@@ -187,7 +189,11 @@ func (a *app) initConfig() error {
 		a.configDir = a.c.DefaultConfigDir()
 	}
 	if a.configFile == "" {
-		a.configFile = filepath.Join(a.configDir, config.DefaultAgentConfigFilename)
+		name := config.DefaultAgentConfigFilename
+		if a.opts.ConfigDir != "" {
+			name = a.opts.Name + ".json"
+		}
+		a.configFile = filepath.Join(a.configDir, name)
 	}
 	switch {
 	case a.secretsDirFlag != "":
