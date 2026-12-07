@@ -19,6 +19,12 @@ var (
 		"comms_service",
 		"model_gateway",
 		"proxy",
+		// The ways an agent outside the cluster reaches the control plane
+		// (docs/AGENT_PAIRING_AND_SECRETS.md): NATS behind a TLS
+		// passthrough, NATS over WebSocket, the admin API over HTTPS.
+		"agent_nats",
+		"agent_websocket",
+		"agent_https",
 	}
 )
 

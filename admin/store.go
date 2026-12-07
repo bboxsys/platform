@@ -15,6 +15,9 @@ import (
 type Store struct {
 	*store.Store
 	secrets *secretBox
+	// agentNames serializes the writes that keep agent names unique in
+	// an account.
+	agentNames sync.Mutex
 }
 
 type AdminStoreOptions struct {
@@ -279,7 +282,7 @@ func (s *Store) IdentitiesByPublicKey(accountID string, publicKeys []string) (ma
 		return nil, err
 	}
 	for _, a := range *agents {
-		take(a.PublicKey, IdentityName{Kind: IdentityKindAgent, Name: a.Hostname})
+		take(a.PublicKey, IdentityName{Kind: IdentityKindAgent, Name: a.DisplayName()})
 	}
 	if len(found) == len(want) {
 		return found, nil
@@ -325,8 +328,18 @@ func (s *Store) DeleteUser(accountID, userID string) error {
 // ///////////////////////////////////////////////////////////////////////////////////////
 // Agent (Account-Scoped)
 // ///////////////////////////////////////////////////////////////////////////////////////
+
+// NewAgent creates and stores an agent. The agent is named userConfig.Name, which must be a free DNS label
+// (ErrAgentNameInvalid, ErrAgentNameTaken), or when that is empty a free
+// name made from its hostname or host id.
 func (s *Store) NewAgent(userConfig *user.UserConfig) (*user.Agent, error) {
 	signingKeyPair, err := s.GetAccountKeyPair(userConfig.AccountID)
+	if err != nil {
+		return &user.Agent{}, err
+	}
+	s.agentNames.Lock()
+	defer s.agentNames.Unlock()
+	name, err := s.assignAgentName(userConfig.AccountID, userConfig.Name, userConfig.Hostname, userConfig.HostID)
 	if err != nil {
 		return &user.Agent{}, err
 	}
@@ -334,6 +347,7 @@ func (s *Store) NewAgent(userConfig *user.UserConfig) (*user.Agent, error) {
 	if err != nil {
 		return &user.Agent{}, err
 	}
+	agent.Name = name
 	err = s.PutAgent(userConfig.AccountID, agent)
 	if err != nil {
 		return &user.Agent{}, err
@@ -1227,6 +1241,8 @@ func (s *Store) DeleteAccountData(accountID string) error {
 	prefixes := []string{
 		"user", "userPassword", "agent", "service",
 		"apitoken", "invitation", "oauth", "activity", "oidcconn",
+		secretPrefix, secretVersionPrefix, secretGrantPrefix, secretAuditPrefix,
+		pairingPrefix, lastSeenPrefix,
 	}
 	for _, prefix := range prefixes {
 		err := s.DeleteScopedByPrefix(accountID, prefix)
