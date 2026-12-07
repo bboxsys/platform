@@ -69,10 +69,15 @@ wiring a new service or changing any exported surface.
 - `NewAdminServer` type-asserts `Metadata["storeLocation"]` (string) and
   `Metadata["tokenValidMinutes"]` (int) without ok-checks -- omitting
   them panics. See docs/DEVELOPER.md for the full metadata key list.
-- `agent/` is the headless host agent CLI (register with the admin server,
-  then run and follow its config file). Products build their own binary
-  with `agent.Execute(agent.Options{Name: ...})`; `cmd/agent`
-  is the unbranded build. Keep the agent free of product imports. The agent
+- `agent/` is the headless agent CLI (`pair` or `register`, then `run`;
+  or `run --signin kubernetes`; `secret`, `status`, `api`, `services`).
+  `docs/AGENT_PAIRING_AND_SECRETS.md` is its contract with the admin.
+  Products build their own binary with `agent.Execute(agent.Options{Name,
+  ConfigDir, SecretsDir})`; `cmd/agent` is the unbranded build. Keep the
+  agent free of product imports. It never skips TLS verification (system
+  roots plus the configuration's CA plus `--ca-file`) and never logs a
+  token, seed, key or secret value; `agent/secrets` writes the granted
+  secrets as 0600 files replaced by rename. The agent
   publishes its logs on `sys.log.agent` inside its tenant account; the
   admin collects per account (`StartCollectors`), never from SYS alone.
 - Fatal-on-error paths that exit the process: `controller.NewController`

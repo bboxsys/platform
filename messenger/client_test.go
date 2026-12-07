@@ -12,7 +12,7 @@ func TestTLSConfigServerName(t *testing.T) {
 	}{
 		{"tls://nats.example.com:4222", "", "nats.example.com"},
 		{"wss://nats.example.com", "", "nats.example.com"},
-		{"tls://10.0.0.1:4222", "nats.example.com", "nats.example.com"},
+		{"tls://192.0.2.1:4222", "nats.example.com", "nats.example.com"},
 		{"", "", "localhost"},
 	}
 	for _, c := range cases {

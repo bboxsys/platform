@@ -100,7 +100,8 @@ A pairing token lets one host become one agent, once.
   unexpired) answers `{"jwt", "jwt_expires_at"}`.
 - Without a bearer, a paired host whose JWT expired renews with proof of
   its seed: `{"public_key", "at": "<RFC 3339>", "signature": "<base64url
-  of the nkey signature of renew:{public_key}:{at}>"}`, `at` within five
+  (no padding) of the nkey signature of renew:{public_key}:{at}>"}`, with
+  `X-Blackbox-AccountID` set, `at` within five
   minutes of the server's clock. Kind `kubernetes` agents cannot; they
   sign in again.
 - Pairing, sign-in, renewal and every secret read set the agent's
@@ -213,11 +214,17 @@ old one expires.
   client fetches every granted secret, writes
   `{secrets-dir}/{name}/{key}` (0600, directory 0700, replaced
   atomically) and `{secrets-dir}/{name}/.version`, and follows
-  `secrets.rotated.>` on NATS or polls over HTTPS.
+  `secrets.rotated.>` on NATS or polls over HTTPS. A secret that leaves the
+  granted list loses its directory. The running agent records its
+  transport in `{config-dir}/status.json`.
 - `secret get NAME [KEY]`: prints one value (the only key when KEY is
   omitted and there is one) from the files, or fetched once when the files
   are absent.
 - `secret list`, `status`: names and versions; transport, name, account,
   public key, JWT expiry.
 
-`agent.Options` gains `ConfigDir` and `SecretsDir` defaults per product.
+`agent.Options` gains `ConfigDir` and `SecretsDir` defaults per product
+(`--config-dir`, `--secrets-dir` override them; the secrets default is
+`{config-dir}/secrets`), and the root command `--ca-file`. `register`
+verifies the admin server like every other call: system roots plus
+`--ca-file`.

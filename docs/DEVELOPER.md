@@ -521,6 +521,9 @@ controller.NewController(controller.ControllerConfig{
     JetStream, StoreDir,                    // off by default; StoreDir required when on
     JetStreamMaxMemory, JetStreamMaxStore,  // bytes over all streams; 0 lets the server choose
     JetStreamDomain,                        // empty is the default domain
+    HandshakeFirst, HandshakeFirstFallback, // TLS before INFO; INFO after 300 ms for clients that wait
+    ExternalCertPEM, ExternalKeyPEM,        // a second pair, served to clients whose SNI names it
+    WebsocketPort,                          // NATS over WebSocket, TLS, no client certificate
 })
 // Start() blocks until ReadyForConnections (Fatal on 10s timeout); Close()
 ```
@@ -557,10 +560,22 @@ user JWT and nkey as before. Set it where clients have no such
 certificate. An OpenShift service-serving certificate is for server
 authentication only, and the server refuses it in the TLS handshake
 (`x509: certificate specifies an incompatible key usage`), before it looks
-at the JWT. The messenger client is unchanged: it still needs a
-certificate and key that parse, and never sends them to a server that does
-not ask. The resolver connection is the same either way.
-`controller/clientcert_test.go` pins both modes.
+at the JWT. The messenger client sends its certificate only to a server
+that asks, and may have none. The resolver connection is the same either
+way. `controller/clientcert_test.go` pins both modes.
+
+For agents that reach the controller from outside
+(`docs/AGENT_PAIRING_AND_SECRETS.md`): `HandshakeFirst` lets a client start
+TLS before the server's INFO, as a passthrough route needs, while clients
+inside that wait for INFO still get it after `HandshakeFirstFallback`.
+`ExternalCertPEM` and `ExternalKeyPEM` add a second pair after the service
+pair; Go's TLS stack picks the first pair whose names match the client's
+SNI and the first pair when none does, so the service pair stays the
+default and the external one answers only its own names. The resolver
+presents the service pair alone. `WebsocketPort` serves NATS over
+WebSocket with `CertFile` and `KeyFile` (and the external pair by SNI), no
+client certificate, and operator-mode JWT authentication.
+`controller/external_test.go` covers the three.
 
 OperatorJWT/SystemAccountID come from config or, in the all-in-one
 process, from `adminServer.GetOperatorJWT()` / `GetSysAccountID()`.
@@ -620,34 +635,78 @@ port after the monitoring port.
 (`AgentConfigFromFile`, `NewAgent`, `Start`) with SR-IOV PF/VF management
 on Linux.
 
-**agent** -- the headless host agent CLI built on `host`. A product ships
-its own binary by branding the command:
+**agent** -- the headless agent CLI built on `host`, for a host or a pod
+(`docs/AGENT_PAIRING_AND_SECRETS.md` is the contract). A product ships its
+own binary by branding the command and naming its directories:
 
 ```go
 import "github.com/bboxsys/platform/agent"
 
 func main() {
-    if err := agent.Execute(agent.Options{Name: "acme-agent"}); err != nil {
+    if err := agent.Execute(agent.Options{
+        Name:       "acme-agent",              // binary name, logger application
+        ConfigDir:  "/etc/acme-agent",          // default: ~/.config/blackbox, /etc/blackbox with --as-service
+        SecretsDir: "/run/acme-agent/secrets",  // default: {config dir}/secrets
+    }); err != nil {
         os.Exit(1)
     }
 }
 ```
 
-`agent.NewCommand(opts)` returns the cobra root (`--config`, `--as-service`)
-with four subcommands: `register`, `run`, `api`, and `services`.
-`register -a <accountID> -u <adminServerURL> -t <token>`
-POSTs `{account_id, hostname, host_id}` to `/api/v1/agents/configuration`
-(with `X-Bboxsys-AccountID` and a bearer token) and writes the returned
-agent configuration verbatim to `--config`, defaulting to
-`config.DefaultAgentConfigFullPath()` (`blackbox-agent.json`; `--as-service`
-selects /etc/blackbox). The file is JSON whatever its extension. `run` loads
-it with `host.AgentConfigFromFile`, applies PF configs, starts the agent and
-blocks: an in-place write to the file closes the running agent and starts a
-new one from the updated file, SIGINT/SIGTERM close it and exit. Editors
-that replace the file by rename are not detected by the watcher.
-Registration skips TLS verification because the host does not trust the
-internal PKI until registration delivers the CA. `cmd/agent` is the
-unbranded build; a product wraps it under its own name.
+`agent.NewCommand(opts)` returns the cobra root. Its persistent flags are
+`--config` (the configuration file), `--config-dir`, `--as-service` and
+`--ca-file` (certificate authorities to trust besides the system roots and
+the configuration's `ca`). The configuration directory is `--config-dir`,
+else the directory of `--config`, else `Options.ConfigDir`, else the
+platform default; the file is `--config`, else
+`{config dir}/blackbox-agent.json`; the secrets directory is
+`--secrets-dir`, else `Options.SecretsDir`, else `{config dir}/secrets`.
+The subcommands:
+
+- `pair TOKEN` redeems a pairing token from the console (`bbp1.` plus
+  base64url of `{u, a, s}`): `POST {u}/api/v1/agents/pair` with
+  `X-Blackbox-AccountID: a`, and writes the `AgentConfiguration` answer
+  to the configuration file (0600, replaced by rename).
+- `run` reads that file, connects, and blocks until SIGINT or SIGTERM.
+  It tries the configuration's `transports` in order (`nats`, then
+  `websocket`, then `https`; a configuration from `register` has only
+  `controller_url`), three attempts each, and from a later transport tries
+  the first again every five minutes. It renews the JWT at three quarters
+  of its lifetime (`POST /api/v1/agents/renew` with the JWT as bearer, or
+  with the seed's proof once it has expired), writes it back into the file
+  (other keys untouched, 0600) and reconnects NATS with it
+  (`messenger.Client.SetJWT`, `Reconnect`). A write to the file by anyone
+  else restarts the agent with it. With `--signin kubernetes --admin-url
+  URL [--token-file F]` (default the pod's ServiceAccount token) it signs
+  in instead (`POST /api/v1/agents/signin`), keeps the configuration in
+  memory, and signs in again before each expiry, reading the token file
+  afresh. The granted secrets go to `{secrets-dir}/{name}/{key}` (0600,
+  directories 0700, each file replaced by rename) and
+  `{secrets-dir}/{name}/.version`, written last; a secret no longer
+  granted loses its directory. Over NATS the agent follows
+  `secrets.rotated.>` and reads the list again on every reconnect; over
+  HTTPS it polls `GET /api/v1/agents/me/secrets` every 60 s, and three
+  failed polls in a row send it back to choosing a transport. Its admin
+  calls go over the chosen transport: natsapi on a NATS connection, else
+  HTTPS with the JWT as bearer and `X-Blackbox-AccountID`. It records how
+  it is connected in `{config dir}/status.json` (no secret in it).
+- `secret get NAME [KEY]` prints one value as is from the files (KEY may
+  be left out when the secret has one key); without the files it reads the
+  value once with the paired configuration and writes nothing.
+  `secret list` prints names and versions from the files, else the
+  granted list. `status [--json]` prints name, kind, account, public key,
+  JWT expiry and transport.
+- `register -a <accountID> -u <adminServerURL> -t <token>` is the older way
+  in for a super administrator: it POSTs `{account_id, hostname, host_id}`
+  to `/api/v1/agents/configuration` and writes the answer to the
+  configuration file.
+
+Every connection verifies the server against the system roots plus the
+configuration's `ca` and `--ca-file`; nothing skips verification, so
+`pair` and `register` against an admin server on the internal PKI need its
+CA in `--ca-file`. No log line carries a token, a seed, a key or a secret
+value. The PF configs of a configuration are applied at each start.
+`cmd/agent` is the unbranded build; a product wraps it under its own name.
 
 `api METHOD PATH` calls any service's HTTP API over the controller with
 the agent's own credentials (section 12): `--data` takes inline JSON,
@@ -658,7 +717,8 @@ to stderr, and the exit code is 1 for a status of 400 or more, a path
 outside `/api/`, or no responder. `services` lists what answers the nats
 micro `$SRV.INFO` request in the agent's account, one line per service
 with its endpoint subjects, or the raw documents with `--json`. Both read
-the registration file, so they work wherever `run` works.
+the configuration file and connect over its first `nats` or `websocket`
+transport that answers.
 
 What the agent may do is decided at registration. The configuration
 request accepts `roles` (an agent with `administrator` passes
@@ -733,9 +793,14 @@ mc, _ := messenger.NewClient(&messenger.ClientOptions{
     Application, Component, AccountID,
     PrivateKey, Certificate, CA,      // mTLS PEMs
     JWT, Seed,                        // from admin ServiceCredentials
-    ControllerURL,                    // TLS ServerName derives from its host
-})
+    ControllerURL,                    // tls://host:port, or wss://host:port for WebSocket
+    HandshakeFirst,                   // start TLS before INFO (a passthrough route)
+    ServerName,                       // TLS name when not the URL's host
+    SystemRoots,                      // trust the system roots besides CA
+})                                    // Certificate/PrivateKey may be empty (WebSocket)
 mc.Connect()                          // FATAL (exits) on failure
+mc, err := messenger.Dial(opts)       // one attempt, the error answered (choosing a transport)
+mc.SetJWT(jwt); mc.Reconnect()        // present a renewed JWT; reconnect with it now
 mc.Publish(subject, obj)              // JSON-encoded conn
 mc.Subscribe(subject, func(obj interface{}) {})   // typed handlers work too:
 //   Subscribe(subj, func(subj, reply string, msg *SomeStruct) {})
@@ -745,7 +810,8 @@ messenger.NewClientFromConn(nc, app, component)  // wrap an existing *nats.Conn
                                       // (embedded server, tests); no mTLS/JWT
 ```
 
-Reconnect: retry-on-failed-connect, wait 10m, max 600 reconnects.
+Reconnect: retry-on-failed-connect (`NewClient`), 1 s between attempts,
+at most 600 (ten minutes), then the connection closes.
 
 ---
 
