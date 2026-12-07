@@ -3,7 +3,10 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
+	"time"
 
 	admin "github.com/bboxsys/platform/admin/client"
 	"github.com/bboxsys/platform/user"
@@ -172,13 +175,67 @@ type Grant struct {
 	ManagedBy string `json:"managed_by,omitempty"`
 }
 
-// PutManagedGrant writes a managed grant. Contract stub.
-func (s *Server) PutManagedGrant(g Grant) error { return errNotImplemented }
+// ErrNotManaged is returned by DeleteManagedGrant and PutManagedGrant for
+// an identity whose stored grant an administrator set: a host never
+// overwrites or removes it.
+var ErrNotManaged = errors.New("gateway: the identity's grant is not managed")
 
-// DeleteManagedGrant removes a managed grant. Contract stub.
-func (s *Server) DeleteManagedGrant(identity string) error { return errNotImplemented }
+// PutManagedGrant writes a managed grant: g.ManagedBy names what defines
+// it (a BrianAgent), and the grant routes refuse to change it. Every alias
+// must exist ("*" allows all). A grant an administrator set for the same
+// identity is not replaced (ErrNotManaged).
+func (s *Server) PutManagedGrant(g Grant) error {
+	if !validIdentity(g.Identity) {
+		return errors.New("gateway: managed grant: the identity is not valid")
+	}
+	if strings.TrimSpace(g.ManagedBy) == "" {
+		return errors.New("gateway: managed grant: managed_by is required")
+	}
+	aliases := cleanAliases(g.Aliases)
+	for _, a := range aliases {
+		if _, ok := s.cfg.Aliases[a]; !ok && a != AllAliases {
+			return fmt.Errorf("gateway: managed grant: no alias %q", a)
+		}
+	}
+	budget, field, err := cleanBudget(g.Budget)
+	if err != nil {
+		return fmt.Errorf("gateway: managed grant: %s %w", field, err)
+	}
+	if old, err := s.getGrant(g.Identity); err == nil && old.ManagedBy == "" {
+		return ErrNotManaged
+	} else if err != nil && !errors.Is(err, errGrantNotFound) {
+		return err
+	}
+	g.Aliases, g.Budget = aliases, budget
+	g.UpdatedBy = g.ManagedBy
+	g.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	if err := s.putGrant(g); err != nil {
+		return err
+	}
+	s.Logger.InfoE().Str("identity", g.Identity).Strs("aliases", aliases).Str("managedBy", g.ManagedBy).Msg("gateway: managed grant set")
+	return nil
+}
 
-var errNotImplemented = errors.New("gateway: not implemented")
+// DeleteManagedGrant removes a managed grant. An identity without a stored
+// grant is not an error; one whose grant an administrator set is
+// ErrNotManaged and keeps it.
+func (s *Server) DeleteManagedGrant(identity string) error {
+	g, err := s.getGrant(identity)
+	if errors.Is(err, errGrantNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if g.ManagedBy == "" {
+		return ErrNotManaged
+	}
+	if _, err := s.deleteGrant(identity); err != nil {
+		return err
+	}
+	s.Logger.InfoE().Str("identity", identity).Str("managedBy", g.ManagedBy).Msg("gateway: managed grant deleted")
+	return nil
+}
 
 const grantPrefix = "gateway_grant:"
 

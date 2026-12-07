@@ -93,3 +93,52 @@ func ReadOnlyAPIPermissions(services ...string) *NATSPermissions {
 	}
 	return &NATSPermissions{PublishAllow: allow}
 }
+
+// Subjects an agent session needs beyond its own permissions: rotation
+// notices and replies to subscribe to, the admin API to call
+// (docs/AGENT_PAIRING_AND_SECRETS.md).
+var (
+	AgentSessionSubscribeSubjects = []string{"secrets.rotated.>", "_INBOX.>"}
+	AgentSessionPublishSubjects   = []string{"api.admin_service.>"}
+)
+
+// AgentSessionPermissions returns the permissions written into an agent
+// JWT that pairing, sign-in or renewal issues: the agent's own, with
+// AgentSessionSubscribeSubjects and AgentSessionPublishSubjects added to
+// an allow list that exists. An unrestricted agent (nil or empty) stays
+// unrestricted, since it may use those subjects already. Deny lists are
+// kept as they are.
+func AgentSessionPermissions(p *NATSPermissions) *NATSPermissions {
+	if p.IsEmpty() {
+		return nil
+	}
+	out := &NATSPermissions{
+		PublishAllow:   append([]string(nil), p.PublishAllow...),
+		PublishDeny:    append([]string(nil), p.PublishDeny...),
+		SubscribeAllow: append([]string(nil), p.SubscribeAllow...),
+		SubscribeDeny:  append([]string(nil), p.SubscribeDeny...),
+	}
+	if len(out.PublishAllow) > 0 {
+		out.PublishAllow = appendMissing(out.PublishAllow, AgentSessionPublishSubjects...)
+	}
+	if len(out.SubscribeAllow) > 0 {
+		out.SubscribeAllow = appendMissing(out.SubscribeAllow, AgentSessionSubscribeSubjects...)
+	}
+	return out
+}
+
+func appendMissing(list []string, subjects ...string) []string {
+	for _, s := range subjects {
+		found := false
+		for _, have := range list {
+			if have == s {
+				found = true
+				break
+			}
+		}
+		if !found {
+			list = append(list, s)
+		}
+	}
+	return list
+}

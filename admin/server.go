@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bboxsys/platform/admin/email"
@@ -68,6 +69,14 @@ type AdminServer struct {
 	// that PushAccountClaims has not yet sent to the controller.
 	claimUpdates   []string
 	claimUpdatesMu sync.Mutex
+	// Agent pairing, sign-in and secrets (managed_agents.go, pairing.go,
+	// secrets_vault.go).
+	signIn        SignInVerifier
+	signInMu      sync.RWMutex
+	pairingMu     sync.Mutex
+	renewProofs   map[string]time.Time
+	vaultMu       sync.Mutex
+	secretOverlap atomic.Int64
 }
 
 func (adminServer *AdminServer) Ready() bool {
@@ -352,36 +361,18 @@ func (adminServer *AdminServer) AgentConfiguration(aco *user.AgentConfigurationO
 	if err != nil {
 		return &ac, err
 	}
-	ac.ControllerURL = serviceEndpoints["controller_service"].URL
+	ac.ControllerURL = serviceEndpoints[endpointController].URL
 	ac.HostID = agent.HostID
 	ac.AccountID = account.ID
-	// todo: create a new token for each request
+	ac.Name = agent.Name
+	ac.Kind = agent.Kind
+	ac.Transports, ac.AdminURL = agentTransports(serviceEndpoints, agent.Kind)
+	// Registration hands out the stored token, which does not expire;
+	// pairing, sign-in and renewal issue expiring ones.
 	ac.JWT = agent.Token
 	ac.Seed = agent.Seed
-	if adminServer.intermediateCA == nil {
-		return &ac, errors.New("agent: configuration: no intermediate CA configured (admin_server.intermediate_{ca,cert,key}_file)")
-	}
-	cert, key, err := adminServer.intermediateCA.NewCertificate(aco.Hostname, []string{aco.Hostname}, []string{})
-	if err != nil {
+	if err := adminServer.addAgentTLS(&ac, aco.Hostname); err != nil {
 		return &ac, err
-	}
-	ac.Certificate = cert
-	ac.PrivateKey = key
-	if err != nil {
-		return &ac, err
-	}
-	caChain, err := adminServer.intermediateCA.Chain()
-	if err != nil {
-		return &ac, err
-	}
-	// The agent verifies the controller's certificate with this bundle, so
-	// it needs the CA the services trust as well as its own issuing chain.
-	ac.CA = caChain
-	if adminServer.ServerOptions != nil && len(adminServer.ServerOptions.CA) > 0 {
-		if len(ac.CA) > 0 && ac.CA[len(ac.CA)-1] != '\n' {
-			ac.CA.Append(pki.Certificate("\n"))
-		}
-		ac.CA.Append(pki.Certificate(adminServer.ServerOptions.CA))
 	}
 	return &ac, nil
 }
@@ -762,14 +753,43 @@ func (adminServer *AdminServer) AddHandlers() {
 	/////////////////////////////////////////////////////////////////////////////////////////
 	// Service Management (super admin only)
 	/////////////////////////////////////////////////////////////////////////////////////////
-	adminServer.Router.HandleFunc("/api/v1/services", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetServices)).Methods("GET")
+	// Account administrators list their own account's services (the grant
+	// picker of the secrets page); super admins the ADMIN account's.
+	adminServer.Router.HandleFunc("/api/v1/services", adminServer.auth.RequireAdmin(adminAccountID, adminServer.GetServices)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/services", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.NewService)).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/services/{id}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.DeleteService)).Methods("DELETE")
 
 	/////////////////////////////////////////////////////////////////////////////////////////
-	// Agent Management (super admin only)
+	// Agent pairing, sign-in and renewal (pairing.go). Pair and sign-in
+	// carry no bearer; renew takes one or a signed proof.
 	/////////////////////////////////////////////////////////////////////////////////////////
-	adminServer.Router.HandleFunc("/api/v1/agents", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetAgents)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/agents/pair", adminServer.PairAgent).Methods("POST")
+	adminServer.Router.HandleFunc("/api/v1/agents/signin", adminServer.SignInAgent).Methods("POST")
+	adminServer.Router.HandleFunc("/api/v1/agents/renew", adminServer.RenewAgent).Methods("POST")
+	adminServer.Router.HandleFunc("/api/v1/agents/me/secrets", adminServer.auth.Bearer(adminServer.GetMySecrets)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/pairing-tokens", adminServer.auth.Bearer(adminServer.GetPairingTokens)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/pairing-tokens", adminServer.auth.Bearer(adminServer.CreatePairingToken)).Methods("POST")
+	adminServer.Router.HandleFunc("/api/v1/pairing-tokens/{id}", adminServer.auth.Bearer(adminServer.DeletePairingToken)).Methods("DELETE")
+	adminServer.Router.HandleFunc("/api/v1/managed-agents", adminServer.auth.Bearer(adminServer.GetManagedAgents)).Methods("GET")
+
+	/////////////////////////////////////////////////////////////////////////////////////////
+	// Secrets (secrets_vault.go): account administrators manage, granted
+	// identities read values. The handlers decide who may do what.
+	/////////////////////////////////////////////////////////////////////////////////////////
+	adminServer.Router.HandleFunc("/api/v1/secrets", adminServer.auth.Bearer(adminServer.GetSecrets)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/secrets/{name}", adminServer.auth.Bearer(adminServer.GetSecret)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/secrets/{name}", adminServer.auth.Bearer(adminServer.PutSecret)).Methods("PUT")
+	adminServer.Router.HandleFunc("/api/v1/secrets/{name}", adminServer.auth.Bearer(adminServer.DeleteSecret)).Methods("DELETE")
+	adminServer.Router.HandleFunc("/api/v1/secrets/{name}/value", adminServer.auth.Bearer(adminServer.GetSecretValue)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/secrets/{name}/audit", adminServer.auth.Bearer(adminServer.GetSecretAudit)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/secrets/{name}/grants/{identity}", adminServer.auth.Bearer(adminServer.PutSecretGrant)).Methods("PUT")
+	adminServer.Router.HandleFunc("/api/v1/secrets/{name}/grants/{identity}", adminServer.auth.Bearer(adminServer.DeleteSecretGrant)).Methods("DELETE")
+
+	/////////////////////////////////////////////////////////////////////////////////////////
+	// Agent Management (super admin only; account administrators list
+	// their own account's agents)
+	/////////////////////////////////////////////////////////////////////////////////////////
+	adminServer.Router.HandleFunc("/api/v1/agents", adminServer.auth.RequireAdmin(adminAccountID, adminServer.GetAgents)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/agents", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.NewAgent)).Methods("POST")
 
 	adminServer.Router.HandleFunc("/api/v1/agents/{id}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.DeleteAgent)).Methods("DELETE")
@@ -2260,8 +2280,8 @@ func (adminServer *AdminServer) GetServiceCredentials(w http.ResponseWriter, r *
 // Agent
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-// GetAgents lists the account's agents, by hostname. See writeList for
-// paging.
+// GetAgents lists the account's agents, by name (else hostname), each
+// with its last_seen. See writeList for paging.
 func (adminServer *AdminServer) GetAgents(w http.ResponseWriter, r *http.Request) {
 	accountID := AccountIDFromContext(r.Context())
 	agents, err := adminServer.st.GetAgents(accountID)
@@ -2270,7 +2290,11 @@ func (adminServer *AdminServer) GetAgents(w http.ResponseWriter, r *http.Request
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		return
 	}
-	writeList(w, r, *agents, func(a, b user.Agent) bool { return nameOrder(a.Hostname, a.ID, b.Hostname, b.ID) })
+	for i := range *agents {
+		a := &(*agents)[i]
+		a.LastSeen = adminServer.st.agentLastSeen(accountID, a.PublicKey)
+	}
+	writeList(w, r, *agents, func(a, b user.Agent) bool { return nameOrder(a.DisplayName(), a.HostID, b.DisplayName(), b.HostID) })
 }
 
 func (adminServer *AdminServer) NewAgent(w http.ResponseWriter, r *http.Request) {
@@ -2294,7 +2318,14 @@ func (adminServer *AdminServer) NewAgent(w http.ResponseWriter, r *http.Request)
 				userConfig.Permissions = nil
 			}
 			u, err := adminServer.st.NewAgent(&userConfig)
-			if err != nil {
+			switch {
+			case errors.Is(err, ErrAgentNameInvalid):
+				writeErrorJSON(w, http.StatusBadRequest, "name must be a DNS label")
+				return
+			case errors.Is(err, ErrAgentNameTaken):
+				writeErrorJSON(w, http.StatusConflict, "another agent of the account has the name")
+				return
+			case err != nil:
 				http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 				adminServer.Logger.ErrorE().Err(err).Msg("new user: error creating new agent")
 				return
@@ -2332,14 +2363,27 @@ func (adminServer *AdminServer) DeleteService(w http.ResponseWriter, r *http.Req
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// DeleteAgent deletes the agent with the host id, its secret grants and
+// its pairing tokens. A managed agent answers 409.
 func (adminServer *AdminServer) DeleteAgent(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id := vars["id"]
 	accountID := AccountIDFromContext(r.Context())
-	err := adminServer.st.DeleteAgent(accountID, id)
+	adminServer.st.agentNames.Lock()
+	defer adminServer.st.agentNames.Unlock()
+	var err error
+	if agent, gerr := adminServer.st.GetAgentByHostID(accountID, id); gerr == nil {
+		if refuseManagedAgent(w, agent) {
+			return
+		}
+		err = adminServer.deleteAgentData(accountID, agent)
+	} else {
+		err = adminServer.st.DeleteAgent(accountID, id)
+	}
 	if err != nil {
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		adminServer.Logger.ErrorE().Err(err).Msg("error deleting agent")
+		return
 	}
 	adminServer.Logger.InfoE().Str("agentID", id).Msg("agent deleted")
 
@@ -2358,6 +2402,11 @@ func (adminServer *AdminServer) NewAgentConfiguration(w http.ResponseWriter, r *
 			http.Error(w, "invalid request body", http.StatusBadRequest)
 			adminServer.Logger.ErrorE().Err(err).Msg("NewAgentConfiguration: error unmarshaling body")
 			return
+		}
+		if aco.AccountID != "" && aco.HostID != "" {
+			if agent, err := adminServer.st.GetAgentByHostID(aco.AccountID, aco.HostID); err == nil && refuseManagedAgent(w, agent) {
+				return
+			}
 		}
 		agentConfiguration, err := adminServer.AgentConfiguration(&aco)
 		if err != nil {

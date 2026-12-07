@@ -18,15 +18,17 @@ and `messenger/client.go`. Change this file and the stubs together.
   a kind (`kubernetes` or `host`), its roles and the names of the secrets
   it may read. The console shows it read-only; the console's and the API's
   writes to it, to its secret grants and to its gateway grant answer 409
-  with `{"error": "managed by <managed_by>"}`.
+  with `{"error": "managed by <managed_by>"}` (the gateway's grant routes
+  in the gateway's own error shape, message `managed by <managed_by>`).
 - An unmanaged agent is one the console created, or one that paired with a
   token minted for a name no managed agent has.
 - Agent user JWTs issued by pairing, sign-in and renewal expire:
   `KubernetesJWTLifetime` (60 minutes) for kind `kubernetes`,
   `HostJWTLifetime` (24 hours) for every other agent. The NATS server
   closes a connection when its JWT expires; the agent renews first.
-- Deleting an agent deletes its identity, its grants and its pairing
-  tokens. Its bearer stops at once (it is no longer in the store); its
+- Deleting an agent deletes its identity, its secret grants and its
+  pairing tokens; the host removes its gateway grant
+  (`DeleteManagedGrant`), since the admin does not hold the gateway. Its bearer stops at once (it is no longer in the store); its
   NATS connection ends no later than its JWT's expiry.
 - The seed stays on the server for managed agents and is handed over TLS
   at each pairing and sign-in, as `AgentConfiguration` does today; an
@@ -53,6 +55,9 @@ The admin fills them from the service endpoint map:
   `handshake_first`), `websocket` from `agent_websocket`, `https` from
   `agent_https`; each that is absent is left out. With none of the three,
   `controller_service` and `admin_service` as for kubernetes.
+
+`agent_nats`, `agent_websocket` and `agent_https` are valid kinds of the
+service endpoint map.
 
 `AdminURL` is the `https` transport's URL, used for renewal. The CA bundle
 (`ca`) is the intermediate's chain plus the server CA, as today; the agent
@@ -81,6 +86,10 @@ A pairing token lets one host become one agent, once.
   wrong, spent or expired token is 401 `{"error": "pairing token not
   valid"}`, the same for all three. One audit line: account, agent name,
   hostname, outcome; never the token.
+- A token for a name no agent has creates an unmanaged agent of kind
+  `host`, keyed by `host_id` when it is free. A token for an existing host
+  agent (managed, or unmanaged and pairing again) hands that agent, with
+  its nkey, its configuration again.
 
 ## Sign-in (Kubernetes)
 
@@ -97,12 +106,14 @@ A pairing token lets one host become one agent, once.
 ## Renewal
 
 - `POST /api/v1/agents/renew` with the agent's JWT as bearer (valid,
-  unexpired) answers `{"jwt", "jwt_expires_at"}`.
+  unexpired) answers `{"jwt", "jwt_expires_at"}`. Both forms send
+  `X-Blackbox-AccountID` (the NATS bridge sets it); a refusal is 401
+  `{"error": "renewal refused"}`.
 - Without a bearer, a paired host whose JWT expired renews with proof of
   its seed: `{"public_key", "at": "<RFC 3339>", "signature": "<base64url
   (no padding) of the nkey signature of renew:{public_key}:{at}>"}`, with
-  `X-Blackbox-AccountID` set, `at` within five
-  minutes of the server's clock. Kind `kubernetes` agents cannot; they
+  `X-Blackbox-AccountID` set, `at` within five minutes of the server's
+  clock, each proof accepted once. Kind `kubernetes` agents cannot; they
   sign in again.
 - Pairing, sign-in, renewal and every secret read set the agent's
   `last_seen`.
@@ -116,7 +127,9 @@ store's secrets key. Values are written and never shown again to a
 person; only a granted identity reads them.
 
 Account administrators of the secret's account (a super administrator for
-any):
+any, naming it with `?account_id=`, which an account administrator cannot
+use). An administrator is a user with the administrator role; agents and
+services never are:
 
 - `GET /api/v1/secrets`: `[SecretView]`.
 - `GET /api/v1/secrets/{name}`: `SecretView`.
@@ -126,7 +139,10 @@ any):
 - `DELETE /api/v1/secrets/{name}`: `{"name", "deleted"}`; its grants and
   versions go, its audit stays until it ages out.
 - `PUT /api/v1/secrets/{name}/grants/{identity}`, `DELETE` the same:
-  grant or revoke one identity (a public key). A managed grant is 409.
+  grant or revoke one identity (the public key of an agent or a service
+  of the account; a person is 400, so no person ever reads a value). The
+  body, `{}` or none, is ignored; both answer `SecretView`. A managed
+  agent or a managed grant is 409.
 - `GET /api/v1/secrets/{name}/audit?limit=100`: `[AuditRecord]`, newest
   first.
 
@@ -144,7 +160,7 @@ Granted identities:
   identity without a grant, and a secret that does not exist, are both
   404 `{"error": "secret not found"}`.
 - `GET /api/v1/agents/me/secrets`: `[{"name", "version"}]`, the secrets the
-  caller is granted and their current versions (missing ones left out).
+  caller (any identity on record) is granted and their current versions (missing ones left out).
   Not audited.
 
 Rotation: a new version keeps the previous one readable for the overlap
@@ -155,8 +171,10 @@ Rotation: a new version keeps the previous one readable for the overlap
 
 Audit: one `AuditRecord` per value read, write, grant, revoke and delete:
 `{"at", "identity", "identity_name", "action": "read|write|grant|revoke|delete",
-"secret", "version", "transport": "nats|https", "outcome": "ok|denied|not_found"}`.
-Kept 90 days in the admin store. Never a value.
+"secret", "version", "transport": "nats|https|local", "outcome": "ok|denied|not_found"}`.
+`local` is `ImportSecret`. A read without a grant is `denied`, a refused
+management write `denied` in the caller's account. Kept 90 days in the
+admin store. Never a value.
 
 Import: `ImportSecret` writes a new version only when the values differ
 from the current version's, as `import:<source>`. A host calls it at start
@@ -171,6 +189,11 @@ Every secret route is under `/api/v1/`, so the NATS bridge serves it as
 administrator sees every account): `[{"name", "account_id", "managed_by",
 "kind", "roles", "secrets", "missing_secrets", "public_key", "paired",
 "last_seen"}]`.
+
+`GET /api/v1/agents` and `GET /api/v1/services` are open to account
+administrators for their own account's identities (the grant picker);
+super administrators are unchanged. An agent there carries `name`,
+`kind`, `managed_by` and `last_seen`.
 
 ## Gateway
 
