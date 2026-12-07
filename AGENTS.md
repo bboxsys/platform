@@ -45,6 +45,17 @@ wiring a new service or changing any exported surface.
   fixed by the route (`/api/v1/apitokens` vs `/api/v1/accounts/me/apitokens`),
   never read from the body. Backend code that uses a credential reads it
   through `Store.GetAPITokenVisibleTo` or `GetAPITokensByResource`.
+- Agent pairing, sign-in and the secrets vault follow
+  `docs/AGENT_PAIRING_AND_SECRETS.md` (`admin/managed_agents.go`,
+  `pairing.go`, `secrets_vault.go`; DEVELOPER.md section 3). A pairing
+  token, a sign-in credential and a secret value never reach a log, an
+  error, a list view or an audit record; values are sealed with the
+  store's secrets key and read only by granted agents and services, never
+  by a person. Managed agents and their grants are written by the host
+  (`ApplyManagedAgent`, `gateway.Server.PutManagedGrant`); the routes
+  answer 409 `managed by ...` for them. Routes that carry credentials or
+  values are tagged `Auth` in `openapi.json`, and every `/api/v1` route is
+  documented there (`TestOpenAPIDocumentsRoutes`).
 - A token that authenticates with OIDC instead of a static bearer keeps
   its mode and settings in metadata tags (`oidc_auth_mode`, `oidc_issuer`,
   ...) and its client secret/password/refresh token as one sealed JSON

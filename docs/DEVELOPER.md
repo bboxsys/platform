@@ -116,7 +116,9 @@ type IdentityStore interface {
 unknown kind), `EndpointKinds()`. Valid kinds: login_service,
 admin_service, proxy_service, messenger_service, blackbox_service,
 media_service, queue_service, controller_service, host_service,
-comms_service, model_gateway, proxy. The SPA bootstraps from the unauthenticated
+comms_service, model_gateway, proxy, and agent_nats, agent_websocket,
+agent_https (the ways an agent outside the cluster reaches the control
+plane; section 3, Agents). The SPA bootstraps from the unauthenticated
 `/serviceendpoints/` route.
 
 **Tenant lifecycle over NATS** (`admin/client/messages.go`):
@@ -431,6 +433,104 @@ NewIssuer(t, authMethods...)` is a TLS fake provider for tests.
 (STARTTLS submission; Google Workspace app password in production),
 `NewNoopSender` (logs the token). SMTP is chosen only when host, username,
 password, from, AND invite_accept_url are all set.
+
+### Agents: pairing, sign-in and secrets (managed_agents.go, pairing.go, secrets_vault.go)
+
+The contract is [AGENT_PAIRING_AND_SECRETS.md](AGENT_PAIRING_AND_SECRETS.md);
+this is how the admin builds it.
+
+**Names and managed agents.** Every agent created from now on has a
+`name`, a DNS label unique in its account (`Store.NewAgent` takes
+`UserConfig.Name` or makes one from the hostname; `ErrAgentNameTaken`,
+`ErrAgentNameInvalid`). A host defines managed agents in Go:
+
+```go
+st, err := adminServer.ApplyManagedAgent(admin.ManagedAgent{
+    AccountID: accountID, Name: "reader", ManagedBy: "BrianAgent brian/reader",
+    Kind: admin.AgentKindKubernetes, Roles: nil, Secrets: []string{"db"},
+})
+adminServer.DeleteManagedAgent(accountID, "reader") // identity, grants, pairing tokens
+adminServer.SetSignInVerifier(verifier)             // POST /api/v1/agents/signin
+```
+
+Apply keeps the identity (its nkey) across calls, reissues its stored
+token when the roles change, and makes its secret grants exactly the
+`Secrets` it lists (managed grants; a secret created later is granted at
+once). A name an unmanaged agent has is `ErrAgentNameTaken`. The gateway
+grant of a managed agent is the host's: `gateway.Server.PutManagedGrant`
+and `DeleteManagedGrant` (section 18). The console's and the API's writes
+to a managed agent (`DELETE /api/v1/agents/{id}`,
+`POST /api/v1/agents/configuration`), to its secret grants and to its
+gateway grant answer 409 `{"error": "managed by ..."}`; the gateway's
+grant routes keep the gateway's error shape. `GET /api/v1/agents` and
+`GET /api/v1/services` are open to account administrators for their own
+account (the grant picker), and agents carry `name`, `kind`,
+`managed_by`, `last_seen`.
+
+**Agent sessions.** Pairing, sign-in and renewal issue an expiring JWT
+(`KubernetesJWTLifetime` 60 min, `HostJWTLifetime` 24 h) from the agent's
+roles and permissions (`UserBase.IssueToken`); a restricted agent's allow
+lists gain `secrets.rotated.>`, `_INBOX.>` (subscribe) and
+`api.admin_service.>` (publish) (`user.AgentSessionPermissions`), an
+unrestricted one stays unrestricted. The stored token and
+`POST /api/v1/agents/configuration` are unchanged and do not expire.
+`AgentConfiguration` gains `name`, `kind`, `admin_url`, `transports`,
+`jwt_expires_at` and `secrets`. Transports come from the endpoint kinds:
+`agent_nats` (with `handshake_first`), `agent_websocket`, `agent_https`
+for hosts, else (and always for kubernetes) `controller_service` and
+`admin_service`.
+
+| Route | Who | |
+|---|---|---|
+| `POST /api/v1/pairing-tokens` | account administrators | `{agent, ttl_minutes}` (60, at most 1440); 201 with `token` once; a managed kubernetes agent 409 |
+| `GET /api/v1/pairing-tokens`, `DELETE .../{id}` | account administrators | unspent, unexpired tokens without `token`; `{id, deleted}` |
+| `POST /api/v1/agents/pair` | no bearer | `{token, hostname, host_id}`: `AgentConfiguration`; every failure the same 401 `pairing token not valid` |
+| `POST /api/v1/agents/signin` | no bearer | `{kind: "kubernetes", credential}` through the verifier; else 401 `sign-in refused` |
+| `POST /api/v1/agents/renew` | the agent's bearer, or a seed proof | `{jwt, jwt_expires_at}`; the account header is required |
+| `GET /api/v1/managed-agents` | account administrators; super admins all accounts | `ManagedAgentState` list |
+
+A token is `bbp1.` + base64url(`{"u","a","s"}`); the store keeps the
+SHA-256 of `s`, and the first pairing deletes the record. A token for a
+name with no agent creates an unmanaged `host` agent keyed by its
+`host_id`; one for an existing host agent (managed or not) hands that
+agent its configuration again. A seed proof is
+`{public_key, at, signature}` with the base64url nkey signature of
+`renew:{public_key}:{at}` (`admin.RenewProofMessage`), `at` within five
+minutes, each proof once; kubernetes agents sign in again instead.
+Pairing, sign-in, renewal and every secret read set `last_seen` (kept
+apart from the agent record, `lastseen` prefix).
+
+**Secrets.** A secret is a record (`secret`), sealed versions
+(`secretversion`, one sealed JSON document of the values per version with
+the store's secrets key), grants (`secretgrant`, keyed
+`{name}:{identity}`) and audit records (`secretaudit`, kept 90 days by
+TTL, newest first). Writes serialize on `AdminServer.vaultMu`.
+
+| Route | Who | |
+|---|---|---|
+| `GET /api/v1/secrets`, `GET /api/v1/secrets/{name}` | account administrators | `SecretView`, never a value |
+| `PUT /api/v1/secrets/{name}` | account administrators | `{description?, values?}`; values make a new version and the rotation notice |
+| `DELETE /api/v1/secrets/{name}` | account administrators | `{name, deleted}`; versions and grants go, the audit stays |
+| `PUT`, `DELETE /api/v1/secrets/{name}/grants/{identity}` | account administrators | an agent's or a service's public key (a person is 400); body ignored; answers `SecretView`; managed 409 |
+| `GET /api/v1/secrets/{name}/audit?limit=` | account administrators | `[AuditRecord]`, limit 1 to 1000, default 100 |
+| `GET /api/v1/secrets/{name}/value?version=` | granted identities | `{name, version, values, created_at}`; no grant and no secret the same 404 |
+| `GET /api/v1/agents/me/secrets` | any identity on record | `[{name, version}]`; not audited |
+
+"Account administrators" are users with the administrator role in the
+account; super administrators (users of the ADMIN account) act on any
+account with `?account_id=`, which account administrators cannot use.
+Agents and services never manage, whatever their roles, and a person
+never reads a value. An earlier version stays readable for the overlap
+(`SetSecretOverlap`, 24 h by default) and then goes at the next write.
+A new version publishes `secrets.rotated.{name}` (`{name, version}`) on
+the account's collector connection; without collectors the notice is
+skipped and logged. The audit's `transport` is `nats` for a request the
+NATS bridge delivered (its `X-Transport` header and `nats:` remote
+address together), `https` otherwise, `local` for `ImportSecret`, which
+writes a version only when the values differ (`import:{source}`). The
+routes that carry credentials or values (pair, sign-in, renew, minting a
+pairing token, `PUT` of a secret, its value) are tagged `Auth`, so the
+assistant never calls them.
 
 ---
 
