@@ -1656,9 +1656,9 @@ lower-case letters, digits, `-`, `_`, `.`.
 | the same under `/api/v1/` | granted | for callers over NATS: `natsapi` bridges `/api/` paths only, and a stream arrives whole there |
 | `GET /api/v1/gateway/upstreams` | administrators | name, kind, base URL, credential name, `key_present`, `key_problem`, last failure kind and times and last success time (`last_error`, `last_error_at`, `last_ok_at`; kept in the store, below), and `balance` `{source: openrouter|estimate, limit_usd, remaining_usd, used_usd, period, checked_at, error}` when one can be known; never the key |
 | `GET /api/v1/gateway/aliases` | administrators | each alias with its fixed parameters, data policy and providers |
-| `GET /api/v1/gateway/grants` | administrators | stored and static grants (`static: true`, read-only) |
-| `PUT /api/v1/gateway/grants/{identity}` | administrators | body `{aliases: [...]}`, `"*"` for all; records `updated_by` and `updated_at`; unknown alias 400, static 409 |
-| `DELETE /api/v1/gateway/grants/{identity}` | administrators | `{identity, deleted}`; static 409 |
+| `GET /api/v1/gateway/grants` | administrators | stored and static grants (`static: true`, read-only; `managed_by` on a managed one) |
+| `PUT /api/v1/gateway/grants/{identity}` | administrators | body `{aliases: [...]}`, `"*"` for all; records `updated_by` and `updated_at`; unknown alias 400, static or managed 409 |
+| `DELETE /api/v1/gateway/grants/{identity}` | administrators | `{identity, deleted}`; static or managed 409 |
 | `GET /api/v1/gateway/keys` | anyone; not with a key | gateway keys: every key for administrators, the caller's own otherwise; `[{id, name, identity, account, created_at, expires_at?, last_used_at?}]`, never the secret |
 | `POST /api/v1/gateway/keys` | granted; not with a key | body `{name, expires_in_days?}`; a key for the caller's own identity; 201 `{id, name, identity, account, created_at, expires_at?, key}`, the secret shown only here; 21st key 409 |
 | `DELETE /api/v1/gateway/keys/{id}` | owner or administrators; not with a key | `{id, deleted}`; someone else's key answers as an unknown one, `deleted: false` |
@@ -1677,6 +1677,13 @@ The list routes answer the whole array unless `limit` or `offset` is
 named, then a `ListPage` (the admin's convention). "Administrators" are
 account administrators of `AdminAccountID`: grants name identities of
 every account, so a tenant's administrators do not manage them.
+
+A host that defines identities outside the console (Brian's
+`BrianAgent`) writes their grants with `Server.PutManagedGrant` (a
+`Grant` with `managed_by`) and removes them with `DeleteManagedGrant`.
+The routes answer 409 `managed by {managed_by}` for such a grant, and the
+two methods return `ErrNotManaged` rather than touch a grant an
+administrator set.
 
 **Callers.** The bearer is a user's, an agent's or a service's NATS user
 JWT, from `Authorization: Bearer` or `x-api-key`. OpenAI-style clients do

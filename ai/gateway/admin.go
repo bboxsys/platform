@@ -74,6 +74,9 @@ type GrantInfo struct {
 	Budget    *Budget `json:"budget,omitempty"`
 	UpdatedBy string  `json:"updated_by,omitempty"`
 	UpdatedAt string  `json:"updated_at,omitempty"`
+	// ManagedBy names what defines a managed grant; the grant routes
+	// refuse to change one.
+	ManagedBy string `json:"managed_by,omitempty"`
 }
 
 // GrantInput is the body of PUT /api/v1/gateway/grants/{identity}.
@@ -207,7 +210,7 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 		if aliases == nil {
 			aliases = []string{}
 		}
-		out = append(out, GrantInfo{Identity: g.Identity, Aliases: aliases, Budget: g.Budget, UpdatedBy: g.UpdatedBy, UpdatedAt: g.UpdatedAt})
+		out = append(out, GrantInfo{Identity: g.Identity, Aliases: aliases, Budget: g.Budget, UpdatedBy: g.UpdatedBy, UpdatedAt: g.UpdatedAt, ManagedBy: g.ManagedBy})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Identity != out[j].Identity {
@@ -244,6 +247,9 @@ func (s *Server) handlePutGrant(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, ok := s.static[identity]; ok {
 		writeError(w, http.StatusConflict, errInvalid, "this identity has a static grant from the host's configuration; change it there")
+		return
+	}
+	if s.refuseManaged(w, identity) {
 		return
 	}
 	var in GrantInput
@@ -286,6 +292,9 @@ func (s *Server) handleDeleteGrant(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if s.refuseManaged(w, identity) {
+		return
+	}
 	deleted, err := s.deleteGrant(identity)
 	if err != nil {
 		s.Logger.ErrorE().Err(err).Msg("gateway: deleting a grant")
@@ -317,4 +326,15 @@ func writeList[T any](w http.ResponseWriter, r *http.Request, items []T) {
 	page := apicontract.Pagination(r, len(items))
 	start, end := page.Bounds()
 	writeJSON(w, http.StatusOK, ListPage[T]{Page: page, Items: items[start:end]})
+}
+
+// refuseManaged answers 409 for an identity whose stored grant is managed
+// (PutManagedGrant) and reports whether it did.
+func (s *Server) refuseManaged(w http.ResponseWriter, identity string) bool {
+	g, err := s.getGrant(identity)
+	if err != nil || g.ManagedBy == "" {
+		return false
+	}
+	writeError(w, http.StatusConflict, errInvalid, "managed by "+g.ManagedBy)
+	return true
 }
