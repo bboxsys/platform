@@ -99,7 +99,8 @@ wiring a new service or changing any exported surface.
   publishes its logs on `sys.log.agent` inside its tenant account; the
   admin collects per account (`StartCollectors`), never from SYS alone.
 - Fatal-on-error paths that exit the process: `controller.NewController`
-  (also when `JetStream` is on without `StoreDir`),
+  (also when `JetStream` is on without `StoreDir`, or a `LeafRemote`
+  fails `ValidateLeafRemotes`; call it first to refuse a configuration),
   `messenger.Client.Connect`, `supervisor.Get` on a missing name.
 - The embedded NATS server runs with `NoSigs`: the hosting process owns
   SIGINT and SIGTERM and must close the controller itself, as `cmd/admin`

@@ -639,6 +639,8 @@ controller.NewController(controller.ControllerConfig{
     HandshakeFirst, HandshakeFirstFallback, // TLS before INFO; INFO after 300 ms for clients that wait
     ExternalCertPEM, ExternalKeyPEM,        // a second pair, served to clients whose SNI names it
     WebsocketPort,                          // NATS over WebSocket, TLS, no client certificate
+    LeafPort, LeafHandshakeFirst,           // leaf listener for nodes (docs/NODES.md); nil follows HandshakeFirst
+    LeafRemotes,                            // []LeafRemote: links this server opens to hubs
 })
 // Start() blocks until ReadyForConnections (Fatal on 10s timeout); Close()
 ```
@@ -691,6 +693,26 @@ presents the service pair alone. `WebsocketPort` serves NATS over
 WebSocket with `CertFile` and `KeyFile` (and the external pair by SNI), no
 client certificate, and operator-mode JWT authentication.
 `controller/external_test.go` covers the three.
+
+Leaf links (`docs/NODES.md` section 1, `controller/leaf.go`): `LeafPort`
+opens a leaf listener with the client port's TLS config (the service
+pair, the external pair by SNI, a client certificate unless
+`NoClientCertificates`) and TLS first per `LeafHandshakeFirst`, which
+follows `HandshakeFirst` when nil and keeps the same fallback. With the
+leaf port open, the WebSocket port also takes leaf links on `wss://`
+(nats-server routes the `/leafnode` upgrade to them). Each `LeafRemote`
+binds one local account (never the system account), signs from memory
+with its `JWT` and `Seed` through nats-server's signature callback (no
+credentials file), presents `CertPEM`/`KeyPEM`, trusts `CAPEM` (the system
+roots without it), checks the hub's name against `ServerName` or the
+URL's host, ignores the URLs the hub advertises, and reconnects every
+second, so a node starts with its hub down. `ValidateLeafRemotes` runs the
+same checks as `NewController` without starting anything; errors name the
+field, never a value. A remote's `DenyImports` also drops what the node
+sends once the hub announces an overlapping wildcard (nats-server
+v2.15.1), so a status-only link restricts the hub's leaf user instead:
+publish `node.{name}.status`, subscribe allow `$LDS.>`.
+`controller/leaf_test.go` runs two servers under two operators.
 
 OperatorJWT/SystemAccountID come from config or, in the all-in-one
 process, from `adminServer.GetOperatorJWT()` / `GetSysAccountID()`.

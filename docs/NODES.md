@@ -15,58 +15,87 @@ same release (section 6).
 
 ## 1. The controller
 
-`ControllerConfig` gains:
+`ControllerConfig` has, as built (`controller/controller.go`,
+`controller/leaf.go`):
 
 ```go
-// LeafPort, when > 0, opens a leaf listener on the hub. Its TLS is the
-// server's: the pair from CertFile/KeyFile, the external pair by SNI when
-// set, client certificates verified against CAFile unless
-// NoClientCertificates. Leaf users authenticate with their JWT, resolved
-// through the account resolver like any client.
-LeafPort int
-// LeafHandshakeFirst makes the leaf listener expect TLS first (a
-// passthrough Route forwards by SNI). Nil follows HandshakeFirst.
-LeafHandshakeFirst *bool
+// LeafPort, when > 0, opens a leaf listener with the server's TLS. The
+// WebSocket port then also accepts leaf links (wss://, no client
+// certificate).
+LeafPort int `json:"leaf_port"`
+// LeafHandshakeFirst makes the leaf listener expect TLS first, with INFO
+// after HandshakeFirstFallback for links that wait for it. Nil follows
+// HandshakeFirst.
+LeafHandshakeFirst *bool `json:"leaf_handshake_first,omitempty"`
 // LeafRemotes are the links this server opens to hubs.
 LeafRemotes []LeafRemote `json:"-"`
-```
 
-`LeafRemote` is in `controller/controller.go` (the contract commit):
-
-```go
 type LeafRemote struct {
-    // URLs: tls://host:port (TLS first when HandshakeFirst) or
-    // wss://host:port (a leaf link over WebSocket).
-    URLs []string
-    // LocalAccount is the public key of the one local account bound to the
-    // hub. Never the system account (refused).
-    LocalAccount string
-    // JWT and Seed sign the connection (the remote's signature callback;
-    // nothing is written to disk by the controller).
-    JWT, Seed string
-    // TLS: the client pair and the hub's CA. ServerName defaults to the
-    // URL's host.
-    CertPEM, KeyPEM, CAPEM []byte
-    HandshakeFirst bool
-    // DenyImports and DenyExports as nats-server's. A node sets
-    // DenyImports [">"]: nothing published on the hub reaches the node.
-    DenyImports, DenyExports []string
+    URLs                     []string // tls:// or wss://, all of one scheme
+    LocalAccount             string   // the one bound account; never the system account
+    JWT, Seed                string   // sign the connection from memory
+    CertPEM, KeyPEM, CAPEM   []byte   // client pair and the hub's CA; no CA is the system roots
+    ServerName               string   // empty is the URL's host
+    HandshakeFirst           bool     // TLS first on tls:// (nothing on wss://)
+    DenyImports, DenyExports []string // nats-server's; see below
 }
+
+// ValidateLeafRemotes checks the remotes as NewController does, so a host
+// can refuse a configuration before it closes a running controller.
+func ValidateLeafRemotes(cfg ControllerConfig) error
 ```
 
-On a WebSocket port (`WebsocketPort`) the server also accepts leaf
-connections when `LeafPort` > 0, so a node behind a network that passes
-only HTTPS can use `wss://`. The remote reconnects on its own (nats-server's
-`ReconnectInterval`, kept at its default), so a link that drops comes back
-when the hub does; a node never fails to start because its hub is out of
-reach. `Varz`/`Leafz` of the monitoring port show the link as usual.
+The listener (`LeafNode.Port`) serves the client port's TLS config: the
+pair from `CertFile`/`KeyFile`, the external pair chosen by SNI, and a
+client certificate verified against `CAFile` unless
+`NoClientCertificates`. With TLS first on, a link that waits for INFO
+still gets it after `HandshakeFirstFallback` (300 ms when zero), as on the
+client port. Leaf users authenticate with their JWT through the account
+resolver like any client. nats-server serves a WebSocket upgrade on the
+path `/leafnode` as a leaf link whenever the leaf port is open, so the
+`WebsocketPort` takes `wss://host:port` remotes with no further setting;
+it asks for no client certificate there, as for WebSocket clients.
 
-Tests: two embedded servers in operator mode under two operators; a
-remote binding one account carries a publish on an allowed subject to the
-hub, carries nothing of any other account of the node, and with
-`DenyImports [">"]` delivers nothing from the hub to the node; TLS first
-and WebSocket both connect; the node starts with the hub down and links
-when it comes up.
+Each remote becomes one nats-server `RemoteLeafOpts`. `NewController`
+refuses (fatally, as for its other configuration errors) a remote whose
+`LocalAccount` is not an account key or is the system account, whose URLs
+are empty, not `tls://` or `wss://`, or mix the two (nats-server does not
+take a mix), whose `Seed` is not a user seed or whose `JWT` is not that
+user's, and whose PEM does not parse. Errors name the remote's index and
+the field, never a value. The connection is signed through
+`SignatureCB` with the key held in memory; no credentials file is ever
+written. The remote ignores the URLs the hub advertises
+(`IgnoreDiscoveredServers`): a hub behind a route advertises addresses a
+node cannot reach. It reconnects on its own at nats-server's default
+interval (one second), so a node starts with its hub out of reach and
+links when the hub comes up.
+
+`DenyImports [">"]` is not usable on a node. nats-server v2.15.1 applies
+a connection's subscribe denies (a remote's `DenyImports`, and the hub
+user's subscribe denies the hub sends in its INFO) at delivery time to
+what the node sends, as soon as the hub announces a wildcard interest that
+overlaps them (`client.go`, `loadMsgDenyFilterIfNeeded`, `checkDenySub`).
+A hub always announces one (`$JS.API.>` with JetStream, `node.*.status`
+for the admin), so a deny of `>` stops the status too.
+`TestLeafDenySilencesTheLink` pins it. A node imports nothing because the
+hub's leaf user may subscribe to nothing (section 3), which the hub
+enforces and the node applies from the hub's INFO, and because the bound
+account holds the publisher alone: nothing on the node subscribes to what
+the hub could send.
+
+Tests (`controller/leaf_test.go`): two embedded servers in operator mode
+under two operators, JetStream on both, each with an account resolver of
+its own. A remote binding `node-link` as a status-only leaf user carries a
+publish on `node.test.status` to the hub's `nodes` account (to `>` and to
+`node.*.status` subscribers), and nothing on any other subject; nothing of
+the node's `work` account crosses, even with a leaf user that may do
+everything; nothing published on the hub reaches a `node-link`
+subscriber. A TLS-first listener sends nothing before the fallback, takes
+a TLS-first remote and, after the fallback, one that waits; a TLS-first
+remote does not link to a listener that speaks first. The listener
+refuses a remote without a client pair unless `NoClientCertificates`.
+`wss://` links through the WebSocket port. A node started with its hub
+down links when the hub comes up.
 
 ## 2. The hub's nodes account
 
@@ -122,8 +151,12 @@ type Config struct { // node.Config (node/types.go)
 
 The pairing answer is issued as an agent's is: the admin makes the node's
 user key pair, signs its JWT with the `nodes` account (one year;
-permissions: publish `node.{name}.status` only; subscribe nothing but what
-the leaf protocol itself needs, which the two-server test establishes),
+permissions: publish `node.{name}.status` only; subscribe allow
+`$LDS.>` alone, which is to say nothing: nats-server never checks the
+loop-detection subject `$LDS.>`, the one thing the leaf protocol
+subscribes to, so the protocol needs no subscribe permission, but a JWT's
+empty allow list means everything, and a subscribe deny of `>` silences
+the link (section 1). `controller/leaf_test.go` establishes both),
 and issues a client pair from the intermediate CA for the hostname (or the
 name). `LeafURLs` are the service endpoints of kinds `node_leaf` and
 `node_leaf_websocket`, in that order (the host sets them, for example
@@ -165,15 +198,16 @@ status is younger than three of its `Interval` (default 60 s).
 // Pair spends a bbn1. token at the admin URL it names and returns the
 // configuration. Errors never carry the token.
 func Pair(ctx context.Context, token, hostname string, client *http.Client) (*Config, error)
-// Save writes it to path, mode 0600, atomically; Load reads it.
+// Save writes it to path, mode 0600, through a temporary file, a sync and
+// a rename; Load reads it and refuses one without name, JWT, seed or
+// leaf URLs. Errors name the file, never its content.
 func Save(path string, c *Config) error
 func Load(path string) (*Config, error)
-// Remote is the controller's LeafRemote for c, binding localAccount, with
-// DenyImports [">"] and TLS first for tls:// URLs.
+// Remote is the controller's LeafRemote for c, binding localAccount.
 func Remote(c *Config, localAccount string) controller.LeafRemote
-// Publisher publishes collect() on node.{name}.status over conn (a
-// connection of the bound account) at start and every interval, until ctx
-// ends. A publish that fails is dropped; nothing is queued.
+// Publisher publishes Collect() on node.{name}.status over Conn (a
+// connection of the bound account) at start and every Interval (a minute
+// when unset), until ctx ends.
 type Publisher struct {
     Conn     *nats.Conn
     Name     string
@@ -183,9 +217,22 @@ type Publisher struct {
 func (p *Publisher) Run(ctx context.Context)
 ```
 
+`Remote` takes the scheme of the first of `c.LeafURLs` and the URLs of
+that scheme alone, since one remote cannot mix them: pairing answers the
+`node_leaf` URL first, so a node links over `tls://` with TLS first, and a
+node that must go through WebSocket puts its `wss://` URL first. The
+URL's host is the name the hub's certificate is checked against
+(`ServerName` stays empty). It sets no `DenyImports` (section 1).
+
+The publisher sets `node`, `at` and, when `Collect` leaves it empty,
+`interval`. A status over `MaxStatusBytes` is dropped, and so is every
+status while the connection is not connected: nats.go would buffer it
+during a reconnect and send it late. Nothing is queued; the next tick
+publishes a fresh one.
+
 The bound account on the node is the product's choice (Brian's is
 `node-link`, holding only the publisher). Nothing in the package binds a
-second account.
+second account. Tests: `node/node_test.go`.
 
 ## 6. Account seeds
 
