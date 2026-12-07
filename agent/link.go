@@ -25,6 +25,13 @@ const (
 	DefaultRetryFirst = 5 * time.Minute
 	// adminService is the natsapi service of the admin API.
 	adminService = "admin_service"
+	// DefaultPingInterval and natsMaxPingsOut notice a dead NATS
+	// connection within a minute: a ping every 20 s, and the connection
+	// is dropped when a third goes out with two unanswered. It is then
+	// tried again as many times as a transport is at start (attempts)
+	// before it closes and the agent moves to the next transport.
+	DefaultPingInterval = 20 * time.Second
+	natsMaxPingsOut     = 2
 )
 
 var (
@@ -107,6 +114,10 @@ func (a *app) dial(ctx context.Context, s *session, t user.Transport, index int)
 			Seed:           cfg.Seed,
 			HandshakeFirst: t.HandshakeFirst,
 			ServerName:     t.ServerName,
+			PingInterval:   a.pingInterval,
+			MaxPingsOut:    natsMaxPingsOut,
+			MaxReconnects:  max(a.attempts, 1),
+			ReconnectWait:  a.reconnectWait,
 		}
 		// Over WebSocket the server asks for no certificate.
 		if t.Kind == user.TransportNATS {
@@ -148,13 +159,19 @@ func (a *app) dial(ctx context.Context, s *session, t user.Transport, index int)
 // answers the first that connects; only kinds lists the kinds to try when
 // set.
 func (a *app) connectAny(ctx context.Context, s *session, attempts int, only ...string) (*link, error) {
+	return a.connectFrom(ctx, s, attempts, 0, only...)
+}
+
+// connectFrom is connectAny from the transport at index from on: the way
+// on after a transport was lost.
+func (a *app) connectFrom(ctx context.Context, s *session, attempts, from int, only ...string) (*link, error) {
 	ts := transportsOf(s.current())
 	if len(ts) == 0 {
 		return nil, errNoTransport
 	}
 	tried := false
 	for i, t := range ts {
-		if len(only) > 0 && !contains(only, t.Kind) {
+		if i < from || (len(only) > 0 && !contains(only, t.Kind)) {
 			continue
 		}
 		tried = true

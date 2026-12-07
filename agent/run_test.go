@@ -5,8 +5,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -128,6 +131,14 @@ func TestRunOverNATS(t *testing.T) {
 	eventually(t, "rotation followed", func() bool { return secrets.LocalVersion(secretsDir, "db") == version })
 	if got := readFile(t, filepath.Join(secretsDir, "db", "password")); got != "second" {
 		t.Fatalf("password after rotation %q", got)
+	}
+	// The name is a link to the version's directory; the previous one is
+	// gone.
+	if target, err := os.Readlink(filepath.Join(secretsDir, "db")); err != nil || target != fmt.Sprintf(".db.%d", version) {
+		t.Fatalf("link %q %v", target, err)
+	}
+	if _, err := os.Stat(filepath.Join(secretsDir, ".db.1")); !os.IsNotExist(err) {
+		t.Fatalf("the previous version's directory is still there: %v", err)
 	}
 
 	// Renewal at three quarters of four seconds, written back with 0600.
@@ -432,4 +443,288 @@ func TestDirectories(t *testing.T) {
 			t.Errorf("%+v %v: file %s secrets %s", c.opts, c.args, a.configFile, a.secretsDir)
 		}
 	}
+}
+
+// checkStatus runs `status --check` and fails the test if it printed
+// anything; it answers whether it exited 0.
+func checkStatus(t *testing.T, dir string) bool {
+	t.Helper()
+	res := execAgent(t, context.Background(), nil, "--config-dir", dir, "status", "--check")
+	if res.out.Len() != 0 || res.errOut.Len() != 0 {
+		t.Fatalf("status --check printed %q %q", res.out.String(), res.errOut.String())
+	}
+	return res.err == nil
+}
+
+// TestRunBearerFile signs in with a bearer file: the JWT alone, mode
+// 0600, written again at each sign-in, removed at a clean stop; the status
+// says ready once the JWT, the bearer file and the secrets are there.
+func TestRunBearerFile(t *testing.T) {
+	pki := newTestPKI(t)
+	f := newFakeAdmin(t, pki)
+	f.startNATS(0, 0)
+	f.lifetime = 3 * time.Second
+	f.transports = []user.Transport{
+		{Kind: user.TransportNATS, URL: f.natsURL()},
+		{Kind: user.TransportHTTPS, URL: f.httpsURL()},
+	}
+	f.credential = "projected-token"
+	f.put("api", map[string]string{"key": "k"})
+	dir := t.TempDir()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	os.WriteFile(tokenFile, []byte(f.credential), 0o600)
+	secretsDir := filepath.Join(t.TempDir(), "secrets")
+	bearerDir := filepath.Join(t.TempDir(), "run")
+	bearerFile := filepath.Join(bearerDir, "bearer")
+
+	if checkStatus(t, dir) {
+		t.Fatal("ready before the agent ran")
+	}
+	stop := startAgent(t, nil, "--config-dir", dir, "--ca-file", pki.caFile, "run",
+		"--signin", "kubernetes", "--admin-url", f.httpsURL(), "--token-file", tokenFile,
+		"--secrets-dir", secretsDir, "--bearer-file", bearerFile)
+
+	eventually(t, "ready", func() bool { return readStatusFile(t, dir).Ready })
+	if !checkStatus(t, dir) {
+		t.Fatal("status --check refused a ready agent")
+	}
+	if secrets.LocalVersion(secretsDir, "api") != 1 {
+		t.Fatal("ready before the secret was written")
+	}
+	first := readFile(t, bearerFile)
+	isIssued := func(tok string) bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.issued[tok]
+	}
+	if !isIssued(first) || strings.ContainsAny(first, "\n ") {
+		t.Fatalf("the bearer file is not a JWT alone (%d bytes)", len(first))
+	}
+	if m := fileMode(t, bearerFile); m != 0o600 {
+		t.Fatalf("bearer file mode %o", m)
+	}
+
+	// The next sign-in replaces it, and nothing else is left beside it.
+	eventually(t, "bearer renewed", func() bool {
+		got := readFile(t, bearerFile)
+		return got != first && isIssued(got)
+	})
+	if names, _ := os.ReadDir(bearerDir); len(names) != 1 {
+		t.Fatalf("%d files beside the bearer", len(names))
+	}
+	if !readStatusFile(t, dir).Ready {
+		t.Fatal("ready was lost after a renewal")
+	}
+
+	if res := stop(); res == nil || res.err != nil {
+		t.Fatalf("stop: %+v", res)
+	}
+	if _, err := os.Stat(bearerFile); !os.IsNotExist(err) {
+		t.Fatalf("bearer file left after a clean stop: %v", err)
+	}
+	if checkStatus(t, dir) {
+		t.Fatal("ready after the agent stopped")
+	}
+}
+
+// TestReadyWaitsForSecrets keeps the status not ready while a granted
+// secret cannot be written.
+func TestReadyWaitsForSecrets(t *testing.T) {
+	pki := newTestPKI(t)
+	f := newFakeAdmin(t, pki)
+	f.transports = []user.Transport{{Kind: user.TransportHTTPS, URL: f.httpsURL()}}
+	f.put("token", map[string]string{"value": "one"})
+	dir := t.TempDir()
+	f.writeConfig(filepath.Join(dir, "blackbox-agent.json"))
+	// The secrets directory is a file: nothing can be written there.
+	secretsDir := filepath.Join(t.TempDir(), "secrets")
+	os.WriteFile(secretsDir, []byte("in the way"), 0o600)
+	bearerFile := filepath.Join(t.TempDir(), "bearer")
+
+	startAgent(t, nil, "--config-dir", dir, "run", "--secrets-dir", secretsDir, "--bearer-file", bearerFile)
+	eventually(t, "on https", func() bool { return readStatusFile(t, dir).Transport == user.TransportHTTPS })
+	eventually(t, "bearer written", func() bool { return readFile(t, bearerFile) != "" })
+	eventually(t, "a failed sync", func() bool { return len(f.callsTo("/api/v1/agents/me/secrets")) >= 3 })
+	if readStatusFile(t, dir).Ready || checkStatus(t, dir) {
+		t.Fatal("ready without the secret")
+	}
+	os.Remove(secretsDir)
+	eventually(t, "ready", func() bool { return readStatusFile(t, dir).Ready })
+	if secrets.LocalVersion(secretsDir, "token") != 1 {
+		t.Fatal("ready before the secret was written")
+	}
+	if !checkStatus(t, dir) {
+		t.Fatal("status --check refused a ready agent")
+	}
+}
+
+// TestCheckDeadAgent refuses a status file that says ready when its
+// process is gone.
+func TestCheckDeadAgent(t *testing.T) {
+	dir := t.TempDir()
+	cmd := exec.Command("true")
+	if err := cmd.Run(); err != nil {
+		t.Skip("no true command:", err)
+	}
+	for _, c := range []struct {
+		st   status
+		want bool
+	}{
+		{status{Ready: true, PID: os.Getpid()}, true},
+		{status{Ready: false, PID: os.Getpid()}, false},
+		{status{Ready: true, PID: cmd.Process.Pid}, false},
+		{status{Ready: true}, false},
+	} {
+		data, _ := json.Marshal(c.st)
+		os.WriteFile(filepath.Join(dir, StatusFileName), data, 0o600)
+		if got := checkStatus(t, dir); got != c.want {
+			t.Errorf("%+v: check %v", c.st, got)
+		}
+	}
+}
+
+func TestNATSLivenessOptions(t *testing.T) {
+	_, a := newCommand(Options{Name: "test-agent"})
+	var got *messenger.ClientOptions
+	a.dialNATS = func(o *messenger.ClientOptions) (*messenger.Client, error) {
+		got = o
+		return nil, errors.New("refused")
+	}
+	s := &session{a: a, cfg: &host.AgentConfig{}}
+	if _, err := a.dial(context.Background(), s, user.Transport{Kind: user.TransportNATS, URL: "tls://nats.example.com:4222"}, 0); err == nil {
+		t.Fatal("dial answered no error")
+	}
+	if got == nil || got.PingInterval != 20*time.Second || got.MaxPingsOut != 2 || got.MaxReconnects != 3 {
+		t.Fatalf("options %+v", got)
+	}
+}
+
+// freezeProxy forwards TCP to a server until frozen; then it drops what
+// it reads, keeping its connections open, and refuses new ones: a
+// connection that dies without being closed.
+type freezeProxy struct {
+	ln     net.Listener
+	target string
+	mu     sync.Mutex
+	frozen bool
+	conns  []net.Conn
+}
+
+func newFreezeProxy(t *testing.T, target string) *freezeProxy {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &freezeProxy{ln: ln, target: target}
+	t.Cleanup(func() {
+		ln.Close()
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		for _, c := range p.conns {
+			c.Close()
+		}
+	})
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			u, err := net.Dial("tcp", target)
+			if err != nil {
+				c.Close()
+				continue
+			}
+			p.mu.Lock()
+			p.conns = append(p.conns, c, u)
+			p.mu.Unlock()
+			go p.pipe(c, u)
+			go p.pipe(u, c)
+		}
+	}()
+	return p
+}
+
+func (p *freezeProxy) pipe(from, to net.Conn) {
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := from.Read(buf)
+		if err != nil {
+			to.Close()
+			return
+		}
+		p.mu.Lock()
+		frozen := p.frozen
+		p.mu.Unlock()
+		if frozen {
+			continue
+		}
+		if _, err := to.Write(buf[:n]); err != nil {
+			from.Close()
+			return
+		}
+	}
+}
+
+func (p *freezeProxy) freeze() {
+	p.mu.Lock()
+	p.frozen = true
+	p.mu.Unlock()
+	p.ln.Close()
+}
+
+func (p *freezeProxy) port() int { return p.ln.Addr().(*net.TCPAddr).Port }
+
+// TestRunNoticesDeadNATS freezes the NATS connection: the pings go
+// unanswered, the reconnects fail, and the agent moves to the next
+// transport without trying NATS again first.
+func TestRunNoticesDeadNATS(t *testing.T) {
+	pki := newTestPKI(t)
+	f := newFakeAdmin(t, pki)
+	f.startNATS(0, 0)
+	proxy := newFreezeProxy(t, f.nats.Addr().String())
+	natsURL := fmt.Sprintf("tls://localhost:%d", proxy.port())
+	f.transports = []user.Transport{
+		{Kind: user.TransportNATS, URL: natsURL},
+		{Kind: user.TransportHTTPS, URL: f.httpsURL()},
+	}
+	f.put("token", map[string]string{"value": "one"})
+	dir := t.TempDir()
+	secretsDir := filepath.Join(dir, "secrets")
+	f.writeConfig(filepath.Join(dir, "blackbox-agent.json"))
+
+	var (
+		mu    sync.Mutex
+		dials int
+	)
+	startAgent(t, func(a *app) {
+		a.pingInterval = 200 * time.Millisecond
+		a.reconnectWait = 50 * time.Millisecond
+		a.retryFirst = time.Hour
+		dial := a.dialNATS
+		a.dialNATS = func(o *messenger.ClientOptions) (*messenger.Client, error) {
+			mu.Lock()
+			dials++
+			mu.Unlock()
+			return dial(o)
+		}
+	}, "--config-dir", dir, "run", "--secrets-dir", secretsDir)
+
+	eventually(t, "on nats", func() bool { return readStatusFile(t, dir).Transport == user.TransportNATS })
+	eventually(t, "secret written", func() bool { return secrets.LocalVersion(secretsDir, "token") == 1 })
+	mu.Lock()
+	before := dials
+	mu.Unlock()
+
+	proxy.freeze()
+	eventually(t, "on https", func() bool { return readStatusFile(t, dir).Transport == user.TransportHTTPS })
+	mu.Lock()
+	after := dials
+	mu.Unlock()
+	if after != before {
+		t.Fatalf("NATS was dialed %d more times before moving on", after-before)
+	}
+	f.put("token", map[string]string{"value": "two"})
+	eventually(t, "polled over https", func() bool { return secrets.LocalVersion(secretsDir, "token") == 2 })
 }

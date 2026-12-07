@@ -2,12 +2,17 @@
 // (docs/AGENT_PAIRING_AND_SECRETS.md): it lists the secrets the agent is
 // granted, reads their values and keeps them as files,
 //
-//	{dir}/{name}/{key}       one file per value, mode 0600
-//	{dir}/{name}/.version    the version the files hold
+//	{dir}/{name}                       a symbolic link to .{name}.{version}
+//	{dir}/.{name}.{version}/{key}      one file per value, mode 0600
+//	{dir}/.{name}.{version}/.version   the version the files hold
 //
-// in directories of mode 0700. A file is replaced by a rename, so a reader
-// sees the old value or the new one, never a part. The version file is
-// written last.
+// in directories of mode 0700. A version is written in full in its own
+// directory, then the link is replaced by a rename and the previous
+// directory removed, so a reader of {dir}/{name}/{key} sees every key of
+// one version or of the next, never a mix. The link is relative: the
+// directory reads the same wherever it is mounted. A plain {dir}/{name}
+// directory, the layout before the link, is replaced at the next write;
+// Sync writes it again for that.
 //
 // The calls go through an API, which is the admin API over NATS (natsapi)
 // or over HTTPS with the agent's JWT as bearer; the package knows only the
@@ -156,8 +161,9 @@ func (c *Client) Fetch(ctx context.Context, name string, version int) (*Secret, 
 }
 
 // Sync brings the files in step with the list: a secret whose version
-// differs from its files' is read and written, and the directory of a
-// secret no longer granted is removed.
+// differs from its files', or whose files are still a plain directory, is
+// read and written, and the link and directories of a secret no longer
+// granted are removed. A nil answer means every granted secret is on disk.
 func (c *Client) Sync(ctx context.Context) error {
 	refs, err := c.List(ctx)
 	if err != nil {
@@ -169,7 +175,7 @@ func (c *Client) Sync(ctx context.Context) error {
 	var errs []error
 	for _, r := range refs {
 		granted[r.Name] = true
-		if LocalVersion(c.Dir, r.Name) == r.Version {
+		if LocalVersion(c.Dir, r.Name) == r.Version && isLink(filepath.Join(c.Dir, r.Name)) {
 			continue
 		}
 		if err := c.updateLocked(ctx, r.Name); err != nil {
@@ -182,7 +188,7 @@ func (c *Client) Sync(ctx context.Context) error {
 	}
 	for _, r := range local {
 		if !granted[r.Name] {
-			if err := os.RemoveAll(filepath.Join(c.Dir, r.Name)); err != nil {
+			if err := Remove(c.Dir, r.Name); err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -258,10 +264,16 @@ func (c *Client) Poll(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// Write replaces the files of s under dir.
+// Write replaces the files of s under dir: the version in full in
+// .{name}.{version}, then the link {name} moved to it by a rename, then
+// every other directory of name removed. Writing the version the link
+// already names again changes nothing.
 func Write(dir string, s *Secret) error {
 	if !ValidName(s.Name) {
 		return fmt.Errorf("secret name not valid")
+	}
+	if s.Version <= 0 {
+		return fmt.Errorf("secret %s: version not valid", s.Name)
 	}
 	for key := range s.Values {
 		if !ValidKey(key) {
@@ -271,32 +283,101 @@ func Write(dir string, s *Secret) error {
 	if err := mkdir(dir); err != nil {
 		return err
 	}
-	sdir := filepath.Join(dir, s.Name)
-	if err := mkdir(sdir); err != nil {
-		return err
+	link := filepath.Join(dir, s.Name)
+	target := versionDir(s.Name, s.Version)
+	if cur, err := os.Readlink(link); err == nil && cur == target && LocalVersion(dir, s.Name) == s.Version {
+		return nil
 	}
-	for key, value := range s.Values {
-		if err := writeFile(sdir, key, []byte(value)); err != nil {
-			return err
-		}
-	}
-	// Keys the version no longer has go.
-	entries, err := os.ReadDir(sdir)
+
+	// The version, in full, under a temporary name.
+	tmp, err := os.MkdirTemp(dir, target+".tmp-")
 	if err != nil {
 		return err
 	}
-	for _, e := range entries {
-		name := e.Name()
-		if strings.HasPrefix(name, ".") || e.IsDir() {
-			continue
-		}
-		if _, ok := s.Values[name]; !ok {
-			if err := os.Remove(filepath.Join(sdir, name)); err != nil {
-				return err
-			}
+	defer os.RemoveAll(tmp)
+	if err := os.Chmod(tmp, 0o700); err != nil {
+		return err
+	}
+	for key, value := range s.Values {
+		if err := writeFile(tmp, key, []byte(value)); err != nil {
+			return err
 		}
 	}
-	return writeFile(sdir, VersionFile, []byte(strconv.Itoa(s.Version)+"\n"))
+	if err := writeFile(tmp, VersionFile, []byte(strconv.Itoa(s.Version)+"\n")); err != nil {
+		return err
+	}
+	// A directory of this version the link does not name is a leftover.
+	if err := os.RemoveAll(filepath.Join(dir, target)); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, target)); err != nil {
+		return err
+	}
+
+	// The link, made under a temporary name and renamed over the old one.
+	tmpLink := filepath.Join(dir, "."+s.Name+".link-"+strconv.FormatInt(time.Now().UnixNano(), 36))
+	if err := os.Symlink(target, tmpLink); err != nil {
+		return err
+	}
+	defer os.Remove(tmpLink)
+	if info, err := os.Lstat(link); err == nil && info.IsDir() {
+		// The layout before the link: a rename cannot put a link over a
+		// directory, so the directory steps aside first and {name} is
+		// missing for that moment.
+		aside := filepath.Join(dir, "."+s.Name+".plain-"+strconv.FormatInt(time.Now().UnixNano(), 36))
+		if err := os.Rename(link, aside); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(tmpLink, link); err != nil {
+		return err
+	}
+	return removeOthers(dir, s.Name, target)
+}
+
+// Remove deletes the link of name and every directory of it under dir.
+func Remove(dir, name string) error {
+	if !ValidName(name) {
+		return ErrNotFound
+	}
+	if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+		return err
+	}
+	return removeOthers(dir, name, "")
+}
+
+// versionDir is the directory name of one version of a secret. Names are
+// DNS labels, so .{name}. is a prefix no other secret's entries carry.
+func versionDir(name string, version int) string {
+	return "." + name + "." + strconv.Itoa(version)
+}
+
+// removeOthers removes every .{name}.* entry under dir but keep.
+func removeOthers(dir, name, keep string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	prefix := "." + name + "."
+	var errs []error
+	for _, e := range entries {
+		if e.Name() == keep || !strings.HasPrefix(e.Name(), prefix) {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// isLink reports whether path is a symbolic link.
+func isLink(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode()&os.ModeSymlink != 0
 }
 
 // mkdir makes dir with mode 0700, or sets that mode on one that exists.
@@ -357,7 +438,7 @@ func Local(dir string) ([]Ref, error) {
 	}
 	var refs []Ref
 	for _, e := range entries {
-		if !e.IsDir() || !ValidName(e.Name()) {
+		if (!e.IsDir() && e.Type()&os.ModeSymlink == 0) || !ValidName(e.Name()) {
 			continue
 		}
 		if v := LocalVersion(dir, e.Name()); v > 0 {
@@ -368,15 +449,45 @@ func Local(dir string) ([]Ref, error) {
 }
 
 // Read reads the files of name under dir; ErrNotFound when there are none.
+// It reads one version's directory, so its values belong together: a swap
+// that removes the directory under it makes it read the new one.
 func Read(dir, name string) (*Secret, error) {
 	if !ValidName(name) {
 		return nil, ErrNotFound
 	}
-	version := LocalVersion(dir, name)
-	if version == 0 {
+	var err error
+	for range 3 {
+		var s *Secret
+		s, err = readOnce(dir, name)
+		if err == nil || errors.Is(err, ErrNotFound) {
+			return s, err
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	return nil, err
+}
+
+func readOnce(dir, name string) (*Secret, error) {
+	sdir, err := filepath.EvalSymlinks(filepath.Join(dir, name))
+	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrNotFound
 	}
-	sdir := filepath.Join(dir, name)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(filepath.Join(sdir, VersionFile))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) && sdir == filepath.Join(dir, name) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	version, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || version <= 0 {
+		return nil, ErrNotFound
+	}
 	entries, err := os.ReadDir(sdir)
 	if err != nil {
 		return nil, err

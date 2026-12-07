@@ -781,22 +781,35 @@ The subcommands:
   URL [--token-file F]` (default the pod's ServiceAccount token) it signs
   in instead (`POST /api/v1/agents/signin`), keeps the configuration in
   memory, and signs in again before each expiry, reading the token file
-  afresh. The granted secrets go to `{secrets-dir}/{name}/{key}` (0600,
-  directories 0700, each file replaced by rename) and
-  `{secrets-dir}/{name}/.version`, written last; a secret no longer
-  granted loses its directory. Over NATS the agent follows
+  afresh. The granted secrets are read at `{secrets-dir}/{name}/{key}`:
+  `{name}` is a relative symbolic link to `.{name}.{version}/`, which
+  holds the keys (0600) and `.version` (directories 0700). A new version
+  is written in full in its own directory, the link replaced by a rename
+  and the previous directory removed, so the keys change together; a
+  plain `{name}/` directory of the older layout is replaced at the first
+  sync. A secret no longer granted loses its link and directories. Over NATS the agent follows
   `secrets.rotated.>` and reads the list again on every reconnect; over
   HTTPS it polls `GET /api/v1/agents/me/secrets` every 60 s, and three
   failed polls in a row send it back to choosing a transport. Its admin
   calls go over the chosen transport: natsapi on a NATS connection, else
-  HTTPS with the JWT as bearer and `X-Blackbox-AccountID`. It records how
-  it is connected in `{config dir}/status.json` (no secret in it).
+  HTTPS with the JWT as bearer and `X-Blackbox-AccountID`. A NATS
+  connection is pinged every 20 s and dropped when two pings go
+  unanswered; three failed reconnects close it and the agent tries the
+  transports after it, as at start. It records how it is connected in
+  `{config dir}/status.json` (no secret in it). With `--bearer-file PATH`
+  it writes the current JWT there (the JWT alone, 0600, replaced by
+  rename) after each sign-in and renewal, and removes it when it stops.
+  The first time it holds a JWT, has written the bearer file (when set)
+  and a sync has written every granted secret, the status gains
+  `"ready": true`.
 - `secret get NAME [KEY]` prints one value as is from the files (KEY may
   be left out when the secret has one key); without the files it reads the
   value once with the paired configuration and writes nothing.
   `secret list` prints names and versions from the files, else the
   granted list. `status [--json]` prints name, kind, account, public key,
-  JWT expiry and transport.
+  JWT expiry, transport and readiness. `status --check` prints nothing and
+  exits 0 when the status file says ready and its `pid` runs, 1
+  otherwise (a startup probe).
 - `register -a <accountID> -u <adminServerURL> -t <token>` is the older way
   in for a super administrator: it POSTs `{account_id, hostname, host_id}`
   to `/api/v1/agents/configuration` and writes the answer to the
@@ -898,6 +911,8 @@ mc, _ := messenger.NewClient(&messenger.ClientOptions{
     HandshakeFirst,                   // start TLS before INFO (a passthrough route)
     ServerName,                       // TLS name when not the URL's host
     SystemRoots,                      // trust the system roots besides CA
+    PingInterval, MaxPingsOut,        // notice a dead connection (zero: nats.go's)
+    MaxReconnects, ReconnectWait,     // reconnects before it closes (zero: 600, 1 s)
 })                                    // Certificate/PrivateKey may be empty (WebSocket)
 mc.Connect()                          // FATAL (exits) on failure
 mc, err := messenger.Dial(opts)       // one attempt, the error answered (choosing a transport)
@@ -912,7 +927,10 @@ messenger.NewClientFromConn(nc, app, component)  // wrap an existing *nats.Conn
 ```
 
 Reconnect: retry-on-failed-connect (`NewClient`), 1 s between attempts,
-at most 600 (ten minutes), then the connection closes.
+at most 600 (ten minutes), then the connection closes. `MaxReconnects`
+and `ReconnectWait` change both; the agent sets three, and a ping every
+20 s with two outstanding at most, so it moves to another transport
+within a minute or so.
 
 ---
 

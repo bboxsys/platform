@@ -249,3 +249,163 @@ func TestFollowRotations(t *testing.T) {
 		t.Fatalf("key %q", got)
 	}
 }
+
+// entries lists the names under dir.
+func entries(t *testing.T, dir string) []string {
+	t.Helper()
+	es, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range es {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func TestVersionDirectoriesAndLink(t *testing.T) {
+	v := newVault()
+	v.put("db", map[string]string{"username": "app", "password": "one"})
+	v.put("dbx", map[string]string{"value": "other"})
+	dir := filepath.Join(t.TempDir(), "secrets")
+	c := &Client{API: v, Dir: dir}
+	ctx := context.Background()
+	if err := c.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	target, err := os.Readlink(filepath.Join(dir, "db"))
+	if err != nil || target != ".db.1" {
+		t.Fatalf("link %q %v", target, err)
+	}
+	if m := mode(t, filepath.Join(dir, ".db.1")); m != 0o700 {
+		t.Fatalf("version directory mode %o", m)
+	}
+	if got := readFile(t, filepath.Join(dir, ".db.1", VersionFile)); got != "1\n" {
+		t.Fatalf("version %q", got)
+	}
+
+	// A rotation is a new directory and the link moved to it; the
+	// previous directory goes, and the other secret is untouched.
+	v.put("db", map[string]string{"password": "two"})
+	if err := c.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if target, _ := os.Readlink(filepath.Join(dir, "db")); target != ".db.2" {
+		t.Fatalf("link after rotation %q", target)
+	}
+	got := strings.Join(entries(t, dir), " ")
+	if got != ".db.2 .dbx.1 db dbx" {
+		t.Fatalf("entries after rotation: %s", got)
+	}
+	if got := readFile(t, filepath.Join(dir, "db", "password")); got != "two" {
+		t.Fatalf("password %q", got)
+	}
+
+	// Writing the version the link names again changes nothing.
+	before, _ := os.Lstat(filepath.Join(dir, ".db.2", "password"))
+	if err := Write(dir, &Secret{Name: "db", Version: 2, Values: map[string]string{"password": "two"}}); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.Lstat(filepath.Join(dir, ".db.2", "password"))
+	if !os.SameFile(before, after) {
+		t.Fatal("the same version was written again")
+	}
+
+	// A revoked grant loses its link and its directory, and nothing of
+	// the secret whose name it prefixes.
+	v.mu.Lock()
+	v.granted["db"] = false
+	v.mu.Unlock()
+	if err := c.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(entries(t, dir), " "); got != ".dbx.1 dbx" {
+		t.Fatalf("entries after revoke: %s", got)
+	}
+}
+
+// TestPlainDirectoryMigrates replaces the layout before the link at the
+// first sync, even when the version did not change.
+func TestPlainDirectoryMigrates(t *testing.T) {
+	v := newVault()
+	v.put("api", map[string]string{"key": "k1"})
+	dir := filepath.Join(t.TempDir(), "secrets")
+	plain := filepath.Join(dir, "api")
+	if err := os.MkdirAll(plain, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(plain, "key"), []byte("k1"), 0o600)
+	os.WriteFile(filepath.Join(plain, "stale"), []byte("x"), 0o600)
+	os.WriteFile(filepath.Join(plain, VersionFile), []byte("1\n"), 0o600)
+	if s, err := Read(dir, "api"); err != nil || s.Version != 1 || s.Values["key"] != "k1" {
+		t.Fatalf("plain layout read: %+v %v", s, err)
+	}
+
+	c := &Client{API: v, Dir: dir}
+	if err := c.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := os.Readlink(plain); err != nil || target != ".api.1" {
+		t.Fatalf("not migrated: %q %v", target, err)
+	}
+	if got := strings.Join(entries(t, dir), " "); got != ".api.1 api" {
+		t.Fatalf("entries after migration: %s", got)
+	}
+	s, err := Read(dir, "api")
+	if err != nil || len(s.Values) != 1 || s.Values["key"] != "k1" {
+		t.Fatalf("after migration %+v %v", s, err)
+	}
+}
+
+// TestReadersSeeOneVersion reads while versions are swapped: every read
+// holds the values of one version, never a mix.
+func TestReadersSeeOneVersion(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "secrets")
+	values := func(v int) map[string]string {
+		n := strconv.Itoa(v)
+		return map[string]string{"a": n, "b": n, "c": n}
+	}
+	if err := Write(dir, &Secret{Name: "pair", Version: 1, Values: values(1)}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	var bad, reads int
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			s, err := Read(dir, "pair")
+			if err != nil {
+				bad++
+				continue
+			}
+			reads++
+			want := strconv.Itoa(s.Version)
+			for _, k := range []string{"a", "b", "c"} {
+				if s.Values[k] != want {
+					bad++
+				}
+			}
+		}
+	}()
+	for v := 2; v <= 50; v++ {
+		if err := Write(dir, &Secret{Name: "pair", Version: v, Values: values(v)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(done)
+	wg.Wait()
+	if bad > 0 || reads == 0 {
+		t.Fatalf("%d bad reads of %d", bad, reads)
+	}
+	if got := strings.Join(entries(t, dir), " "); got != ".pair.50 pair" {
+		t.Fatalf("entries: %s", got)
+	}
+}

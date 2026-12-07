@@ -30,6 +30,10 @@ type status struct {
 	URL          string    `json:"url,omitempty"`
 	UpdatedAt    time.Time `json:"updated_at,omitzero"`
 	PID          int       `json:"pid,omitempty"`
+	// Ready is set the first time after start that the agent held a JWT
+	// and had written the bearer file (when set) and every granted secret;
+	// it stays set until the agent stops.
+	Ready bool `json:"ready,omitempty"`
 }
 
 func statusOf(cfg *host.AgentConfig) status {
@@ -48,18 +52,38 @@ func statusOf(cfg *host.AgentConfig) status {
 
 func (a *app) statusFile() string { return filepath.Join(a.configDir, StatusFileName) }
 
-// writeStatus records how the running agent is connected. It is best
-// effort: a read-only configuration directory only loses `status`.
+// writeStatus records how the running agent is connected and whether it
+// is ready. It is best effort: a read-only configuration directory only
+// loses `status`.
 func (a *app) writeStatus(s *session, l *link) {
+	a.statusMu.Lock()
+	defer a.statusMu.Unlock()
+	if !a.ready && a.synced && s.token() != "" && s.bearerReady() {
+		a.ready = true
+		a.l.Info("ready: the JWT, the bearer file and every granted secret are written")
+	}
 	st := statusOf(s.current())
 	if l != nil {
 		st.Transport, st.URL = l.kind, l.url
 	}
 	st.UpdatedAt = time.Now().UTC()
 	st.PID = os.Getpid()
+	st.Ready = a.ready
 	data, _ := json.MarshalIndent(st, "", "  ")
 	if err := writeFileAtomic(a.statusFile(), data); err != nil {
 		a.l.DebugE().Err(err).Msg("status not written")
+	}
+}
+
+// secretsSynced records that a sync wrote every granted secret, and the
+// status with it.
+func (a *app) secretsSynced(s *session, l *link) {
+	a.statusMu.Lock()
+	first := !a.synced
+	a.synced = true
+	a.statusMu.Unlock()
+	if first {
+		a.writeStatus(s, l)
 	}
 }
 
@@ -67,15 +91,45 @@ func (a *app) removeStatus() {
 	_ = os.Remove(a.statusFile())
 }
 
+// errNotReady is the answer of status --check while no running agent is
+// ready; it is not printed.
+var errNotReady = errors.New("not ready")
+
+// checkReady reports whether the status file is a running agent's and says
+// it is ready.
+func (a *app) checkReady() bool {
+	data, err := os.ReadFile(a.statusFile())
+	if err != nil {
+		return false
+	}
+	var st status
+	if json.Unmarshal(data, &st) != nil {
+		return false
+	}
+	return st.Ready && st.PID > 0 && processAlive(st.PID)
+}
+
 func (a *app) newStatusCmd() *cobra.Command {
-	var asJSON bool
+	var asJSON, check bool
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "show the agent's identity and how it is connected",
 		Long: `prints the agent's name, account, public key and JWT expiry, and the
-transport the running agent is connected over (from its status file).`,
+transport the running agent is connected over (from its status file).
+
+With --check it prints nothing and exits 0 when a running agent says it is
+ready (it holds a JWT and has written its bearer file and every granted
+secret), 1 otherwise: a startup probe.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if check {
+				if a.checkReady() {
+					return nil
+				}
+				cmd.SilenceErrors = true
+				cmd.SilenceUsage = true
+				return errNotReady
+			}
 			st, err := a.readStatus()
 			if err != nil {
 				return err
@@ -90,6 +144,7 @@ transport the running agent is connected over (from its status file).`,
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the status as JSON")
+	cmd.Flags().BoolVar(&check, "check", false, "print nothing; exit 0 when a running agent is ready, 1 otherwise")
 	return cmd
 }
 
@@ -138,5 +193,12 @@ func printStatus(out io.Writer, st status) {
 	}
 	row("jwt expires", expiry)
 	row("transport", transport)
+	if !st.UpdatedAt.IsZero() {
+		ready := "no"
+		if st.Ready {
+			ready = "yes"
+		}
+		row("ready", ready)
+	}
 	w.Flush()
 }

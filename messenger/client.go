@@ -39,6 +39,17 @@ type ClientOptions struct {
 	// server asks for no certificate: Certificate and PrivateKey may then
 	// be empty.
 	SystemRoots bool `json:"system_roots,omitempty"`
+
+	// PingInterval and MaxPingsOut decide how soon a dead connection is
+	// noticed: a ping every PingInterval, and the connection is dropped
+	// when more than MaxPingsOut are unanswered. MaxReconnects is how
+	// many times in a row it is then tried again, ReconnectWait apart,
+	// before it closes. Zero keeps the defaults: nats.go's pings, and a
+	// second between reconnects for ten minutes.
+	PingInterval  time.Duration `json:"-"`
+	MaxPingsOut   int           `json:"-"`
+	MaxReconnects int           `json:"-"`
+	ReconnectWait time.Duration `json:"-"`
 }
 
 type Client struct {
@@ -138,14 +149,27 @@ func (mc *Client) natsOptions(retry bool) []nats.Option {
 	options := make([]nats.Option, 0)
 	totalWait := 10 * time.Minute
 	reconnectDelay := time.Second
+	if mc.o.ReconnectWait > 0 {
+		reconnectDelay = mc.o.ReconnectWait
+	}
+	maxReconnects := int(totalWait / reconnectDelay)
+	if mc.o.MaxReconnects > 0 {
+		maxReconnects = mc.o.MaxReconnects
+	}
 	options = append(options, nats.Name(fmt.Sprintf("%s_%s", mc.o.Application, mc.o.Component)))
 	if retry {
 		options = append(options, nats.RetryOnFailedConnect(true))
 	}
 	options = append(options, nats.ReconnectWait(reconnectDelay))
-	options = append(options, nats.MaxReconnects(int(totalWait/reconnectDelay)))
+	options = append(options, nats.MaxReconnects(maxReconnects))
+	if mc.o.PingInterval > 0 {
+		options = append(options, nats.PingInterval(mc.o.PingInterval))
+	}
+	if mc.o.MaxPingsOut > 0 {
+		options = append(options, nats.MaxPingsOutstanding(mc.o.MaxPingsOut))
+	}
 	options = append(options, nats.ReconnectHandler(func(_ *nats.Conn) {
-		mc.l.Info("attempting to connect for 10 minutes")
+		mc.l.Info("reconnected")
 	}))
 	if mc.o.HandshakeFirst {
 		options = append(options, nats.TLSHandshakeFirst())
