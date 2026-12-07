@@ -1,0 +1,24 @@
+{
+  "id": "5d77a2b4-0f2c-4b9e-9a37-8a1c3c9d2f10",
+  "embeddings": {
+    "float": [
+      [
+        0.5,
+        0.5,
+        0.5,
+        0.5
+      ],
+      [
+        0.1,
+        0.2,
+        0.3,
+        0.4
+      ]
+    ]
+  },
+  "texts": [
+    "the-secret-text-of-a-document",
+    "two"
+  ],
+  "response_type": "embeddings_by_type"
+}

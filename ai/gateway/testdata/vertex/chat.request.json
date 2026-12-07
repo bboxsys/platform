@@ -1,0 +1,10 @@
+{
+  "model": "google/gemini-2.5-flash",
+  "messages": [
+    {
+      "role": "user",
+      "content": "the-secret-search-query"
+    }
+  ],
+  "max_tokens": 32
+}

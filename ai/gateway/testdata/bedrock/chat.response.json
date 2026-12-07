@@ -1,0 +1,21 @@
+{
+  "id": "chatcmpl-bdrk-1",
+  "object": "chat.completion",
+  "created": 1765108800,
+  "model": "openai.gpt-oss-120b-1:0",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "upstream-echoes-the-request"
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 20,
+    "completion_tokens": 10,
+    "total_tokens": 30
+  }
+}

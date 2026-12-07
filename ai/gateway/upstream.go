@@ -60,6 +60,10 @@ type upstream struct {
 	// nats is set for an upstream reached over natsapi (base_url
 	// nats://{service}/api/v1).
 	nats bool
+	// rankBase is a cloud upstream's rerank host (cloud.go); tokens its
+	// Vertex token source.
+	rankBase string
+	tokens   tokenCache
 
 	mu        sync.Mutex
 	lastError string
@@ -104,6 +108,9 @@ func newUpstream(name string, u Upstream, client *http.Client, conn func() *nats
 	}
 	if up.nats {
 		up.http = &http.Client{Transport: &natsTransport{conn: conn, timeout: up.timeout}}
+	}
+	if cloudKind(u.Kind) {
+		up.base, up.rankBase = cloudBases(u)
 	}
 	if up.http == nil {
 		up.http = &http.Client{}
@@ -261,6 +268,15 @@ func (u *upstreamUsage) tokens() int64 {
 		return u.PromptTokens
 	}
 	return u.TotalTokens
+}
+
+// reportsCost reports whether the answer carries a cost.
+func (u *upstreamUsage) reportsCost() bool {
+	if u == nil {
+		return false
+	}
+	raw := bytes.TrimSpace(u.Cost)
+	return len(raw) > 0 && !bytes.Equal(raw, []byte("null"))
 }
 
 // costMicros is the cost in millionths of a US dollar, 0 when the answer

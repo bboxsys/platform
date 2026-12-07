@@ -162,11 +162,12 @@ const KEY_PROBLEMS: Record<string, string> = {
   vault_error: 'Vault error',
   credential_file_unreadable: 'Key file unreadable',
   credential_import_failed: 'Key file not imported',
+  credential: 'Credential does not parse',
 }
 
 function keyStatus(u: GatewayUpstream): { status: string; label: string } {
   if (!u.credential) return { status: '', label: 'Not needed' }
-  if (u.key_present) return { status: 'active', label: 'Present' }
+  if (u.key_present && !u.key_problem) return { status: 'active', label: 'Present' }
   return { status: 'error', label: KEY_PROBLEMS[u.key_problem ?? ''] ?? 'Missing' }
 }
 
@@ -205,7 +206,7 @@ function balanceTitle(b?: GatewayUpstream['balance']): string {
 // output, the inspector every price.
 function priceSummary(p?: GatewayPrices): string {
   if (!p) return ''
-  const parts = [p.input && `in ${fmtUsd(p.input)}`, p.output && `out ${fmtUsd(p.output)}`].filter(Boolean)
+  const parts = [p.input && `in ${fmtUsd(p.input)}`, p.output && `out ${fmtUsd(p.output)}`, p.request && `${fmtUsd(p.request)} a call`].filter(Boolean)
   return parts.length ? parts.join(', ') : 'cache only'
 }
 
@@ -251,6 +252,7 @@ const aliasFacts = computed<Fact[]>(() => {
     { label: 'Cache read price', value: fmtUsd(p.cache_read), title: PER_M },
     { label: 'Cache write, 5 min', value: fmtUsd(p.cache_write_5m), title: PER_M },
     { label: 'Cache write, 1 hour', value: fmtUsd(p.cache_write_1h), title: PER_M },
+    { label: 'Price per call', value: fmtUsd(p.request), title: 'US dollars per call' },
   ]
 })
 

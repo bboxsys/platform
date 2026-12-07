@@ -1,0 +1,15 @@
+{
+  "instances": [
+    {
+      "content": "the-secret-text-of-a-document",
+      "task_type": "RETRIEVAL_DOCUMENT"
+    },
+    {
+      "content": "two",
+      "task_type": "RETRIEVAL_DOCUMENT"
+    }
+  ],
+  "parameters": {
+    "outputDimensionality": 4
+  }
+}

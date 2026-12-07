@@ -60,12 +60,21 @@ func (st *sendState) transportError(err error) *callError {
 	return &callError{status: http.StatusBadGateway, kind: OutcomeUnreachable}
 }
 
-// send posts a body to an upstream route with the upstream's key: x-api-key
-// for an anthropic upstream, Authorization: Bearer otherwise. The upstream's
+// outbound is one upstream request of a chat or messages call: where it
+// goes, its body and its headers besides the key.
+type outbound struct {
+	url  string
+	body []byte
+	hdr  http.Header
+}
+
+// send posts a request to an upstream with the upstream's key: x-api-key
+// for an anthropic upstream, a bearer or a SigV4 signature for a cloud
+// (authorizeCloud), Authorization: Bearer otherwise. The upstream's
 // timeout bounds the wait for the answer's headers; the caller decides how
 // long the body may take (sendState.waitDone). Nothing from the request,
 // the URL or the key goes into an error.
-func (s *Server) send(ctx context.Context, up *upstream, route string, body []byte, hdr http.Header) (*http.Response, *sendState, *callError) {
+func (s *Server) send(ctx context.Context, up *upstream, ob *outbound) (*http.Response, *sendState, *callError) {
 	key, reason := s.resolveKey(ctx, up)
 	if reason != "" {
 		up.noteResult(reason)
@@ -77,24 +86,30 @@ func (s *Server) send(ctx context.Context, up *upstream, route string, body []by
 		st.timedOut.Store(true)
 		cancel()
 	})
-	req, err := http.NewRequestWithContext(cctx, http.MethodPost, up.base+route, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(cctx, http.MethodPost, ob.url, bytes.NewReader(ob.body))
 	if err != nil {
 		st.end()
 		up.noteResult(OutcomeUnreachable)
 		return nil, nil, &callError{status: http.StatusBadGateway, kind: OutcomeUnreachable}
 	}
-	for k, vs := range hdr {
+	for k, vs := range ob.hdr {
 		for _, v := range vs {
 			req.Header.Add(k, v)
 		}
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if key != "" {
-		if up.cfg.Kind == KindAnthropic {
-			req.Header.Set("X-Api-Key", key)
-		} else {
-			req.Header.Set("Authorization", "Bearer "+key)
+	switch {
+	case key == "":
+	case cloudKind(up.cfg.Kind):
+		if e := s.authorizeCloud(cctx, up, key, req, ob.body); e != nil {
+			st.end()
+			up.noteResult(e.kind)
+			return nil, nil, e
 		}
+	case up.cfg.Kind == KindAnthropic:
+		req.Header.Set("X-Api-Key", key)
+	default:
+		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	resp, err := up.http.Do(req)
 	if err != nil {
@@ -106,6 +121,34 @@ func (s *Server) send(ctx context.Context, up *upstream, route string, body []by
 		return nil, nil, e
 	}
 	return resp, st, nil
+}
+
+// fallbackable reports whether a failed call may be tried again on the
+// alias's fallback: retryable, judged by the upstream's own status when it
+// answered one.
+func fallbackable(e *callError) bool {
+	if code, ok := strings.CutPrefix(e.kind, outcomeStatusPrefix); ok {
+		if n, err := strconv.Atoi(code); err == nil {
+			return retryable(n, e.kind)
+		}
+	}
+	return retryable(e.status, e.kind)
+}
+
+// try is one alias a call may be served by: the one named or its
+// fallback.
+type try struct {
+	name  string
+	alias Alias
+}
+
+// triesOf is the alias named and, when it has one, its fallback.
+func (s *Server) triesOf(name string, a Alias) []try {
+	tries := []try{{name, a}}
+	if fb, ok := s.cfg.Aliases[a.Fallback]; a.Fallback != "" && ok {
+		tries = append(tries, try{a.Fallback, fb})
+	}
+	return tries
 }
 
 // retryable reports whether a failure may be tried again on the alias's
@@ -132,9 +175,9 @@ type meter interface {
 	counts() (TokenCounts, int64, bool)
 }
 
-// buildFunc makes the upstream body for one alias: the first, or its
-// fallback.
-type buildFunc func(name string, a Alias) ([]byte, *callError)
+// buildFunc makes the upstream request for one alias, the first or its
+// fallback, on its upstream.
+type buildFunc func(name string, a Alias, up *upstream) (*outbound, *callError)
 
 // passThrough sends a chat or messages call to the alias's upstream, then
 // once to its fallback when the first fails in a way another upstream may
@@ -142,25 +185,17 @@ type buildFunc func(name string, a Alias) ([]byte, *callError)
 // than 200 that is not about the gateway's key, from the last alias tried,
 // goes to the caller as it came, status, body and retry headers: clients
 // such as Claude Code recover by its wording. It is never logged.
-func (s *Server) passThrough(w http.ResponseWriter, r *http.Request, c *call, first Alias, build buildFunc, route string, hdr http.Header, newMeter func() meter) {
-	type try struct {
-		name  string
-		alias Alias
-	}
-	tries := []try{{c.alias, first}}
-	if fb, ok := s.cfg.Aliases[first.Fallback]; first.Fallback != "" && ok {
-		tries = append(tries, try{first.Fallback, fb})
-	}
+func (s *Server) passThrough(w http.ResponseWriter, r *http.Request, c *call, tries []try, build buildFunc, newMeter func() meter) {
 	for i, t := range tries {
 		last := i == len(tries)-1
 		up := s.upstreams[t.alias.Upstream]
 		c.upstream, c.model, c.served = up, t.alias.Model, t.name
-		body, e := build(t.name, t.alias)
+		ob, e := build(t.name, t.alias, up)
 		if e != nil {
 			s.failCall(w, c, e)
 			return
 		}
-		resp, st, e := s.send(r.Context(), up, route, body, hdr)
+		resp, st, e := s.send(r.Context(), up, ob)
 		if e != nil {
 			if !last && retryable(e.status, e.kind) {
 				c.fellBack = e.kind
@@ -195,6 +230,12 @@ func (s *Server) passThrough(w http.ResponseWriter, r *http.Request, c *call, fi
 			resp.Body.Close()
 			st.end()
 			copyAnswerHeaders(w.Header(), resp.Header)
+			if c.anthropic && cloudKind(up.cfg.Kind) {
+				// Claude Code reads Anthropic's error shape; a cloud
+				// answers its own.
+				raw = anthropicErrorOf(resp.StatusCode, raw)
+				w.Header().Set("Content-Type", "application/json")
+			}
 			c.status, c.outcome = resp.StatusCode, kind
 			w.WriteHeader(resp.StatusCode)
 			_, _ = w.Write(raw)
@@ -237,7 +278,12 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request, c *call, a Alias,
 			c.cost = a.Prices.Rates().Cost(t)
 		}
 	}()
-	stream := strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
+	ctype := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.HasPrefix(ctype, eventStreamType) {
+		s.relayFrames(w, r, c, resp, st, m)
+		return
+	}
+	stream := strings.HasPrefix(ctype, "text/event-stream")
 	if !stream {
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes+1))
 		if err != nil {
@@ -378,7 +424,8 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request, op, rou
 		return
 	}
 	var head struct {
-		Model string `json:"model"`
+		Model  string `json:"model"`
+		Stream bool   `json:"stream"`
 	}
 	if err := json.Unmarshal(raw, &head); err != nil {
 		c.caller, _ = resolveCaller(r.Context(), s.opts.IdentityStore)
@@ -402,18 +449,37 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request, op, rou
 	if r.URL.Query().Get("beta") == "true" {
 		route += "?beta=true"
 	}
+	tries := s.triesOf(c.alias, alias)
+	if op == ai.OperationCountTokens {
+		// The clouds count no tokens apart from a call.
+		kept := tries[:0]
+		for _, t := range tries {
+			if !cloudKind(s.upstreams[t.alias.Upstream].cfg.Kind) {
+				kept = append(kept, t)
+			}
+		}
+		tries = kept
+		if len(tries) == 0 || tries[0].name != c.alias {
+			c.status, c.outcome = http.StatusBadRequest, "not_offered"
+			s.writeCallError(w, c, c.status, errInvalid, "count_tokens is not offered by this upstream")
+			return
+		}
+	}
 	c.recorded = op != ai.OperationCountTokens
-	build := func(name string, a Alias) ([]byte, *callError) {
+	build := func(name string, a Alias, up *upstream) (*outbound, *callError) {
+		if cloudKind(up.cfg.Kind) {
+			return cloudMessages(up, a, raw, head.Stream)
+		}
 		if a.Model == head.Model {
-			return raw, nil
+			return &outbound{url: up.base + route, body: raw, hdr: hdr}, nil
 		}
 		out, err := replaceTopLevelString(raw, "model", a.Model)
 		if err != nil {
 			return nil, &callError{status: http.StatusBadRequest, kind: "bad_request"}
 		}
-		return out, nil
+		return &outbound{url: up.base + route, body: out, hdr: hdr}, nil
 	}
-	s.passThrough(w, r, c, alias, build, route, hdr, func() meter { return &anthropicMeter{} })
+	s.passThrough(w, r, c, tries, build, func() meter { return &anthropicMeter{} })
 }
 
 // replaceTopLevelString sets one top-level string field of a JSON object
@@ -572,12 +638,12 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.recorded = true
-	build := func(name string, a Alias) ([]byte, *callError) {
+	build := func(name string, a Alias, up *upstream) (*outbound, *callError) {
 		out := make(map[string]any, len(req)+2)
 		for k, v := range req {
 			out[k] = v
 		}
-		out["model"] = a.Model
+		out["model"] = cloudChatModel(up, a.Model)
 		if head.Stream {
 			opts := map[string]any{}
 			if so, has := req["stream_options"]; has {
@@ -586,7 +652,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			opts["include_usage"] = true
 			out["stream_options"] = opts
 		}
-		if s.upstreams[a.Upstream].cfg.SendsProviderPolicy() {
+		if up.cfg.SendsProviderPolicy() {
 			out["provider"] = policy(a)
 			// OpenRouter reports the call's cost with the usage.
 			out["usage"] = map[string]any{"include": true}
@@ -595,9 +661,13 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, &callError{status: http.StatusInternalServerError, kind: "encode"}
 		}
-		return body, nil
+		target := up.base + "/chat/completions"
+		if cloudKind(up.cfg.Kind) {
+			target = cloudChatURL(up)
+		}
+		return &outbound{url: target, body: body, hdr: http.Header{}}, nil
 	}
-	s.passThrough(w, r, c, alias, build, "/chat/completions", http.Header{}, func() meter { return &chatMeter{} })
+	s.passThrough(w, r, c, s.triesOf(c.alias, alias), build, func() meter { return &chatMeter{} })
 }
 
 // chatUsage is the usage of a chat completion: OpenAI's fields, and

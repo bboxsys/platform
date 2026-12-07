@@ -1,0 +1,11 @@
+{
+  "texts": [
+    "the-secret-text-of-a-document",
+    "two"
+  ],
+  "input_type": "search_document",
+  "embedding_types": [
+    "float"
+  ],
+  "output_dimension": 4
+}

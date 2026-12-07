@@ -1,0 +1,48 @@
+{
+  "queries": [
+    {
+      "type": "TEXT",
+      "textQuery": {
+        "text": "the-secret-search-query"
+      }
+    }
+  ],
+  "sources": [
+    {
+      "type": "INLINE",
+      "inlineDocumentSource": {
+        "type": "TEXT",
+        "textDocument": {
+          "text": "the-secret-text-of-a-document"
+        }
+      }
+    },
+    {
+      "type": "INLINE",
+      "inlineDocumentSource": {
+        "type": "TEXT",
+        "textDocument": {
+          "text": "two"
+        }
+      }
+    },
+    {
+      "type": "INLINE",
+      "inlineDocumentSource": {
+        "type": "TEXT",
+        "textDocument": {
+          "text": "three"
+        }
+      }
+    }
+  ],
+  "rerankingConfiguration": {
+    "type": "BEDROCK_RERANKING_MODEL",
+    "bedrockRerankingConfiguration": {
+      "modelConfiguration": {
+        "modelArn": "arn:aws:bedrock:us-west-2::foundation-model/cohere.rerank-v3-5:0"
+      },
+      "numberOfResults": 2
+    }
+  }
+}

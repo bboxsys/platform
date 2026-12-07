@@ -1,0 +1,12 @@
+[
+  {
+    "inputText": "the-secret-text-of-a-document",
+    "dimensions": 4,
+    "normalize": true
+  },
+  {
+    "inputText": "two",
+    "dimensions": 4,
+    "normalize": true
+  }
+]

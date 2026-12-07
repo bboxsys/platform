@@ -15,9 +15,16 @@ import (
 // UpstreamStatus is one upstream as GET /api/v1/gateway/upstreams shows
 // it. It never carries the key.
 type UpstreamStatus struct {
-	Name    string `json:"name"`
-	Kind    string `json:"kind"`
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+	// BaseURL is the base calls go to; for bedrock and vertex the
+	// runtime host derived from the region or location, or base_url.
 	BaseURL string `json:"base_url"`
+	// Region is a bedrock upstream's; Project and Location a vertex
+	// upstream's.
+	Region   string `json:"region,omitempty"`
+	Project  string `json:"project,omitempty"`
+	Location string `json:"location,omitempty"`
 	// Credential is the vault credential's name; empty for a server that
 	// takes no key.
 	Credential string `json:"credential,omitempty"`
@@ -27,7 +34,9 @@ type UpstreamStatus struct {
 	KeyPresent bool `json:"key_present"`
 	// KeyProblem says why there is no usable key: no_key, key_type,
 	// no_vault, vault_error, credential_file_unreadable or
-	// credential_import_failed. Empty when there is one or none is needed.
+	// credential_import_failed; or credential when a bedrock or vertex
+	// upstream's value is there but does not parse. Empty when there is a
+	// usable one or none is needed.
 	KeyProblem     string `json:"key_problem,omitempty"`
 	ProviderPolicy bool   `json:"provider_policy"`
 	TimeoutSeconds int    `json:"timeout_seconds"`
@@ -38,6 +47,10 @@ type UpstreamStatus struct {
 	LastOKAt    *time.Time `json:"last_ok_at,omitempty"`
 	// Aliases are the aliases that call this upstream.
 	Aliases []string `json:"aliases"`
+	// UnpricedAliases are the aliases of an upstream that reports no
+	// cost (anthropic, bedrock, vertex) that have no prices: their calls
+	// are recorded at 0, which means the price is unknown.
+	UnpricedAliases []string `json:"unpriced_aliases,omitempty"`
 	// Balance is what is left of the upstream's budget: OpenRouter's
 	// from its API, others from monthly_limit_usd as an estimate. Absent
 	// when there is no way to know.
@@ -141,10 +154,16 @@ func (s *Server) handleUpstreams(w http.ResponseWriter, r *http.Request) {
 	for _, name := range sortedKeys(s.upstreams) {
 		up := s.upstreams[name]
 		key, problem := s.resolveKey(r.Context(), up)
+		if key != "" && cloudKind(up.cfg.Kind) {
+			problem = credentialProblem(up, key)
+		}
 		st := UpstreamStatus{
 			Name:           name,
 			Kind:           up.cfg.Kind,
 			BaseURL:        up.base,
+			Region:         up.cfg.Region,
+			Project:        up.cfg.Project,
+			Location:       up.cfg.Location,
 			Credential:     up.cfg.Credential,
 			CredentialFile: up.file != nil,
 			KeyPresent:     key != "",
@@ -155,6 +174,13 @@ func (s *Server) handleUpstreams(w http.ResponseWriter, r *http.Request) {
 		}
 		if st.Aliases == nil {
 			st.Aliases = []string{}
+		}
+		if up.cfg.Kind == KindAnthropic || cloudKind(up.cfg.Kind) {
+			for _, a := range st.Aliases {
+				if !s.cfg.Aliases[a].Prices.set() {
+					st.UnpricedAliases = append(st.UnpricedAliases, a)
+				}
+			}
 		}
 		st.Balance = s.balance(r.Context(), up)
 		up.mu.Lock()

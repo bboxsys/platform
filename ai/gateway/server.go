@@ -146,6 +146,9 @@ type Server struct {
 	putLastState func(name string, rec lastState) error
 	stateMu      sync.RWMutex
 	stateClosed  bool
+
+	// now is the clock SigV4 signs with; tests fix it.
+	now func() time.Time
 }
 
 // NewServer validates the configuration, opens the store, builds the
@@ -213,6 +216,7 @@ func NewServer(o Options) (*Server, error) {
 		static:    normalizeStatic(o.Grants),
 	}
 	s.putLastState = s.writeLastState
+	s.now = time.Now
 	for name, u := range o.Config.Upstreams {
 		s.upstreams[name] = newUpstream(name, u, o.HTTPClient, s.natsConn)
 	}
