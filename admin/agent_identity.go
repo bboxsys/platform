@@ -365,6 +365,17 @@ func (adminServer *AdminServer) addAgentTLS(ac *user.AgentConfiguration, hostnam
 	if err != nil {
 		return err
 	}
+	// The leaf with its intermediate: a server that trusts only the root
+	// verifies the chain, and the client sends a certificate only when it
+	// chains to a CA the server names as acceptable.
+	intermediatePEM, err := pki.ParseCertificateX509ToPEM(adminServer.intermediateCA.Certificate)
+	if err != nil {
+		return err
+	}
+	if len(cert) > 0 && cert[len(cert)-1] != '\n' {
+		cert.Append(pki.Certificate("\n"))
+	}
+	cert.Append(intermediatePEM)
 	ac.Certificate = cert
 	ac.PrivateKey = key
 	caChain, err := adminServer.intermediateCA.Chain()
