@@ -151,6 +151,24 @@ func (userBase *UserBase) Reissue(signingKeyPair nkeys.KeyPair) error {
 	return nil
 }
 
+// IssueToken signs a new token for the identity's nkey from its current
+// Roles and the given permissions (nil for none), expiring at expires (no
+// expiry when zero). The stored Token and Claims are left as they are.
+func (userBase *UserBase) IssueToken(signingKeyPair nkeys.KeyPair, permissions *NATSPermissions, expires time.Time) (string, error) {
+	if userBase.PublicKey == "" {
+		return "", errors.New("user: cannot issue a token without a public key")
+	}
+	claims := jwt.NewUserClaims(userBase.PublicKey)
+	for _, role := range userBase.Roles {
+		claims.Tags.Add(role)
+	}
+	permissions.apply(claims)
+	if !expires.IsZero() {
+		claims.Expires = expires.Unix()
+	}
+	return claims.Encode(signingKeyPair)
+}
+
 // ////////////////////////////////////////////////////////////////////////////////////////
 // User
 // ////////////////////////////////////////////////////////////////////////////////////////

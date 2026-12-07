@@ -62,6 +62,35 @@ type Agent struct {
 	UserBase
 	HostID   string `json:"host_id"`
 	Hostname string `json:"hostname"`
+
+	// Name is a DNS label, unique in the agent's account. Agents
+	// registered before names existed have none.
+	Name string `json:"name,omitempty"`
+	// Kind is "kubernetes" or "host"; empty for an agent registered
+	// through POST /api/v1/agents or /api/v1/agents/configuration.
+	Kind string `json:"kind,omitempty"`
+	// ManagedBy names what defines a managed agent (a BrianAgent); empty
+	// for one the console or a pairing created.
+	ManagedBy string `json:"managed_by,omitempty"`
+	// ManagedSecrets are the secrets a managed agent may read.
+	ManagedSecrets []string `json:"managed_secrets,omitempty"`
+	// PairedAt is when the agent first received its configuration by
+	// pairing or sign-in.
+	PairedAt time.Time `json:"paired_at,omitzero"`
+	// LastSeen is when the agent last paired, signed in, renewed or read
+	// a secret. The admin keeps it apart and fills it in its lists.
+	LastSeen time.Time `json:"last_seen,omitzero"`
+}
+
+// DisplayName is the agent's name, else its hostname, else its host id.
+func (agent *Agent) DisplayName() string {
+	switch {
+	case agent.Name != "":
+		return agent.Name
+	case agent.Hostname != "":
+		return agent.Hostname
+	}
+	return agent.HostID
 }
 
 func NewAgent(agentConfig *UserConfig, signingKeyPair nkeys.KeyPair) (*Agent, error) {

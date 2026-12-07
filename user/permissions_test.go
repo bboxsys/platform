@@ -2,6 +2,7 @@ package user
 
 import (
 	"testing"
+	"time"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
@@ -138,5 +139,69 @@ func TestReissue(t *testing.T) {
 	}
 	if err := (&UserBase{}).Reissue(kp); err == nil {
 		t.Error("reissue without a key should fail")
+	}
+}
+
+func TestAgentSessionPermissions(t *testing.T) {
+	if AgentSessionPermissions(nil) != nil {
+		t.Fatal("an unrestricted agent stays unrestricted")
+	}
+	if AgentSessionPermissions(&NATSPermissions{}) != nil {
+		t.Fatal("empty permissions stay unrestricted")
+	}
+	in := &NATSPermissions{PublishAllow: []string{"_INBOX.>", "api.x.GET.>"}, SubscribeAllow: []string{"_INBOX.>"}, PublishDeny: []string{"a.>"}}
+	out := AgentSessionPermissions(in)
+	want := func(list []string, s string) {
+		t.Helper()
+		for _, have := range list {
+			if have == s {
+				return
+			}
+		}
+		t.Fatalf("%v lacks %s", list, s)
+	}
+	want(out.PublishAllow, "api.admin_service.>")
+	want(out.PublishAllow, "api.x.GET.>")
+	want(out.SubscribeAllow, "secrets.rotated.>")
+	if len(out.SubscribeAllow) != 2 {
+		t.Fatalf("no duplicates: %v", out.SubscribeAllow)
+	}
+	if len(in.PublishAllow) != 2 {
+		t.Fatal("the input is not changed")
+	}
+	if len(out.PublishDeny) != 1 {
+		t.Fatal("deny lists are kept")
+	}
+	// Only publish restricted: subscribe stays open.
+	out = AgentSessionPermissions(&NATSPermissions{PublishAllow: []string{"x"}})
+	if len(out.SubscribeAllow) != 0 {
+		t.Fatalf("subscribe stays unrestricted: %v", out.SubscribeAllow)
+	}
+}
+
+func TestIssueTokenExpires(t *testing.T) {
+	kp := accountKey(t)
+	agent, err := NewAgent(&UserConfig{AccountID: "A", HostID: "h", Roles: []string{RoleUser}}, kp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := agent.Token
+	exp := time.Now().Add(time.Hour).Truncate(time.Second)
+	tok, err := agent.IssueToken(kp, &NATSPermissions{PublishAllow: []string{"x"}}, exp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agent.Token != stored {
+		t.Fatal("the stored token is not replaced")
+	}
+	claims, err := jwt.DecodeUserClaims(tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claims.Expires != exp.Unix() || claims.Subject != agent.PublicKey {
+		t.Fatalf("expires %d subject %s", claims.Expires, claims.Subject)
+	}
+	if !claims.Tags.Contains(RoleUser) || len(claims.Permissions.Pub.Allow) != 1 {
+		t.Fatal("roles and permissions are carried")
 	}
 }
