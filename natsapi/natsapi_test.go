@@ -492,3 +492,4 @@ func TestSubjectAndResourceToken(t *testing.T) {
 		t.Error("missing handler accepted")
 	}
 }
+
