@@ -2,6 +2,7 @@ package messenger
 
 import (
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 )
@@ -48,5 +49,29 @@ func TestSetJWTIsPresentedNextConnect(t *testing.T) {
 	mc.SetJWT("second")
 	if got, _ := o.UserJWT(); got != "second" {
 		t.Fatalf("after SetJWT the callback answers %q", got)
+	}
+}
+
+func TestLivenessOptions(t *testing.T) {
+	apply := func(co *ClientOptions) nats.Options {
+		t.Helper()
+		o := nats.GetDefaultOptions()
+		for _, opt := range newClient(co).natsOptions(false) {
+			if err := opt(&o); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return o
+	}
+	def := nats.GetDefaultOptions()
+	o := apply(&ClientOptions{Application: "test", Component: "ping"})
+	if o.PingInterval != def.PingInterval || o.MaxPingsOut != def.MaxPingsOut ||
+		o.ReconnectWait != time.Second || o.MaxReconnect != 600 {
+		t.Fatalf("defaults: ping %v/%d, reconnect %v x %d", o.PingInterval, o.MaxPingsOut, o.ReconnectWait, o.MaxReconnect)
+	}
+	o = apply(&ClientOptions{Application: "test", Component: "ping",
+		PingInterval: 20 * time.Second, MaxPingsOut: 2, MaxReconnects: 3, ReconnectWait: 500 * time.Millisecond})
+	if o.PingInterval != 20*time.Second || o.MaxPingsOut != 2 || o.MaxReconnect != 3 || o.ReconnectWait != 500*time.Millisecond {
+		t.Fatalf("set: ping %v/%d, reconnect %v x %d", o.PingInterval, o.MaxPingsOut, o.ReconnectWait, o.MaxReconnect)
 	}
 }
