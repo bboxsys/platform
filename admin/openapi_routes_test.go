@@ -72,6 +72,8 @@ func TestOpenAPIDocumentsRoutes(t *testing.T) {
 		"GET /api/v1/secrets", "GET /api/v1/secrets/{name}", "PUT /api/v1/secrets/{name}", "DELETE /api/v1/secrets/{name}",
 		"GET /api/v1/secrets/{name}/value", "GET /api/v1/secrets/{name}/audit",
 		"PUT /api/v1/secrets/{name}/grants/{identity}", "DELETE /api/v1/secrets/{name}/grants/{identity}",
+		"GET /api/v1/nodes/pairing-tokens", "POST /api/v1/nodes/pairing-tokens", "DELETE /api/v1/nodes/pairing-tokens/{id}",
+		"GET /api/v1/nodes", "GET /api/v1/nodes/{name}", "DELETE /api/v1/nodes/{name}", "POST /api/v1/nodes/pair",
 	} {
 		assert.True(t, routed[r], "%s is not routed", r)
 		assert.True(t, documented[r], "%s is not in openapi.json", r)
@@ -87,6 +89,7 @@ func TestAssistantNeverHandlesAgentCredentials(t *testing.T) {
 	for _, c := range []struct{ method, path string }{
 		{"POST", "/api/v1/agents/pair"}, {"POST", "/api/v1/agents/signin"}, {"POST", "/api/v1/agents/renew"},
 		{"POST", "/api/v1/pairing-tokens"}, {"GET", "/api/v1/secrets/db/value"}, {"PUT", "/api/v1/secrets/db"},
+		{"POST", "/api/v1/nodes/pair"}, {"POST", "/api/v1/nodes/pairing-tokens"},
 	} {
 		assert.False(t, include(c.method, c.path), "%s %s", c.method, c.path)
 	}

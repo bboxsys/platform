@@ -144,7 +144,6 @@ export interface Account {
   name: string
   description: string
   owner: string
-  seed: string
   public_key: string
   token: string
   claims: unknown

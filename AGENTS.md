@@ -56,6 +56,14 @@ wiring a new service or changing any exported surface.
   answer 409 `managed by ...` for them. Routes that carry credentials or
   values are tagged `Auth` in `openapi.json`, and every `/api/v1` route is
   documented there (`TestOpenAPIDocumentsRoutes`).
+- Nodes follow `docs/NODES.md` (`admin/nodes.go`, `node/`). The host
+  turns the hub on with `AdminServer.EnableNodes()` when its controller
+  has a leaf port; the `nodes` account never gets JetStream. A node's user
+  JWT is derived in `nodeUserClaims` alone: publish `node.{name}.status`,
+  subscribe allow `$LDS.>` (an empty allow is everything, any subscribe
+  deny silences the link), leaf connections only. A node pairing token,
+  a node's seed or JWT and a status body never reach a log or an error.
+  No route answers an account's seed (`AccountView`).
 - A token that authenticates with OIDC instead of a static bearer keeps
   its mode and settings in metadata tags (`oidc_auth_mode`, `oidc_issuer`,
   ...) and its client secret/password/refresh token as one sealed JSON

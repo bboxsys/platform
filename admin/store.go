@@ -587,9 +587,10 @@ func (s *Store) NewAccount(accountConfig user.AccountConfig) (user.Account, erro
 	return account, nil
 }
 
-// EnableAccountsJetStream signs every account but the system account again
-// with user.JetStreamLimits when its JWT has no JetStream limits, and saves
-// it, so the account resolver serves the new JWT. It returns the accounts it
+// EnableAccountsJetStream signs every account but the system account and
+// the nodes account again with user.JetStreamLimits when its JWT has no
+// JetStream limits, and saves it, so the account resolver serves the new
+// JWT. It returns the accounts it
 // changed; a second run changes none. Accounts created before the admin
 // issued JetStream limits need it once.
 func (s *Store) EnableAccountsJetStream(operatorID, systemAccountID string) ([]user.Account, error) {
@@ -602,8 +603,10 @@ func (s *Store) EnableAccountsJetStream(operatorID, systemAccountID string) ([]u
 		return nil, err
 	}
 	changed := make([]user.Account, 0)
+	// The nodes account (EnableNodes) has no JetStream either.
+	nodesAccountID := s.nodesAccountID()
 	for _, account := range *accounts {
-		if account.ID == systemAccountID || account.Token == "" {
+		if account.ID == systemAccountID || account.Token == "" || (nodesAccountID != "" && account.ID == nodesAccountID) {
 			continue
 		}
 		ok, err := account.EnableJetStream(signingKeyPair)

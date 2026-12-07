@@ -144,6 +144,8 @@ func (col *Collectors) AddAccount(accountID, accountName string) {
 			l.ErrorE().Str("accountID", accountID).Str("account", accountName).Err(err).Msg("collectors: nats api serve failed")
 		}
 	}
+	// The nodes account's connection also takes node statuses (nodes.go).
+	col.adminServer.subscribeNodeStatus(accountID, mc.Client.Conn)
 	col.clients[accountID] = mc
 	l.InfoE().Str("accountID", accountID).Str("account", accountName).Msg("collectors: subscribed to account logs and metrics")
 }
