@@ -87,8 +87,10 @@ wiring a new service or changing any exported surface.
   ConfigDir, SecretsDir})`; `cmd/agent` is the unbranded build. Keep the
   agent free of product imports. It never skips TLS verification (system
   roots plus the configuration's CA plus `--ca-file`) and never logs a
-  token, seed, key or secret value; `agent/secrets` writes the granted
-  secrets as 0600 files replaced by rename. The agent
+  token, seed, key or secret value; `agent/secrets` writes each granted
+  secret's version as 0600 files in a directory of its own and swaps the
+  `{name}` link to it by a rename. `run --bearer-file` keeps the JWT in a
+  file for programs beside the agent; `status --check` is its probe. The agent
   publishes its logs on `sys.log.agent` inside its tenant account; the
   admin collects per account (`StartCollectors`), never from SYS alone.
 - Fatal-on-error paths that exit the process: `controller.NewController`

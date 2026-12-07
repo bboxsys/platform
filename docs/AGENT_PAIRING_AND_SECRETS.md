@@ -269,7 +269,10 @@ package, reaches the host's services with the agent's identity:
   `"ready": true`. `status --check` prints nothing and exits 0 when a
   running agent's status says ready, 1 otherwise: the `startupProbe` of a
   Kubernetes native sidecar, so the pod's other containers start once
-  the files are there.
+  the files are there. "Every granted secret" is a sync that wrote the
+  whole granted list, so an agent that reaches no transport is not
+  ready; "running" is the status file's `pid` alive, and the agent
+  removes a status file left from before at start.
 - A dead NATS connection is noticed within a minute (a ping every 20 s,
   two missed close it). After three failed reconnects the agent moves to
   the next transport, as at start, and tries the first again every five
@@ -278,4 +281,9 @@ package, reaches the host's services with the agent's identity:
   link to `{secrets-dir}/.{name}.{version}/`, which holds the keys and
   `.version`. A new version is written in full in its own directory, then
   the link is replaced by a rename and the previous directory removed.
-  Readers keep the paths `{secrets-dir}/{name}/{key}`.
+  Readers keep the paths `{secrets-dir}/{name}/{key}`. The link is
+  relative (`.{name}.{version}`), so the directory reads the same where
+  another container mounts it. A plain `{name}/` directory of the older
+  layout is replaced at the first sync, even at the same version; a
+  rename cannot put a link over a directory, so the directory steps
+  aside first and `{name}` is missing for that moment.
