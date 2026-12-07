@@ -64,6 +64,13 @@ wiring a new service or changing any exported surface.
   deny silences the link), leaf connections only. A node pairing token,
   a node's seed or JWT and a status body never reach a log or an error.
   No route answers an account's seed (`AccountView`).
+- Telegram, TOTP, `AdminServer.UserToken` and `ai.Service.Turn` follow
+  `docs/TELEGRAM.md`. `notify/telegram` sends plain text only, checks the
+  sender with `Private` (never the chat alone) and never puts the bot
+  token in an error. A link code, a TOTP secret or code, and a token from
+  `UserToken` never reach a log, an error, a list view or an audit
+  record; their routes are tagged `Auth` and never tools. `UserToken` is
+  a method for the host, never a route.
 - A token that authenticates with OIDC instead of a static bearer keeps
   its mode and settings in metadata tags (`oidc_auth_mode`, `oidc_issuer`,
   ...) and its client secret/password/refresh token as one sealed JSON
