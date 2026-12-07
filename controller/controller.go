@@ -76,12 +76,15 @@ type ControllerConfig struct {
 	// LeafPort, when > 0, opens a leaf listener (docs/NODES.md) with the
 	// server's TLS: the pair from CertFile/KeyFile, the external pair by
 	// SNI, client certificates unless NoClientCertificates. The WebSocket
-	// port then also accepts leaf links.
+	// port then also accepts leaf links (wss://, no client certificate).
 	LeafPort int `json:"leaf_port"`
-	// LeafHandshakeFirst makes the leaf listener expect TLS first. Nil
+	// LeafHandshakeFirst makes the leaf listener expect TLS first, with
+	// INFO after HandshakeFirstFallback for links that wait for it. Nil
 	// follows HandshakeFirst.
 	LeafHandshakeFirst *bool `json:"leaf_handshake_first,omitempty"`
-	// LeafRemotes are the leaf links this server opens to hubs.
+	// LeafRemotes are the leaf links this server opens to hubs. Each
+	// reconnects on its own (nats-server's default interval, a second); an
+	// unreachable hub never keeps the server from starting.
 	LeafRemotes []LeafRemote `json:"-"`
 }
 
@@ -193,6 +196,30 @@ func NewController(controllerConfig ControllerConfig) *Controller {
 		options.Websocket.Port = controllerConfig.WebsocketPort
 		options.Websocket.TLSConfig = wsTLS
 	}
+	if controllerConfig.LeafPort > 0 {
+		// Leaf links from nodes (docs/NODES.md): the client port's TLS,
+		// external pair and client certificates included. A leaf user
+		// authenticates with its JWT through the account resolver. The
+		// WebSocket port, when set, accepts leaf links too (nats-server
+		// routes an upgrade on /leafnode to the leaf listener's handling).
+		options.LeafNode.Port = controllerConfig.LeafPort
+		options.LeafNode.TLSConfig = tlsConfig.Clone()
+		if leafHandshakeFirst(controllerConfig) {
+			options.LeafNode.TLSHandshakeFirst = true
+			options.LeafNode.TLSHandshakeFirstFallback = controllerConfig.HandshakeFirstFallback
+			if options.LeafNode.TLSHandshakeFirstFallback <= 0 {
+				options.LeafNode.TLSHandshakeFirstFallback = DefaultHandshakeFirstFallback
+			}
+		}
+	}
+	for i, remote := range controllerConfig.LeafRemotes {
+		o, err := remoteLeafOpts(remote, controllerConfig.SystemAccountID)
+		if err != nil {
+			l.Fatal(fmt.Sprintf("new controller: leaf remote %d: %v", i, err))
+		}
+		options.LeafNode.Remotes = append(options.LeafNode.Remotes, o)
+		l.InfoE().Int("remote", i).Str("account", remote.LocalAccount).Int("urls", len(o.URLs)).Msg("leaf remote bound")
+	}
 	if controllerConfig.NoClientCertificates {
 		l.Info("clients are not asked for a TLS certificate (NoClientCertificates=true); the user JWT authenticates them")
 	}
@@ -297,22 +324,25 @@ func rootPoolWithCA(caFile string) (*x509.CertPool, error) {
 
 // LeafRemote is one leaf link this server opens to a hub (docs/NODES.md).
 // It binds a single local account; nothing is written to disk.
+// ValidateLeafRemotes checks it as NewController does.
 type LeafRemote struct {
 	// URLs: tls://host:port (TLS first when HandshakeFirst) or
-	// wss://host:port (a leaf link over WebSocket).
+	// wss://host:port (a leaf link over WebSocket), all of one scheme.
 	URLs []string
 	// LocalAccount is the public key of the one local account bound to the
 	// hub. Never the system account.
 	LocalAccount string
 	// JWT and Seed sign the connection through the remote's signature
-	// callback.
+	// callback, from memory.
 	JWT, Seed string
-	// The client pair and the hub's CA, PEM. ServerName defaults to the
-	// URL's host.
+	// The client pair and the hub's CA, PEM; without CAPEM the system
+	// roots. ServerName, when empty, is the URL's host.
 	CertPEM, KeyPEM, CAPEM []byte
 	ServerName             string
 	HandshakeFirst         bool
-	// DenyImports and DenyExports as nats-server's. A node sets
-	// DenyImports [">"].
+	// DenyImports and DenyExports as nats-server's. nats-server v2.15.1
+	// also applies DenyImports to what this server sends once the hub
+	// announces a wildcard interest that overlaps them, so a deny of ">"
+	// stops the link both ways; docs/NODES.md section 1.
 	DenyImports, DenyExports []string
 }
