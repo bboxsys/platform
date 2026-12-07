@@ -18,17 +18,17 @@ const (
 
 // Invitation represents an invitation for a user to join an account
 type Invitation struct {
-	ID         string           `json:"id"`                     // Unique identifier
-	Token      string           `json:"token"`                  // URL-safe token for invitation link
-	AccountID  string           `json:"account_id"`             // Account to join
-	InvitedBy  string           `json:"invited_by"`             // UserID of inviter
-	Email      string           `json:"email"`                  // Email address of invitee
-	Roles      []string         `json:"roles"`                  // Roles to assign on acceptance
-	Status     InvitationStatus `json:"status"`                 // Current status
-	CreatedAt  time.Time        `json:"created_at"`             // When invitation was created
-	ExpiresAt  time.Time        `json:"expires_at"`             // When invitation expires
-	AcceptedAt *time.Time       `json:"accepted_at,omitempty"`  // When invitation was accepted
-	AcceptedBy string           `json:"accepted_by,omitempty"`  // UserID who accepted
+	ID         string           `json:"id"`                    // Unique identifier
+	Token      string           `json:"token"`                 // URL-safe token for invitation link
+	AccountID  string           `json:"account_id"`            // Account to join
+	InvitedBy  string           `json:"invited_by"`            // UserID of inviter
+	Email      string           `json:"email"`                 // Email address of invitee
+	Roles      []string         `json:"roles"`                 // Roles to assign on acceptance
+	Status     InvitationStatus `json:"status"`                // Current status
+	CreatedAt  time.Time        `json:"created_at"`            // When invitation was created
+	ExpiresAt  time.Time        `json:"expires_at"`            // When invitation expires
+	AcceptedAt *time.Time       `json:"accepted_at,omitempty"` // When invitation was accepted
+	AcceptedBy string           `json:"accepted_by,omitempty"` // UserID who accepted
 }
 
 // InvitationConfig contains parameters for creating an invitation

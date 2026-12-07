@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-acme/lego/v4/certificate"
 	"github.com/go-acme/lego/v4/certcrypto"
+	"github.com/go-acme/lego/v4/certificate"
 	"github.com/go-acme/lego/v4/challenge/dns01"
 	"github.com/go-acme/lego/v4/challenge/http01"
 	"github.com/go-acme/lego/v4/lego"
@@ -40,16 +40,16 @@ const (
 
 // Manager handles Let's Encrypt certificate acquisition and renewal
 type Manager struct {
-	config     config.LetsEncryptConfig
-	client     *lego.Client
-	user       *User
-	logger     zerolog.Logger
-	certMu     sync.RWMutex
-	cert       *tls.Certificate
-	certPath   string
-	keyPath    string
-	renewalMu  sync.Mutex
-	stopCh     chan struct{}
+	config    config.LetsEncryptConfig
+	client    *lego.Client
+	user      *User
+	logger    zerolog.Logger
+	certMu    sync.RWMutex
+	cert      *tls.Certificate
+	certPath  string
+	keyPath   string
+	renewalMu sync.Mutex
+	stopCh    chan struct{}
 }
 
 // User implements acme.User for lego

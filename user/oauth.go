@@ -14,16 +14,16 @@ const (
 
 // OAuthIdentity stores the mapping between an OAuth provider identity and an internal user
 type OAuthIdentity struct {
-	ID            string        `json:"id"`              // "google:sub_id"
-	Provider      OAuthProvider `json:"provider"`        // OAuth provider name
-	Subject       string        `json:"subject"`         // Provider's unique identifier (e.g., Google's sub claim)
-	Email         string        `json:"email"`           // Email from OAuth provider
-	EmailVerified bool          `json:"email_verified"`  // Whether email was verified by provider
-	Name          string        `json:"name"`            // Display name from provider
-	Picture       string        `json:"picture"`         // Profile picture URL
-	UserID        string        `json:"user_id"`         // Internal user ID
-	CreatedAt     time.Time     `json:"created_at"`      // When this identity was linked
-	LastLoginAt   time.Time     `json:"last_login_at"`   // Last OAuth login time
+	ID            string        `json:"id"`             // "google:sub_id"
+	Provider      OAuthProvider `json:"provider"`       // OAuth provider name
+	Subject       string        `json:"subject"`        // Provider's unique identifier (e.g., Google's sub claim)
+	Email         string        `json:"email"`          // Email from OAuth provider
+	EmailVerified bool          `json:"email_verified"` // Whether email was verified by provider
+	Name          string        `json:"name"`           // Display name from provider
+	Picture       string        `json:"picture"`        // Profile picture URL
+	UserID        string        `json:"user_id"`        // Internal user ID
+	CreatedAt     time.Time     `json:"created_at"`     // When this identity was linked
+	LastLoginAt   time.Time     `json:"last_login_at"`  // Last OAuth login time
 }
 
 // NewOAuthIdentity creates a new OAuth identity record

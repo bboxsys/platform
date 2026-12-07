@@ -24,19 +24,19 @@ type NATSHook struct {
 	component string
 
 	// Rate limiting
-	count     atomic.Int64
+	count       atomic.Int64
 	windowStart atomic.Int64 // Unix nanos
-	maxPerSec int64
-	mu        sync.Mutex
-	dropped   atomic.Int64
+	maxPerSec   int64
+	mu          sync.Mutex
+	dropped     atomic.Int64
 }
 
 // NATSHookOptions configures the NATS log hook.
 type NATSHookOptions struct {
-	Publisher   NATSPublisher
-	Service     string
-	Component   string
-	MaxPerSec   int64 // Max log entries per second (default 100)
+	Publisher NATSPublisher
+	Service   string
+	Component string
+	MaxPerSec int64 // Max log entries per second (default 100)
 }
 
 // NewNATSHook creates a new zerolog hook that publishes to NATS.

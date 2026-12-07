@@ -36,8 +36,8 @@ func ProviderKeyForIssuer(issuer string) string {
 // login route (/api/v1/oidc/{slug}/authorize).
 type OIDCConnection struct {
 	AccountID    string `json:"account_id"`
-	Slug         string `json:"slug"`     // unique per-tenant login slug
-	Enabled      bool   `json:"enabled"`  // whether login via this connection is allowed
+	Slug         string `json:"slug"`    // unique per-tenant login slug
+	Enabled      bool   `json:"enabled"` // whether login via this connection is allowed
 	IssuerURL    string `json:"issuer_url"`
 	ClientID     string `json:"client_id"`
 	ClientSecret string `json:"client_secret"` // NEVER returned by any GET handler or logged
