@@ -472,7 +472,8 @@ func loginKey(accountID, userID string) string {
 // that many passwords are checked before the lock holds, however many
 // tries arrive at once. A try past the limit waits for a running check to
 // end and looks again: it then finds the lock, or a count a success reset.
-// A reservation is ended by checkPassword.
+// A try never waits while no check of the user runs. A reservation is
+// ended by checkPassword.
 func (auth *Auth) beginPasswordCheck(st IdentityStore, accountID, userID string) (time.Time, bool) {
 	key := loginKey(accountID, userID)
 	auth.loginMu.Lock()
@@ -492,7 +493,10 @@ func (auth *Auth) beginPasswordCheck(st IdentityStore, accountID, userID string)
 		if until, locked := activityLock(a, now); locked {
 			return until, true
 		}
-		if failuresInWindow(a, now)+auth.checking[key] < LoginFailureLimit {
+		// With no check running there is nothing to wait for: a count at
+		// the limit without its lock (a write of the activity that failed)
+		// gets one check, whose failure sets the lock.
+		if running := auth.checking[key]; running == 0 || failuresInWindow(a, now)+running < LoginFailureLimit {
 			auth.checking[key]++
 			return time.Time{}, false
 		}

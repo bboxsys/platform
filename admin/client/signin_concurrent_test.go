@@ -84,3 +84,31 @@ func TestLockoutUnderConcurrentTries(t *testing.T) {
 	assert.Equal(t, LoginFailureLimit, unauthorized)
 	assert.Equal(t, n-LoginFailureLimit, locked, "the other tries find the lock")
 }
+
+// TestACountAtTheLimitWithoutItsLockDoesNotWait: an activity whose count
+// reached the limit without its lock (a write that failed) does not make a
+// try wait for a check that is not running: the try is checked, and its
+// failure sets the lock.
+func TestACountAtTheLimitWithoutItsLockDoesNotWait(t *testing.T) {
+	const acct, uid = "acct", "acct:someone@example.com"
+	st := &slowStore{activities: map[string]user.Activity{}}
+	now := time.Now()
+	st.activities[key(acct, uid)] = user.Activity{ID: uid, FailedLoginCount: LoginFailureLimit, FirstFailedLogin: now.Add(-time.Minute)}
+	auth := NewAuth(AuthConfig{BasicAuth: true, Store: st, Logger: testLogger()})
+
+	done := make(chan int, 1)
+	go func() {
+		rr, _ := signIn(auth, auth.Basic, "198.51.100.1", acct, uid, basicHeader("someone@example.com", "guess"))
+		done <- rr.Code
+	}()
+	select {
+	case code := <-done:
+		assert.Equal(t, http.StatusUnauthorized, code)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the try waited for a check that was not running")
+	}
+	assert.Equal(t, int64(1), st.checks.Load())
+	a, err := st.GetActivity(acct, uid)
+	assert.NoError(t, err)
+	assert.True(t, a.Locked, "the failure sets the lock")
+}
