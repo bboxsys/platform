@@ -1211,9 +1211,13 @@ Component, Hostname, Fields, Account, Sender, Truncated}` with
 every account and hand each message to `LogStore.Collect(accountID,
 subject, data)`. `Collect` stores the entry as the hub decides, not as the
 publisher claims:
-- the subject's service must be the entry's;
 - at most 1 MiB;
-- per sender 100 entries a second with a burst of 300, per account 1,000;
+- per sender 100 entries a second with a burst of 300, per account 1,000,
+  checked before the message is decoded (the usage collector does the
+  same);
+- the subject's service must be the entry's;
+- the fields hold at most 1,024 values (keys and array elements at every
+  depth) nested at most 16 deep, or the entry is dropped;
 - a new ULID of the hub's clock as id and key, the arrival as timestamp,
   and the account and the subject's key as account and sender;
 - control characters become U+FFFD;

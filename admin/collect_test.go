@@ -385,3 +385,48 @@ func TestCollectGateMakesNoBucketOverTheAccountRate(t *testing.T) {
 	assert.Empty(t, g.senders, "full buckets are forgotten at the report")
 	assert.Empty(t, g.accounts)
 }
+
+// TestCollectBoundsTheWork (0022): a message over its sender's rate is
+// dropped before it is decoded, and an entry whose fields hold more values
+// than maxCollectedLogValues, or nest deeper than maxCollectedLogDepth, is
+// dropped rather than cut.
+func TestCollectBoundsTheWork(t *testing.T) {
+	ls := openLogStore(t, t.TempDir(), LogStoreOptions{})
+	defer ls.Close()
+	clock := &fakeClock{t: time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)}
+	ls.now = clock.now
+	key := testSenderKey(t)
+	subject := "sys.log.svc." + key
+
+	many := map[string]interface{}{}
+	for i := 0; i <= maxCollectedLogValues; i++ {
+		many[fmt.Sprint("f", i)] = i
+	}
+	assert.Equal(t, dropSize, dropReason(ls.Collect("ACCT", subject, entryJSON(t, &logentry.LogEntry{Service: "svc", Fields: many}))))
+	list := make([]interface{}, maxCollectedLogValues)
+	assert.Equal(t, dropSize, dropReason(ls.Collect("ACCT", subject, entryJSON(t, &logentry.LogEntry{Service: "svc", Fields: map[string]interface{}{"list": list}}))))
+	deep := map[string]interface{}{"leaf": 1}
+	for i := 0; i < maxCollectedLogDepth; i++ {
+		deep = map[string]interface{}{"x": deep}
+	}
+	assert.Equal(t, dropSize, dropReason(ls.Collect("ACCT", subject, entryJSON(t, &logentry.LogEntry{Service: "svc", Fields: deep}))))
+
+	fits := map[string]interface{}{}
+	for i := 0; i < maxCollectedLogValues; i++ {
+		fits[fmt.Sprint("f", i)] = i
+	}
+	require.NoError(t, ls.Collect("ACCT", subject, entryJSON(t, &logentry.LogEntry{Service: "svc", Fields: fits})))
+	nested := map[string]interface{}{"leaf": 1}
+	for i := 0; i < maxCollectedLogDepth-2; i++ {
+		nested = map[string]interface{}{"x": nested}
+	}
+	require.NoError(t, ls.Collect("ACCT", subject, entryJSON(t, &logentry.LogEntry{Service: "svc", Fields: nested})))
+	assert.Len(t, allEntries(t, ls), 2)
+
+	// Over the rate, a message is not even decoded: what does not parse is
+	// counted as over the rate, not as undecodable.
+	for i := 0; i < 400; i++ {
+		_ = ls.Collect("ACCT", subject, entryJSON(t, &logentry.LogEntry{Service: "svc"}))
+	}
+	assert.Equal(t, dropRate, dropReason(ls.Collect("ACCT", subject, []byte("{not json"))))
+}

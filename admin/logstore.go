@@ -715,6 +715,11 @@ func (ls *LogStore) StartGC(stop <-chan struct{}) {
 const (
 	// maxCollectedLogBytes is the largest message the log collector reads.
 	maxCollectedLogBytes = 1 << 20
+	// maxCollectedLogValues and maxCollectedLogDepth bound an entry's
+	// fields: the values at every depth, and how deep they nest. An entry
+	// over either is dropped, not cut.
+	maxCollectedLogValues = 1024
+	maxCollectedLogDepth  = 16
 	// logMessageCut and logFieldCut are what a cut entry keeps of its
 	// message and of each of its strings.
 	logMessageCut = 4096
@@ -745,13 +750,8 @@ func (ls *LogStore) Collect(accountID, subject string, data []byte) error {
 	if len(data) > maxCollectedLogBytes {
 		return ls.gate.drop(accountID, sender, collectKindLog, dropSize)
 	}
-	var entry logentry.LogEntry
-	if err := json.Unmarshal(data, &entry); err != nil {
-		return ls.gate.drop(accountID, sender, collectKindLog, dropDecode)
-	}
-	if entry.Service != service {
-		return ls.gate.drop(accountID, sender, collectKindLog, dropSubject)
-	}
+	// The rate before the decode: the subject names the sender, and a
+	// message over its sender's rate costs nothing more.
 	bucket := sender
 	if bucket == "" {
 		bucket = legacySender(service)
@@ -759,6 +759,16 @@ func (ls *LogStore) Collect(accountID, subject string, data []byte) error {
 	now := ls.now()
 	if !ls.gate.allow(accountID, bucket, now) {
 		return ls.gate.drop(accountID, sender, collectKindLog, dropRate)
+	}
+	var entry logentry.LogEntry
+	if err := json.Unmarshal(data, &entry); err != nil {
+		return ls.gate.drop(accountID, sender, collectKindLog, dropDecode)
+	}
+	if entry.Service != service {
+		return ls.gate.drop(accountID, sender, collectKindLog, dropSubject)
+	}
+	if budget := maxCollectedLogValues; !valuesWithin(entry.Fields, &budget, maxCollectedLogDepth) {
+		return ls.gate.drop(accountID, sender, collectKindLog, dropSize)
 	}
 	entry.ID = ls.newID(now)
 	entry.Timestamp = now.UnixMilli()
@@ -841,6 +851,33 @@ func boundLogEntry(e *logentry.LogEntry) {
 	if len(e.Fields) == 0 {
 		e.Fields = nil
 	}
+}
+
+// valuesWithin reports whether v holds at most *budget values (each key of
+// an object and each element of an array counts one) nested at most depth
+// deep; it spends *budget as it walks and stops once it runs out.
+func valuesWithin(v interface{}, budget *int, depth int) bool {
+	switch t := v.(type) {
+	case map[string]interface{}:
+		if depth <= 0 {
+			return false
+		}
+		for _, x := range t {
+			if *budget--; *budget < 0 || !valuesWithin(x, budget, depth-1) {
+				return false
+			}
+		}
+	case []interface{}:
+		if depth <= 0 {
+			return false
+		}
+		for _, x := range t {
+			if *budget--; *budget < 0 || !valuesWithin(x, budget, depth-1) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func logEntrySize(e *logentry.LogEntry) int {

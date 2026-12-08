@@ -727,6 +727,15 @@ func (s *AIUsageStore) handleAIUsageMessage(accountID, subject string, data []by
 	if len(data) > maxCollectedUsageBytes {
 		return s.gate.drop(accountID, sender, kind, dropSize)
 	}
+	// The rate before the decode, as the log collector does.
+	bucket := sender
+	if bucket == "" {
+		bucket = legacySender(instance)
+	}
+	now := s.now()
+	if !s.gate.allow(accountID, bucket, now) {
+		return s.gate.drop(accountID, sender, kind, dropRate)
+	}
 	var r usage.Record
 	var h usage.Heartbeat
 	var err error
@@ -740,14 +749,6 @@ func (s *AIUsageStore) handleAIUsageMessage(accountID, subject string, data []by
 	}
 	if (kind == collectKindUsage && r.Instance != instance) || (kind == collectKindHeartbeat && h.Instance != instance) {
 		return s.gate.drop(accountID, sender, kind, dropSubject)
-	}
-	bucket := sender
-	if bucket == "" {
-		bucket = legacySender(instance)
-	}
-	now := s.now()
-	if !s.gate.allow(accountID, bucket, now) {
-		return s.gate.drop(accountID, sender, kind, dropRate)
 	}
 	if s.isReserved(instance) {
 		return s.gate.drop(accountID, sender, kind, dropReserved)
