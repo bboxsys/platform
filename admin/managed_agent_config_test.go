@@ -188,7 +188,8 @@ func TestManagedAgentPermissions(t *testing.T) {
 		}
 	}
 	session := func() []string {
-		return []string{"api.admin_service.>", "_INBOX.>", "sys.log.>"}
+		// The admin API on its own routes' subjects only (contract 1.3).
+		return []string{"api.admin_service.GET.agents", "api.admin_service.POST.agents", "api.admin_service.GET.secrets", "_INBOX.>", "sys.log.>"}
 	}
 
 	// Sign-in carries the permissions with the session's subjects.
