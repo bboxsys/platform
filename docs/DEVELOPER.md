@@ -32,9 +32,17 @@ Contents:
 ## 1. Authenticating a service (admin/client)
 
 Import as `admin "github.com/bboxsys/platform/admin/client"`. Bearer tokens
-are NATS user JWTs signed by an account nkey; `Auth` verifies the signature
-and that the issuing account is trusted -- entirely local, no callback to
-the admin server.
+are NATS user JWTs signed by an account nkey; `Auth` verifies the
+signature, the lifetime and that the issuing account is trusted. With
+`AuthConfig.Identities` (an `IdentityLookup`:
+`GetUserByPublicKey(accountID, publicKey)`; a `Store` serves as one, and
+`SetStore` sets it) every bearer must also carry an expiry, name an
+identity of the account on record, and have been issued (`iat`) at or
+after that identity's `TokensValidAfter`; otherwise 401 with the usual
+body. There is no cache: a deletion or a revoke acts on the next request.
+A service in another process without `Identities` checks signature,
+issuer, lifetime and trusted account only, with no callback to the admin
+server.
 
 **Wiring (the canonical recipe):**
 
@@ -72,7 +80,7 @@ public key. userID from header/var/query, else decoded from the
 Authorization credential (Bearer: token subject; Basic with
 `BasicAuth:true`: store lookup by email, which can also fill accountID).
 
-**Auth** (`NewAuth(AuthConfig{BasicAuth, Store, Logger, TrustedAccounts})`):
+**Auth** (`NewAuth(AuthConfig{BasicAuth, Store, Identities, Logger, TrustedAccounts})`):
 
 ```go
 func (auth *Auth) Basic(h http.HandlerFunc) http.HandlerFunc
@@ -89,18 +97,32 @@ func (auth *Auth) IsPublicKeyTrusted(publicKey string) bool
 - `Bearer`: 401 unless the context account key is trusted, then
   `user.ValidateUserToken(credential, publicKey)`; on success overwrites
   the context userID with `claims.Subject`.
-- `RequireRole`: super-admin account short-circuits true; otherwise needs
-  the store (`GetUserByPublicKey` + `user.HasRole`); no store => 403.
-- Basic paths do lockout accounting: 5 failed logins lock the account
-  (403 `{"error":"account locked"}` until unlocked via admin).
+- `RequireSuperAdmin`/`RequireRole`/`RequireAdmin`: a user on record only
+  (`GetUserByPublicKey`, Email set). The ADMIN account's users pass all
+  three; otherwise `user.HasRole` in the user's own account decides.
+  Agents and services: 403. No store: 403 for everyone.
+- Basic paths: a per-address bucket (10, 10 a minute, 429 with
+  Retry-After) before any password check; 5 failures within 15 min lock
+  password sign-in for 15 min (403 `{"error":"account locked"}` with
+  Retry-After), and the lock ends by itself.
+  `POST /api/v1/accounts/{accountID}/users/{userID}/unlock` ends it early,
+  and creates the activity record if there is none (404 for an unknown
+  user). `LoginFailureLimit` bounds the password checks of one user,
+  running or failed, within the window: concurrent tries past it wait for
+  the running checks and then see the lock.
 
 **Context accessors**: `AccountIDFromContext`, `UserIDFromContext`,
 `AccountPublicKeyFromContext`, `ValidTokenFromContext`,
 `ClaimsFromContext`, `NoAuthFromContext`, `ValidBasicAuthFromContext`.
 
-**IdentityStore** (what Basic/RequireRole need; `*admin.Store` satisfies it):
+**IdentityStore** (what Basic/RequireRole need; `*admin.Store` satisfies it)
+and **IdentityLookup** (what the bearer check needs):
 
 ```go
+type IdentityLookup interface {
+    GetUserByPublicKey(accountID, publicKey string) (*user.User, error)
+}
+
 type IdentityStore interface {
     GetUserByEmail(email string) (*user.User, string, error)
     GetUserByPublicKey(accountID, publicKey string) (*user.User, error)
@@ -177,7 +199,21 @@ all-in-one binary; owner handles renewal), `HTTPPort`, `Messenger` +
 `MessengerServerURL/ServerName/JWT/Seed/AccountID`, `TrustedAccounts`,
 `BasicAuth`, and the untyped `Metadata map[string]interface{}` extension
 point. CORS allows headers `X-Requested-With, content-type, authorization,
-X-Blackbox-AccountID, X-Filename, X-Last-Modified`.
+X-Blackbox-AccountID, X-Filename, X-Last-Modified`, and exposes
+`Retry-After` (`Access-Control-Expose-Headers`), so a console on another
+origin reads the wait of a 429 or a locked 403.
+
+`NewServer` sets `MaxHeaderBytes` (`server.MaxHeaderBytes`, 64 KiB; 431
+above it) and `server.APIHeaders`: `X-Content-Type-Options: nosniff` and
+`Cache-Control: no-store` (a handler may set its own) on every answer
+under `/api/`, `/v1/` and `/mcp`. A console's document and bootstrap
+routes go through `server.ConsoleHeaders(h, origins)`: on HTML answers the
+`ConsolePolicy` Content-Security-Policy (connect-src is the console's own
+origin plus `EndpointOrigins` of the endpoint map) and
+`X-Frame-Options: DENY`; on every answer nosniff and
+`Referrer-Policy: no-referrer`, HSTS over TLS, and `no-store` where the
+handler set no Cache-Control. The admin wraps its SPA,
+`/serviceendpoints/` and `/branding/`.
 
 TLS from files: set `CertificateFile` and `PrivateKeyFile` (both, or
 `NewServer` fails) and the server serves that pair through
@@ -273,6 +309,7 @@ adminServer, err := admin.NewAdminServer(&server.ServerOptions{
 adminServer.PutServiceEndpointsMap(serviceEndpoints)
 if uiFS := admin.UIFS(); uiFS != nil { adminServer.ServeUI(uiFS) }  // BEFORE Start(); needs -tags adminui
 adminServer.InitLogStore(rootPath+"/logs.db", 100000)
+// or InitLogStoreWithOptions(path, admin.LogStoreOptions{MaxEntries: 100000, MaxBytes: 256 << 20})
 adminServer.InitMetricsStore(rootPath+"/metrics.db", 100000)
 adminServer.SetMonitoringPort(natsMonitoringPort)
 adminServer.StartNATSAPI(admin.NATSAPIOptions{})  // admin_service over NATS on every collector connection (section 12)
@@ -303,16 +340,40 @@ Host-process integration methods you will actually call:
 `Store()`, `GetBaseStore()`, `AdminAccountID()`, `OperatorID()`,
 `GetSysAccountID()`, `GetOperatorJWT()` (both feed the NATS controller),
 `AddTrustedAccount(id)`,
-`ServiceCredentials(accountName, serviceName) (*user.Credentials, error)`
-(get-or-create NATS credentials for a service -- the bootstrap path for
-messenger wiring), `AgentConfiguration(...)`, `LogStore()`,
-`MetricsStore()`, `SetConfigPersister(fn)`.
+`ServiceCredentials(accountName, serviceName) (*user.Credentials, error)`,
+`NewServiceSession(accountName, serviceName)`, `AgentConfiguration(...)`,
+`LogStore()`, `MetricsStore()`, `SetConfigPersister(fn)`.
+
+`ServiceCredentials(accountName, serviceName)` mints a JWT for the service
+identity (made on first use, with its account) that expires after
+`admin.ServiceJWTLifetime` (24 h); `Credentials.Expires` says when.
+Nothing stores it. A process that keeps a connection or a bearer opens
+`NewServiceSession(accountName, serviceName)`: `Credentials()`, `Token()`
+(the current JWT, for a bearer), `Attach(*messenger.Client)`, `Close()`.
+At half the lifetime it mints again (a failure is retried every minute),
+calls `SetJWT` and `Reconnect` on every attached client, and logs one line
+naming account, service and outcome, never the JWT or the seed. No
+identity record keeps a JWT: the admin clears stored tokens at its start
+(one log line with counts), and sign-in, `CreateToken`, `UserToken`, the
+credentials routes and `ServiceCredentials` mint through
+`user.UserBase.MintToken`. Deleting a user, an agent or a service writes
+`Revocations[publicKey]=now` into the account JWT and pushes it;
+`POST /api/v1/users/me/revoke-sessions` and
+`/api/v1/users/{userID}/revoke-sessions` (and a password change) set the
+user's `tokens_valid_after` to now and write the revocation at
+`tokens_valid_after-1`. Entries older than the longest JWT lifetime the
+account issues are dropped at the next write, except `jwt.All` and the
+keys of the account's legacy set (`Store.LegacyJWTKeys`: every identity
+whose stored token the first start of v0.39.0 cleared, since a JWT handed
+out before may carry no expiry). Revoking sessions does not unlink
+Telegram.
 
 `UserToken(accountID, userID string, ttl time.Duration) (string, error)`
 is for a host that acts as a user it authenticated another way (a chat
 bot, for a linked user; `docs/TELEGRAM.md` section 4): a user JWT like a
-sign-in's (the stored claims and roles, signed and issued by the
-account), valid `ttl`, more than zero and at most `admin.MaxUserTokenTTL`
+sign-in's (`UserBase.MintToken`: the user's key, roles and permissions,
+signed by the account; `iss` is the account and `issuer_account` is not
+set), valid `ttl`, more than zero and at most `admin.MaxUserTokenTTL`
 (one hour; `admin.ErrUserTokenTTL` otherwise). `userID` is the store id
 `GetUserByID` takes. It writes nothing (no user record, activity or login
 count), logs nothing, and is never a route or a tool; an unknown account
@@ -321,12 +382,30 @@ through `AI().Turn` (`docs/AI.md` section 20).
 
 Route auth tiers (as registered in AddHandlers): unauthenticated --
 openapi.json, `/serviceendpoints/`, `/jwt/v1/accounts/*` (NATS account
-resolver), OAuth authorize/callback/config, invitation get/accept; Basic
--- `GET /api/v1/login`; Bearer -- roles, apitokens, accounts/me/apitokens
-reads, users/me/*; RequireAdmin -- account-local user/invitation/activity
-management, accounts/me/apitokens writes; RequireSuperAdmin -- accounts,
-services, agents, identity-names, serviceendpoints, pki, proxy, logs,
-metrics.
+resolver), OAuth authorize/callback/config, invitation lookup and redeem
+(`POST /api/v1/invitations/lookup` and `/redeem`, token in the body; the
+deprecated `GET /{invitation}` and `POST /{invitation}/accept`); Basic --
+`GET /api/v1/login`; Bearer -- roles, apitokens, accounts/me/apitokens
+reads, users/me/*, `POST users/me/credentials` (users on record only);
+RequireAdmin -- account-local user/invitation/activity management,
+accounts/me/apitokens writes, `POST services/{id}/credentials`;
+RequireSuperAdmin -- accounts, services, agents, identity-names,
+serviceendpoints, pki, proxy, logs, metrics.
+
+Identity answers are views (`OperatorView`, `IdentityView`, `UserView`,
+`ServiceView`, `AgentView` in `admin/server.go`): no seed and no stored
+token. Only these answer an identity's seed or JWT:
+- `GET /api/v1/servicecredentials/...`
+- agent configuration, pairing, sign-in and renewal
+- node pairing
+- the two credentials routes.
+
+`TestIdentityRoutesAnswerNoSecrets` walks the router and fails on any
+other. A credentials file is minted at the call with
+`user.UserBase.MintToken(kp, ttl)` and nothing keeps it. An API token
+update that changes `id`, `metadata.resource_type`, `metadata.endpoint`,
+`metadata.tags.ai_provider` or an `oidc_*` tag of a credential with a
+secret must carry the secret (`destinationChanges`, 400 with `fields`).
 
 Every `/api/v1` route is in `admin/openapi.json` (written by hand,
 embedded, exported as `admin.OpenAPI()`) but the document's own route:
@@ -355,7 +434,7 @@ an agent's hostname, a service's name. The accounts are listed once per
 request and each account's identities at most once
 (`Store.IdentitiesByPublicKey`, which tells the kinds apart where
 `GetUserByPublicKey` folds them into a user). Neither the ids nor the
-names are logged (`logger.OmitQuery`). The console's Gateway and Usage
+names are logged: the access line names the path alone. The console's Gateway and Usage
 pages read it once per load.
 
 List routes (`GET /api/v1/accounts`, `users`, `activities`, `services`,
@@ -378,8 +457,35 @@ metrics history and AI usage runs page the way they always did.
 agents, services, operators, accounts, activity, endpoints, proxy config,
 API tokens, OAuth identities/state, and invitations, plus the secondary
 indexes `user_email_index:{email}`, `oauth_index:{provider}:{subject}`,
-`invitation_index:{token}`. `LogStore`/`MetricsStore` are rolling BadgerDB
-buffers (prune to MaxEntries) fed by the NATS log/metrics subjects.
+`invitation_index:{token}`.
+
+User records are written through `Store.UpdateUser(accountID, userID,
+func(*user.User) error)`: a read, a change and a write under one lock,
+`ErrUserNotFound` for a user with no record. `PutUser` is for creation and
+takes the same lock; neither ever lowers `TokensValidAfter`. Do not read a
+user, change it and `PutUser` it back. The theme, preference and
+profile-photo routes answer 404 when the user's record is gone.
+
+`LogStore` and `MetricsStore` are rolling BadgerDB buffers fed by the NATS
+log and metrics subjects.
+- `LogStore` is bounded in entries and in bytes:
+  `InitLogStoreWithOptions(location, admin.LogStoreOptions{MaxEntries,
+  MaxBytes})`. Zero means 100,000 entries and `DefaultLogMaxBytes`
+  (256 MiB). `InitLogStore(location, maxEntries)` uses the default bytes.
+- It counts entries and their bytes (key plus value) at open, on each
+  write and on each prune; `Size()` answers both.
+- A prune runs every 1,000 writes or 16 MiB written, and whenever a write
+  leaves the store over a bound. It deletes the oldest entries until the
+  store is at or under 90% of both bounds. The directory on disk can hold
+  up to about twice `MaxBytes` until compaction reaches deleted entries.
+- The open deletes keys whose id is not an upper-case ULID or is dated
+  more than a minute ahead. It logs one `log store opened` line with the
+  counts.
+- Reads walk the keys newest first (oldest first for `sort=asc`), with
+  `since` and `until` as key bounds. They decode one entry at a time and
+  stop at offset plus limit. A count with a filter and the summary use the
+  same walk and keep only counts.
+- `MetricsStore` prunes to MaxEntries.
 
 ### API tokens (bring-your-own credential vault)
 
@@ -500,8 +606,8 @@ adminServer.DeleteManagedAgent(accountID, "reader") // identity, grants, pairing
 adminServer.SetSignInVerifier(verifier)             // POST /api/v1/agents/signin
 ```
 
-Apply keeps the identity (its nkey) across calls, reissues its stored
-token when the roles change, and makes its secret grants exactly the
+Apply keeps the identity (its nkey) across calls, reissues its claims
+when the roles change, and makes its secret grants exactly the
 `Secrets` it lists (managed grants; a secret created later is granted at
 once). A name an unmanaged agent has is `ErrAgentNameTaken`. `Config`
 is the product's section (a JSON object of at most 64 KiB, stored
@@ -510,7 +616,7 @@ change to it on an existing agent publishes an empty message on
 `agents.config.{publicKey}` in its account, on the collector connection
 as rotation notices are, and the agent reads it at
 `GET /api/v1/agents/me/config`. `Permissions` become the agent's own
-(a change reissues the stored token) and reach its JWTs at the next
+(a change reissues its claims) and reach its JWTs at the next
 pairing, sign-in or renewal. AGENT_PAIRING_AND_SECRETS.md, "Products on
 the agent", has the rules. The gateway
 grant of a managed agent is the host's: `gateway.Server.PutManagedGrant`
@@ -527,11 +633,14 @@ account (the grant picker), and agents carry `name`, `kind`,
 (`KubernetesJWTLifetime` 60 min, `HostJWTLifetime` 24 h) from the agent's
 roles and permissions (`UserBase.IssueToken`); a restricted agent's allow
 lists gain `secrets.rotated.>`, `_INBOX.>` and its own
-`agents.config.{publicKey}` (subscribe), and `api.admin_service.>` with
-`user.BaselinePublishSubjects` (publish)
-(`user.AgentSessionPermissionsFor(p, publicKey)`), an unrestricted one
-stays unrestricted. The stored token and
-`POST /api/v1/agents/configuration` are unchanged and do not expire.
+`agents.config.{publicKey}` (subscribe), and
+`user.AgentSessionPublishSubjects` (the baseline plus
+`api.admin_service.GET.agents`, `api.admin_service.POST.agents` and
+`api.admin_service.GET.secrets`) and the agent's own log and usage
+subjects (publish) (`user.AgentSessionPermissionsFor(p, publicKey)`), an
+unrestricted one stays unrestricted. `POST /api/v1/agents/configuration`
+answers a JWT minted the same way, with `jwt_expires_at`; no agent keeps a
+stored token.
 `AgentConfiguration` gains `name`, `kind`, `admin_url`, `transports`,
 `jwt_expires_at` and `secrets`. Transports come from the endpoint kinds:
 `agent_nats` (with `handshake_first`), `agent_websocket`, `agent_https`
@@ -611,9 +720,13 @@ tagged `Auth` and in `aiDeniedRoutes`.
 Pure data/crypto; no storage, no HTTP. Everything is a NATS nkey identity
 with JWT claims.
 
-- `UserBase{ID, Roles, PublicKey, Claims, Token, Seed, AccountID}`;
-  `User` adds email/name/OAuth/profile fields. Store ID is
-  `"{accountID}:{email}"` (`GetID()`); the NATS public key is separate.
+- `UserBase{ID, Roles, PublicKey, Claims, Token, Seed, AccountID,
+  TokensValidAfter}`; `User` adds email/name/OAuth/profile fields. Store ID
+  is `"{accountID}:{email}"` (`GetID()`); the NATS public key is separate.
+  `Token` is no longer written: `UserBase.MintToken(kp, ttl)` mints a JWT
+  with an expiry when one is needed. `TokensValidAfter`
+  (`tokens_valid_after`, Unix seconds, 0 for never set) refuses every
+  token issued before it.
 - `NewUser(userConfig, accountSigningKeyPair) (*User, *UserPassword, error)`
   -- bcrypt cost 12. `ValidatePassword(hash, pw)`.
 - Tokens: `NewUserToken(user, minutes, keyPair)`,
@@ -624,27 +737,34 @@ with JWT claims.
   fields from the JWT (the roles appear only as claim tags) -- role checks
   must go through the store (`GetUserByPublicKey` + `HasRole`), which is
   what `Auth.RequireRole` does. `GetUserByPublicKey` falls back to `agent`
-  and `service` records, so an agent or service JWT with roles passes the
-  same gates a user would; both have no roles unless granted.
+  and `service` records, but the wrappers let through users (records with
+  an e-mail address) only, so an agent's or a service's roles open no
+  wrapper.
 - NATS subject permissions: `UserConfig.Permissions *NATSPermissions`
   (`publish_allow|publish_deny|subscribe_allow|subscribe_deny`) is written
   into the JWT and enforced by the controller; nil means unrestricted.
   `ReadOnlyAPIPermissions(services...)` = `BaselinePublishSubjects()`
-  (`_INBOX.>`, `$SRV.>`, `sys.log.>`, `sys.metrics.>`) plus
+  (`_INBOX.>`, `$SRV.>`, `sys.metrics.>`) plus
   `APIPublishSubjects(service, "GET", "HEAD")`. Once an allow list exists
-  everything else is denied, so always include the baseline.
+  everything else is denied, so always include the baseline. Every JWT
+  with a publish allow list has its `sys.log.*` and `sys.ai.*` subjects
+  replaced by `user.OwnPublishSubjects(publicKey)`: `sys.log.*.{pk}`,
+  `sys.ai.usage.*.{pk}`, `sys.ai.heartbeat.*.{pk}`, and in v0.39.0 also
+  `sys.log.agent` (`user.OwnPublishAllow`).
   `UserBase.Reissue(accountKeyPair)` rebuilds the claims from the current
-  `Roles` and `Permissions` and signs a new `Token` for the same nkey.
+  `Roles` and `Permissions` for the same nkey and keeps no token.
 - Roles: `RoleAdministrator|RoleUser|RoleViewer`; `HasRole` accepts legacy
   plurals (administrators/users/viewers).
 - `Account`/`Operator` with `New*`, `GetSigningKeyPair()`.
 - `Service`/`Agent` (also nkey users); `Service.Credentials()` and
   `Credentials{AccountID, JWT, Seed, TrustedAccounts, PrivateKey,
-  Certificate, CA}` -- what `ServiceCredentials` returns for messenger
-  bootstrap.
+  Certificate, CA, Expires}` -- what `ServiceCredentials` returns for
+  messenger bootstrap; `Expires` is when `JWT` expires.
 - `Invitation` (token, TTL default 72h, status pending/accepted/expired/
   revoked, `CanBeAccepted()`), `OAuthIdentity`/`OAuthState` (Google),
-  `Activity` (login/lockout accounting; `Locked` is sticky until unlock).
+  `Activity` (login/lockout accounting; `Locked` holds for
+  `LoginLockDuration` from `LockedAt`, `FirstFailedLogin` starts the
+  count's window).
 
 ---
 
@@ -686,7 +806,8 @@ JWT and resolves account JWTs from the admin service's
 ```go
 controller.NewController(controller.ControllerConfig{
     Application,                            // app.name, for log lines
-    Port, MonitorPort, OperatorJWT, SystemAccountID,
+    Port, OperatorJWT, SystemAccountID,
+    MonitorPort, MonitorHost,               // monitoring listener (no sign-in); MonitorHost empty is 127.0.0.1 (DefaultMonitorHost)
     ResolverURL, ResolverServerName,        // ServerName = SNI through a TCP proxy
     KeyFile, CertFile, CAFile, InsecureSkipVerify,
     NoClientCertificates,                   // ask NATS clients for no TLS certificate
@@ -777,24 +898,33 @@ The standalone `cmd/admin` does the same when `controller.embedded = true`
 and `controller.port` is set: it starts the controller after the admin
 server is ready (the controller fetches the system account JWT from
 `/jwt/v1/accounts/` at startup), passes `controller.monitoring_port` to
-`SetMonitoringPort`, and, with `admin_server.messenger = true`, connects
+`SetMonitoringPort`, and its host, if any (`controller.monitoring_host`),
+to `SetMonitoringHost` and the controller's `MonitorHost`; the Services
+page's proxies dial 127.0.0.1 for an empty or unspecified host. The
+monitoring listener binds `controller.MonitorHost`, 127.0.0.1 when empty
+(v0.39.0), so its pages, which need no credential, are reached from the
+machine or the pod alone; read them through the admin's proxy or
+`kubectl port-forward`. With `admin_server.messenger = true`, connects
 its own messenger client. Whenever a controller is configured it also
 feeds the Logs and Store metrics pages: `adminServer.StartCollectors`
 (`admin/collectors.go`) subscribes to `sys.log.>` and `sys.metrics.>`
 once per account, as that account's `log_collector` service user, and
-follows accounts as they are created and deleted. NATS accounts isolate
+follows accounts as they are created and deleted. Each collector
+connection runs on that identity's service session (section 3), so its
+JWT is renewed. NATS accounts isolate
 subjects, so a single SYS subscription would never see a host agent or a
 tenant-scoped service publishing inside its own account. On top of that,
 `cmd/admin/collectors.go` attaches SYS-account publishers to the admin and
 controller loggers and starts a periodic metrics publisher for `admin.db`,
 `logs.db`, and `metrics.db`. Without both the stores open but stay empty.
 `GET /api/v1/logs` and `/logs/count` (super admin) filter by `service`,
-`host`, `level` (lowercase), `search` (substring on the message), and a
+`host`, `level` (lowercase), `account` (the account the entry arrived in),
+`search` (substring on the message), and a
 time window: `since` and `until` take RFC 3339, Unix seconds or
 milliseconds, or a duration such as `15m` meaning that long before now.
 The list route pages with `limit` (default `DefaultLogLimit`, 200) and
 `offset`, newest first. `GET /api/v1/logs/summary?by=message|service|level|
-host|component&limit=10` returns the largest groups under the same
+host|component|account&limit=10` returns the largest groups under the same
 filters, the one-call answer to "which messages are most common". These
 routes are the assistant's `admin_list_logs`, `admin_count_logs`, and
 `admin_summarize_logs` tools, so their OpenAPI descriptions are what the
@@ -810,8 +940,8 @@ CA, so the controller accepts agent certificates and agents trust it.
 
 The host agent (`host.Agent.Start`) connects to `controller_url` from its
 registration with the credentials the admin server issued and publishes
-its loggers' events as service `agent` on `sys.log.agent` inside its
-tenant account; `agent/run.go` attaches the command logger too. The agent
+its loggers' events as service `agent` on `sys.log.agent.{publicKey}`
+inside its tenant account; `agent/run.go` attaches the command logger too. The agent
 configuration's `ca` carries the issuing chain plus the admin server's
 own CA (`security.ca_file`), which is what the agent needs to verify the
 controller. A configuration saved without `controller_url` runs with
@@ -987,8 +1117,8 @@ the configuration file and connect over its first `nats` or `websocket`
 transport that answers.
 
 What the agent may do is decided at registration. The configuration
-request accepts `roles` (an agent with `administrator` passes
-`RequireAdmin` through the identity fallback of section 4) and
+request accepts `roles` (roles an agent carries open no admin route: the
+wrappers let through users only) and
 `permissions` (a `NATSPermissions` allow list the controller enforces,
 for example read-only access to one service). Re-registering an existing
 host with either field updates the agent and reissues its token;
@@ -1032,18 +1162,47 @@ apply_to list), proxy (SNI routes), logging, metrics.
 
 `logger.NewLogger(application, component)` -> `Debug/Info/Warn/Error/
 Panic/Fatal(msg string)`, `LogRequest` middleware, `SetLevel`,
-`ZeroLogger()`. `LogRequest` writes each request's URI with its query;
-a handler whose query carries what must not be logged calls
-`logger.OmitQuery(r)` and the line names the path alone. `AttachHook` + `NewNATSHook(&NATSHookOptions{Publisher,
-Service, Component, MaxPerSec})` mirrors log events to NATS
-(`sys.log.{service}`, rate-limited, fire-and-forget; `*messenger.Client`
-satisfies `NATSPublisher`). Third-party libs with their own logging get
-adapters (see `letsencrypt.NewLegoLogger`).
+`ZeroLogger()`. `LogRequest` writes each request's path, never its
+query, through `logger.LoggablePath`: every byte JSON would escape or that
+is not printable ASCII is percent-encoded (a path from `EscapedPath`
+changes only at '&', written %26), and the result is cut to
+`MaxLoggedPathBytes` (2,048), so the line's JSON is no longer than that. A
+handler whose path can carry a token calls `logger.LogPath(r, template)`
+and the line names the template. `OmitQuery` is deprecated and does
+nothing. A server that writes a request line of its own beside
+`LogRequest`'s wraps the request with `logger.TrackPath(r)`, which returns
+the request and a function giving the same path, honouring `LogPath`.
+natsapi's `natsapi: request` line does this. An inbound `X-Request-Id` is
+kept only when it is 1 to 64 characters of `[A-Za-z0-9._-]`. Otherwise a
+generated id replaces it on the request, on the response and in the line.
+
+`AttachPublisher` (and `AttachHook` + `NewNATSHook(&NATSHookOptions{Publisher,
+Service, Component, MaxPerSec})`) mirrors log events to NATS,
+rate-limited and fire-and-forget, on `sys.log.{service}.{publicKey}` when
+the publisher has a `PublicKey()` method with a non-empty answer
+(`*messenger.Client`, the key of its seed), else on the legacy
+`sys.log.{service}`. Third-party libs with their own logging get adapters
+(see `letsencrypt.NewLegoLogger`).
 
 `logentry.LogEntry{ID(ulid), Timestamp, Service, Level, Message,
-Component}` with `NATSSubject(service)`/`NATSSubjectWildcard`
-(`sys.log.>`); the admin host subscribes raw and feeds
-`LogStore().PutLogEntry`.
+Component, Hostname, Fields, Account, Sender, Truncated}` with
+`NATSSubjectFor(service, publicKey)`, `NATSSubject(service)` (legacy) and
+`NATSSubjectWildcard` (`sys.log.>`). The admin's collectors subscribe in
+every account and hand each message to `LogStore.Collect(accountID,
+subject, data)`. `Collect` stores the entry as the hub decides, not as the
+publisher claims:
+- the subject's service must be the entry's;
+- at most 1 MiB;
+- per sender 100 entries a second with a burst of 300, per account 1,000;
+- a new ULID of the hub's clock as id and key, the arrival as timestamp,
+  and the account and the subject's key as account and sender;
+- control characters become U+FFFD;
+- an entry over `logentry.MaxEntryBytes` (16 KiB) is cut and marked
+  truncated.
+
+What is dropped is counted, and one warn line, `collectors: dropped`, per
+account and kind each minute names the account, the sender, the kind, the
+reason and the count.
 
 `storemetrics.StoreMetricsEntry{..., Metrics store.Metrics}` on
 `sys.metrics.{service}`; `NewPublisher(service, []StoreInfo{{Name,
@@ -1069,6 +1228,7 @@ mc, _ := messenger.NewClient(&messenger.ClientOptions{
 mc.Connect()                          // FATAL (exits) on failure
 mc, err := messenger.Dial(opts)       // one attempt, the error answered (choosing a transport)
 mc.SetJWT(jwt); mc.Reconnect()        // present a renewed JWT; reconnect with it now
+mc.PublicKey()                        // the key of Seed, "" without one: the per-key log and usage subjects
 mc.Publish(subject, obj)              // JSON-encoded conn
 mc.Subscribe(subject, func(obj interface{}) {})   // typed handlers work too:
 //   Subscribe(subj, func(subj, reply string, msg *SomeStruct) {})
@@ -1331,8 +1491,32 @@ does not match its path. Responses stream on the reply inbox in chunks
 below the NATS max payload: the first message carries `X-Status` and the
 response headers, each carries `X-Seq`, the last carries `X-End`. A request
 body larger than one chunk is pulled: the caller publishes `X-Body-Stream`
-naming a subject it serves and the service requests chunks from it. Store
-list endpoints that stream to the `ResponseWriter` therefore stream over
+naming a subject it serves and the service requests chunks from it.
+
+Replies and body pulls are bound to the caller. The service drops a
+request whose reply subject is not an inbox before the handler runs.
+Nothing is published, and the request line has status 400 and
+`reason=reply`. It answers 400 `bad body stream` to an `X-Body-Stream`
+that is not an inbox. An inbox (`natsapi.ValidInbox`) is `_INBOX.` and at
+least one more token, at most 255 bytes, with no empty token and no
+wildcard, whitespace or control character. For each request the
+Transport draws a reply inbox, a body inbox and a token from crypto/rand:
+`natsapi.NewInbox`, under the connection's inbox prefix (an agent keeps
+`_INBOX.{publicKey}`), and `natsapi.NewToken`, 22 base62 characters. It
+sends the token in `X-Reply-Token`. The service sends the token back on
+every reply message and every body pull, and it pulls into an inbox of its
+own. Either side drops a message that carries another token. In v0.39.0 a
+message without a token is still taken, from a caller or service older
+than the token, until a message with the token has arrived.
+`X-Reply-Token` is a protocol header: a handler never sees it, a response
+never carries it, and it is never logged. A connection whose inbox prefix
+is not under `_INBOX` cannot call over natsapi.
+
+The bridge's `natsapi: request` line names the path as `LogRequest`'s
+access line does (`logger.TrackPath`): no query, the template a handler
+gave to `logger.LogPath`, cut to 2,048 bytes.
+
+Store list endpoints that stream to the `ResponseWriter` therefore stream over
 NATS too. Every bridged request carries `X-Transport: nats` and a
 `RemoteAddr` of `nats:{accountID}`.
 
@@ -1396,15 +1580,21 @@ agent services [--json]                             # what answers $SRV.INFO in 
 The body goes to stdout, the status line to stderr, and the exit code is
 1 for a status of 400 or more, a path outside `/api/`, or no responder.
 
-**Discovery.** Every served connection is a nats `micro` service, so
-`$SRV.PING`, `$SRV.INFO.{service}`, and `$SRV.STATS.{service}` answer inside
-each account with one endpoint per verb and `metadata.account`.
+**Discovery.** Every served connection answers the nats `micro` discovery
+verbs, `$SRV.PING`, `$SRV.INFO` and `$SRV.STATS` (bare, `.{service}` and
+`.{service}.{id}`), inside each account, with micro's documents: one
+endpoint per verb and `metadata.account`. natsapi answers them itself, not
+through `micro.AddService`, and only to an inbox (`ValidInbox`), like every
+other reply. A discovery request with any other reply is dropped with the
+request line's `reason=reply`. The controller keeps the JetStream API
+strict (nats-server's default; `controller/jetstream_test.go` checks it).
 
 **Scoping a caller.** A JWT with a publish allow list is limited to those
 subjects by the controller itself, before any handler runs.
 `user.ReadOnlyAPIPermissions("admin_service")` builds the allow list for a
 read-only caller: `api.admin_service.GET.>` plus the baseline every agent
-needs (`_INBOX.>`, `$SRV.>`, `sys.log.>`, metrics). Pass it as
+needs (`_INBOX.>`, `$SRV.>`, metrics), with the caller's own log and
+usage subjects added at issue (`user.OwnPublishSubjects`). Pass it as
 `Permissions` in `AgentConfigurationOptions` (`POST
 /api/v1/agents/configuration`) or `UserConfig`; an empty permissions set
 means unrestricted, as before. Roles for an agent go in the same request.
@@ -1509,7 +1699,8 @@ serverhost.New(srv *server.Server, opts) (*instance.Instance, error)  // ai/inst
 instance.PathHasPrefix(path, prefix) bool  // "*" and "{x}" match one segment; for ToolFilter deny lists
 
 // ai/usage
-usage.UsageSubject(instance) // sys.ai.usage.{instance}; HeartbeatSubject: sys.ai.heartbeat.{instance}; SubjectWildcard sys.ai.>
+usage.UsageSubjectFor(instance, publicKey) // sys.ai.usage.{instance}.{publicKey}; HeartbeatSubjectFor: sys.ai.heartbeat.{instance}.{publicKey}; SubjectWildcard sys.ai.>
+usage.UsageSubject(instance)               // legacy sys.ai.usage.{instance}, for a publisher without a key
 usage.NewRecorder(usage.RecorderOptions{Instance, Service, Host, Version, Store, Publisher, Local,
     Retention, HeartbeatInterval, Provider, Model, Logger}) (*Recorder, error)  // implements ai.UsageSink
 (*Recorder).Start(); Close(); Records(ctx, since, limit); Totals()
@@ -1565,8 +1756,9 @@ defer inst.Close()
 
 **Usage.** Each run is stored in the instance for 30 days and, with a
 `Publisher` (the host's `*messenger.Client`; `serverhost.New` sets it), published
-on `sys.ai.usage.{name}`; a heartbeat with totals goes out every 60 s on
-`sys.ai.heartbeat.{name}`. Unpublished records wait in an outbox and are
+on `sys.ai.usage.{name}.{publicKey}`; a heartbeat with totals goes out
+every 60 s on `sys.ai.heartbeat.{name}.{publicKey}` (the legacy subjects
+without the key when the publisher has none). Unpublished records wait in an outbox and are
 retried each heartbeat. The admin collectors subscribe to `sys.ai.>` in
 every account into `ai_usage.db`; super admins read it on AI > Usage.
 See `docs/AI.md` section 11.
@@ -1578,7 +1770,9 @@ from the embedded OpenAPI document over `Srv.Handler`, and mounts it under
 `/api/v1/ai` and `/mcp`. Its usage goes into the AI usage store in-process
 (`Local`), so call `InitAIUsageStore` first. The tools exclude a deny list
 (`aiDeniedRoutes`: service credentials, login, logout, register,
-`users/*/token`, OAuth, OIDC authorize and callback, invitations by token,
+`users/*/token`, `users/*/revoke-sessions`, OAuth, OIDC authorize and
+callback, invitations (list, create and by token: their answers hold the
+token),
 `/jwt`, `/serviceendpoints`, the assistant's own routes, `/mcp`) and every
 operation tagged `Auth`; `admin_api_request` refuses the same.
 `AIOptions.ModelGateway` sends its model calls (and the All assistant's)
@@ -1630,10 +1824,9 @@ a `/v1` base, or a missing alias or token, fails `New` naming the field.
 In the admin a nil `Token` is the admin's own: the assistant calls as
 the service identity `admin.AIServiceName` (`admin_assistant`) of the
 admin account, made on first use like any service identity. The bearer is
-not that service's stored token, which never expires, but one minted from
-it (same identity, roles and permissions, signed with the admin account's
-key) for `AIGatewayTokenTTL` (1 h) and replaced once less than
-`AIGatewayTokenRenew` (10 min) is left. It lives in memory only: never in
+the current JWT of a `ServiceSession` of that identity (24 h, renewed at
+12 h), opened on first use and closed with the assistant. It lives in
+memory only: never in
 the vault, a log line or a usage record. The gateway grants machines by
 public key, so the host gives that identity a static grant of the alias;
 `AIGatewayIdentity()` returns it (and needs the admin account, so call it
@@ -1724,6 +1917,9 @@ res := ix.Search(ix.Parse(`rotate "signing key" -staging`), bm25.SearchOptions{
     Limit: 50, Filter: inScope, ExpandBelow: 10, // Match: AllFirst (default), All, Any
 })
 // res.Hits: ID, Score, All; res.Total before the limit; res.Expanded
+err = ix.Add(bm25.Record{ID: id, Fields: fields, Group: scope}) // statistics kept per group
+res = ix.Search(q, bm25.SearchOptions{Groups: []string{"a", "b"}})  // nil: every group; empty: none
+ix.StatsOf([]string{"a"}); ix.DocFreqIn(term, []string{"a"})       // Stats and DocFreq of those groups
 ```
 
 - A field's weight multiplies its term counts and its length, as if the
@@ -1750,6 +1946,21 @@ res := ix.Search(ix.Parse(`rotate "signing key" -staging`), bm25.SearchOptions{
 - `Filter` is asked once per matching record, under the read lock, so it
   must not call the index. Searches run in parallel; `Add` and `Remove`
   wait for them, and `Add` tokenizes before it takes the lock.
+- A record may name a `Group` ("" is a group like any other; at most
+  `MaxGroups`, 65535, at once, and `Add` fails past it). A search with
+  `Groups` set sees only those groups. The record count, average length,
+  each term's and phrase's document frequency, `Filter`, `Total`,
+  `ExpandBelow` and the spelling variants (words a visible record holds,
+  ordered by their frequency there) are all taken over the visible
+  records. So the search answers as an index of those records alone
+  would, which `TestGroupsRankAsTheirOwnIndex` holds. Each term keeps a
+  posting list per group, so a search reads the visible groups' postings
+  only. `Add` moves a replaced record's statistics to its new group. Put
+  records whose readers must not learn about one another (Brian: the
+  scopes of an account) in groups instead of narrowing them with `Filter`
+  alone, since a filter runs after the statistics are counted. Record
+  length totals, per group and for the index, are kept with compensated
+  summation.
 - `Tokenize` lowercases, splits Unicode letters and digits, folds simple
   plurals, and indexes a compound identifier whole and by its parts, with
   the parts at consecutive positions. `WithoutStopWords(t,
@@ -1876,10 +2087,13 @@ heuristic.
   publishing raw messages. nats.go 1.54 surfaces no responders as
   `nats.ErrNoResponders`; the transport maps it to `natsapi.ErrNoService`.
 - A publish allow list on a JWT denies everything else: a scoped agent
-  needs `user.BaselinePublishSubjects()` or it cannot log or get replies.
+  needs `user.BaselinePublishSubjects()` or it cannot get replies; the
+  admin adds its own log and usage subjects (`user.OwnPublishSubjects`)
+  to every such list it issues.
 - `UserIDFromContext` after Bearer is the NATS public key; store lookups
   use `GetUserByPublicKey(accountID, publicKey)`.
-- `RequireRole` without a store only passes super admins.
+- Without a store `RequireSuperAdmin`, `RequireRole` and `RequireAdmin`
+  answer 403 to every caller.
 - `NewAdminServer` panics on missing `Metadata["storeLocation"]` /
   `["tokenValidMinutes"]`.
 - `NewStore` fails if `secrets.key` beside the store (or `SecretsKeyFile`)

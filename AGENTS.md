@@ -20,13 +20,50 @@ wiring a new service or changing any exported surface.
 - After `Bearer`, `UserIDFromContext` returns the user's NATS public key
   (claims.Subject), NOT the store ID `{accountID}:{email}`. Look users up
   with `GetUserByPublicKey(accountID, publicKey)`.
-- `RequireRole`/`RequireAdmin` need an `IdentityStore` (AuthConfig.Store
-  or `SetStore` later); without one only the super-admin account passes.
-  `*admin.Store` satisfies the interface.
-- Tokens are NATS user JWTs signed by an account nkey; validation is
-  local (signature + issuer in TrustedAccounts). New tenants created at
-  runtime reach services via the `tenant.notify.*` NATS subjects +
-  `Auth.AddTrustedAccount` / server `AddTrustedAccount`.
+- `RequireSuperAdmin`, `RequireRole` and `RequireAdmin` let through users
+  on record only, meaning a record found with `GetUserByPublicKey` that
+  has an e-mail address. `RequireSuperAdmin` takes any user of the ADMIN
+  account; the other two take a user of the ADMIN account or a user with
+  the role in its own account. Agents and services never pass, whatever
+  their roles or account; their bearer-only routes (`agents/me/*`,
+  `agents/renew`, `secrets/{name}/value`, own `apitokens`, `roles`) use
+  `Bearer`. The wrappers need an `IdentityStore` (AuthConfig.Store, or
+  `SetStore` later); without one every caller gets 403. `*admin.Store`
+  satisfies the interface.
+- Password sign-in (`Basic`, and the Basic branch of `BasicOrBearer`)
+  takes the user from the pair's e-mail alone: for a Basic request the ID
+  middleware ignores `X-Blackbox-UserID`, the path and the query. Each
+  attempt first takes a token from the client address's bucket (10,
+  refilled at 10 a minute); an empty bucket answers 429 `{"error":"too
+  many sign-in attempts"}` with `Retry-After`. `LoginFailureLimit` (5)
+  failures within `LoginFailureWindow` (15 min) lock the user's password
+  sign-in for `LoginLockDuration` (15 min): 403 `{"error":"account
+  locked"}` with `Retry-After`, answered before the password is checked.
+  The lock ends by itself, and a success clears the count. `POST
+  /api/v1/users/{userID}/token` signs only for the signed-in user. Never
+  log an attempted user name longer than 254 bytes.
+- `server.NewServer` sets `MaxHeaderBytes` (`server.MaxHeaderBytes`, 64
+  KiB; 431 above it) and `server.APIHeaders`: `X-Content-Type-Options:
+  nosniff` and `Cache-Control: no-store` (a handler may set its own) on
+  every answer under `/api/`, `/v1/` and `/mcp`. A console's document and
+  bootstrap routes go through `server.ConsoleHeaders(h, origins)`. On HTML
+  answers it sets the `ConsolePolicy` Content-Security-Policy (connect-src
+  is the console's own origin plus `EndpointOrigins` of the endpoint map)
+  and `X-Frame-Options: DENY`. On every answer it sets nosniff and
+  `Referrer-Policy: no-referrer`, adds HSTS over TLS, and sets `no-store`
+  where the handler set no Cache-Control. The admin wraps its SPA,
+  `/serviceendpoints/` and `/branding/`. A product console does the same;
+  Brian does it in `uiheaders.go`. CORS answers expose `Retry-After`, so a
+  console on another origin reads a sign-in wait.
+- Tokens are NATS user JWTs signed by an account nkey. With
+  AuthConfig.Identities (a Store sets it) a bearer must also have an
+  expiry, an identity on record and an iat not before its
+  TokensValidAfter. No record keeps a JWT: mint with UserBase.MintToken; a
+  long-lived connection or bearer of a service identity runs on
+  AdminServer.NewServiceSession. Every write of a user record goes through
+  `Store.UpdateUser` (one lock; `TokensValidAfter` never moves back). New
+  tenants created at runtime reach services via the `tenant.notify.*` NATS
+  subjects + `Auth.AddTrustedAccount` / server `AddTrustedAccount`.
 - `ui/` is the shared Vue kit, published to npm as
   `@bboxsys/ui` on every `v*` tag (`.github/workflows/release.yml`). The
   session store, login card, and admin API types that product
@@ -111,8 +148,9 @@ wiring a new service or changing any exported surface.
   secret's version as 0600 files in a directory of its own and swaps the
   `{name}` link to it by a rename. `run --bearer-file` keeps the JWT in a
   file for programs beside the agent; `status --check` is its probe. The agent
-  publishes its logs on `sys.log.agent` inside its tenant account; the
-  admin collects per account (`StartCollectors`), never from SYS alone.
+  publishes its logs on `sys.log.agent.{publicKey}` inside its tenant
+  account; the admin collects per account (`StartCollectors`), never from
+  SYS alone.
 - Fatal-on-error paths that exit the process: `controller.NewController`
   (also when `JetStream` is on without `StoreDir`, or a `LeafRemote`
   fails `ValidateLeafRemotes`; call it first to refuse a configuration),
@@ -136,10 +174,26 @@ wiring a new service or changing any exported surface.
 - The admin serves `GET /api/v1/queue[/{id}]` to super admins by proxying
   the `queue_service` endpoint with the caller's bearer and account
   headers; the Queue page reads that, never the queue port directly.
+- Log and usage publishers hand in a `*messenger.Client`, whose
+  `PublicKey()` puts them on the per-key subjects
+  (`sys.log.{service}.{publicKey}`, `sys.ai.usage.{instance}.{publicKey}`,
+  `sys.ai.heartbeat.{instance}.{publicKey}`). The collectors store what
+  the hub decides: their own id and time, the arrival account and the
+  subject's key as sender, bounded in size and rate. A JWT with a publish
+  allow list may publish only its own key's subjects
+  (`user.OwnPublishSubjects`).
+- The access line (`logger.LogRequest`) and natsapi's request line name
+  the path alone, never the query, cut to 2 KiB. A handler whose path can
+  carry a token calls `logger.LogPath(r, template)` before it answers.
 - `natsapi/` bridges a service's HTTP API over NATS: a request on
   `api.{service}.{METHOD}.{resource}` with `X-Path` becomes an
   `*http.Request` through the service's own router, so REST permissions
-  apply unchanged; bodies stream in chunks. `ServerOptions.NATSAPI` turns
+  apply unchanged; bodies stream in chunks. Replies and body streams go
+  only to `_INBOX.` subjects, drawn fresh per request (`natsapi.NewInbox`),
+  and every request carries a fresh `X-Reply-Token` (`natsapi.NewToken`)
+  that replies and body pulls echo. Never give a natsapi caller a
+  connection whose inbox prefix is outside `_INBOX`, and never use
+  nats.go's `NewInbox` for natsapi. `ServerOptions.NATSAPI` turns
   it on for any `server.Server`; `AdminServer.StartNATSAPI` serves
   `admin_service` on every collector connection. Agents call it with
   their own JWT as the bearer (`agent api`, `natsapi.NewClient`). Never
@@ -149,8 +203,9 @@ wiring a new service or changing any exported surface.
   package `server`); never wire `ai.NewService`
   by hand. Each instance has its own store and index under its `Dir`
   (`{Dir}/ai.db`, `{Dir}/index`; the admin's is `{root}/ai`) and reports
-  usage on `sys.ai.>` (records 30 days locally, heartbeat 60 s, outbox
-  retry) to the admin collectors and the AI > Usage page. Never write AI
+  usage on `sys.ai.usage.{instance}.{publicKey}` (records 30 days
+  locally, heartbeat 60 s, outbox retry) to the admin collectors and the
+  AI > Usage page. Never write AI
   sessions or notes into `admin.db`. Hosts without the vault use
   `ai.StaticCredentials`.
 - `docsite/` serves a product's built Starlight documentation from an
@@ -170,7 +225,9 @@ wiring a new service or changing any exported surface.
   records of an id and weighted fields, positions, websearch-style
   queries, all-terms-first ranking, misspelling expansion. It stays
   product-free: it never knows what a record stands for, and callers
-  narrow with `SearchOptions.Filter` rather than teaching it scopes.
+  narrow with `SearchOptions.Filter`. A partition whose statistics must
+  not reach other readers is a `Record.Group`, searched with
+  `SearchOptions.Groups`: an opaque name, not a scope.
   `docsite` uses it with `bm25.Any` and plain terms; keep that ranking
   unchanged unless the docs search is meant to change.
 - `ai/vector` is the vector index (`docs/DEVELOPER.md` section 16):
@@ -271,7 +328,9 @@ wiring a new service or changing any exported surface.
   at most twice per run. A service without an OpenAPI document derives
   one from its router with `instance.RouteTools` (plus `apicontract`
   documents for its compact queries); the returned filter is its
-  `ToolFilter`, so `api_request` stays on the same surface.
+  `ToolFilter`, so `api_request` stays on the same surface. A generated
+  operation refuses a path parameter that is empty, contains `/` or `\`,
+  or is `.` or `..`, before any dispatch.
 - Service assistants reached through the console: `ai/instance/natshost`
   serves an instance over natsapi with request ids, cancellation and an
   orderly close; `admin.AssistantGateway` (`MountAssistantGateway`,

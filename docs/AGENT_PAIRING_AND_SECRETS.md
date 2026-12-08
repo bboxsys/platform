@@ -106,12 +106,18 @@ A pairing token lets one host become one agent, once.
 ## Renewal
 
 - `POST /api/v1/agents/renew` with the agent's JWT as bearer (valid,
-  unexpired) answers `{"jwt", "jwt_expires_at"}`. Both forms send
+  unexpired) answers `{"jwt", "jwt_expires_at"}`. From v0.39.0 the agent
+  sends a fresh proof of its seed as the body beside the bearer, over
+  HTTPS and over NATS. The body is the same JSON as the renewal without a
+  bearer below, and each request signs its own proof. The v0.39.0 admin
+  ignores that body; a later release requires it. Both forms send
   `X-Blackbox-AccountID` (the NATS bridge sets it); a refusal is 401
   `{"error": "renewal refused"}`.
 - Without a bearer, a paired host whose JWT expired renews with proof of
   its seed: `{"public_key", "at": "<RFC 3339>", "signature": "<base64url
-  (no padding) of the nkey signature of renew:{public_key}:{at}>"}`, with
+  (no padding) of the nkey signature of renew:{public_key}:{at}>"}` (the
+  agent writes `at` with nanoseconds, UTC, so two proofs in one second
+  differ; the admin parses RFC 3339 with or without a fraction), with
   `X-Blackbox-AccountID` set, `at` within five minutes of the server's
   clock, each proof accepted once. Kind `kubernetes` agents cannot; they
   sign in again.
@@ -167,7 +173,11 @@ Rotation: a new version keeps the previous one readable for the overlap
 (`SetSecretOverlap`, 24 hours by default) and publishes
 `secrets.rotated.{name}` in the secret's account, payload `{"name",
 "version"}`, never a value. Agent JWTs issued here allow subscribe on
-`secrets.rotated.>` and `_INBOX.>` and publish on `api.admin_service.>`.
+`secrets.rotated.>` and `_INBOX.>` and publish on
+`api.admin_service.GET.agents`, `api.admin_service.POST.agents` and
+`api.admin_service.GET.secrets` (the subjects of the agent's own routes; a
+subject carries only the first path segment, so GET and POST
+/api/v1/agents are reachable too and the wrappers refuse them).
 
 Audit: one `AuditRecord` per value read, write, grant, revoke and delete:
 `{"at", "identity", "identity_name", "action": "read|write|grant|revoke|delete",
@@ -418,9 +428,10 @@ the agent's own permissions. Nil (or empty) keeps today's behaviour
 (pairing, sign-in, renewal) carries it through
 `user.AgentSessionPermissionsFor(permissions, publicKey)`, which adds the
 session's subjects to each allow list that exists: to publishing the
-admin API (`api.admin_service.>`) and the baseline every agent uses
-(`user.BaselinePublishSubjects`: replies and body pulls, its logs and
-metrics); to subscribing the rotation notices, its own inbox
+admin API subjects of its own routes (`user.AgentSessionPublishSubjects`:
+GET agents, POST agents, GET secrets), the baseline every agent uses
+(`user.BaselinePublishSubjects`: replies, discovery and metrics) and its
+own log and usage subjects (`user.OwnPublishSubjects`); to subscribing the rotation notices, its own inbox
 `_INBOX.{key}.>` and its own `agents.config.{key}`. A subscribe allow
 list never keeps `_INBOX.>`: with every inbox an agent could read the
 replies sent to every other client of its account. The agent asks for

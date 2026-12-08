@@ -330,6 +330,10 @@ says, so it runs only when writes are allowed. It refuses a path outside
 and any method and path `Include` rejects, so a route excluded from the
 generated tools cannot be reached through it.
 
+A generated operation refuses a path parameter that is empty, contains a
+slash or a backslash, or is a dot segment, before any dispatch:
+`path parameter {name} must not hold a slash or be a dot segment`.
+
 `apitool.Describe(tool, input) (apitool.Request, bool)` says what a call
 would send without sending it: `Method`, `Path` (the template filled and
 each value escaped, or `api_request`'s path in its escaped form, exactly
@@ -350,8 +354,10 @@ The admin server offers its own API this way with the prefix `admin_`:
 one segment) plus every operation tagged `Auth` in the OpenAPI document.
 The list: `/api/v1/servicecredentials` (a GET that mints a NATS user and
 returns its seed), `/api/v1/login`, `/api/v1/logout`, `/api/v1/register`,
-`/api/v1/users/*/token`, `/api/v1/oauth`, `/api/v1/oidc/*/authorize`,
-`/api/v1/oidc/*/callback`, `/api/v1/invitations/*` (by token), `/jwt`,
+`/api/v1/users/*/token`, `/api/v1/users/*/revoke-sessions`,
+`/api/v1/oauth`, `/api/v1/oidc/*/authorize`, `/api/v1/oidc/*/callback`,
+`/api/v1/invitations` (the list and the create answer tokens; every route
+below it, lookup, redeem and revoke included), `/jwt`,
 `/serviceendpoints`, the assistant's own routes (`/api/v1/ai/...`), and
 `/mcp`. So the model is never offered a tool that mints credentials,
 signs in or out, or calls the assistant, and `admin_api_request` refuses
@@ -787,20 +793,37 @@ Every instance reports what it spends; nothing has to be turned on.
   under `ai_usage:` with a TTL of `UsageRetention` (30 days by default),
   and handed to `Local` when set.
 - **Publish.** With a `Publisher`, the record goes out on
-  `sys.ai.usage.{instance}` without blocking the request; a record that
+  `sys.ai.usage.{instance}.{publicKey}` (`usage.UsageSubjectFor`; the
+  legacy `sys.ai.usage.{instance}` when the publisher has no
+  `PublicKey()`) without blocking the request; a record that
   cannot be published waits in the `ai_usage_outbox:` prefix and is retried
   (up to 500 per beat) on the next heartbeat. The collector stores by
   record id, so a retry never counts twice.
 - **Heartbeat.** Every 60 s (`HeartbeatInterval`) and once on start and
   close, a `usage.Heartbeat` with the version, default provider and model,
   start time, interval, and running totals over the retained records goes
-  out on `sys.ai.heartbeat.{instance}`. An instance three intervals late
+  out on `sys.ai.heartbeat.{instance}.{publicKey}`. An instance three intervals late
   is shown offline.
 - **Collector.** The admin server's per-account collectors subscribe to
-  `sys.ai.>` (part of `user.BaselinePublishSubjects`, so agents and
-  services may publish there) and write into `ai_usage.db`
-  (`AIUsageStore`, 90-day retention), stamping the source account. The
-  admin's own instance writes there in-process through `Local`.
+  `sys.ai.>` and write into `ai_usage.db` (`AIUsageStore`, 90-day
+  retention). A JWT with a publish allow list may publish only its own
+  key's subjects (`user.OwnPublishSubjects`). They keep a message only
+  when:
+  - its subject's instance is the message's;
+  - it is at most 8,192 bytes;
+  - it is within the rate: per sender 50 a second with a burst of 1,000,
+    per account 500;
+  - its instance is not one an in-process Recorder reserved (a Recorder
+    whose Local is the store calls `ReserveInstance`: `gateway`,
+    `admin_service`);
+  - a record's id is a ULID, neither it nor `at` is more than a minute
+    ahead, and `at` is not older than the retention;
+  - a heartbeat is not more than a minute ahead.
+
+  They stamp `source_account` and `sender` (the subject's key). While an
+  instance row is online, a heartbeat from another sender than the row's
+  is dropped. The admin's own instance writes in process through `Local`.
+  At open, the store deletes instance rows dated more than a minute ahead.
 - **Model gateway.** The gateway (`ai/gateway`) is an instance too
   (`gateway`, service `gateway_server`): one record per call it relays,
   with `user_id` the caller's identity (`{accountID}:{email}` for a user,
@@ -818,8 +841,9 @@ Every instance reports what it spends; nothing has to be turned on.
   the last 30 days (cost among them), instances (online state, totals),
   runs, models, identities and gateway aliases, each with a cost column,
   backed by `GET /api/v1/ai/usage/{instances,runs,summary,sessions}`;
-  `summary` groups by `instance`, `model`, `account`, `day`, `identity`
-  (the run's `user_id`) or `alias`. The Gateway sessions tab reads
+  `summary` groups by `instance`, `model`, `account` (the account a
+  record arrived from over NATS, else the run's account), `day`,
+  `identity` (the run's `user_id`) or `alias`. The Gateway sessions tab reads
   `sessions`.
 - **Sessions.** A gateway record carries the client's session id
   (`session_id`, Claude Code's `x-claude-code-session-id`) and agent id
@@ -855,7 +879,7 @@ for `/mcp`). Writes to documents require the admin role. Errors are
 | `POST /api/v1/ai/sessions/{id}/messages` | `{content}`; responds `text/event-stream`, one frame per `ai.Event` (`event: {type}`, `data: {json}`), a `: ping` comment every 15 s while quiet, ending with `done` or `error`. 409 when a run is already in progress on the session or the credential now resolves to another provider; 412 without a model credential; 504 when preparing the run (tools, system, preamble) exceeds `SetupTimeout`. A client that disconnects cancels the run; what it produced is still persisted |
 | `POST /api/v1/ai/documents` | administrators: ingest `{documents: [{id, content, metadata}]}` into `documents:{accountID}`; answers `{"added": n}`; 412 without an embedding credential; 413 over 16 MiB |
 | `POST /api/v1/ai/credentials/test` | `{name, kind}` (`ai_model`, `ai_embedding`, `ai_rerank`, `mcp_server`): checks the credential without running the assistant (a rerank credential scores two fixed documents; 404 when the host's resolver is not an `ai.RerankResolver`); 200 with `{ok, message, error_kind?, latency_ms, ...}`, 404 for an unknown name |
-| `POST /api/v1/ai/credentials/models` | `{provider, endpoint?, token?, name?}`: the models the provider's endpoint serves, for the credential form to pick from. With no `token`, a saved credential named `name` supplies its key (and its endpoint when `endpoint` is empty). 200 with `{ok, provider, models: [{id, display_name?, context_window?}], message?, error_kind?}`; 400 for an unknown provider. Needs a provider that implements `ai.ModelLister` (`ollama`, `openai_compat`) |
+| `POST /api/v1/ai/credentials/models` | `{provider, endpoint?, token?, name?}`: the models the provider's endpoint serves, for the credential form to pick from. With no `token`, a saved credential named `name` supplies its key and endpoint, but only to its own endpoint and provider: `endpoint` empty or equal to the saved one after trimming spaces and a trailing `/`, and `provider` the saved `ai_provider` (anthropic when none). For another endpoint or provider the key must be typed: 400 `{"error": "send the key to list the models of another endpoint"}` and no request. A `name` that is not saved lists without a key. 200 with `{ok, provider, models: [{id, display_name?, context_window?}], message?, error_kind?}`; 400 for an unknown provider. Needs a provider that implements `ai.ModelLister` (`ollama`, `openai_compat`) |
 | `GET /api/v1/ai/documents/search?q=&n=` | query the account's collection (`n` 1..50, default 5); `[{id, content, metadata, similarity}]` |
 | `POST /mcp?accountID={accountID}` | the MCP endpoint (streamable HTTP, stateless) |
 

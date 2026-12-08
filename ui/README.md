@@ -21,7 +21,7 @@ copy of your dependencies.
 | **Tables** | `DataTable`, and `ObjectTable` with the standard toolbar: search, selection, bulk delete, paging |
 | **Page parts** | `PageHeader`, `PageTabs`, `MetricTile`, `AccentSurface`, `AppNotice`, `TermList`, `StatusBadge`, `ConfirmDialog` |
 | **API tools** | `ApiExplorer` for OpenAPI documents, `ApiTokenAuthFields` for static bearer or OIDC credentials |
-| **Assistant** | `AssistantChat`, `AssistantDrawer`, `AssistantMarkdown` and the conversation client behind them |
+| **Assistant** | `AssistantChat`, `AssistantDrawer`, `AssistantMarkdown` and the conversation client behind them; `sanitizeHTML`, `SANITIZE_CONFIG`, `safeChartOption` |
 | **Docs** | `DocsGate` and `openDocsSession` for a signed-in documentation site, with a Starlight config and theme |
 | **Primitives** | A self-contained copy of the shadcn-vue primitives the components use |
 

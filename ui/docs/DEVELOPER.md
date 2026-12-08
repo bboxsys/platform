@@ -71,7 +71,10 @@ Required app-side setup:
 2. All runtime deps are peerDependencies -- the app installs them itself:
    `vue`, `pinia`, `@vueuse/core`, `@lucide/vue`, `reka-ui`, `clsx`,
    `class-variance-authority`, `tailwind-merge`, `marked`, `dompurify`,
-   `echarts`. `marked`, `dompurify` and `echarts` (since 0.19.0) are
+   `echarts`, `@fontsource-variable/geist`.
+   `@fontsource-variable/geist` ships the Geist face that `theme.css` (and
+   `starlight.css`) import; npm installs it as a peer, and an app lists it
+   beside the others. `marked`, `dompurify` and `echarts` (since 0.19.0) are
    resolved at type-check time by the assistant components but loaded only
    when a reply is rendered or a chart drawn, so an app that never opens
    the assistant ships none of them.
@@ -189,13 +192,14 @@ mapped onto Starlight's two themes, used by `docsSite({ brand })`) and
 
 The kit owns the palette. `src/theme/theme.css` is the single definition of
 every shared color, published as `@bboxsys/ui/theme.css`, and `src/theme/`
-holds the code that reads it. An app's own `style.css` shrinks to the font
-import, the tailwind and shadcn imports, the `@source` line, the theme import,
-and whatever tokens are that product's alone:
+holds the code that reads it. An app's own `style.css` shrinks to the
+tailwind and shadcn imports, the `@source` line, the theme import, and
+whatever tokens are that product's alone. The theme imports the Geist face
+from `@fontsource-variable/geist` (`--font-sans: 'Geist Variable'`), so no
+font host is asked at run time; an app adds no font import and no
+`--font-sans` override.
 
 ```css
-@import url('https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap');
-
 @import "tailwindcss";
 @import "tw-animate-css";
 @source "../node_modules/@bboxsys/ui/src";
@@ -275,7 +279,6 @@ travel; font faces and the `@theme inline` block stay with the SPA.
 
 ```css
 /* src/style.css */
-@import url('https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap');
 @import "tailwindcss";
 @import "@bboxsys/ui/theme.css";
 @import "./brand.css";
@@ -410,7 +413,18 @@ State and getters: `session` (the persisted `StoredSession` or null),
 Actions: `endpoint(kind)` (URL or ''), `loginBase()`, `bootstrapEndpoints()`
 (once per page load), `login(email, password)`, `adopt(loginResponse)` (for
 OAuth callbacks and invitation acceptance), `logout()`, `patchUser(patch)`,
-`applyTheme()` (applies `user.theme_preference` through `useDark`).
+`applyTheme()` (applies `user.theme_preference` through `useDark`),
+`signOutEverywhere()`, `changePassword(current, next)`.
+
+`signOutEverywhere()` POSTs `users/me/revoke-sessions` to the base the
+session came from, with its bearer, then calls `logout()`. On a failure it
+throws and keeps the session. `changePassword(current, next)` PUTs
+`users/me/password` and calls `logout()` after a 200, because the admin
+ends every session of the user on a change, this one included. The app
+then shows its login card. The stored user never holds an identity seed or
+a stored token: `adopt` drops both from any answer, and loading a session
+saved by an older kit removes them and writes it back. The session's own
+token is `StoredSession.token`.
 
 The session persists under `storageKey` in localStorage and is restored on
 load. Register `setUnauthorizedHandler` in `main.ts` to call `logout()` and
@@ -438,8 +452,10 @@ below the form, e.g. an app-level error line). Emits: `success` after
 `session.login` resolves, `oauth` when the OAuth button is clicked.
 
 The card calls `session.bootstrapEndpoints()` on mount, trims the email,
-maps 401 to "Email or password is incorrect." and 403 to the locked-account
-message, and shows `session.endpoint('login_service')` under the form.
+maps 401 to "Email or password is incorrect.". A 429 (the sign-in limit)
+and a 403 (a locked account) say how long to wait, read from
+`Retry-After`. Without that header, a 403 keeps the locked-account message
+that sends the user to an administrator. It shows `session.endpoint('login_service')` under the form.
 
 ## ServiceApiExplorer
 
@@ -463,6 +479,13 @@ session's bearer token and account id as auth headers. The admin SPA passes
 and the `ROLES` / `API_TOKEN_TYPES` / `API_TOKEN_SCOPES` constants. Import
 them from the package root. They are transcribed from Go; keep them in step
 with the server.
+
+`UserBase` (users, services, agents) has no `seed` or `token`. A
+credentials file comes only from `POST users/me/credentials` or
+`POST services/{id}/credentials`. `Operator` mirrors `GET /api/v1/admin`.
+`PublicInvitation` (the `invitations/lookup` answer) has no token.
+`LogEntry` carries the collector's `account`, `sender` and `truncated`.
+Usage records, heartbeats and instances carry `sender`.
 
 `IdentityName` (with `IdentityKind`) is one entry of `GET
 /api/v1/identity-names`: what a stored identity (a user's store id or a
@@ -548,6 +571,15 @@ fields for those grants (with a legacy notice on the password grant),
 scopes, token field, token endpoint authentication, and the provider TLS
 checkbox. It does not validate; call `validateAPITokenAuth` on submit.
 
+`secretDestinationChanges(stored, input)` (`src/lib/apitokenDestination.ts`)
+names the fields of a stored credential's destination that an update would
+move: `id`, `metadata.resource_type`, `metadata.endpoint`,
+`metadata.tags.ai_provider` and each `metadata.tags.oidc_*`. The admin
+refuses such an update without the secret (400 with `fields`), so a form
+makes the secret required while the list is not empty. A form built on
+`ApiTokenAuthFields` passes `editing` as `isEdit && !moves.length` to the
+same end.
+
 ## AI credentials
 
 `src/lib/aiCredential.ts` is the browser half of the AI credential
@@ -602,7 +634,7 @@ for a server the operator controls.
 
 ```ts
 const outstanding: Ref<number>
-class HttpError extends Error { status: number; body: string; get json(): unknown }
+class HttpError extends Error { status: number; body: string; headers?: Headers; get json(): unknown; get retryAfter(): number | undefined }
 interface RequestAuth { token?: string; accountId?: string; basic?: { email: string; password: string } }
 interface RequestOptions extends RequestInit {
   auth?: RequestAuth
@@ -611,14 +643,22 @@ interface RequestOptions extends RequestInit {
 }
 function withQuery(url: string, query?: RequestOptions['query']): string
 async function request<T>(url: string, opts?: RequestOptions): Promise<T>
+function retryAfterSeconds(value: string | null, now?: number): number | undefined
+interface TextResponse { text: string; headers: Headers }
+async function requestText(url: string, opts?: RequestOptions): Promise<TextResponse>
 ```
 
 - `auth.token` -> `Authorization: Bearer` plus `X-Blackbox-AccountID` when
   `accountId` is set (the platform auth contract); `auth.basic` ->
   `Authorization: Basic` (used only by login).
 - `json` sets the body and Content-Type. `query` skips undefined/empty.
-- Non-2xx throws `HttpError(status, bodyText)`; empty body resolves to
-  `undefined as T`.
+- Non-2xx throws `HttpError(status, bodyText, message, headers)`; empty
+  body resolves to `undefined as T`. Only a bearer 401 calls the
+  unauthorized handler; a 429 or 403 never does.
+- `requestText` is `request` for an answer that is not JSON, such as a
+  credentials file. `attachmentFilename(contentDisposition, fallback)` and
+  `saveText(text, filename)` (`src/lib/download.ts`) save it under the name
+  the answer gives. Nothing keeps the content.
 - Every call increments/decrements `outstanding`; the app shell renders THE
   ONE global progress bar from it -- components must not add their own
   HTTP loading bars.
@@ -1097,6 +1137,10 @@ document marks `x-ai-read-only: false` (a `GET` with side effects); any
 other operation is shown with its parameters and body, and its button is
 off (`runnable` in `openapi.ts`).
 
+Selecting another operation clears the last answer, its error and the
+running state; an answer that arrives after another operation was selected
+is dropped.
+
 The result badge and the documented responses show the standard reason
 phrase beside each status code (`200 OK`, `412 Precondition Failed`), from
 `httpStatusText(code)`, which the kit exports for an app that renders status
@@ -1179,12 +1223,47 @@ where credentials live all come from the host. An app shows the toolbar
 button that opens it only when the current module has an assistant (the
 gateway ids are the registered service ids).
 
-`AssistantMarkdown` renders a reply: Markdown through `marked`, sanitized
-by DOMPurify (links open in a new tab without the opener), with every
-fenced block tagged `echarts` drawn by `AssistantChart` under the kit's
-chart theme (JSON only; no code runs). Props: `text`, `streaming` (an
-unfinished chart block shows a placeholder). The renderer and ECharts are
-loaded on first use.
+`AssistantMarkdown` renders Markdown from a model, a note, a document, an
+event or a report: through `marked`, then `sanitizeHTML` (below). Props:
+`text`, `streaming` (an unfinished chart block shows a placeholder),
+`charts` (false by default). With `charts`, a fenced block tagged
+`echarts` is drawn by `AssistantChart` under the kit's chart theme.
+Without it, such a block is shown as code. Only `AssistantChat` sets it,
+because elsewhere the text can come from anyone who can write a document.
+`AssistantChart` draws only what `safeChartOption(raw)` returns. That
+function keeps the top-level keys `title`, `legend`, `grid`, `tooltip`,
+`xAxis`, `yAxis`, `radar`, `polar`, `angleAxis`, `radiusAxis`, `dataset`,
+`series`, `visualMap` and `color`. At any depth it drops every string
+`formatter`, every `link`, `sublink`, `target`, `subtarget` and `image`
+key, every string starting `image://` or `emptyImage://` (any case; null
+inside a list), and anything that is not JSON data. Every tooltip is drawn
+as rich text, never as HTML. The renderer and ECharts are loaded on first
+use.
+
+### Rendered text (`sanitizeHTML`)
+
+`SANITIZE_CONFIG` and `sanitizeHTML(purify, html)` (`src/lib/sanitize.ts`,
+exported from the barrel) are the one sanitizer for any text an app shows
+as HTML. Pass the app's DOMPurify instance. The rules:
+- DOMPurify's `html` profile;
+- no `style`, `form`, `input`, `button`, `select`, `textarea` or `option`
+  element; no `style`, `id`, `srcset` or `background` attribute;
+- a `class` attribute keeps only the classes a renderer adds itself
+  (`language-*`, `hljs`, `hljs-*`, `cm-lp-*`) and goes when none is left,
+  so a text cannot use the app's style sheet (`fixed`, `inset-0`, `z-50`)
+  to lay itself over the page;
+- an `img` whose `src` is neither `data:image/` nor of the page's origin
+  becomes a link to that address, with the alt text or the address as its
+  text; any other element's remote `src` or `poster` is removed;
+- an `href` outside `http:`, `https:`, `mailto:`, a same-origin path or a
+  fragment is removed, and every link opens with `target="_blank"` and
+  `rel="noopener noreferrer"`.
+
+The URL and class rules are a hook added to the DOMPurify instance for
+each `sanitizeHTML` call and removed by reference at its end, so another
+caller of the instance neither sees them nor can take them away;
+`SANITIZE_CONFIG` alone is not the whole rule. Tests that assert what is
+removed run under jsdom (`// @vitest-environment jsdom`).
 
 ## Documentation site and gate
 

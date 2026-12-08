@@ -24,6 +24,8 @@ lib functions, consumer contract). Read it before changing exports.
   reader of a brand file.
 - All runtime deps are `peerDependencies`. Never add a
   `dependencies` section; the consuming app owns the versions.
+  `@fontsource-variable/geist` is one: `theme.css` and `starlight.css`
+  import the face from it.
 - `src/types/admin.ts` mirrors the Go wire types of the platform admin
   server. When a Go response shape changes, change the type here in the
   same release.
@@ -117,7 +119,11 @@ lib functions, consumer contract). Read it before changing exports.
   routes or toasts (slot `#unconfigured`, `error` emit, `v-model:busy`).
   `marked`, `dompurify` and `echarts` are peers, resolved at type-check time
   and loaded on first use, so an app pays for them only when a reply is
-  rendered; keep those imports dynamic.
+  rendered; keep those imports dynamic. Rendered text goes through
+  `sanitizeHTML` (`lib/sanitize.ts`) and nothing else; an echarts block is
+  drawn only with `AssistantMarkdown`'s `charts` prop (set by
+  `AssistantChat` alone) and only through `safeChartOption`; tests of what
+  the sanitizer removes run under jsdom.
 - `src/starlight/` (`@bboxsys/ui/starlight`, `@bboxsys/ui/starlight.css`)
   is the third non-TypeScript entry point beside `./vite` and `./theme.css`:
   `docsSite()` builds a product's Astro configuration around the Starlight
