@@ -11,8 +11,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rs/zerolog"
 
@@ -174,33 +176,82 @@ func newRequestID() string {
 	return hex.EncodeToString(b[:])
 }
 
+// MaxRequestIDLength is the longest X-Request-Id LogRequest keeps.
+const MaxRequestIDLength = 64
+
+// MaxLoggedPathBytes is the longest path an access line carries; a longer
+// one is cut there.
+const MaxLoggedPathBytes = 2048
+
+// validRequestID reports whether an inbound X-Request-Id may be kept: 1 to
+// MaxRequestIDLength characters of [A-Za-z0-9._-].
+func validRequestID(id string) bool {
+	if id == "" || len(id) > MaxRequestIDLength {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '.', c == '_', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// cutUTF8 returns s cut to at most n bytes, at a UTF-8 boundary.
+func cutUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
 // requestLogState is what a handler tells LogRequest about its request.
 type requestLogState struct {
-	omitQuery atomic.Bool
+	path atomic.Pointer[string]
 }
 
 type requestLogKey struct{}
 
-// OmitQuery keeps the request's query string out of the access log line
-// LogRequest writes for it: the line names the path alone. A handler
-// whose query carries what must not be logged (identities, search text)
-// calls it. Outside LogRequest it does nothing.
-func OmitQuery(r *http.Request) {
+// OmitQuery is kept for callers written before the access line named the
+// path alone. It does nothing: LogRequest never writes a query.
+//
+// Deprecated: the access line never carries the query.
+func OmitQuery(r *http.Request) {}
+
+// LogPath has the access line LogRequest writes for r name path instead of
+// the request's own path. A handler whose path can carry what must not be
+// logged (a token) calls it with its route's template, such as
+// "/api/v1/invitations/{invitation}". A query in path is dropped. Outside
+// LogRequest it does nothing.
+func LogPath(r *http.Request, path string) {
 	if state, ok := r.Context().Value(requestLogKey{}).(*requestLogState); ok {
-		state.omitQuery.Store(true)
+		if i := strings.IndexByte(path, '?'); i >= 0 {
+			path = path[:i]
+		}
+		state.path.Store(&path)
 	}
 }
 
 // LogRequest is HTTP middleware that emits a structured access log for each
 // request with typed fields (method, uri, status, clientIP, latencyMs,
-// requestID) instead of an interpolated string. It honors an inbound
-// X-Request-Id header and echoes the request id back on the response so it can
-// be correlated across services and in the admin Logs UI.
+// requestID) instead of an interpolated string. The uri is the request's
+// path alone, never its query, cut to MaxLoggedPathBytes, or what the
+// handler named with LogPath. An inbound X-Request-Id is kept only when
+// validRequestID accepts it; otherwise a new id replaces it on the request.
+// The id is echoed back on the response so it can be correlated across
+// services and in the admin Logs UI.
 func (l *Logger) LogRequest(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestID := r.Header.Get("X-Request-Id")
-		if requestID == "" {
+		if !validRequestID(requestID) {
 			requestID = newRequestID()
+			r.Header.Set("X-Request-Id", requestID)
 		}
 		w.Header().Set("X-Request-Id", requestID)
 
@@ -210,15 +261,13 @@ func (l *Logger) LogRequest(next http.Handler) http.Handler {
 		next.ServeHTTP(sr, r.WithContext(context.WithValue(r.Context(), requestLogKey{}, state)))
 		latency := time.Since(start)
 
-		uri := r.URL.String()
-		if state.omitQuery.Load() {
-			u := *r.URL
-			u.RawQuery, u.ForceQuery = "", false
-			uri = u.String()
+		path := r.URL.EscapedPath()
+		if p := state.path.Load(); p != nil {
+			path = *p
 		}
 		l.InfoE().
 			Str("method", r.Method).
-			Str("uri", uri).
+			Str("uri", cutUTF8(path, MaxLoggedPathBytes)).
 			Int("status", sr.status).
 			Str("clientIP", clientip.FromRequest(r).String()).
 			Dur("latency", latency).
