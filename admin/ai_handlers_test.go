@@ -478,8 +478,10 @@ func TestAIToolSetExcludesSensitiveRoutes(t *testing.T) {
 	for _, name := range []string{"admin_get_service_credentials", "admin_login", "admin_logout", "admin_create_user_token",
 		"admin_oauth_authorize", "admin_oauth_callback", "admin_get_invitation", "admin_accept_invitation", "admin_noop",
 		"admin_bootstrap_service_endpoints", "admin_mcp", "admin_send_ai_message",
-		// Their answers carry invitation tokens (0053).
-		"admin_list_invitations", "admin_create_invitation"} {
+		// Their answers carry invitation tokens (0053), and no route under
+		// /api/v1/invitations is a tool.
+		"admin_list_invitations", "admin_create_invitation",
+		"admin_lookup_invitation", "admin_redeem_invitation", "admin_revoke_invitation"} {
 		assert.False(t, names[name], "%s must not be generated", name)
 	}
 	for _, name := range []string{"admin_list_roles", "admin_create_user", "admin_list_service_endpoints"} {
@@ -494,6 +496,12 @@ func TestAIToolSetExcludesSensitiveRoutes(t *testing.T) {
 		assert.False(t, include(http.MethodGet, p), p)
 	}
 	assert.False(t, include(http.MethodPost, "/api/v1/invitations"), "the create answers a token")
+	for _, c := range []struct{ method, path string }{
+		{http.MethodPost, "/api/v1/invitations/lookup"}, {http.MethodPost, "/api/v1/invitations/redeem"},
+		{http.MethodDelete, "/api/v1/invitations/abc"}, {http.MethodPost, "/api/v1/invitations/abc/accept"},
+	} {
+		assert.False(t, include(c.method, c.path), "%s %s", c.method, c.path)
+	}
 	for _, p := range []string{"/api/v1/roles", "/api/v1/users/U123"} {
 		assert.True(t, include(http.MethodGet, p), p)
 	}

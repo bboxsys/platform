@@ -894,9 +894,14 @@ func (adminServer *AdminServer) AddHandlers() {
 	/////////////////////////////////////////////////////////////////////////////////////////
 	adminServer.Router.HandleFunc("/api/v1/invitations", adminServer.auth.RequireAdmin(adminAccountID, adminServer.CreateInvitation)).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/invitations", adminServer.auth.RequireAdmin(adminAccountID, adminServer.GetInvitations)).Methods("GET")
-	adminServer.Router.HandleFunc("/api/v1/invitations/{token}", adminServer.GetInvitationByToken).Methods("GET")
-	adminServer.Router.HandleFunc("/api/v1/invitations/{token}/accept", adminServer.AcceptInvitation).Methods("POST")
-	adminServer.Router.HandleFunc("/api/v1/invitations/{token}", adminServer.auth.RequireAdmin(adminAccountID, adminServer.RevokeInvitation)).Methods("DELETE")
+	// The token in the body; fixed paths before the templated ones.
+	adminServer.Router.HandleFunc("/api/v1/invitations/lookup", adminServer.LookupInvitation).Methods("POST")
+	adminServer.Router.HandleFunc("/api/v1/invitations/redeem", adminServer.RedeemInvitation).Methods("POST")
+	// Deprecated: the token in the path.
+	adminServer.Router.HandleFunc("/api/v1/invitations/{invitation}", adminServer.GetInvitationByToken).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/invitations/{invitation}/accept", adminServer.AcceptInvitation).Methods("POST")
+	// {invitation} is the invitation's id.
+	adminServer.Router.HandleFunc("/api/v1/invitations/{invitation}", adminServer.auth.RequireAdmin(adminAccountID, adminServer.RevokeInvitation)).Methods("DELETE")
 
 	/////////////////////////////////////////////////////////////////////////////////////////
 	// Log Management (super admin only)
@@ -3946,46 +3951,35 @@ func (adminServer *AdminServer) GetInvitations(w http.ResponseWriter, r *http.Re
 	})
 }
 
-// GET /api/v1/invitations/{token}
-// Get invitation details (public - no auth required)
-func (adminServer *AdminServer) GetInvitationByToken(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
+// Invitation tokens stay out of paths: POST /api/v1/invitations/lookup and
+// /redeem take the token in the body. The routes that hold it in the path,
+// GET /api/v1/invitations/{invitation} and POST .../{invitation}/accept,
+// still answer as the new ones do, with Deprecation: true, and name their
+// template in the access line instead of the path (logPath).
 
-	token := mux.Vars(r)["token"]
-	if token == "" {
-		http.Error(w, "token is required", http.StatusBadRequest)
-		return
-	}
+const (
+	invitationLookupLimit = 1 << 10
+	invitationRedeemLimit = 10 << 10
+	invitationPathLog     = "/api/v1/invitations/{invitation}"
+	invitationAcceptLog   = "/api/v1/invitations/{invitation}/accept"
+)
 
-	inv, err := adminServer.st.GetInvitationByToken(token)
-	if err != nil {
-		http.Error(w, "invitation not found", http.StatusNotFound)
-		return
-	}
-
-	// Check if expired
+// publicInvitation is what anyone holding an invitation's token may read
+// of it: no token.
+func (adminServer *AdminServer) publicInvitation(inv *user.Invitation) map[string]any {
 	if inv.IsPending() && inv.IsExpired() {
 		inv.Status = user.InvitationExpired
 	}
-
-	// Get account name for display
-	account, err := adminServer.st.GetAccountByID(inv.AccountID)
 	accountName := ""
-	if err == nil {
+	if account, err := adminServer.st.GetAccountByID(inv.AccountID); err == nil {
 		accountName = account.Name
 	}
-
-	// Get inviter name
-	inviter, err := adminServer.st.GetUserByID(inv.AccountID, inv.InvitedBy)
 	inviterName := ""
-	if err == nil {
+	if inviter, err := adminServer.st.GetUserByID(inv.AccountID, inv.InvitedBy); err == nil {
 		inviterName = fmt.Sprintf("%s %s", inviter.FirstName, inviter.LastName)
 	}
-
-	// Return public info (not the full invitation)
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	return map[string]any{
 		"id":              inv.ID,
-		"token":           inv.Token,
 		"account_id":      inv.AccountID,
 		"account_name":    accountName,
 		"invited_by_name": inviterName,
@@ -3993,21 +3987,109 @@ func (adminServer *AdminServer) GetInvitationByToken(w http.ResponseWriter, r *h
 		"roles":           inv.Roles,
 		"status":          inv.Status,
 		"expires_at":      inv.ExpiresAt,
-	})
+	}
 }
 
-// POST /api/v1/invitations/{token}/accept
-// Accept an invitation
-func (adminServer *AdminServer) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
+// lookupInvitation answers an invitation's public view by its token.
+func (adminServer *AdminServer) lookupInvitation(w http.ResponseWriter, token string) {
 	w.Header().Set("Content-Type", "application/json")
-
-	token := mux.Vars(r)["token"]
 	if token == "" {
 		http.Error(w, "token is required", http.StatusBadRequest)
 		return
 	}
-
 	inv, err := adminServer.st.GetInvitationByToken(token)
+	if err != nil {
+		http.Error(w, "invitation not found", http.StatusNotFound)
+		return
+	}
+	json.NewEncoder(w).Encode(adminServer.publicInvitation(inv))
+}
+
+// LookupInvitation serves POST /api/v1/invitations/lookup (public):
+// {"token"} in the body.
+func (adminServer *AdminServer) LookupInvitation(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Token string `json:"token"`
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, invitationLookupLimit))
+	if err != nil || json.Unmarshal(body, &req) != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	adminServer.lookupInvitation(w, req.Token)
+}
+
+// GetInvitationByToken serves the deprecated GET
+// /api/v1/invitations/{invitation}: the lookup with the token in the path.
+func (adminServer *AdminServer) GetInvitationByToken(w http.ResponseWriter, r *http.Request) {
+	logPath(r, invitationPathLog)
+	w.Header().Set("Deprecation", "true")
+	adminServer.lookupInvitation(w, mux.Vars(r)["invitation"])
+}
+
+// invitationRedemption is the body of a redemption. The token is read
+// only from the body of POST /api/v1/invitations/redeem.
+type invitationRedemption struct {
+	Token     string `json:"token"`
+	Email     string `json:"email"`
+	Password  string `json:"password"`
+	FirstName string `json:"firstname"`
+	LastName  string `json:"lastname"`
+}
+
+// RedeemInvitation serves POST /api/v1/invitations/redeem (public): the
+// token and the new user's details in the body, at most 10 KiB.
+func (adminServer *AdminServer) RedeemInvitation(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	var req invitationRedemption
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, invitationRedeemLimit))
+	if err != nil || json.Unmarshal(body, &req) != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if req.Token == "" {
+		http.Error(w, "token is required", http.StatusBadRequest)
+		return
+	}
+	adminServer.redeemInvitation(w, r, req)
+}
+
+// AcceptInvitation serves the deprecated POST
+// /api/v1/invitations/{invitation}/accept: the redemption with the token in
+// the path.
+func (adminServer *AdminServer) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
+	logPath(r, invitationAcceptLog)
+	w.Header().Set("Deprecation", "true")
+	w.Header().Set("Content-Type", "application/json")
+	token := mux.Vars(r)["invitation"]
+	if token == "" {
+		http.Error(w, "token is required", http.StatusBadRequest)
+		return
+	}
+	var req invitationRedemption
+	body, err := io.ReadAll(io.LimitReader(r.Body, invitationRedeemLimit))
+	if err != nil {
+		adminServer.Logger.ErrorE().Err(err).Msg("accept invitation: error reading body")
+		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
+		return
+	}
+	if inv, err := adminServer.st.GetInvitationByToken(token); err != nil || !inv.CanBeAccepted() {
+		// Answered by redeemInvitation before the body is read, as before.
+		adminServer.redeemInvitation(w, r, invitationRedemption{Token: token})
+		return
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	req.Token = token
+	adminServer.redeemInvitation(w, r, req)
+}
+
+// redeemInvitation creates the invited user, marks the invitation accepted
+// and answers the new session.
+func (adminServer *AdminServer) redeemInvitation(w http.ResponseWriter, r *http.Request, req invitationRedemption) {
+	inv, err := adminServer.st.GetInvitationByToken(req.Token)
 	if err != nil {
 		http.Error(w, "invitation not found", http.StatusNotFound)
 		return
@@ -4022,50 +4104,28 @@ func (adminServer *AdminServer) AcceptInvitation(w http.ResponseWriter, r *http.
 		return
 	}
 
-	const maxBodySize = 10 * 1024
-	limitedReader := io.LimitReader(r.Body, maxBodySize)
-	body, err := io.ReadAll(limitedReader)
-	if err != nil {
-		adminServer.Logger.ErrorE().Err(err).Msg("accept invitation: error reading body")
-		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
-		return
+	if req.Email == "" {
+		req.Email = inv.Email
 	}
 
-	var request struct {
-		Email     string `json:"email"`
-		Password  string `json:"password"`
-		FirstName string `json:"firstname"`
-		LastName  string `json:"lastname"`
-	}
-	if err := json.Unmarshal(body, &request); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
-		return
-	}
-
-	// Create user with password
-	if request.Email == "" {
-		request.Email = inv.Email
-	}
-
-	if request.Password == "" {
+	if req.Password == "" {
 		http.Error(w, "password is required", http.StatusBadRequest)
 		return
 	}
 
 	// Check if user already exists in this account
-	userID := fmt.Sprintf("%v:%v", inv.AccountID, request.Email)
+	userID := fmt.Sprintf("%v:%v", inv.AccountID, req.Email)
 	existingUser, _ := adminServer.st.GetUserByID(inv.AccountID, userID)
 	if existingUser != nil && existingUser.ID != "" {
 		http.Error(w, "user already exists in this account", http.StatusConflict)
 		return
 	}
 
-	// Create the user
 	u, err := adminServer.st.NewUser(&user.UserConfig{
-		Email:     request.Email,
-		FirstName: request.FirstName,
-		LastName:  request.LastName,
-		Password:  request.Password,
+		Email:     req.Email,
+		FirstName: req.FirstName,
+		LastName:  req.LastName,
+		Password:  req.Password,
 		Roles:     inv.Roles,
 		AccountID: inv.AccountID,
 	})
@@ -4075,14 +4135,12 @@ func (adminServer *AdminServer) AcceptInvitation(w http.ResponseWriter, r *http.
 		return
 	}
 
-	// Mark invitation as accepted
 	inv.Accept(u.ID)
 	if err := adminServer.st.UpdateInvitation(inv); err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("accept invitation: error updating invitation")
 	}
 
-	// Create login response
-	response, err := adminServer.createOAuthLoginResponse(u, r, false, "")
+	response, err := adminServer.issueSession(u, r, false, "")
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("accept invitation: error creating response")
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
@@ -4095,39 +4153,26 @@ func (adminServer *AdminServer) AcceptInvitation(w http.ResponseWriter, r *http.
 	json.NewEncoder(w).Encode(response)
 }
 
-// DELETE /api/v1/invitations/{token}
-// Revoke an invitation (requires admin role)
+// RevokeInvitation serves DELETE /api/v1/invitations/{invitation}: revokes
+// the invitation of the caller's account (for a super administrator the one
+// ?account_id= names, as the list) whose id is {invitation}. A value that is
+// no such id answers 404; it is never tried as a token.
 func (adminServer *AdminServer) RevokeInvitation(w http.ResponseWriter, r *http.Request) {
+	requested := r.URL.Query().Get("account_id")
+	logPath(r, invitationPathLog)
 	w.Header().Set("Content-Type", "application/json")
 
-	accountID := AccountIDFromContext(r.Context())
-	if accountID == "" {
+	if AccountIDFromContext(r.Context()) == "" {
 		http.Error(w, server.Unauthorized, http.StatusUnauthorized)
 		return
 	}
-
-	token := mux.Vars(r)["token"]
-	if token == "" {
-		http.Error(w, "token is required", http.StatusBadRequest)
-		return
-	}
-
-	inv, err := adminServer.st.GetInvitationByToken(token)
+	accountID := adminServer.resolveTargetAccountID(r, requested)
+	inv, err := adminServer.st.GetInvitationByID(accountID, mux.Vars(r)["invitation"])
 	if err != nil {
 		http.Error(w, "invitation not found", http.StatusNotFound)
 		return
 	}
 
-	// Admins from the admin account (super admins) can revoke any
-	// invitation; otherwise the invitation must belong to the caller's
-	// account. RequireAdmin has already ensured the caller has admin
-	// privileges either globally or within their own account.
-	if inv.AccountID != accountID && accountID != adminServer.AdminAccountID() {
-		http.Error(w, server.Unauthorized, http.StatusUnauthorized)
-		return
-	}
-
-	// Revoke the invitation
 	inv.Revoke()
 	if err := adminServer.st.UpdateInvitation(inv); err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("revoke invitation: error updating invitation")

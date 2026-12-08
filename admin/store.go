@@ -1207,6 +1207,27 @@ func (s *Store) GetInvitationsByAccount(accountID string) ([]*user.Invitation, e
 	return result, nil
 }
 
+// ErrInvitationNotFound: no invitation of the account has the id.
+var ErrInvitationNotFound = errors.New("invitation not found")
+
+// GetInvitationByID finds the invitation of the account with the id (not
+// its token) by a scan of the account's invitations.
+func (s *Store) GetInvitationByID(accountID, id string) (*user.Invitation, error) {
+	if accountID == "" || id == "" {
+		return nil, ErrInvitationNotFound
+	}
+	invitations, err := s.GetInvitationsByAccount(accountID)
+	if err != nil {
+		return nil, err
+	}
+	for _, inv := range invitations {
+		if inv.ID == id {
+			return inv, nil
+		}
+	}
+	return nil, ErrInvitationNotFound
+}
+
 // UpdateInvitation updates an existing invitation
 func (s *Store) UpdateInvitation(inv *user.Invitation) error {
 	// Store in account scope (index already exists)
