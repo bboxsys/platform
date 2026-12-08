@@ -237,7 +237,14 @@ func (op operation) request(input json.RawMessage) (Request, *ai.Result) {
 		if !ok || isNull(raw) {
 			return Request{}, refuse("missing path parameter %q", name)
 		}
-		path = strings.ReplaceAll(path, "{"+name+"}", url.PathEscape(scalarString(raw)))
+		value := scalarString(raw)
+		if !pathSegment(value) {
+			// Escaped or not, a slash or a dot segment would make the
+			// router (or a client that follows its redirect) reach
+			// another route than the operation's.
+			return Request{}, refuse("path parameter %s must not hold a slash or be a dot segment", name)
+		}
+		path = strings.ReplaceAll(path, "{"+name+"}", url.PathEscape(value))
 	}
 	query := url.Values{}
 	for _, name := range op.queryParams {
@@ -254,6 +261,12 @@ func (op operation) request(input json.RawMessage) (Request, *ai.Result) {
 		}
 	}
 	return Request{Method: op.method, Path: path, Query: query, Body: body}, nil
+}
+
+// pathSegment reports whether a path parameter's value stays one segment of
+// the operation's path: not empty, no slash or backslash, not "." or "..".
+func pathSegment(v string) bool {
+	return v != "" && v != "." && v != ".." && !strings.ContainsAny(v, `/\`)
 }
 
 // refuse is an error result for input a tool refuses.
