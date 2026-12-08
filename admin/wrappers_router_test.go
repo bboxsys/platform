@@ -111,6 +111,9 @@ func TestWrappedRoutesRefuseAgentsAndServices(t *testing.T) {
 		if machineBearerRoutes[key] {
 			continue
 		}
+		if key == "POST /api/v1/users/me/revoke-sessions" {
+			continue // the member would end its own sessions
+		}
 		if send(rt.method, rt.path, admin, "") != http.StatusUnauthorized {
 			continue // a public route: it reads no bearer
 		}

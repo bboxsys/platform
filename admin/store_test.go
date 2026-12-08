@@ -156,7 +156,7 @@ func TestStoreServicesAndAgents(t *testing.T) {
 
 	svc, err := st.NewService(&user.UserConfig{Name: "media_server", AccountID: account.ID})
 	require.NoError(t, err)
-	assert.NotEmpty(t, svc.Token)
+	assert.Empty(t, svc.Token, "no token is stored")
 	assert.NotEmpty(t, svc.Seed)
 
 	services, err := st.GetServices(account.ID)

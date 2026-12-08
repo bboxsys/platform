@@ -24,7 +24,7 @@ const (
 
 // selfSignedCert returns PEM-encoded key and certificate bytes so
 // server.NewServer can build its TLS config without touching disk.
-func selfSignedCert(t *testing.T) (keyPEM, certPEM []byte) {
+func selfSignedCert(t testing.TB) (keyPEM, certPEM []byte) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -48,7 +48,7 @@ func selfSignedCert(t *testing.T) (keyPEM, certPEM []byte) {
 	return keyPEM, certPEM
 }
 
-func newTestAdminServer(t *testing.T, storeLocation string) *AdminServer {
+func newTestAdminServer(t testing.TB, storeLocation string) *AdminServer {
 	t.Helper()
 	keyPEM, certPEM := selfSignedCert(t)
 	adminServer, err := NewAdminServer(&server.ServerOptions{

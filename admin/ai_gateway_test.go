@@ -194,7 +194,7 @@ func TestAIThroughModelGateway(t *testing.T) {
 	claims, err := jwt.DecodeUserClaims(bearer)
 	require.NoError(t, err)
 	assert.Equal(t, accountKey, claims.Issuer)
-	assert.InDelta(t, time.Now().Add(AIGatewayTokenTTL).Unix(), claims.Expires, 60, "a bearer that expires")
+	assert.InDelta(t, time.Now().Add(ServiceJWTLifetime).Unix(), claims.Expires, 60, "a bearer that expires")
 
 	// The model list builds a provider from what the caller sends; the
 	// gateway's, which would send the assistant's bearer, is not offered.
@@ -228,10 +228,10 @@ func TestAIThroughModelGateway(t *testing.T) {
 	assert.NotContains(t, all, seed)
 }
 
-// TestAIGatewayTokenRenewal checks that the minted bearer is kept while
-// more than AIGatewayTokenRenew of it is left and replaced after, and
-// that every one it mints is a valid token of the same identity.
-func TestAIGatewayTokenRenewal(t *testing.T) {
+// TestAIGatewayTokenIsTheSessions: the assistant's bearer is its
+// identity's ServiceSession JWT, the same on every call, valid and of that
+// identity; the session closes with the server.
+func TestAIGatewayTokenIsTheSessions(t *testing.T) {
 	adminServer := newTestAdminServer(t, t.TempDir()+"/admin.db")
 	t.Cleanup(adminServer.Close)
 	accountKey, err := adminServer.Store().GetAccountPublicKey(adminServer.AdminAccountID())
@@ -239,35 +239,26 @@ func TestAIGatewayTokenRenewal(t *testing.T) {
 	identity, err := adminServer.AIGatewayIdentity()
 	require.NoError(t, err)
 
-	now := time.Now()
-	tokens := newAIGatewayTokens(adminServer.mintAIGatewayToken)
-	tokens.now = func() time.Time { return now }
 	ctx := context.Background()
-
-	first, err := tokens.Token(ctx)
+	first, err := adminServer.aiGatewayToken(ctx)
 	require.NoError(t, err)
-	now = now.Add(AIGatewayTokenTTL - AIGatewayTokenRenew - time.Second)
-	same, err := tokens.Token(ctx)
+	same, err := adminServer.aiGatewayToken(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, first, same, "fresh enough: kept")
-	now = now.Add(2 * time.Second)
-	second, err := tokens.Token(ctx)
+	assert.Equal(t, first, same, "one session, its current JWT")
+	claims, err := user.ValidateUserToken(first, accountKey)
 	require.NoError(t, err)
-	assert.NotEqual(t, first, second, "renewed before it expires")
-
-	for _, tok := range []string{first, second} {
-		claims, err := user.ValidateUserToken(tok, accountKey)
-		require.NoError(t, err)
-		assert.Equal(t, identity, claims.Subject)
-	}
-	claims, err := jwt.DecodeUserClaims(second)
-	require.NoError(t, err)
-	assert.Equal(t, now.Add(AIGatewayTokenTTL).Unix(), claims.Expires)
+	assert.Equal(t, identity, claims.Subject)
+	assert.InDelta(t, time.Now().Add(ServiceJWTLifetime).Unix(), claims.Expires, 60)
 
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	_, err = tokens.Token(cancelled)
+	_, err = adminServer.aiGatewayToken(cancelled)
 	assert.Error(t, err)
+
+	adminServer.closeAISession()
+	adminServer.aiSessionMu.Lock()
+	assert.Nil(t, adminServer.aiSession)
+	adminServer.aiSessionMu.Unlock()
 }
 
 // TestAIGatewayOptions checks that a ModelGateway the instance cannot use

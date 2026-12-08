@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
-	"time"
 
 	"github.com/nats-io/jwt/v2"
 )
@@ -17,20 +15,14 @@ import (
 // its NATS public key, which AIGatewayIdentity returns, so the host grants
 // it the messages alias statically (gateway.Options.Grants).
 //
-// The bearer is not the service's stored token, which never expires, but
-// one minted from it for AIGatewayTokenTTL: the same identity, roles and
-// permissions, signed with the admin account's key, renewed once less than
-// AIGatewayTokenRenew is left. It lives in memory only: never in the
-// vault, a log line or a usage record.
+// The bearer is the JWT of a ServiceSession of that identity, opened on
+// first use and closed with the assistant: minted for ServiceJWTLifetime
+// and renewed at half of it. It lives in memory only: never in the vault,
+// a log line or a usage record.
 const (
 	// AIServiceName is the service identity the assistant calls the model
 	// gateway as, in the admin account.
 	AIServiceName = "admin_assistant"
-	// AIGatewayTokenTTL is how long a minted gateway bearer is valid.
-	AIGatewayTokenTTL = time.Hour
-	// AIGatewayTokenRenew is how long before its expiry a bearer is
-	// replaced by a new one.
-	AIGatewayTokenRenew = 10 * time.Minute
 )
 
 // AIGatewayIdentity returns the NATS public key of the service identity
@@ -69,59 +61,40 @@ func (adminServer *AdminServer) aiServiceClaims() (*jwt.UserClaims, string, erro
 	return claims, accountID, nil
 }
 
-// mintAIGatewayToken signs a bearer for the assistant's service identity,
-// valid from now until expires.
-func (adminServer *AdminServer) mintAIGatewayToken(now time.Time) (string, time.Time, error) {
-	claims, accountID, err := adminServer.aiServiceClaims()
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	kp, err := adminServer.st.GetAccountKeyPair(accountID)
-	if err != nil {
-		return "", time.Time{}, errors.New("ai: the admin account's key is not available")
-	}
-	expires := now.Add(AIGatewayTokenTTL)
-	claims.IssuedAt = now.Unix()
-	claims.Expires = expires.Unix()
-	token, err := claims.Encode(kp)
-	if err != nil {
-		return "", time.Time{}, errors.New("ai: signing the gateway token failed")
-	}
-	return token, expires, nil
-}
-
-// aiGatewayTokens caches the minted bearer and renews it before it
-// expires. One serves the admin's assistant and the All assistant.
-type aiGatewayTokens struct {
-	mint func(now time.Time) (string, time.Time, error)
-	now  func() time.Time
-
-	mu      sync.Mutex
-	token   string
-	expires time.Time
-}
-
-func newAIGatewayTokens(mint func(time.Time) (string, time.Time, error)) *aiGatewayTokens {
-	return &aiGatewayTokens{mint: mint, now: time.Now}
-}
-
-// Token returns the current bearer, minting a new one when there is none
-// or less than AIGatewayTokenRenew of it is left. Its errors never carry
-// a token.
-func (t *aiGatewayTokens) Token(ctx context.Context) (string, error) {
+// aiGatewayToken is the assistant's bearer for the model gateway: the
+// current JWT of its identity's ServiceSession, opened on the first call.
+// Its errors never carry a token.
+func (adminServer *AdminServer) aiGatewayToken(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	now := t.now()
-	if t.token != "" && now.Before(t.expires.Add(-AIGatewayTokenRenew)) {
-		return t.token, nil
+	adminServer.aiSessionMu.Lock()
+	session := adminServer.aiSession
+	if session == nil {
+		accountID := adminServer.AdminAccountID()
+		if accountID == "" {
+			adminServer.aiSessionMu.Unlock()
+			return "", errors.New("ai: the admin account does not exist yet")
+		}
+		var err error
+		session, err = adminServer.newAccountServiceSession(accountID, accountID, AIServiceName)
+		if err != nil {
+			adminServer.aiSessionMu.Unlock()
+			return "", fmt.Errorf("ai: the assistant's service identity: %w", err)
+		}
+		adminServer.aiSession = session
 	}
-	token, expires, err := t.mint(now)
-	if err != nil {
-		return "", err
+	adminServer.aiSessionMu.Unlock()
+	return session.Token()
+}
+
+// closeAISession stops the renewals of the assistant's gateway identity.
+func (adminServer *AdminServer) closeAISession() {
+	adminServer.aiSessionMu.Lock()
+	session := adminServer.aiSession
+	adminServer.aiSession = nil
+	adminServer.aiSessionMu.Unlock()
+	if session != nil {
+		session.Close()
 	}
-	t.token, t.expires = token, expires
-	return token, nil
 }

@@ -152,7 +152,7 @@ func (adminServer *AdminServer) StartAI(opts AIOptions) error {
 	if opts.ModelGateway != nil {
 		mg := *opts.ModelGateway
 		if mg.Token == nil {
-			mg.Token = newAIGatewayTokens(adminServer.mintAIGatewayToken).Token
+			mg.Token = adminServer.aiGatewayToken
 		}
 		opts.ModelGateway = &mg
 	}
@@ -274,6 +274,7 @@ func (adminServer *AdminServer) closeAI() {
 			adminServer.Logger.ErrorE().Err(err).Msg("error closing ai instance")
 		}
 	}
+	adminServer.closeAISession()
 }
 
 // aiRecordPrefixes are the scoped prefixes ({accountID}:{prefix}:...) of

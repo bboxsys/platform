@@ -14,8 +14,8 @@ const MaxUserTokenTTL = time.Hour
 var ErrUserTokenTTL = fmt.Errorf("admin: a user token's ttl must be more than zero and at most %s", MaxUserTokenTTL)
 
 // UserToken returns a user JWT for a user of accountID, as a sign-in
-// issues one (the user's stored claims and roles, signed by the account's
-// key, issued by the account), valid for ttl, which must be more than
+// issues one (user.UserBase.MintToken: the user's key, roles and
+// permissions, signed by the account's key), valid for ttl, which must be more than
 // zero and at most MaxUserTokenTTL. It is for a process that hosts the
 // admin and acts as a user it has authenticated another way (a chat bot,
 // for a linked user; docs/TELEGRAM.md section 4). It is a method, never a
@@ -41,17 +41,8 @@ func (adminServer *AdminServer) UserToken(accountID, userID string, ttl time.Dur
 	if err != nil {
 		return "", errors.New("admin: user token: reading the account key failed")
 	}
-	issuer, err := kp.PublicKey()
-	if err != nil {
-		return "", errors.New("admin: user token: reading the account key failed")
-	}
-	// user.NewUserToken writes the expiry and issuer into the user's own
-	// claims; a copy is encoded instead, so the user read here is left as
-	// it was (Encode writes the copy's issuer, issue time and id).
-	claims := *u.Claims
-	claims.Expires = time.Now().Add(ttl).Unix()
-	claims.IssuerAccount = issuer
-	token, err := claims.Encode(kp)
+	// MintToken leaves the user read here as it was.
+	token, err := u.MintToken(kp, ttl)
 	if err != nil {
 		return "", errors.New("admin: user token: signing failed")
 	}

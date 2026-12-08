@@ -57,7 +57,7 @@ func captureContextRequest(t *testing.T, adminServer *AdminServer, accountID str
 }
 
 // makeAccount creates a fresh tenant account and returns its ID.
-func makeAccount(t *testing.T, adminServer *AdminServer, name string) string {
+func makeAccount(t testing.TB, adminServer *AdminServer, name string) string {
 	t.Helper()
 	acct, err := adminServer.Store().NewAccount(user.AccountConfig{
 		Name:       name,

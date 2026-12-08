@@ -264,11 +264,12 @@ func (adminServer *AdminServer) DeleteManagedAgent(accountID, name string) error
 }
 
 // deleteAgentData deletes an agent's identity, its secret grants, its
-// pairing tokens and its last-seen record.
+// pairing tokens and its last-seen record, and revokes its JWTs on NATS.
 func (adminServer *AdminServer) deleteAgentData(accountID string, agent *user.Agent) error {
 	if err := adminServer.st.DeleteAgent(accountID, agent.HostID); err != nil {
 		return err
 	}
+	adminServer.identityDeleted(accountID, IdentityKindAgent, agent.PublicKey)
 	if err := adminServer.deleteGrantsOf(accountID, agent.PublicKey); err != nil {
 		return err
 	}

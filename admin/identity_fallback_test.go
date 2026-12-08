@@ -113,12 +113,12 @@ func TestAgentAndServiceTokensFailRoleGates(t *testing.T) {
 		account string
 		token   string
 	}{
-		{"agent with administrator role", tenant, adminAgent.Token},
-		{"agent without roles", tenant, plainAgent.Token},
-		{"agent of the admin account", admin, superAgent.Token},
-		{"service with administrator role", tenant, adminSvc.Token},
+		{"agent with administrator role", tenant, mintBearer(t, adminServer, tenant, &adminAgent.UserBase)},
+		{"agent without roles", tenant, mintBearer(t, adminServer, tenant, &plainAgent.UserBase)},
+		{"agent of the admin account", admin, mintBearer(t, adminServer, admin, &superAgent.UserBase)},
+		{"service with administrator role", tenant, mintBearer(t, adminServer, tenant, &adminSvc.UserBase)},
 		{"service from ServiceCredentials", tenant, creds.JWT},
-		{"service of the admin account", admin, superSvc.Token},
+		{"service of the admin account", admin, mintBearer(t, adminServer, admin, &superSvc.UserBase)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -160,18 +160,17 @@ func TestAgentConfigurationAppliesRolesAndPermissions(t *testing.T) {
 	assert.Equal(t, []string{user.RoleViewer}, agent.Roles)
 	require.NotNil(t, agent.Permissions)
 	assert.ElementsMatch(t, perms.PublishAllow, agent.Permissions.PublishAllow)
-	claims, err := user.ValidateUserToken(agent.Token, tenant)
-	require.NoError(t, err)
-	assert.ElementsMatch(t, perms.PublishAllow, []string(claims.Permissions.Pub.Allow))
-	firstToken := agent.Token
+	assert.Empty(t, agent.Token, "no token is stored")
+	assert.ElementsMatch(t, user.OwnPublishAllow(perms.PublishAllow, agent.PublicKey), []string(agent.Claims.Permissions.Pub.Allow))
+	firstClaims := agent.Claims.ID
 
 	// Re-registering without roles or permissions leaves the agent alone.
 	_, _ = adminServer.AgentConfiguration(&user.AgentConfigurationOptions{AccountID: tenant, HostID: "host-cfg", Hostname: "cfg.local"})
 	agent, err = st.GetAgentByHostID(tenant, "host-cfg")
 	require.NoError(t, err)
-	assert.Equal(t, firstToken, agent.Token)
+	assert.Equal(t, firstClaims, agent.Claims.ID)
 
-	// Re-registering with roles updates the record and reissues the token.
+	// Re-registering with roles updates the record and its claims.
 	_, _ = adminServer.AgentConfiguration(&user.AgentConfigurationOptions{
 		AccountID: tenant, HostID: "host-cfg", Hostname: "cfg.local",
 		Roles: []string{user.RoleAdministrator}, Permissions: &user.NATSPermissions{},
@@ -180,13 +179,14 @@ func TestAgentConfigurationAppliesRolesAndPermissions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{user.RoleAdministrator}, agent.Roles)
 	assert.Nil(t, agent.Permissions, "empty permissions clear the restriction")
-	assert.NotEqual(t, firstToken, agent.Token)
-	claims, err = user.ValidateUserToken(agent.Token, tenant)
+	assert.Empty(t, agent.Token)
+	bearer := mintBearer(t, adminServer, tenant, &agent.UserBase)
+	claims, err := user.ValidateUserToken(bearer, tenant)
 	require.NoError(t, err)
 	assert.Empty(t, claims.Permissions.Pub.Allow)
 	assert.True(t, claims.Tags.Contains(user.RoleAdministrator))
 	// Roles make no agent an administrator (contract 1.2).
-	assert.Equal(t, http.StatusForbidden, gate(t, adminServer, tenant, agent.Token, requireAdmin(adminServer)))
+	assert.Equal(t, http.StatusForbidden, gate(t, adminServer, tenant, bearer, requireAdmin(adminServer)))
 
 	// Invalid roles are rejected before anything is written.
 	_, err = adminServer.AgentConfiguration(&user.AgentConfigurationOptions{AccountID: tenant, HostID: "host-bad", Hostname: "bad", Roles: []string{"root"}})

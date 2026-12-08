@@ -36,14 +36,21 @@ import (
 type AdminServer struct {
 	uiFS fs.FS
 	*server.Server
-	st                        *Store
-	auth                      *Auth
-	operatorID                string
-	adminAccountID            string
-	intermediateCA            *pki.Intermediate
-	tokenMinutes              int
-	mu                        sync.Mutex
-	serviceCredentialsMu      sync.Mutex
+	st                   *Store
+	auth                 *Auth
+	operatorID           string
+	adminAccountID       string
+	intermediateCA       *pki.Intermediate
+	tokenMinutes         int
+	mu                   sync.Mutex
+	serviceCredentialsMu sync.Mutex
+	// accountClaimsMu orders the read, change and signing of an account's
+	// JWT by revokeIdentity.
+	accountClaimsMu sync.Mutex
+	// aiSession keeps the assistant's gateway identity's credentials
+	// (ai_gateway.go); nil until first used.
+	aiSession                 *ServiceSession
+	aiSessionMu               sync.Mutex
 	ready                     bool
 	googleOAuth               *GoogleOAuth
 	oauthConfig               *OAuthConfig
@@ -96,6 +103,8 @@ func (adminServer *AdminServer) Ready() bool {
 }
 
 func (adminServer *AdminServer) Close() {
+	// No renewal of the assistant's identity runs while the store closes.
+	adminServer.closeAISession()
 	// Before the collectors: the gateway's default connections are theirs.
 	adminServer.closeAssistantGateway()
 	adminServer.closeNATSAPI()
@@ -183,11 +192,13 @@ func (adminServer *AdminServer) GetOperatorJWT() (string, error) {
 	return operator.Token, nil
 }
 
-// This is for bootstrapping services - e.g. queue server
-// Account -> User
-// the user is created and stored in datastore but credentials are not stored.
-// returns JWT, seed, error
-// This should potentially include other data such as certs, trustedAccounts, etc.
+// ServiceCredentials is for bootstrapping services (the queue server, a
+// product's own services): the service identity serviceName of the
+// account accountName, both made on first use, with its seed and a JWT
+// minted now that expires after ServiceJWTLifetime (Credentials.Expires);
+// its nkey and permissions are kept. Every account is a trusted account of
+// the answer. A process that keeps a connection or a bearer for longer
+// uses NewServiceSession, which renews it.
 func (adminServer *AdminServer) ServiceCredentials(accountName string, serviceName string) (*user.Credentials, error) {
 	// Serialize get-or-create so concurrent callers (e.g. two
 	// services' bootstrap goroutines both calling with the same
@@ -230,13 +241,15 @@ func (adminServer *AdminServer) ServiceCredentials(accountName string, serviceNa
 	credentials.AddTrustedAccount(sc.AccountID)
 	credentials.JWT = sc.JWT
 	credentials.Seed = sc.Seed
+	credentials.Expires = sc.Expires
 	return &credentials, nil
 }
 
 // serviceCredentialsForAccount returns the NATS credentials of the named
-// service user in an existing account, creating the user on first use. It
-// does not fill TrustedAccounts; ServiceCredentials does that for services
-// that also authenticate HTTP requests.
+// service user in an existing account, creating the user on first use,
+// with a JWT minted now (mintServiceToken). It does not fill
+// TrustedAccounts; ServiceCredentials does that for services that also
+// authenticate HTTP requests.
 func (adminServer *AdminServer) serviceCredentialsForAccount(accountID string, serviceName string) (*user.Credentials, error) {
 	credentials := &user.Credentials{AccountID: accountID}
 	var service *user.Service
@@ -259,7 +272,12 @@ func (adminServer *AdminServer) serviceCredentialsForAccount(accountID string, s
 			return credentials, err
 		}
 	}
-	credentials.JWT = service.Token
+	token, expires, err := adminServer.mintServiceToken(accountID, service)
+	if err != nil {
+		return credentials, err
+	}
+	credentials.JWT = token
+	credentials.Expires = expires
 	credentials.Seed = service.Seed
 	return credentials, nil
 }
@@ -377,9 +395,14 @@ func (adminServer *AdminServer) AgentConfiguration(aco *user.AgentConfigurationO
 	ac.Name = agent.Name
 	ac.Kind = agent.Kind
 	ac.Transports, ac.AdminURL = agentTransports(serviceEndpoints, agent.Kind)
-	// Registration hands out the stored token, which does not expire;
-	// pairing, sign-in and renewal issue expiring ones.
-	ac.JWT = agent.Token
+	// Registration, like pairing, sign-in and renewal, hands out a JWT
+	// minted now that expires after the agent kind's lifetime.
+	token, expires, err := adminServer.issueAgentJWT(account.ID, agent)
+	if err != nil {
+		return &ac, err
+	}
+	ac.JWT = token
+	ac.JWTExpiresAt = expires
 	ac.Seed = agent.Seed
 	if err := adminServer.addAgentTLS(&ac, aco.Hostname); err != nil {
 		return &ac, err
@@ -632,6 +655,8 @@ func NewAdminServer(options *server.ServerOptions) (*AdminServer, error) {
 	// now; the controller fetches the new JWTs, or hears of them through
 	// PushAccountClaims when it is already running.
 	adminServer.migrateAccountsJetStream()
+	// No record keeps a signed JWT: stored tokens of earlier versions go.
+	adminServer.clearStoredTokens()
 	return adminServer, nil
 }
 
@@ -719,6 +744,9 @@ func (adminServer *AdminServer) AddHandlers() {
 	adminServer.Router.HandleFunc("/api/v1/users", adminServer.auth.RequireAdmin(adminAccountID, adminServer.NewUser)).Methods("POST")
 	// The caller's own credentials file (registered before {userID}).
 	adminServer.Router.HandleFunc("/api/v1/users/me/credentials", adminServer.auth.Bearer(adminServer.MyCredentials)).Methods("POST")
+	// Revoking sessions (tag Auth): the caller's own before {userID}.
+	adminServer.Router.HandleFunc("/api/v1/users/me/revoke-sessions", adminServer.auth.Bearer(adminServer.RevokeMySessions)).Methods("POST")
+	adminServer.Router.HandleFunc("/api/v1/users/{userID}/revoke-sessions", adminServer.auth.RequireAdmin(adminAccountID, adminServer.RevokeUserSessions)).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/users/{userID}", adminServer.auth.RequireAdmin(adminAccountID, adminServer.DeleteUser)).Methods("DELETE")
 
 	adminServer.Router.HandleFunc("/api/v1/users/{userID}", adminServer.auth.RequireAdmin(adminAccountID, adminServer.GetUser)).Methods("GET")
@@ -1672,18 +1700,13 @@ func (adminServer *AdminServer) CreateToken(w http.ResponseWriter, r *http.Reque
 			http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 			return
 		}
-		token, err := user.NewUserToken(uu, adminServer.tokenMinutes, kp)
+		minted, err := uu.MintToken(kp, time.Duration(adminServer.tokenMinutes)*time.Minute)
 		if err != nil {
 			adminServer.Logger.ErrorE().Str("userID", id).Err(err).Msg("createtoken: error creating token")
 			http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 			return
 		}
-		err = adminServer.st.PutUser(accountID, uu)
-		if err != nil {
-			adminServer.Logger.ErrorE().Str("userID", id).Err(err).Msg("createtoken: error updating user in database")
-			http.Error(w, server.InternalServerError, http.StatusInternalServerError)
-			return
-		}
+		token := user.Token{Type: jwt.UserClaim, Subject: uu.PublicKey, Token: minted}
 		ip, ipv4 := getClientIPs(r)
 		activity := user.Activity{}
 		activity.ID = uu.ID
@@ -1708,11 +1731,15 @@ func (adminServer *AdminServer) DeleteUser(w http.ResponseWriter, r *http.Reques
 	vars := mux.Vars(r)
 	id := vars["userID"]
 	accountID := AccountIDFromContext(r.Context())
+	deleted, _ := adminServer.st.GetUserByID(accountID, id)
 	err := adminServer.st.DeleteUser(accountID, id)
 	if err != nil {
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		adminServer.Logger.ErrorE().Err(err).Msg("error deleting user")
 		return
+	}
+	if deleted != nil && deleted.ID == id {
+		adminServer.identityDeleted(accountID, IdentityKindUser, deleted.PublicKey)
 	}
 	adminServer.Logger.InfoE().Str("userID", id).Msg("user deleted")
 
@@ -1954,6 +1981,10 @@ func (adminServer *AdminServer) ChangeUserPassword(w http.ResponseWriter, r *htt
 		return
 	}
 
+	// A new password ends every session, the caller's included.
+	if _, err := adminServer.revokeUserSessions(accountID, u); err != nil {
+		adminServer.Logger.ErrorE().Err(err).Str("userID", u.ID).Msg("changeUserPassword: ending the sessions failed")
+	}
 	adminServer.Logger.InfoE().Str("userID", userID).Msg("changeUserPassword: password changed")
 
 	w.Header().Set("Content-Type", "application/json")
@@ -2565,10 +2596,14 @@ func (adminServer *AdminServer) DeleteService(w http.ResponseWriter, r *http.Req
 	vars := mux.Vars(r)
 	id := vars["id"]
 	accountID := AccountIDFromContext(r.Context())
+	deleted, _ := adminServer.st.GetServiceByID(accountID, id)
 	if err := adminServer.st.DeleteService(accountID, id); err != nil {
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		adminServer.Logger.ErrorE().Err(err).Msg("error deleting service")
 		return
+	}
+	if deleted != nil && deleted.ID == id {
+		adminServer.identityDeleted(accountID, IdentityKindService, deleted.PublicKey)
 	}
 	adminServer.Logger.InfoE().Str("serviceID", id).Msg("service deleted")
 	w.WriteHeader(http.StatusNoContent)
@@ -3379,7 +3414,7 @@ func (adminServer *AdminServer) issueSession(u *user.User, r *http.Request, isNe
 	if err != nil {
 		return nil, err
 	}
-	token, err := u.CreateToken(adminServer.tokenMinutes, kp)
+	token, err := u.MintToken(kp, time.Duration(adminServer.tokenMinutes)*time.Minute)
 	if err != nil {
 		return nil, err
 	}
@@ -3413,7 +3448,7 @@ func (adminServer *AdminServer) issueSession(u *user.User, r *http.Request, isNe
 
 	return &SessionResponse{
 		User:             userView(u),
-		Token:            token.Token,
+		Token:            token,
 		Activity:         activity,
 		ServiceEndpoints: serviceEndpoints,
 		IsNewUser:        isNew,

@@ -1,0 +1,439 @@
+package admin
+
+import (
+	"errors"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/bboxsys/platform/messenger"
+	"github.com/bboxsys/platform/user"
+	"github.com/gorilla/mux"
+	"github.com/nats-io/jwt/v2"
+)
+
+// ServiceJWTLifetime is how long a JWT ServiceCredentials mints lasts. A
+// ServiceSession mints the next one at half of it.
+const ServiceJWTLifetime = 24 * time.Hour
+
+// serviceRenewRetry is how soon a ServiceSession tries again after a
+// renewal failed.
+const serviceRenewRetry = time.Minute
+
+// ServiceSession keeps one service identity's credentials current: at half
+// their lifetime it mints again (a failure retried every minute), calls
+// SetJWT and Reconnect on every attached client, and from then on answers
+// the new JWT. A renewal logs one line naming the account, the service and
+// the outcome, never the JWT or the seed.
+type ServiceSession struct {
+	account, service string
+	mint             func() (*user.Credentials, error)
+	log              func(outcome string, err error)
+	retry            time.Duration
+
+	mu      sync.Mutex
+	creds   user.Credentials
+	clients []*messenger.Client
+	stop    chan struct{}
+	done    chan struct{}
+	once    sync.Once
+}
+
+// NewServiceSession mints the service's credentials (ServiceCredentials:
+// the account and the service are made on first use) and keeps them
+// current until Close.
+func (adminServer *AdminServer) NewServiceSession(accountName, serviceName string) (*ServiceSession, error) {
+	return adminServer.newServiceSession(accountName, serviceName, func() (*user.Credentials, error) {
+		return adminServer.ServiceCredentials(accountName, serviceName)
+	})
+}
+
+// newAccountServiceSession is NewServiceSession for an account known by
+// its ID (the collectors' per-account identities, the assistant's): the
+// service is made on first use, the account is not, and the credentials
+// carry no trusted accounts. accountName names it in the log lines.
+func (adminServer *AdminServer) newAccountServiceSession(accountID, accountName, serviceName string) (*ServiceSession, error) {
+	return adminServer.newServiceSession(accountName, serviceName, func() (*user.Credentials, error) {
+		// Serialized with ServiceCredentials, so two first calls cannot
+		// make two identities of the same name.
+		adminServer.serviceCredentialsMu.Lock()
+		defer adminServer.serviceCredentialsMu.Unlock()
+		return adminServer.serviceCredentialsForAccount(accountID, serviceName)
+	})
+}
+
+// newServiceSession is a session whose credentials mint makes; accountName
+// names the account in the log lines.
+func (adminServer *AdminServer) newServiceSession(accountName, serviceName string, mint func() (*user.Credentials, error)) (*ServiceSession, error) {
+	s := &ServiceSession{
+		account: accountName,
+		service: serviceName,
+		mint:    mint,
+		retry:   serviceRenewRetry,
+	}
+	s.log = func(outcome string, err error) {
+		event := adminServer.Logger.InfoE()
+		if err != nil {
+			event = adminServer.Logger.WarnE().Err(err)
+		}
+		event.Str("account", accountName).Str("service", serviceName).Str("outcome", outcome).Msg("service session renewal")
+	}
+	if err := s.start(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// start mints the first credentials and runs the renewal loop.
+func (s *ServiceSession) start() error {
+	creds, err := s.mint()
+	if err != nil {
+		return err
+	}
+	if creds.JWT == "" || creds.Expires.IsZero() {
+		return errors.New("admin: service session: the credentials have no expiring JWT")
+	}
+	s.creds = *creds
+	s.stop = make(chan struct{})
+	s.done = make(chan struct{})
+	go s.loop()
+	return nil
+}
+
+// Credentials returns the current credentials.
+func (s *ServiceSession) Credentials() user.Credentials {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.creds
+	c.TrustedAccounts = append([]string(nil), s.creds.TrustedAccounts...)
+	return c
+}
+
+// Token returns the current JWT, for a bearer. It fails once the JWT has
+// expired, which happens only while renewals fail.
+func (s *ServiceSession) Token() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !time.Now().Before(s.creds.Expires) {
+		return "", errors.New("admin: service session: the credentials have expired")
+	}
+	return s.creds.JWT, nil
+}
+
+// Attach has every renewal move the client onto the new JWT. A client
+// that presents another JWT than the current one is moved at once.
+func (s *ServiceSession) Attach(mc *messenger.Client) {
+	if mc == nil {
+		return
+	}
+	s.mu.Lock()
+	s.clients = append(s.clients, mc)
+	current := s.creds.JWT
+	s.mu.Unlock()
+	if mc.JWT() != current {
+		mc.SetJWT(current)
+		_ = mc.Reconnect()
+	}
+}
+
+// setRetry changes how soon a failed renewal is tried again.
+func (s *ServiceSession) setRetry(d time.Duration) {
+	s.mu.Lock()
+	s.retry = d
+	s.mu.Unlock()
+}
+
+// Close stops the renewals. The clients are the caller's to close.
+func (s *ServiceSession) Close() {
+	s.once.Do(func() {
+		close(s.stop)
+		<-s.done
+	})
+}
+
+// renewAt is when the credentials in hand are renewed: half way between
+// their issue and their expiry.
+func renewAt(c user.Credentials) time.Time {
+	issued := c.Expires.Add(-ServiceJWTLifetime)
+	if claims, err := jwt.DecodeUserClaims(c.JWT); err == nil && claims.IssuedAt > 0 {
+		issued = time.Unix(claims.IssuedAt, 0)
+	}
+	return issued.Add(c.Expires.Sub(issued) / 2)
+}
+
+func (s *ServiceSession) loop() {
+	defer close(s.done)
+	s.mu.Lock()
+	next := renewAt(s.creds)
+	s.mu.Unlock()
+	for {
+		timer := time.NewTimer(time.Until(next))
+		select {
+		case <-s.stop:
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		if err := s.renew(); err != nil {
+			s.log("failed", err)
+			s.mu.Lock()
+			next = time.Now().Add(s.retry)
+			s.mu.Unlock()
+			continue
+		}
+		s.log("renewed", nil)
+		s.mu.Lock()
+		next = renewAt(s.creds)
+		s.mu.Unlock()
+	}
+}
+
+// renew mints new credentials and moves every attached client onto them.
+func (s *ServiceSession) renew() error {
+	creds, err := s.mint()
+	if err != nil {
+		return err
+	}
+	if creds.JWT == "" || creds.Expires.IsZero() {
+		return errors.New("admin: service session: the credentials have no expiring JWT")
+	}
+	s.mu.Lock()
+	s.creds = *creds
+	clients := append([]*messenger.Client(nil), s.clients...)
+	s.mu.Unlock()
+	for _, mc := range clients {
+		mc.SetJWT(creds.JWT)
+		// A client that is not connected takes the JWT at its next
+		// connect.
+		_ = mc.Reconnect()
+	}
+	return nil
+}
+
+// mintServiceToken mints a JWT for the service, expiring after
+// ServiceJWTLifetime, and says when it expires.
+func (adminServer *AdminServer) mintServiceToken(accountID string, service *user.Service) (string, time.Time, error) {
+	kp, err := adminServer.st.GetAccountKeyPair(accountID)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	token, err := service.MintToken(kp, ServiceJWTLifetime)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	claims, err := jwt.DecodeUserClaims(token)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	return token, time.Unix(claims.Expires, 0), nil
+}
+
+// ////////////////////////////////////////////////////////////////////////////
+// Revocation
+// ////////////////////////////////////////////////////////////////////////////
+
+// longestJWTLifetime is the longest lifetime of a JWT the admin issues to
+// an identity of the account: a revocation older than it stops nothing
+// that has not expired.
+func (adminServer *AdminServer) longestJWTLifetime(accountID string) time.Duration {
+	longest := max(time.Duration(adminServer.tokenMinutes)*time.Minute, HostJWTLifetime, KubernetesJWTLifetime, ServiceJWTLifetime, MaxUserTokenTTL)
+	if accountID != "" && accountID == adminServer.st.nodesAccountID() {
+		longest = max(longest, NodeJWTLifetime)
+	}
+	return longest
+}
+
+// revokeIdentity writes the identity's public key into its account's
+// revocations at at (the NATS server then refuses and closes every
+// connection whose JWT was issued at or before it), drops the entries
+// older than the longest JWT lifetime the account issues, signs the
+// account again and pushes it, as revokeNodeKey does.
+func (adminServer *AdminServer) revokeIdentity(accountID, publicKey string, at time.Time) error {
+	if accountID == "" || publicKey == "" {
+		return nil
+	}
+	adminServer.accountClaimsMu.Lock()
+	defer adminServer.accountClaimsMu.Unlock()
+	account, err := adminServer.st.GetAccountByID(accountID)
+	if err != nil {
+		return err
+	}
+	if account.ID == "" || account.Token == "" {
+		return errors.New("admin: revoke: no such account")
+	}
+	claims, err := jwt.DecodeAccountClaims(account.Token)
+	if err != nil {
+		return err
+	}
+	claims.RevokeAt(publicKey, at)
+	cutoff := time.Now().Add(-adminServer.longestJWTLifetime(accountID)).Unix()
+	for key, ts := range claims.Revocations {
+		if key != jwt.All && ts < cutoff {
+			delete(claims.Revocations, key)
+		}
+	}
+	if err := adminServer.signAccount(&account, claims); err != nil {
+		return err
+	}
+	adminServer.pushAccountNow(accountID)
+	return nil
+}
+
+// identityDeleted revokes a deleted identity's JWTs on NATS. A failure is
+// logged: the record is gone, so its bearers already fail on HTTP.
+func (adminServer *AdminServer) identityDeleted(accountID, kind, publicKey string) {
+	if publicKey == "" {
+		return
+	}
+	if err := adminServer.revokeIdentity(accountID, publicKey, time.Now()); err != nil {
+		adminServer.Logger.ErrorE().Err(err).Str("accountID", accountID).Str("kind", kind).Str("publicKey", publicKey).Msg("revoke: writing the deleted identity into the account failed")
+	}
+}
+
+// revokeUserSessions sets the user's TokensValidAfter to now, which ends
+// every token issued before this second, and writes the matching NATS
+// revocation (TokensValidAfter - 1, so a token minted in the same second
+// stays valid there too). It returns the new value.
+func (adminServer *AdminServer) revokeUserSessions(accountID string, u *user.User) (int64, error) {
+	now := time.Now().Unix()
+	u.TokensValidAfter = now
+	if err := adminServer.st.PutUser(accountID, u); err != nil {
+		return 0, err
+	}
+	if err := adminServer.revokeIdentity(accountID, u.PublicKey, time.Unix(now-1, 0)); err != nil {
+		adminServer.Logger.ErrorE().Err(err).Str("accountID", accountID).Str("userID", u.ID).Msg("revoke sessions: writing the revocation into the account failed")
+	}
+	return now, nil
+}
+
+type revokeSessionsResponse struct {
+	TokensValidAfter int64 `json:"tokens_valid_after"`
+}
+
+// RevokeMySessions ends every session of the calling user: POST
+// /api/v1/users/me/revoke-sessions. Agents and services get 403.
+func (adminServer *AdminServer) RevokeMySessions(w http.ResponseWriter, r *http.Request) {
+	c := adminServer.callerOf(r)
+	if c.Kind != IdentityKindUser {
+		writeErrorJSON(w, http.StatusForbidden, "a user is required")
+		return
+	}
+	u, err := adminServer.st.GetUserByID(c.Account, c.ID)
+	if err != nil || u.ID == "" {
+		writeErrorJSON(w, http.StatusForbidden, "a user is required")
+		return
+	}
+	at, err := adminServer.revokeUserSessions(c.Account, u)
+	if err != nil {
+		adminServer.Logger.ErrorE().Err(err).Str("userID", u.ID).Msg("revoke sessions: failed")
+		writeErrorJSON(w, http.StatusInternalServerError, "revoking the sessions failed")
+		return
+	}
+	adminServer.Logger.InfoE().Str("caller", c.ID).Str("userID", u.ID).Str("outcome", "revoked").Msg("revoke sessions")
+	writeJSONBody(w, http.StatusOK, revokeSessionsResponse{TokensValidAfter: at})
+}
+
+// RevokeUserSessions ends every session of a user of the account the
+// caller administers (for a super administrator the one ?account_id=
+// names): POST /api/v1/users/{userID}/revoke-sessions.
+func (adminServer *AdminServer) RevokeUserSessions(w http.ResponseWriter, r *http.Request) {
+	c := adminServer.callerOf(r)
+	account, ok := adminServer.targetAccount(w, r, c)
+	if !ok {
+		return
+	}
+	userID := mux.Vars(r)["userID"]
+	u, err := adminServer.st.GetUserByID(account, userID)
+	if err != nil || u.ID == "" || u.ID != userID {
+		writeErrorJSON(w, http.StatusNotFound, "user not found")
+		return
+	}
+	at, err := adminServer.revokeUserSessions(account, u)
+	if err != nil {
+		adminServer.Logger.ErrorE().Err(err).Str("userID", u.ID).Msg("revoke sessions: failed")
+		writeErrorJSON(w, http.StatusInternalServerError, "revoking the sessions failed")
+		return
+	}
+	adminServer.Logger.InfoE().Str("caller", c.ID).Str("userID", u.ID).Str("outcome", "revoked").Msg("revoke sessions")
+	writeJSONBody(w, http.StatusOK, revokeSessionsResponse{TokensValidAfter: at})
+}
+
+// ////////////////////////////////////////////////////////////////////////////
+// Stored tokens
+// ////////////////////////////////////////////////////////////////////////////
+
+// StoredTokenCounts are how many records of each kind had a stored token
+// that ClearStoredTokens cleared.
+type StoredTokenCounts struct {
+	Users, Agents, Services int
+}
+
+// ClearStoredTokens clears the token earlier versions stored in every
+// user, agent and service record of every account. It is idempotent: a
+// second run finds none.
+func (s *Store) ClearStoredTokens() (StoredTokenCounts, error) {
+	var n StoredTokenCounts
+	accounts, err := s.GetAccounts()
+	if err != nil {
+		return n, err
+	}
+	for _, account := range *accounts {
+		users, err := s.GetUsers(account.ID)
+		if err != nil {
+			return n, err
+		}
+		for i := range *users {
+			u := &(*users)[i]
+			if u.Token == "" {
+				continue
+			}
+			u.Token = ""
+			if err := s.PutScoped(account.ID, "user", u.ID, u); err != nil {
+				return n, err
+			}
+			n.Users++
+		}
+		agents, err := s.GetAgents(account.ID)
+		if err != nil {
+			return n, err
+		}
+		for i := range *agents {
+			a := &(*agents)[i]
+			if a.Token == "" {
+				continue
+			}
+			a.Token = ""
+			if err := s.PutAgent(account.ID, a); err != nil {
+				return n, err
+			}
+			n.Agents++
+		}
+		services, err := s.GetServices(account.ID)
+		if err != nil {
+			return n, err
+		}
+		for i := range *services {
+			sv := &(*services)[i]
+			if sv.Token == "" {
+				continue
+			}
+			sv.Token = ""
+			if err := s.PutService(account.ID, sv); err != nil {
+				return n, err
+			}
+			n.Services++
+		}
+	}
+	return n, nil
+}
+
+// clearStoredTokens runs ClearStoredTokens at the start and logs one line
+// with the counts.
+func (adminServer *AdminServer) clearStoredTokens() {
+	n, err := adminServer.st.ClearStoredTokens()
+	event := adminServer.Logger.InfoE()
+	if err != nil {
+		event = adminServer.Logger.ErrorE().Err(err)
+	}
+	event.Int("users", n.Users).Int("agents", n.Agents).Int("services", n.Services).Msg("initialize: stored identity tokens cleared")
+}
