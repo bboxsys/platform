@@ -55,6 +55,19 @@ describe('sanitizeHTML', () => {
     expect(out.innerHTML).not.toContain(remote)
   })
 
+  // An open dialog is placed by the browser's own style outside the text's
+  // box, over the page: no class is needed to lay it over the console.
+  it('keeps no dialog, open or popover', () => {
+    const out = parse(sanitizeHTML(DOMPurify, [
+      '<dialog open class="fixed inset-0"><p>Session expired</p><a href="https://example.com/">sign in</a></dialog>',
+      '<details open><summary>s</summary>kept</details>',
+      '<div popover>over</div>',
+    ].join('')))
+    expect(out.querySelector('dialog')).toBeNull()
+    expect(out.querySelector('[open], [popover]')).toBeNull()
+    expect(out.textContent).toContain('kept')
+  })
+
   it('keeps only the classes a renderer adds', () => {
     const out = parse(sanitizeHTML(DOMPurify, [
       '<div class="fixed inset-0 z-50 bg-background">Session expired.</div>',
@@ -131,7 +144,7 @@ describe('sanitizeHTML', () => {
 
   it('exports one frozen configuration', () => {
     expect(Object.isFrozen(SANITIZE_CONFIG)).toBe(true)
-    expect(SANITIZE_CONFIG.FORBID_TAGS).toEqual(['style', 'form', 'input', 'button', 'select', 'textarea', 'option'])
+    expect(SANITIZE_CONFIG.FORBID_TAGS).toEqual(['style', 'form', 'input', 'button', 'select', 'textarea', 'option', 'dialog'])
     expect(SANITIZE_CONFIG.FORBID_ATTR).toContain('style')
   })
 })
