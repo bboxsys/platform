@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/jwt/v2"
 	natsd "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -70,4 +71,61 @@ func TestAgentSessionSubjectsOnNATS(t *testing.T) {
 		v := publish(s)
 		require.True(t, strings.Contains(strings.ToLower(v), "permissions violation"), "%s: %q", s, v)
 	}
+}
+
+// TestUserJWTPublishesNoLogOrUsage (0022): a user's JWT, from a sign-in or
+// its credentials file, has no publish allow list, so the log and usage
+// subjects are denied to it: it cannot publish a log line or a usage record
+// under any key, its own or another identity's. Its other subjects stay
+// open.
+func TestUserJWTPublishesNoLogOrUsage(t *testing.T) {
+	f := newVaultFixture(t)
+	hub := startOperatorHub(t, f.as)
+	member := makeTokenTestUser(t, f.as, f.adminAccount, "member@example.com", nil)
+	u, err := f.as.Store().GetUserByPublicKey(f.adminAccount, member.user.PublicKey)
+	require.NoError(t, err)
+	kp, err := f.as.Store().GetAccountKeyPair(f.adminAccount)
+	require.NoError(t, err)
+	file, err := credentialsFile(&u.UserBase, true, kp, time.Hour)
+	require.NoError(t, err)
+	fromFile, err := jwt.ParseDecoratedJWT(file)
+	require.NoError(t, err)
+	session, err := u.MintToken(kp, time.Hour)
+	require.NoError(t, err)
+
+	victim, err := f.as.Store().NewService(&user.UserConfig{AccountID: f.adminAccount, Name: "victim_service"})
+	require.NoError(t, err)
+	for name, token := range map[string]string{"credentials file": fromFile, "session": session} {
+		violations := make(chan string, 8)
+		nc, err := nats.Connect(hub.ClientURL(), nats.UserJWTAndSeed(token, u.Seed),
+			nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { violations <- err.Error() }))
+		require.NoError(t, err, name)
+		publish := func(subject string) string {
+			t.Helper()
+			require.NoError(t, nc.Publish(subject, nil))
+			require.NoError(t, nc.Flush())
+			select {
+			case v := <-violations:
+				return v
+			case <-time.After(300 * time.Millisecond):
+				return ""
+			}
+		}
+		for _, s := range []string{
+			"sys.log.knowledge_server." + victim.PublicKey, "sys.log.admin_server." + u.PublicKey,
+			"sys.ai.usage.gateway." + victim.PublicKey, "sys.ai.heartbeat.gateway." + victim.PublicKey, "sys.log.agent",
+		} {
+			v := publish(s)
+			assert.True(t, strings.Contains(strings.ToLower(v), "permissions violation"), "%s %s: %q", name, s, v)
+		}
+		assert.Empty(t, publish("api.admin_service.GET.roles"), name)
+		nc.Close()
+	}
+
+	// A service's JWT is not a user's: it keeps its subjects.
+	svcToken, err := victim.MintToken(kp, time.Hour)
+	require.NoError(t, err)
+	claims, err := jwt.DecodeUserClaims(svcToken)
+	require.NoError(t, err)
+	assert.Empty(t, claims.Permissions.Pub.Deny)
 }

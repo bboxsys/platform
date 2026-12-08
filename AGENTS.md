@@ -181,7 +181,9 @@ wiring a new service or changing any exported surface.
   the hub decides: their own id and time, the arrival account and the
   subject's key as sender, bounded in size and rate. A JWT with a publish
   allow list may publish only its own key's subjects
-  (`user.OwnPublishSubjects`).
+  (`user.OwnPublishSubjects`); a user's JWT without one is denied
+  `sys.log.>` and `sys.ai.>` (`user.UserSessionPermissions`), so mint a
+  user's JWT with `User.MintToken` or `UserBase.MintUserToken`.
 - The access line (`logger.LogRequest`) and natsapi's request line name
   the path alone, never the query, cut to 2 KiB. A handler whose path can
   carry a token calls `logger.LogPath(r, template)` before it answers.

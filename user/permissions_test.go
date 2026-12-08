@@ -346,3 +346,18 @@ func TestNewKeepsNoToken(t *testing.T) {
 		}
 	}
 }
+
+// TestUserSessionPermissions: a user's JWT without a publish allow list is
+// denied the log and usage subjects; one with a list keeps it (it is bound
+// to the key when issued) and nothing is denied in its place.
+func TestUserSessionPermissions(t *testing.T) {
+	if got := UserSessionPermissions(nil); !slices.Equal(got.PublishDeny, []string{"sys.log.>", "sys.ai.>"}) || got.PublishAllow != nil {
+		t.Fatalf("nil: %+v", got)
+	}
+	if got := UserSessionPermissions(&NATSPermissions{PublishDeny: []string{"x.>"}, SubscribeAllow: []string{"a"}}); !slices.Equal(got.PublishDeny, []string{"x.>", "sys.log.>", "sys.ai.>"}) || !slices.Equal(got.SubscribeAllow, []string{"a"}) {
+		t.Fatalf("deny kept: %+v", got)
+	}
+	if got := UserSessionPermissions(&NATSPermissions{PublishAllow: []string{"api.x.>"}}); !slices.Equal(got.PublishAllow, []string{"api.x.>"}) || len(got.PublishDeny) != 0 {
+		t.Fatalf("an allow list: %+v", got)
+	}
+}

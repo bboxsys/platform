@@ -122,6 +122,32 @@ func OwnPublishAllow(allow []string, publicKey string) []string {
 	return appendMissing(out, OwnPublishSubjects(publicKey)...)
 }
 
+// UserPublishDeny are the subjects a user's JWT is denied when it has no
+// publish allow list: the log and AI usage subjects, whose last token names
+// the sender. A user publishes no logs or usage, and with these denied it
+// cannot publish under another identity's key either.
+func UserPublishDeny() []string { return []string{"sys.log.>", "sys.ai.>"} }
+
+// UserSessionPermissions returns the permissions written into a user's
+// JWT: its own, and when they have no publish allow list (nil included),
+// UserPublishDeny added to the publish deny list. A list that exists is
+// bound to the user's key when the JWT is issued (OwnPublishAllow).
+func UserSessionPermissions(p *NATSPermissions) *NATSPermissions {
+	out := &NATSPermissions{}
+	if p != nil {
+		out = &NATSPermissions{
+			PublishAllow:   append([]string(nil), p.PublishAllow...),
+			PublishDeny:    append([]string(nil), p.PublishDeny...),
+			SubscribeAllow: append([]string(nil), p.SubscribeAllow...),
+			SubscribeDeny:  append([]string(nil), p.SubscribeDeny...),
+		}
+	}
+	if len(out.PublishAllow) == 0 {
+		out.PublishDeny = appendMissing(out.PublishDeny, UserPublishDeny()...)
+	}
+	return out
+}
+
 // ReadOnlyAPIPermissions returns permissions that let an identity read
 // (GET and HEAD) the named services over NATS and nothing else, on top of
 // the baseline subjects.

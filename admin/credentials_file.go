@@ -32,7 +32,7 @@ func (adminServer *AdminServer) MyCredentials(w http.ResponseWriter, r *http.Req
 		writeErrorJSON(w, http.StatusNotFound, "user not found")
 		return
 	}
-	adminServer.writeCredentialsFile(w, c, u.ID, c.Account, &u.UserBase, u.Email)
+	adminServer.writeCredentialsFile(w, c, u.ID, c.Account, &u.UserBase, u.Email, true)
 }
 
 // ServiceCredentialsFile serves POST /api/v1/services/{id}/credentials: a
@@ -53,12 +53,12 @@ func (adminServer *AdminServer) ServiceCredentialsFile(w http.ResponseWriter, r 
 		writeErrorJSON(w, http.StatusNotFound, "service not found")
 		return
 	}
-	adminServer.writeCredentialsFile(w, c, svc.ID, account, &svc.UserBase, svc.Name)
+	adminServer.writeCredentialsFile(w, c, svc.ID, account, &svc.UserBase, svc.Name, false)
 }
 
 // writeCredentialsFile mints the identity's JWT and answers the file,
 // named {name}.creds.
-func (adminServer *AdminServer) writeCredentialsFile(w http.ResponseWriter, c idCaller, targetID, account string, id *user.UserBase, name string) {
+func (adminServer *AdminServer) writeCredentialsFile(w http.ResponseWriter, c idCaller, targetID, account string, id *user.UserBase, name string, isUser bool) {
 	kp, err := adminServer.st.GetAccountKeyPair(account)
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Str("target", targetID).Msg("credentials: reading the account key failed")
@@ -66,7 +66,7 @@ func (adminServer *AdminServer) writeCredentialsFile(w http.ResponseWriter, c id
 		writeErrorJSON(w, http.StatusInternalServerError, "the credentials could not be made")
 		return
 	}
-	file, err := credentialsFile(id, kp, time.Duration(adminServer.tokenMinutes)*time.Minute)
+	file, err := credentialsFile(id, isUser, kp, time.Duration(adminServer.tokenMinutes)*time.Minute)
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Str("target", targetID).Msg("credentials: minting failed")
 		adminServer.logCredentials(c, targetID, "failed")
@@ -81,10 +81,14 @@ func (adminServer *AdminServer) writeCredentialsFile(w http.ResponseWriter, c id
 	adminServer.logCredentials(c, targetID, "issued")
 }
 
-// credentialsFile mints the identity's JWT for ttl and formats it with the
-// seed as a NATS credentials file.
-func credentialsFile(id *user.UserBase, kp nkeys.KeyPair, ttl time.Duration) ([]byte, error) {
-	token, err := id.MintToken(kp, ttl)
+// credentialsFile mints the identity's JWT for ttl (a user's with
+// MintUserToken) and formats it with the seed as a NATS credentials file.
+func credentialsFile(id *user.UserBase, isUser bool, kp nkeys.KeyPair, ttl time.Duration) ([]byte, error) {
+	mint := id.MintToken
+	if isUser {
+		mint = id.MintUserToken
+	}
+	token, err := mint(kp, ttl)
 	if err != nil {
 		return nil, err
 	}

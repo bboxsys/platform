@@ -760,7 +760,14 @@ with JWT claims.
   with a publish allow list has its `sys.log.*` and `sys.ai.*` subjects
   replaced by `user.OwnPublishSubjects(publicKey)`: `sys.log.*.{pk}`,
   `sys.ai.usage.*.{pk}`, `sys.ai.heartbeat.*.{pk}`, and in v0.39.0 also
-  `sys.log.agent` (`user.OwnPublishAllow`).
+  `sys.log.agent` (`user.OwnPublishAllow`). A user's JWT
+  (`User.MintToken`, `UserBase.MintUserToken`: sign-in, `UserToken`, the
+  user's credentials file) without a publish allow list is denied
+  `sys.log.>` and `sys.ai.>` (`user.UserSessionPermissions`): a user
+  publishes no logs or usage. An agent paired without permissions stays
+  unrestricted, so the sender of a log line or usage record in its account
+  is proved only for identities with an allow list; pair agents with
+  permissions (every BrianAgent has them) where that matters.
   `UserBase.Reissue(accountKeyPair)` rebuilds the claims from the current
   `Roles` and `Permissions` for the same nkey and keeps no token.
 - Roles: `RoleAdministrator|RoleUser|RoleViewer`; `HasRole` accepts legacy
