@@ -232,6 +232,10 @@ type ControllerConfig struct {
 	URL               string `json:"url" toml:"url"`
 	Port              int    `json:"port" toml:"port"`
 	MonitoringPort    int    `json:"monitoring_port" toml:"monitoring_port"`
+	// MonitoringHost is the address the monitoring listener binds; empty
+	// is 127.0.0.1 (controller.DefaultMonitorHost). Its pages need no
+	// credential.
+	MonitoringHost string `json:"monitoring_host" toml:"monitoring_host"`
 	// Embedded asks a process that hosts the admin server to also run the
 	// NATS controller in-process (the standalone cmd/admin honours it; the
 	// product binary may always embed it when the routine is enabled).

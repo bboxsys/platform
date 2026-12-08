@@ -233,6 +233,7 @@ func controllerSection(adminPort int) string {
 embedded = true
 port = %d
 monitoring_port = %d
+# monitoring_host = "127.0.0.1"   # the monitoring listener's address; its pages need no credential
 url = "nats://localhost:%d"
 account_server = "https://localhost:%d/jwt/v1/accounts/"
 insecure_skip_verify = false

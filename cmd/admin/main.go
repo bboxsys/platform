@@ -145,6 +145,7 @@ func main() {
 	}
 	if port := c.V.GetInt("controller.monitoring_port"); port > 0 {
 		adminServer.SetMonitoringPort(port)
+		adminServer.SetMonitoringHost(c.V.GetString("controller.monitoring_host"))
 	}
 	startAI(c, l, adminServer)
 
@@ -245,6 +246,7 @@ func startController(c *config.Config, l *logger.Logger, adminServer *admin.Admi
 		Application:          c.V.GetString("app.name"),
 		Port:                 c.V.GetInt("controller.port"),
 		MonitorPort:          c.V.GetInt("controller.monitoring_port"),
+		MonitorHost:          c.V.GetString("controller.monitoring_host"),
 		KeyFile:              c.V.GetString("security.key_file"),
 		CertFile:             c.V.GetString("security.cert_file"),
 		CAFile:               c.V.GetString("security.ca_file"),
