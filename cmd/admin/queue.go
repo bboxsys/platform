@@ -19,10 +19,11 @@ import (
 // for the Queue page. With queue_server.nats_api (default true) its API is
 // also served over NATS as queue_server inside the queue account.
 func startQueue(c *config.Config, l *logger.Logger, adminServer *admin.AdminServer, key, cert, ca []byte) *queue.QueueServer {
-	sc, err := adminServer.ServiceCredentials("queue", "server")
+	session, err := openSession(adminServer, "queue", "server")
 	if err != nil {
 		l.Fatal(fmt.Sprintf("queue: error creating service credentials: %v", err))
 	}
+	sc := session.Credentials()
 	qs, err := queue.NewQueueServer(&server.ServerOptions{
 		Application:        c.V.GetString("app.name"),
 		Component:          "queue_server",
@@ -45,6 +46,7 @@ func startQueue(c *config.Config, l *logger.Logger, adminServer *admin.AdminServ
 	if err != nil {
 		l.Fatal(fmt.Sprintf("queue: error creating queue server: %v", err))
 	}
+	session.Attach(qs.MessengerClient)
 	go qs.Start()
 	deadline := time.Now().Add(10 * time.Second)
 	for !qs.Ready() {

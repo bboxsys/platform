@@ -44,11 +44,12 @@ func startCollectors(c *config.Config, l *logger.Logger, adminServer *admin.Admi
 	}
 
 	sysClient := func(name string) *messenger.Client {
-		sc, err := adminServer.ServiceCredentials("SYS", name)
+		session, err := openSession(adminServer, "SYS", name)
 		if err != nil {
 			l.ErrorE().Str("service", name).Err(err).Msg("collectors: SYS credentials failed")
 			return nil
 		}
+		sc := session.Credentials()
 		mc, err := messenger.NewClient(&messenger.ClientOptions{
 			Application:   c.V.GetString("app.name"),
 			Component:     name,
@@ -64,6 +65,7 @@ func startCollectors(c *config.Config, l *logger.Logger, adminServer *admin.Admi
 			l.ErrorE().Str("service", name).Err(err).Msg("collectors: SYS messenger connect failed")
 			return nil
 		}
+		session.Attach(mc)
 		col.clients = append(col.clients, mc)
 		return mc
 	}
