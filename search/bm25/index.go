@@ -26,6 +26,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -87,7 +88,7 @@ type Index struct {
 	docs      []doc            // by slot; slots only grow until renumber
 	live      int
 	deadSlots int
-	totalLen  float64
+	totalLen  lengthSum
 
 	groups     []group // by group id; an id is free while its group is empty
 	groupIDs   map[string]uint16
@@ -112,8 +113,28 @@ type doc struct {
 type group struct {
 	name     string
 	live     int
-	totalLen float64
+	totalLen lengthSum
 }
+
+// lengthSum is a running total of record lengths, kept with Neumaier's
+// compensation so that a long record added and removed again leaves the
+// total of the others as an index of those records alone would have it,
+// not short of the bits the long one's addition rounded away.
+type lengthSum struct {
+	sum, comp float64
+}
+
+func (s *lengthSum) add(v float64) {
+	t := s.sum + v
+	if math.Abs(s.sum) >= math.Abs(v) {
+		s.comp += (s.sum - t) + v
+	} else {
+		s.comp += (v - t) + s.sum
+	}
+	s.sum = t
+}
+
+func (s lengthSum) value() float64 { return s.sum + s.comp }
 
 type term struct {
 	text  string
@@ -302,10 +323,10 @@ func (ix *Index) Add(r Record) error {
 	ix.docs = append(ix.docs, d)
 	ix.ids[r.ID] = slot
 	ix.live++
-	ix.totalLen += length
+	ix.totalLen.add(length)
 	g := &ix.groups[gid]
 	g.live++
-	g.totalLen += length
+	g.totalLen.add(length)
 	return nil
 }
 
@@ -444,7 +465,7 @@ func (ix *Index) view(groups []string, vis []bool, set []uint16) view {
 		vis[gid] = true
 		v.set = append(v.set, gid)
 		v.live += ix.groups[gid].live
-		total += ix.groups[gid].totalLen
+		total += ix.groups[gid].totalLen.value()
 	}
 	if v.live > 0 {
 		v.avg = total / float64(v.live)
@@ -510,7 +531,7 @@ func (ix *Index) avgLen() float64 {
 	if ix.live == 0 {
 		return 0
 	}
-	return ix.totalLen / float64(ix.live)
+	return ix.totalLen.value() / float64(ix.live)
 }
 
 // termLocked returns the id of a term, adding it to the vocabulary when it
@@ -542,13 +563,13 @@ func (ix *Index) removeLocked(slot int32) {
 	d.live = false
 	delete(ix.ids, d.id)
 	ix.live--
-	ix.totalLen -= d.length
+	ix.totalLen.add(-d.length)
 	if ix.live == 0 {
-		ix.totalLen = 0 // no drift carried into the next records
+		ix.totalLen = lengthSum{} // no drift carried into the next records
 	}
 	g := &ix.groups[d.group]
 	g.live--
-	g.totalLen -= d.length
+	g.totalLen.add(-d.length)
 	if g.live == 0 {
 		// Every list of the group emptied with its last record below,
 		// so nothing refers to the id any more.
