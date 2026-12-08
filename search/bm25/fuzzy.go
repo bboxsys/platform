@@ -96,8 +96,9 @@ type variant struct {
 }
 
 // variants returns up to maxVariants vocabulary words within MaxEdits of
-// word, other than word itself: closest first, then most frequent.
-func (ix *Index) variants(word string) []variant {
+// word, other than word itself, held by a visible record: closest first,
+// then most frequent among the visible records, then by text.
+func (ix *Index) variants(word string, v *view) []variant {
 	q := []rune(word)
 	k := MaxEdits(len(q))
 	if k == 0 {
@@ -121,7 +122,11 @@ func (ix *Index) variants(word string) []variant {
 				continue
 			}
 			tid := b.ids[i]
-			out = append(out, variant{tid: tid, dist: dist, df: ix.terms[tid].list.docFreq()})
+			df := v.docFreq(&ix.terms[tid])
+			if df == 0 {
+				continue
+			}
+			out = append(out, variant{tid: tid, dist: dist, df: df})
 		}
 	}
 	slices.SortFunc(out, func(a, b variant) int {
