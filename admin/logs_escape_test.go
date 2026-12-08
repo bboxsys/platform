@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bboxsys/platform/logentry"
 	"github.com/bboxsys/platform/logger"
@@ -90,4 +91,56 @@ func TestAnAccessLineOfALongPathIsStoredUnder4kB(t *testing.T) {
 	require.NoError(t, ls.Collect("ADMIN", subject, data))
 	got := largestStoredValue(t, ls)
 	require.LessOrEqual(t, got, 4096, "the stored access line is %d bytes; done-when: no entry over 4 kB", got)
+}
+
+// A cut entry fits the cap even when its strings are of characters JSON
+// escapes: the cuts are measured on the JSON, where '<', '>' and '&' take
+// six bytes each.
+func TestCollectCutsAnEntryOfEscapedCharactersToTheCap(t *testing.T) {
+	ls := openLogStore(t, t.TempDir(), LogStoreOptions{})
+	defer ls.Close()
+	key := testSenderKey(t)
+
+	e := &logentry.LogEntry{
+		Service:   "svc",
+		Level:     strings.Repeat("<", 2000),
+		Message:   strings.Repeat("<", 100000),
+		Component: strings.Repeat(">", 2000),
+		Hostname:  strings.Repeat("&", 2000),
+	}
+	require.NoError(t, ls.Collect("A", "sys.log.svc."+key, entryJSON(t, e)))
+	all := allEntries(t, ls)
+	require.Len(t, all, 1)
+	require.True(t, all[0].Truncated)
+	raw, err := json.Marshal(all[0])
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(raw), logentry.MaxEntryBytes, "a cut entry is %d bytes of JSON", len(raw))
+	require.LessOrEqual(t, largestStoredValue(t, ls), logentry.MaxEntryBytes)
+}
+
+func TestCutJSONMeasuresTheEncoding(t *testing.T) {
+	for _, s := range []string{
+		"plain text",
+		strings.Repeat("<>&", 50),
+		strings.Repeat("\"\\\n\t\r", 40),
+		strings.Repeat("\x01\x1f", 40),
+		strings.Repeat("\u00e9\u2028\u2029\U0001F600", 30),
+		strings.Repeat("a\xffb", 40),
+	} {
+		for n := 0; n <= 200; n++ {
+			cut := cutJSON(s, n)
+			require.True(t, strings.HasPrefix(s, cut))
+			b, err := json.Marshal(cut)
+			require.NoError(t, err)
+			require.LessOrEqual(t, len(b)-2, n, "%q cut to %d", s, n)
+			if cut != s {
+				next := s[:len(cut)+1]
+				for !utf8.ValidString(next) && len(next) < len(s) && len(next)-len(cut) < 4 {
+					next = s[:len(next)+1]
+				}
+				b, _ = json.Marshal(next)
+				require.Greater(t, len(b)-2, n, "%q cut to %d stops early", s, n)
+			}
+		}
+	}
 }

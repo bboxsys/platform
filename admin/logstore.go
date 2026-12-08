@@ -750,8 +750,10 @@ func (ls *LogStore) newID(now time.Time) string {
 
 // boundLogEntry replaces control characters in the entry's strings and
 // cuts an entry whose JSON is over logentry.MaxEntryBytes: the message to
-// logMessageCut bytes and every other string to logFieldCut, at UTF-8
-// boundaries, then drops the largest fields until it fits.
+// logMessageCut bytes of JSON and every other string to logFieldCut, at
+// UTF-8 boundaries, then drops the largest fields until it fits. The cuts
+// are measured as JSON writes the strings, where '<', '>' and '&' take six
+// bytes each, so that what is left fits.
 func boundLogEntry(e *logentry.LogEntry) {
 	e.Message = cleanControl(e.Message)
 	e.Service = cleanControl(e.Service)
@@ -766,14 +768,14 @@ func boundLogEntry(e *logentry.LogEntry) {
 		return
 	}
 	e.Truncated = true
-	e.Message = cutUTF8(e.Message, logMessageCut)
-	e.Service = cutUTF8(e.Service, logFieldCut)
-	e.Level = cutUTF8(e.Level, logFieldCut)
-	e.Component = cutUTF8(e.Component, logFieldCut)
-	e.Hostname = cutUTF8(e.Hostname, logFieldCut)
+	e.Message = cutJSON(e.Message, logMessageCut)
+	e.Service = cutJSON(e.Service, logFieldCut)
+	e.Level = cutJSON(e.Level, logFieldCut)
+	e.Component = cutJSON(e.Component, logFieldCut)
+	e.Hostname = cutJSON(e.Hostname, logFieldCut)
 	for k, v := range e.Fields {
 		if s, ok := v.(string); ok {
-			e.Fields[k] = cutUTF8(s, logFieldCut)
+			e.Fields[k] = cutJSON(s, logFieldCut)
 		}
 	}
 	for size = logEntrySize(e); size > logentry.MaxEntryBytes && len(e.Fields) > 0; size = logEntrySize(e) {
@@ -867,13 +869,32 @@ func cleanControl(s string) string {
 	return b.String()
 }
 
-// cutUTF8 cuts s to at most n bytes, at a UTF-8 boundary.
-func cutUTF8(s string, n int) string {
-	if len(s) <= n {
-		return s
+// cutJSON cuts s, at a UTF-8 boundary, to the longest start that
+// encoding/json writes in at most n bytes, quotes aside. It counts six
+// bytes for every character json may write as \u escape, so the cut is
+// never over n.
+func cutJSON(s string, n int) string {
+	size := 0
+	for i := 0; i < len(s); {
+		c := s[i]
+		w, enc := 1, 1
+		switch {
+		case c == '"' || c == '\\' || c == '\n' || c == '\r' || c == '\t':
+			enc = 2
+		case c < 0x20 || c == '<' || c == '>' || c == '&':
+			enc = 6
+		case c >= utf8.RuneSelf:
+			r, rw := utf8.DecodeRuneInString(s[i:])
+			w, enc = rw, rw
+			if r == utf8.RuneError && rw == 1 || r == '\u2028' || r == '\u2029' {
+				enc = 6
+			}
+		}
+		if size+enc > n {
+			return s[:i]
+		}
+		size += enc
+		i += w
 	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
+	return s
 }
