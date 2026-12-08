@@ -60,8 +60,15 @@ type Service struct {
 type served struct {
 	accountID string
 	nc        *nats.Conn
-	svc       micro.Service
 	chunk     int
+	// subs are the endpoint and discovery subscriptions.
+	subs []*nats.Subscription
+	// id names this instance in the discovery answers.
+	id      string
+	started time.Time
+	mu      sync.Mutex
+	// stats are the endpoint statistics by method, in Methods order.
+	stats []*micro.EndpointStats
 }
 
 // New validates the options and returns a Service that serves nothing until
@@ -112,37 +119,32 @@ func (s *Service) Serve(accountID string, nc *nats.Conn) error {
 	if _, ok := s.accounts[accountID]; ok {
 		return nil
 	}
-	sv := &served{accountID: accountID, nc: nc, chunk: s.chunkSize(nc)}
-	svc, err := micro.AddService(nc, micro.Config{
-		Name:        s.o.Service,
-		Version:     s.o.Version,
-		Description: s.o.Description,
-		QueueGroup:  s.o.QueueGroup,
-		Metadata: map[string]string{
-			"transport": "http",
-			"account":   accountID,
-		},
-	})
-	if err != nil {
-		return fmt.Errorf("natsapi: add service: %w", err)
-	}
+	sv := &served{accountID: accountID, nc: nc, chunk: s.chunkSize(nc),
+		id: NewToken(), started: time.Now().UTC()}
 	for _, method := range Methods {
 		m := method
-		err := svc.AddEndpoint(m, micro.HandlerFunc(func(req micro.Request) {
-			go s.handle(sv, req)
-		}), micro.WithEndpointSubject(EndpointSubject(s.o.Service, m)))
+		subject := EndpointSubject(s.o.Service, m)
+		st := &micro.EndpointStats{Name: m, Subject: subject, QueueGroup: s.o.QueueGroup}
+		sv.stats = append(sv.stats, st)
+		sub, err := nc.QueueSubscribe(subject, s.o.QueueGroup, func(msg *nats.Msg) {
+			go s.handle(sv, st, msg)
+		})
 		if err != nil {
-			_ = svc.Stop()
+			sv.stop()
 			return fmt.Errorf("natsapi: add endpoint %s: %w", m, err)
 		}
+		sv.subs = append(sv.subs, sub)
+	}
+	if err := s.serveDiscovery(sv); err != nil {
+		sv.stop()
+		return fmt.Errorf("natsapi: discovery: %w", err)
 	}
 	// Flush so the subscriptions are registered server-side before Serve
 	// returns; otherwise a request sent right away can find no responder.
 	if err := nc.Flush(); err != nil {
-		_ = svc.Stop()
+		sv.stop()
 		return fmt.Errorf("natsapi: flush: %w", err)
 	}
-	sv.svc = svc
 	s.accounts[accountID] = sv
 	s.l.InfoE().Str("service", s.o.Service).Str("accountID", accountID).Msg("natsapi: serving")
 	return nil
@@ -157,7 +159,7 @@ func (s *Service) Stop(accountID string) error {
 	if !ok {
 		return nil
 	}
-	return sv.svc.Stop()
+	return sv.stop()
 }
 
 // Close stops serving every connection.
@@ -168,7 +170,7 @@ func (s *Service) Close() {
 	s.accounts = make(map[string]*served)
 	s.mu.Unlock()
 	for _, sv := range all {
-		_ = sv.svc.Stop()
+		_ = sv.stop()
 	}
 }
 
@@ -195,16 +197,20 @@ func (s *Service) chunkSize(nc *nats.Conn) int {
 }
 
 // handle bridges one request. It runs on its own goroutine.
-func (s *Service) handle(sv *served, req micro.Request) {
+func (s *Service) handle(sv *served, st *micro.EndpointStats, req *nats.Msg) {
 	start := time.Now()
 	hdr := requestHeader(req)
 	// The reply subject must be an inbox; a request with any other is
 	// dropped before anything is published.
-	if !ValidInbox(req.Reply()) {
-		s.log(sv, req.Subject(), pathOnly(hdr.Get(HeaderPath)), http.StatusBadRequest, start, "reply")
+	if !ValidInbox(req.Reply) {
+		sv.count(st, start, false)
+		s.log(sv, req.Subject, pathOnly(hdr.Get(HeaderPath)), http.StatusBadRequest, start, "reply")
 		return
 	}
-	w := newResponseWriter(sv.nc, req.Reply(), hdr.Get(HeaderReplyToken), sv.chunk)
+	w := newResponseWriter(sv.nc, req.Reply, hdr.Get(HeaderReplyToken), sv.chunk)
+	defer func() {
+		sv.count(st, start, w.err != nil)
+	}()
 	defer func() {
 		if r := recover(); r != nil {
 			s.l.ErrorE().Str("service", s.o.Service).Str("panic", fmt.Sprint(r)).
@@ -221,7 +227,7 @@ func (s *Service) handle(sv *served, req micro.Request) {
 	r, body, code, reason := s.buildRequest(sv, req, hdr)
 	if code != 0 {
 		http.Error(w, reason, code)
-		s.log(sv, req.Subject(), pathOnly(hdr.Get(HeaderPath)), code, start, "")
+		s.log(sv, req.Subject, pathOnly(hdr.Get(HeaderPath)), code, start, "")
 		return
 	}
 	if body != nil {
@@ -231,7 +237,7 @@ func (s *Service) handle(sv *served, req micro.Request) {
 	if !w.wroteHeader {
 		w.WriteHeader(http.StatusOK)
 	}
-	s.log(sv, req.Subject(), r.URL.Path, w.status, start, "")
+	s.log(sv, req.Subject, r.URL.Path, w.status, start, "")
 }
 
 // pathOnly drops the query of a request path: a query can carry what a
@@ -257,9 +263,9 @@ func (s *Service) log(sv *served, subject, path string, status int, start time.T
 // requestHeader reads the message's headers into an http.Header: NATS
 // headers are case-sensitive and HTTP headers are not, so a caller's
 // spelling never matters.
-func requestHeader(req micro.Request) http.Header {
+func requestHeader(req *nats.Msg) http.Header {
 	hdr := http.Header{}
-	for key, values := range req.Headers() {
+	for key, values := range req.Header {
 		for _, v := range values {
 			hdr.Add(key, v)
 		}
@@ -269,7 +275,7 @@ func requestHeader(req micro.Request) http.Header {
 
 // buildRequest turns the NATS message into an *http.Request. A non-zero
 // code means the request was refused before reaching the handler.
-func (s *Service) buildRequest(sv *served, req micro.Request, hdr http.Header) (r *http.Request, body io.ReadCloser, code int, reason string) {
+func (s *Service) buildRequest(sv *served, req *nats.Msg, hdr http.Header) (r *http.Request, body io.ReadCloser, code int, reason string) {
 	path := hdr.Get(HeaderPath)
 	if path == "" {
 		return nil, nil, http.StatusBadRequest, "missing " + HeaderPath + " header"
@@ -281,7 +287,7 @@ func (s *Service) buildRequest(sv *served, req micro.Request, hdr http.Header) (
 	if err != nil {
 		return nil, nil, http.StatusBadRequest, "bad path"
 	}
-	_, method, resource, ok := parseSubject(req.Subject())
+	_, method, resource, ok := parseSubject(req.Subject)
 	if !ok {
 		return nil, nil, http.StatusBadRequest, "bad subject"
 	}
@@ -311,9 +317,9 @@ func (s *Service) buildRequest(sv *served, req micro.Request, hdr http.Header) (
 			return nil, nil, http.StatusServiceUnavailable, "body stream unavailable"
 		}
 		rc = &pullReader{nc: sv.nc, sub: sub, inbox: inbox, subject: stream[0],
-			token: hdr.Get(HeaderReplyToken), timeout: s.o.Timeout, first: req.Data()}
+			token: hdr.Get(HeaderReplyToken), timeout: s.o.Timeout, first: req.Data}
 	} else {
-		data := req.Data()
+		data := req.Data
 		rc = io.NopCloser(bytes.NewReader(data))
 		length = int64(len(data))
 	}

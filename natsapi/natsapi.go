@@ -36,7 +36,8 @@
 //
 // Service discovery uses the nats micro protocol: every served account
 // answers $SRV.PING, $SRV.INFO and $SRV.STATS with the service name and one
-// endpoint per verb.
+// endpoint per verb. natsapi answers them itself, with micro's documents,
+// and only to an inbox (ValidInbox), like every other reply.
 package natsapi
 
 import (
