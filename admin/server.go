@@ -1883,6 +1883,10 @@ func (adminServer *AdminServer) UploadProfilePhoto(w http.ResponseWriter, r *htt
 	})
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("uploadProfilePhoto: error saving user")
+		if errors.Is(err, ErrUserNotFound) {
+			http.Error(w, "user not found", http.StatusNotFound)
+			return
+		}
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		return
 	}
@@ -1914,6 +1918,10 @@ func (adminServer *AdminServer) DeleteProfilePhoto(w http.ResponseWriter, r *htt
 	})
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("deleteProfilePhoto: error saving user")
+		if errors.Is(err, ErrUserNotFound) {
+			http.Error(w, "user not found", http.StatusNotFound)
+			return
+		}
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		return
 	}
@@ -2036,6 +2044,10 @@ func (adminServer *AdminServer) UpdateThemePreference(w http.ResponseWriter, r *
 	})
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("updateThemePreference: error saving user")
+		if errors.Is(err, ErrUserNotFound) {
+			http.Error(w, "user not found", http.StatusNotFound)
+			return
+		}
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		return
 	}
@@ -2116,6 +2128,10 @@ func (adminServer *AdminServer) SetPreference(w http.ResponseWriter, r *http.Req
 	})
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("setPreference: error saving user")
+		if errors.Is(err, ErrUserNotFound) {
+			http.Error(w, "user not found", http.StatusNotFound)
+			return
+		}
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		return
 	}
@@ -2146,6 +2162,10 @@ func (adminServer *AdminServer) DeletePreference(w http.ResponseWriter, r *http.
 	})
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("deletePreference: error saving user")
+		if errors.Is(err, ErrUserNotFound) {
+			http.Error(w, "user not found", http.StatusNotFound)
+			return
+		}
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		return
 	}
