@@ -89,20 +89,29 @@ type UserConfig struct {
 	Permissions *NATSPermissions `json:"permissions,omitempty"`
 }
 
-// Token here is the original token issued when the user is created.
-// Subsequent token requests are not stored in the user object (is up to client).
+// UserBase is what users, agents and services have in common. No signed
+// JWT is kept in it: whoever needs one gets one minted with an expiry
+// (MintToken, IssueToken).
 type UserBase struct {
 	ID        string          `json:"id"`
 	CreatedAt time.Time       `json:"created_at"`
 	Roles     []string        `json:"roles"`
 	PublicKey string          `json:"publicKey"`
 	Claims    *jwt.UserClaims `json:"claims"`
-	Token     string          `json:"token"`
-	Seed      string          `json:"seed"`
-	AccountID string          `json:"account_id"`
+	// Token is the JWT earlier versions stored with the identity, without
+	// an expiry. Nothing writes it any more, and the admin clears it from
+	// every stored record at its start.
+	Token     string `json:"token"`
+	Seed      string `json:"seed"`
+	AccountID string `json:"account_id"`
 	// Permissions are the NATS subject permissions written into the
 	// identity's JWT. Nil means unrestricted.
 	Permissions *NATSPermissions `json:"permissions,omitempty"`
+	// TokensValidAfter is the identity's not-before, in Unix seconds: a
+	// token issued (iat) before it is refused. 0 is never set. A token
+	// issued in the same second passes, so a route that revokes and then
+	// signs can answer a fresh token.
+	TokensValidAfter int64 `json:"tokens_valid_after,omitempty"`
 }
 
 func (userBase *UserBase) New(signingKeyPair nkeys.KeyPair) error {
@@ -121,11 +130,11 @@ func (userBase *UserBase) New(signingKeyPair nkeys.KeyPair) error {
 		userBase.Claims.Tags.Add(role)
 	}
 	userBase.Permissions.apply(userBase.Claims)
-	tokenString, err := userBase.Claims.Encode(signingKeyPair)
-	if err != nil {
+	// Encoding fills the claims' issuer and issue time; the token itself
+	// is not kept.
+	if _, err := userBase.Claims.Encode(signingKeyPair); err != nil {
 		return err
 	}
-	userBase.Token = tokenString
 	seed, err := kp.Seed()
 	if err != nil {
 		return err
@@ -134,8 +143,9 @@ func (userBase *UserBase) New(signingKeyPair nkeys.KeyPair) error {
 	return nil
 }
 
-// Reissue rewrites the claims from the current Roles and Permissions and
-// signs a new token with the account key, keeping the identity's nkey.
+// Reissue rewrites the claims from the current Roles and Permissions,
+// signed with the account key, keeping the identity's nkey. No token is
+// kept: the next one minted carries the new claims.
 func (userBase *UserBase) Reissue(signingKeyPair nkeys.KeyPair) error {
 	if userBase.PublicKey == "" {
 		return errors.New("user: cannot reissue a token without a public key")
@@ -145,12 +155,11 @@ func (userBase *UserBase) Reissue(signingKeyPair nkeys.KeyPair) error {
 		claims.Tags.Add(role)
 	}
 	userBase.Permissions.apply(claims)
-	tokenString, err := claims.Encode(signingKeyPair)
-	if err != nil {
+	if _, err := claims.Encode(signingKeyPair); err != nil {
 		return err
 	}
 	userBase.Claims = claims
-	userBase.Token = tokenString
+	userBase.Token = ""
 	return nil
 }
 

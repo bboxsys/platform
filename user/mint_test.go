@@ -22,6 +22,7 @@ func TestMintToken(t *testing.T) {
 		Permissions: &NATSPermissions{PublishAllow: []string{"api.>"}},
 	}, kp)
 	require.NoError(t, err)
+	u.Token = "a stored token of an earlier version"
 	storedToken, storedClaims := u.Token, *u.Claims
 
 	before := time.Now()
@@ -31,7 +32,7 @@ func TestMintToken(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, u.PublicKey, claims.Subject)
 	assert.True(t, claims.Tags.Contains(RoleAdministrator))
-	assert.Equal(t, jwt.StringList{"api.>"}, claims.Pub.Allow)
+	assert.Equal(t, jwt.StringList(OwnPublishAllow([]string{"api.>"}, u.PublicKey)), claims.Pub.Allow)
 	exp := time.Unix(claims.Expires, 0)
 	assert.False(t, exp.Before(before.Add(30*time.Minute).Truncate(time.Second)))
 	assert.False(t, exp.After(time.Now().Add(30*time.Minute)))

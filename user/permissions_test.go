@@ -28,6 +28,16 @@ func decode(t *testing.T, token string) *jwt.UserClaims {
 	return claims
 }
 
+// mint is a token of the identity for an hour.
+func mint(t *testing.T, u *UserBase, kp nkeys.KeyPair) string {
+	t.Helper()
+	tok, err := u.MintToken(kp, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
 func TestAPIPublishSubjects(t *testing.T) {
 	all := APIPublishSubjects("admin_service")
 	if len(all) != len(APIMethods) {
@@ -47,9 +57,7 @@ func TestReadOnlyAPIPermissions(t *testing.T) {
 	want := map[string]bool{
 		"_INBOX.>":                 true,
 		"$SRV.>":                   true,
-		"sys.log.>":                true,
 		"sys.metrics.>":            true,
-		"sys.ai.>":                 true,
 		"api.admin_service.GET.>":  true,
 		"api.admin_service.HEAD.>": true,
 		"api.media_service.GET.>":  true,
@@ -80,7 +88,10 @@ func TestPermissionsWrittenIntoJWT(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c := decode(t, svc.Token); len(c.Permissions.Pub.Allow) != 0 || len(c.Permissions.Sub.Allow) != 0 {
+	if svc.Token != "" {
+		t.Error("a new identity keeps no token")
+	}
+	if c := decode(t, mint(t, &svc.UserBase, kp)); len(c.Permissions.Pub.Allow) != 0 || len(c.Permissions.Sub.Allow) != 0 {
 		t.Errorf("unrestricted service got permissions: %+v", c.Permissions)
 	}
 	if PermissionsFromClaims(svc.Claims) != nil {
@@ -93,8 +104,8 @@ func TestPermissionsWrittenIntoJWT(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := decode(t, agent.Token)
-	if len(c.Permissions.Pub.Allow) != len(perms.PublishAllow) {
+	c := decode(t, mint(t, &agent.UserBase, kp))
+	if want := OwnPublishAllow(perms.PublishAllow, agent.PublicKey); !slices.Equal([]string(c.Permissions.Pub.Allow), want) {
 		t.Errorf("pub allow %v", c.Permissions.Pub.Allow)
 	}
 	if len(c.Permissions.Sub.Deny) != 1 || c.Permissions.Sub.Deny[0] != "secret.>" {
@@ -103,7 +114,7 @@ func TestPermissionsWrittenIntoJWT(t *testing.T) {
 	if !c.Tags.Contains(RoleViewer) {
 		t.Errorf("roles should be tags in the token: %v", c.Tags)
 	}
-	if got := PermissionsFromClaims(c); got == nil || len(got.PublishAllow) != len(perms.PublishAllow) {
+	if got := PermissionsFromClaims(c); got == nil || len(got.PublishAllow) != len(perms.PublishAllow)+len(OwnPublishSubjects(agent.PublicKey)) {
 		t.Errorf("PermissionsFromClaims = %+v", got)
 	}
 
@@ -111,7 +122,7 @@ func TestPermissionsWrittenIntoJWT(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c := decode(t, u.Token); len(c.Permissions.Pub.Allow) != 1 {
+	if c := decode(t, mint(t, &u.UserBase, kp)); len(c.Permissions.Pub.Allow) != 1+len(OwnPublishSubjects(u.PublicKey)) {
 		t.Errorf("user permissions %v", c.Permissions.Pub.Allow)
 	}
 }
@@ -123,20 +134,20 @@ func TestReissue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldToken, pk := agent.Token, agent.PublicKey
+	pk := agent.PublicKey
+	agent.Token = "a stored token of an earlier version"
 	agent.Roles = []string{RoleAdministrator}
 	agent.Permissions = ReadOnlyAPIPermissions("admin_service")
 	if err := agent.Reissue(kp); err != nil {
 		t.Fatal(err)
 	}
-	if agent.Token == oldToken || agent.PublicKey != pk {
-		t.Error("reissue must change the token and keep the key")
+	if agent.Token != "" || agent.PublicKey != pk {
+		t.Error("reissue keeps the key and no token")
 	}
-	c := decode(t, agent.Token)
-	if c.Subject != pk || !c.Tags.Contains(RoleAdministrator) || len(c.Permissions.Pub.Allow) == 0 {
-		t.Errorf("reissued claims %+v", c)
+	if agent.Claims.Subject != pk || agent.Claims.Issuer != accountID || !agent.Claims.Tags.Contains(RoleAdministrator) || len(agent.Claims.Permissions.Pub.Allow) == 0 {
+		t.Errorf("reissued claims %+v", agent.Claims)
 	}
-	if _, err := ValidateUserToken(agent.Token, accountID); err != nil {
+	if _, err := ValidateUserToken(mint(t, &agent.UserBase, kp), accountID); err != nil {
 		t.Errorf("reissued token invalid: %v", err)
 	}
 	if err := (&UserBase{}).Reissue(kp); err == nil {
@@ -203,7 +214,7 @@ func TestIssueTokenExpires(t *testing.T) {
 	if claims.Expires != exp.Unix() || claims.Subject != agent.PublicKey {
 		t.Fatalf("expires %d subject %s", claims.Expires, claims.Subject)
 	}
-	if !claims.Tags.Contains(RoleUser) || len(claims.Permissions.Pub.Allow) != 1 {
+	if !claims.Tags.Contains(RoleUser) || !slices.Equal([]string(claims.Permissions.Pub.Allow), OwnPublishAllow([]string{"x"}, agent.PublicKey)) {
 		t.Fatal("roles and permissions are carried")
 	}
 }
@@ -261,5 +272,77 @@ func TestAgentSessionPublishSubjects(t *testing.T) {
 	out := AgentSessionPermissionsFor(&NATSPermissions{PublishAllow: []string{"api.brian.>"}}, "UAGENTKEY")
 	if slices.Contains(out.PublishAllow, "api.admin_service.>") {
 		t.Fatalf("publish allow %v has the whole admin API", out.PublishAllow)
+	}
+}
+
+// TestOwnPublishSubjects: a JWT with a publish allow list publishes logs
+// and usage on its own key's subjects alone, whatever log or usage
+// subjects its permissions name; one without stays unrestricted.
+func TestOwnPublishSubjects(t *testing.T) {
+	const pk = "UOWNKEY"
+	want := []string{"sys.log.*." + pk, "sys.ai.usage.*." + pk, "sys.ai.heartbeat.*." + pk, "sys.log.agent"}
+	if got := OwnPublishSubjects(pk); !slices.Equal(got, want) {
+		t.Fatalf("OwnPublishSubjects = %v, want %v", got, want)
+	}
+	for _, s := range BaselinePublishSubjects() {
+		if strings.HasPrefix(s, "sys.log.") || strings.HasPrefix(s, "sys.ai.") {
+			t.Fatalf("the baseline has %s", s)
+		}
+	}
+	got := OwnPublishAllow([]string{"sys.log.>", "api.x.>", "sys.ai.>", "sys.log.admin_server", "sys.ai.usage.gateway.UOTHER", "sys.metrics.>"}, pk)
+	if !slices.Equal(got, append([]string{"api.x.>", "sys.metrics.>"}, want...)) {
+		t.Fatalf("OwnPublishAllow = %v", got)
+	}
+	if got := OwnPublishAllow(nil, pk); got != nil {
+		t.Fatalf("no restriction stays none: %v", got)
+	}
+	if got := OwnPublishAllow([]string{"sys.log.>"}, ""); !slices.Equal(got, []string{"sys.log.>"}) {
+		t.Fatalf("without a key the list is kept, never emptied: %v", got)
+	}
+
+	kp := accountKey(t)
+	accountID, _ := kp.PublicKey()
+	svc, err := NewService(&UserConfig{Name: "bound", AccountID: accountID, Permissions: &NATSPermissions{PublishAllow: []string{"sys.log.>", "sys.ai.>", "api.y.>"}}}, kp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := decode(t, mint(t, &svc.UserBase, kp))
+	if !slices.Equal([]string(c.Permissions.Pub.Allow), append([]string{"api.y.>"}, OwnPublishSubjects(svc.PublicKey)...)) {
+		t.Fatalf("a service's JWT publishes %v", c.Permissions.Pub.Allow)
+	}
+	out := AgentSessionPermissionsFor(&NATSPermissions{PublishAllow: append(BaselinePublishSubjects(), "sys.log.>", "sys.ai.>")}, pk)
+	for _, s := range out.PublishAllow {
+		if s == "sys.log.>" || s == "sys.ai.>" {
+			t.Fatalf("an agent session publishes %s", s)
+		}
+	}
+	for _, s := range want {
+		if !slices.Contains(out.PublishAllow, s) {
+			t.Fatalf("an agent session lacks %s: %v", s, out.PublishAllow)
+		}
+	}
+}
+
+// TestNewKeepsNoToken: a new user, agent or service has its key, seed and
+// claims (issuer filled in) but no stored token.
+func TestNewKeepsNoToken(t *testing.T) {
+	kp := accountKey(t)
+	accountID, _ := kp.PublicKey()
+	u, _, err := NewUser(&UserConfig{Email: "n@test.local", AccountID: accountID}, kp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := NewAgent(&UserConfig{HostID: "n", AccountID: accountID}, kp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewService(&UserConfig{Name: "n", AccountID: accountID}, kp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range []*UserBase{&u.UserBase, &a.UserBase, &s.UserBase} {
+		if b.Token != "" || b.Seed == "" || b.PublicKey == "" || b.Claims == nil || b.Claims.Issuer != accountID || b.Claims.Subject != b.PublicKey {
+			t.Fatalf("new identity %+v", b)
+		}
 	}
 }

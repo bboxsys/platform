@@ -3,6 +3,7 @@ package user
 import (
 	"crypto/ed25519"
 	"crypto/tls"
+	"time"
 )
 
 type Credentials struct {
@@ -11,6 +12,8 @@ type Credentials struct {
 	// NATS
 	JWT  string `json:"jwt"`
 	Seed string `json:"seed"`
+	// Expires is when JWT expires; zero when it does not say.
+	Expires time.Time `json:"expires,omitzero"`
 
 	// HTTP API
 	TrustedAccounts []string `json:"trusted_accounts"`
