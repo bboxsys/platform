@@ -11631,7 +11631,7 @@
           "Auth"
         ],
         "summary": "Create or replace the account's OIDC connection",
-        "description": "Requires the administrator role (or super admin). Defaults are applied before validation; a slug another account uses is a 409. Body at most 64 KiB. Answers the connection without the client secret.",
+        "description": "Requires the administrator role (or super admin). Defaults are applied before validation; a slug another account uses is a 409. Body at most 64 KiB. A body without client_secret keeps the stored one, unless it changes issuer_url, client_id or redirect_uri: then it is a 400 {error, fields} naming the fields, and nothing is stored. Answers the connection without the client secret.",
         "security": [
           {
             "bearerAuth": []

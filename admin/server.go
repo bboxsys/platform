@@ -3854,9 +3854,20 @@ func (adminServer *AdminServer) PutOIDCConnection(w http.ResponseWriter, r *http
 	conn.AccountID = accountID
 
 	// Preserve the stored secret when the caller omits it (so a client that
-	// received the secret-free GET can PUT edits back without resubmitting it).
+	// received the secret-free GET can PUT edits back without resubmitting it),
+	// but only while it goes where it went: a change of issuer, client or
+	// redirect needs the secret again, as an API token's change of
+	// destination does.
 	if conn.ClientSecret == "" {
-		if existing, exErr := adminServer.st.GetOIDCConnectionByAccount(accountID); exErr == nil {
+		if existing, exErr := adminServer.st.GetOIDCConnectionByAccount(accountID); exErr == nil && existing.ClientSecret != "" {
+			if fields := oidcDestinationChanges(existing, &conn); len(fields) > 0 {
+				adminServer.Logger.InfoE().Str("accountID", accountID).Strs("fields", fields).Msg("oidc connection: a change of destination without the secret refused")
+				writeJSONBody(w, http.StatusBadRequest, map[string]any{
+					"error":  "the secret is required to change where it is sent",
+					"fields": fields,
+				})
+				return
+			}
 			conn.ClientSecret = existing.ClientSecret
 		}
 	}
@@ -3876,6 +3887,23 @@ func (adminServer *AdminServer) PutOIDCConnection(w http.ResponseWriter, r *http
 	adminServer.oidc.invalidate(conn.IssuerURL)
 
 	json.NewEncoder(w).Encode(conn.Public())
+}
+
+// oidcDestinationChanges names the fields of an OIDC connection that say
+// where its client secret is sent and differ between the stored connection
+// and an update: issuer_url, client_id and redirect_uri, in that order.
+func oidcDestinationChanges(existing, updated *user.OIDCConnection) []string {
+	var fields []string
+	if existing.IssuerURL != updated.IssuerURL {
+		fields = append(fields, "issuer_url")
+	}
+	if existing.ClientID != updated.ClientID {
+		fields = append(fields, "client_id")
+	}
+	if existing.RedirectURI != updated.RedirectURI {
+		fields = append(fields, "redirect_uri")
+	}
+	return fields
 }
 
 // DELETE /api/v1/oidc/connection

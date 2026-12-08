@@ -406,6 +406,9 @@ other. A credentials file is minted at the call with
 update that changes `id`, `metadata.resource_type`, `metadata.endpoint`,
 `metadata.tags.ai_provider` or an `oidc_*` tag of a credential with a
 secret must carry the secret (`destinationChanges`, 400 with `fields`).
+So must a `PUT /api/v1/oidc/connection` that changes `issuer_url`,
+`client_id` or `redirect_uri` of a connection with a client secret
+(`oidcDestinationChanges`, the same 400).
 
 Every `/api/v1` route is in `admin/openapi.json` (written by hand,
 embedded, exported as `admin.OpenAPI()`) but the document's own route:
