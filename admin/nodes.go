@@ -374,12 +374,7 @@ func (adminServer *AdminServer) revokeNodeKey(h *nodeHub, publicKey string) (boo
 		return false, err
 	}
 	claims.Revoke(publicKey)
-	cutoff := time.Now().Add(-NodeJWTLifetime - 24*time.Hour).Unix()
-	for key, at := range claims.Revocations {
-		if key != jwt.All && at < cutoff {
-			delete(claims.Revocations, key)
-		}
-	}
+	adminServer.pruneRevocations(h.accountID, claims, time.Now().Add(-NodeJWTLifetime-24*time.Hour))
 	if err := adminServer.signAccount(&account, claims); err != nil {
 		return false, err
 	}

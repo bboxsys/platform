@@ -3,11 +3,13 @@ package admin
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/bboxsys/platform/messenger"
 	"github.com/bboxsys/platform/user"
+	"github.com/dgraph-io/badger/v4"
 	"github.com/gorilla/mux"
 	"github.com/nats-io/jwt/v2"
 )
@@ -266,17 +268,31 @@ func (adminServer *AdminServer) revokeIdentity(accountID, publicKey string, at t
 		return err
 	}
 	claims.RevokeAt(publicKey, at)
-	cutoff := time.Now().Add(-adminServer.longestJWTLifetime(accountID)).Unix()
-	for key, ts := range claims.Revocations {
-		if key != jwt.All && ts < cutoff {
-			delete(claims.Revocations, key)
-		}
-	}
+	adminServer.pruneRevocations(accountID, claims, time.Now().Add(-adminServer.longestJWTLifetime(accountID)))
 	if err := adminServer.signAccount(&account, claims); err != nil {
 		return err
 	}
 	adminServer.pushAccountNow(accountID)
 	return nil
+}
+
+// pruneRevocations drops the account's revocations made before cutoff: the
+// JWTs they stop have expired. It keeps jwt.All, and the key of every
+// identity that held a stored token before v0.39.0 (LegacyJWTKeys): a JWT
+// handed out then may carry no expiry, so its revocation never ends. When
+// the set cannot be read, nothing is dropped.
+func (adminServer *AdminServer) pruneRevocations(accountID string, claims *jwt.AccountClaims, cutoff time.Time) {
+	legacy, err := adminServer.st.LegacyJWTKeys(accountID)
+	if err != nil {
+		adminServer.Logger.ErrorE().Err(err).Str("accountID", accountID).Msg("revoke: reading the legacy keys failed; no revocation dropped")
+		return
+	}
+	for key, ts := range claims.Revocations {
+		if key == jwt.All || ts >= cutoff.Unix() || legacy[key] {
+			continue
+		}
+		delete(claims.Revocations, key)
+	}
 }
 
 // identityDeleted revokes a deleted identity's JWTs on NATS. A failure is
@@ -373,9 +389,58 @@ type StoredTokenCounts struct {
 	Users, Agents, Services int
 }
 
+// legacyJWTPrefix is the account-scoped record of LegacyJWTKeys.
+const legacyJWTPrefix = "legacyjwtkeys"
+
+type legacyJWTKeySet struct {
+	Keys []string `json:"keys"`
+}
+
+// LegacyJWTKeys are the public keys of the account's identities that held
+// a stored token when ClearStoredTokens cleared it: the JWTs handed out
+// before v0.39.0 carry no expiry, so a revocation of such a key is never
+// dropped. An account with none answers an empty set.
+func (s *Store) LegacyJWTKeys(accountID string) (map[string]bool, error) {
+	var set legacyJWTKeySet
+	if err := s.GetScoped(accountID, legacyJWTPrefix, "set", &set); err != nil {
+		if errors.Is(err, badger.ErrKeyNotFound) {
+			return map[string]bool{}, nil
+		}
+		return nil, err
+	}
+	keys := make(map[string]bool, len(set.Keys))
+	for _, k := range set.Keys {
+		keys[k] = true
+	}
+	return keys, nil
+}
+
+// addLegacyJWTKeys adds keys to the account's LegacyJWTKeys.
+func (s *Store) addLegacyJWTKeys(accountID string, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	have, err := s.LegacyJWTKeys(accountID)
+	if err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if k != "" {
+			have[k] = true
+		}
+	}
+	set := legacyJWTKeySet{Keys: make([]string, 0, len(have))}
+	for k := range have {
+		set.Keys = append(set.Keys, k)
+	}
+	slices.Sort(set.Keys)
+	return s.PutScoped(accountID, legacyJWTPrefix, "set", &set)
+}
+
 // ClearStoredTokens clears the token earlier versions stored in every
-// user, agent and service record of every account. It is idempotent: a
-// second run finds none.
+// user, agent and service record of every account, and adds the public key
+// of each record it clears to the account's LegacyJWTKeys first. It is
+// idempotent: a second run finds none.
 func (s *Store) ClearStoredTokens() (StoredTokenCounts, error) {
 	var n StoredTokenCounts
 	accounts, err := s.GetAccounts()
@@ -383,6 +448,9 @@ func (s *Store) ClearStoredTokens() (StoredTokenCounts, error) {
 		return n, err
 	}
 	for _, account := range *accounts {
+		if err := s.recordLegacyJWTKeys(account.ID); err != nil {
+			return n, err
+		}
 		users, err := s.GetUsers(account.ID)
 		if err != nil {
 			return n, err
@@ -430,6 +498,40 @@ func (s *Store) ClearStoredTokens() (StoredTokenCounts, error) {
 		}
 	}
 	return n, nil
+}
+
+// recordLegacyJWTKeys adds the public key of every user, agent and service
+// of the account that still holds a stored token to its LegacyJWTKeys.
+func (s *Store) recordLegacyJWTKeys(accountID string) error {
+	var keys []string
+	users, err := s.GetUsers(accountID)
+	if err != nil {
+		return err
+	}
+	for _, u := range *users {
+		if u.Token != "" {
+			keys = append(keys, u.PublicKey)
+		}
+	}
+	agents, err := s.GetAgents(accountID)
+	if err != nil {
+		return err
+	}
+	for _, a := range *agents {
+		if a.Token != "" {
+			keys = append(keys, a.PublicKey)
+		}
+	}
+	services, err := s.GetServices(accountID)
+	if err != nil {
+		return err
+	}
+	for _, sv := range *services {
+		if sv.Token != "" {
+			keys = append(keys, sv.PublicKey)
+		}
+	}
+	return s.addLegacyJWTKeys(accountID, keys)
 }
 
 // clearStoredTokens runs ClearStoredTokens at the start and logs one line

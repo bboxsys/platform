@@ -1321,7 +1321,7 @@ func (s *Store) DeleteAccountData(accountID string) error {
 		"user", "userPassword", "agent", "service",
 		"apitoken", "invitation", "oauth", "activity", "oidcconn",
 		secretPrefix, secretVersionPrefix, secretGrantPrefix, secretAuditPrefix,
-		pairingPrefix, lastSeenPrefix, totpPrefix,
+		pairingPrefix, lastSeenPrefix, totpPrefix, legacyJWTPrefix,
 	}
 	if err := s.deleteTelegramOf(accountID, ""); err != nil {
 		return fmt.Errorf("failed to delete telegram links: %v", err)
