@@ -186,7 +186,7 @@ func TestJetStreamWorkQueueSurvivesRestart(t *testing.T) {
 	nc := connect(t, p, controllerURL(cfg), creds)
 	js, err := jetstream.NewWithDomain(nc, cfg.JetStreamDomain)
 	require.NoError(t, err)
-	_, err = js.CreateStream(ctx, jetstream.StreamConfig{
+	work, err := js.CreateStream(ctx, jetstream.StreamConfig{
 		Name:      "WORK",
 		Subjects:  []string{"work.>"},
 		Retention: jetstream.WorkQueuePolicy,
@@ -200,6 +200,13 @@ func TestJetStreamWorkQueueSurvivesRestart(t *testing.T) {
 	ack, err = js.Publish(ctx, "work.embed", []byte("doc-1"), jetstream.WithMsgID("doc-1:hash"))
 	require.NoError(t, err)
 	require.True(t, ack.Duplicate, "the message id drops a second publish")
+	// The JetStream API stays strict: a request with a field it does not
+	// know is refused, and the stream keeps its message.
+	_, err = nc.Request("$JS.API.STREAM.PURGE.WORK", []byte(`{"name":"x","type":"t"}`), 5*time.Second)
+	require.NoError(t, err)
+	kept, err := work.Info(ctx)
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), kept.State.Msgs, "a request with unknown fields purged the stream")
 	nc.Close()
 	require.NoError(t, ctrl.Close())
 

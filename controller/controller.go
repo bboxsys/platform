@@ -130,6 +130,9 @@ func NewController(controllerConfig ControllerConfig) *Controller {
 		options.JetStreamMaxMemory = controllerConfig.JetStreamMaxMemory
 		options.JetStreamMaxStore = controllerConfig.JetStreamMaxStore
 		options.JetStreamDomain = controllerConfig.JetStreamDomain
+		// The JetStream API stays strict (the server's default): it refuses
+		// a request with fields it does not know.
+		options.NoJetStreamStrict = false
 	}
 	options.TrustedOperators = make([]*jwt.OperatorClaims, 0)
 	operatorClaims, err := jwt.DecodeOperatorClaims(controllerConfig.OperatorJWT)
