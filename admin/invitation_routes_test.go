@@ -26,6 +26,7 @@ func TestInvitationTokenStaysOutOfTheLog(t *testing.T) {
 	as.AddHandlers()
 	admin := makeTokenTestUser(t, as, tenant, "admin@tenant-inv.example.com", []string{user.RoleAdministrator})
 	otherAdmin := makeTokenTestUser(t, as, other, "admin@other-inv.example.com", []string{user.RoleAdministrator})
+	member := makeTokenTestUser(t, as, tenant, "member@tenant-inv.example.com", nil)
 	super := makeTokenTestUser(t, as, as.AdminAccountID(), "super@example.com", []string{user.RoleAdministrator})
 
 	requests := 0
@@ -126,6 +127,13 @@ func TestInvitationTokenStaysOutOfTheLog(t *testing.T) {
 		inv = invite("revoke2@example.com")
 		assert.Equal(t, http.StatusNoContent, send(&super, as.AdminAccountID(), http.MethodDelete, "/api/v1/invitations/"+inv.ID+"?account_id="+tenant, "").Code)
 		assert.Equal(t, http.StatusUnauthorized, send(nil, "", http.MethodDelete, "/api/v1/invitations/"+inv.ID, "").Code)
+
+		// Refused before the handler, as an old console's revoke by token
+		// is when its session has ended: the access line still names the
+		// template.
+		inv = invite("revoke3@example.com")
+		assert.Equal(t, http.StatusUnauthorized, send(nil, "", http.MethodDelete, "/api/v1/invitations/"+inv.Token, "").Code)
+		assert.Equal(t, http.StatusForbidden, send(&member, tenant, http.MethodDelete, "/api/v1/invitations/"+inv.Token, "").Code)
 	})
 
 	require.Eventually(t, func() bool {

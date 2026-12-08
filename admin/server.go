@@ -929,8 +929,13 @@ func (adminServer *AdminServer) AddHandlers() {
 	// Deprecated: the token in the path.
 	adminServer.Router.HandleFunc("/api/v1/invitations/{invitation}", adminServer.GetInvitationByToken).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/invitations/{invitation}/accept", adminServer.AcceptInvitation).Methods("POST")
-	// {invitation} is the invitation's id.
-	adminServer.Router.HandleFunc("/api/v1/invitations/{invitation}", adminServer.auth.RequireAdmin(adminAccountID, adminServer.RevokeInvitation)).Methods("DELETE")
+	// {invitation} is the invitation's id. The template is named before
+	// the wrapper, so an answer it gives (401, 403) logs no token either.
+	revokeInvitation := adminServer.auth.RequireAdmin(adminAccountID, adminServer.RevokeInvitation)
+	adminServer.Router.HandleFunc("/api/v1/invitations/{invitation}", func(w http.ResponseWriter, r *http.Request) {
+		logger.LogPath(r, invitationPathLog)
+		revokeInvitation(w, r)
+	}).Methods("DELETE")
 
 	/////////////////////////////////////////////////////////////////////////////////////////
 	// Log Management (super admin only)
