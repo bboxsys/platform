@@ -57,6 +57,7 @@ type AdminServer struct {
 	aiUsageStore              *AIUsageStore
 	aiUsageStopChan           chan struct{}
 	monitoringPort            int
+	monitoringHost            string
 	configPersist             func(key string, value interface{})
 	branding                  Branding
 	collectors                *Collectors
@@ -1031,6 +1032,8 @@ func (adminServer *AdminServer) InitLogStore(location string, maxEntries int) er
 // SetMonitoringPort sets the NATS monitoring port for the admin server to proxy.
 func (adminServer *AdminServer) SetMonitoringPort(port int) {
 	adminServer.Logger.InfoE().Int("port", port).Msg("setting monitoring port")
+	adminServer.mu.Lock()
+	defer adminServer.mu.Unlock()
 	adminServer.monitoringPort = port
 }
 
