@@ -14,7 +14,6 @@ import (
 	"github.com/bboxsys/platform/logger"
 	"github.com/bboxsys/platform/messenger"
 	"github.com/bboxsys/platform/storemetrics"
-	"github.com/bboxsys/platform/user"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 )
@@ -47,43 +46,18 @@ type Collectors struct {
 
 	mu       sync.Mutex
 	clients  map[string]*messenger.Client // by account ID
-	sessions map[string]collectorSession  // by account ID
+	sessions map[string]*ServiceSession   // by account ID
 	closed   bool
 	// stop ends the claims retry and the drop report; nil when none runs.
 	stop chan struct{}
 }
 
-// collectorSession is what the collectors use of the service session of
-// an account's log_collector identity: the credentials to connect with,
-// kept current on the attached client, and a close.
-//
-// It is the part of AdminServer.NewServiceSession's ServiceSession that
-// the collectors call (contract 1.4); until that type is built,
-// openCollectorSession answers the stored credentials, not renewed.
-type collectorSession interface {
-	Credentials() user.Credentials
-	Attach(mc *messenger.Client)
-	Close()
-}
-
-// storedCollectorSession is a collectorSession over the credentials the
-// store holds, as the collectors used before sessions: it renews nothing.
-type storedCollectorSession struct{ creds user.Credentials }
-
-func (s storedCollectorSession) Credentials() user.Credentials { return s.creds }
-func (storedCollectorSession) Attach(*messenger.Client)        {}
-func (storedCollectorSession) Close()                          {}
-
-// openCollectorSession opens the session of the log_collector identity of
-// an account. When ServiceSession is built it becomes
-// adminServer.NewServiceSession(accountName, collectorService).
-func (col *Collectors) openCollectorSession(accountID, accountName string) (collectorSession, error) {
-	_ = accountName
-	sc, err := col.adminServer.serviceCredentialsForAccount(accountID, collectorService)
-	if err != nil {
-		return nil, err
-	}
-	return storedCollectorSession{creds: *sc}, nil
+// openCollectorSession opens the service session of an account's
+// log_collector identity (contract 1.4): credentials minted now and kept
+// current on the attached client until Close. The account is known by its
+// ID, so none is made.
+func (col *Collectors) openCollectorSession(accountID, accountName string) (*ServiceSession, error) {
+	return col.adminServer.newAccountServiceSession(accountID, accountName, collectorService)
 }
 
 // StartCollectors subscribes to the log and metrics subjects in every
@@ -104,7 +78,7 @@ func (adminServer *AdminServer) StartCollectors(opts CollectorOptions) (*Collect
 		adminServer: adminServer,
 		opts:        opts,
 		clients:     make(map[string]*messenger.Client),
-		sessions:    make(map[string]collectorSession),
+		sessions:    make(map[string]*ServiceSession),
 	}
 	for _, account := range *accounts {
 		col.AddAccount(account.ID, account.Name)
@@ -195,7 +169,7 @@ func (col *Collectors) AddAccount(accountID, accountName string) {
 	col.adminServer.subscribeNodeStatus(accountID, mc.Client.Conn)
 	col.clients[accountID] = mc
 	if col.sessions == nil {
-		col.sessions = make(map[string]collectorSession)
+		col.sessions = make(map[string]*ServiceSession)
 	}
 	col.sessions[accountID] = session
 	l.InfoE().Str("accountID", accountID).Str("account", accountName).Msg("collectors: subscribed to account logs and metrics")
