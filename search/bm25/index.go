@@ -11,6 +11,13 @@
 // own map from record id to whatever the record stands for, and narrows a
 // search with a filter callback.
 //
+// A record may name a group. The index keeps its statistics (record
+// counts, lengths, document frequencies) per group, and a search given a
+// set of groups sees only their records: it scores, counts, filters and
+// corrects spelling as an index of those records alone would. A caller
+// whose readers may see only part of an index (Brian: the scopes of an
+// account) puts each part in its own group.
+//
 // An Index is safe for concurrent use: searches run in parallel and a
 // writer (Add, Remove) waits for them.
 package bm25
@@ -38,10 +45,17 @@ type Field struct {
 type Record struct {
 	ID     string
 	Fields []Field
+	// Group is the set of records whose statistics a search may see
+	// together (Brian: the scope). "" is a group like any other.
+	Group string
 }
 
 // MaxFields is the most fields a record may have.
 const MaxFields = 256
+
+// MaxGroups is the most distinct groups an index holds; Add fails past it.
+// A group whose last record is removed no longer counts.
+const MaxGroups = 65535
 
 // Options configures an index. The zero value is the default tokenizer and
 // the usual BM25 constants.
@@ -75,6 +89,10 @@ type Index struct {
 	deadSlots int
 	totalLen  float64
 
+	groups     []group // by group id; an id is free while its group is empty
+	groupIDs   map[string]uint16
+	freeGroups []uint16
+
 	terms     []term // by term id
 	termIDs   map[string]int32
 	freeTerms []int32
@@ -86,7 +104,15 @@ type doc struct {
 	length  float64
 	weights []float32 // per field
 	terms   []int32   // distinct term ids
+	group   uint16
 	live    bool
+}
+
+// group is the statistics of one group's live records.
+type group struct {
+	name     string
+	live     int
+	totalLen float64
 }
 
 type term struct {
@@ -94,7 +120,33 @@ type term struct {
 	runes int   // rune count, the vocabulary bucket
 	bpos  int32 // position in the bucket
 	used  bool
-	list  postings
+	df    int         // live records holding the term, in every group
+	lists []groupList // one per group holding the term, by group id
+}
+
+// groupList is a term's postings in one group.
+type groupList struct {
+	group uint16
+	postings
+}
+
+// find returns the position of the group's list in t.lists, or where it
+// would go.
+func (t *term) find(g uint16) (int, bool) {
+	if len(t.lists) == 1 && t.lists[0].group == g {
+		return 0, true // most terms are in one group
+	}
+	return slices.BinarySearchFunc(t.lists, g, func(l groupList, g uint16) int { return int(l.group) - int(g) })
+}
+
+// listLocked returns the term's list of the group, adding an empty one
+// when there is none.
+func (t *term) listLocked(g uint16) *postings {
+	i, ok := t.find(g)
+	if !ok {
+		t.lists = slices.Insert(t.lists, i, groupList{group: g})
+	}
+	return &t.lists[i].postings
 }
 
 // postings is one term's records in slot order. Records are appended with
@@ -130,12 +182,13 @@ func (p *postings) positions(i int, buf []uint32) []uint32 {
 // New returns an empty index.
 func New(o Options) *Index {
 	ix := &Index{
-		tok:     o.Tokenizer,
-		k1:      o.K1,
-		b:       o.B,
-		ids:     map[string]int32{},
-		termIDs: map[string]int32{},
-		vocab:   map[int]*bucket{},
+		tok:      o.Tokenizer,
+		k1:       o.K1,
+		b:        o.B,
+		ids:      map[string]int32{},
+		termIDs:  map[string]int32{},
+		vocab:    map[int]*bucket{},
+		groupIDs: map[string]uint16{},
 	}
 	if ix.tok == nil {
 		ix.tok = Tokenize
@@ -164,7 +217,10 @@ type pendingTerm struct {
 }
 
 // Add indexes a record, replacing the record with the same id if there is
-// one. Tokenizing happens before the index is locked.
+// one, its group included: a record that moves to another group takes its
+// statistics with it. Tokenizing happens before the index is locked. Add
+// fails, changing nothing, when the record's group would be one more than
+// MaxGroups.
 func (ix *Index) Add(r Record) error {
 	if r.ID == "" {
 		return errors.New("bm25: record id is empty")
@@ -216,15 +272,27 @@ func (ix *Index) Add(r Record) error {
 
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
-	if slot, ok := ix.ids[r.ID]; ok {
-		ix.removeLocked(slot)
+	old, replacing := ix.ids[r.ID]
+	if _, ok := ix.groupIDs[r.Group]; !ok && len(ix.groupIDs) >= MaxGroups {
+		// Only the removal of the record replaced, the last of its
+		// group, makes room.
+		if !replacing || ix.groups[ix.docs[old].group].live > 1 {
+			return fmt.Errorf("bm25: record %q would make more than %d groups", r.ID, MaxGroups)
+		}
 	}
+	if replacing {
+		ix.removeLocked(old)
+	}
+	// Looked up after the removal, which frees the group it emptied.
+	gid := ix.groupLocked(r.Group)
 	slot := int32(len(ix.docs))
-	d := doc{id: r.ID, length: length, weights: weights, live: true, terms: make([]int32, 0, len(pending))}
+	d := doc{id: r.ID, length: length, weights: weights, live: true, group: gid, terms: make([]int32, 0, len(pending))}
 	for i := range pending {
 		pt := &pending[i]
 		tid := ix.termLocked(pt.text)
-		l := &ix.terms[tid].list
+		t := &ix.terms[tid]
+		t.df++
+		l := t.listLocked(gid)
 		l.slots = append(l.slots, slot)
 		l.tf = append(l.tf, pt.tf)
 		l.pos = append(l.pos, pt.enc...)
@@ -235,7 +303,28 @@ func (ix *Index) Add(r Record) error {
 	ix.ids[r.ID] = slot
 	ix.live++
 	ix.totalLen += length
+	g := &ix.groups[gid]
+	g.live++
+	g.totalLen += length
 	return nil
+}
+
+// groupLocked returns the id of a group, adding it when it is new.
+func (ix *Index) groupLocked(name string) uint16 {
+	if gid, ok := ix.groupIDs[name]; ok {
+		return gid
+	}
+	var gid uint16
+	if n := len(ix.freeGroups); n > 0 {
+		gid = ix.freeGroups[n-1]
+		ix.freeGroups = ix.freeGroups[:n-1]
+	} else {
+		gid = uint16(len(ix.groups))
+		ix.groups = append(ix.groups, group{})
+	}
+	ix.groups[gid] = group{name: strings.Clone(name)}
+	ix.groupIDs[ix.groups[gid].name] = gid
+	return gid
 }
 
 // Remove drops the record with the given id and reports whether there was
@@ -284,6 +373,27 @@ func (ix *Index) Stats() Stats {
 	return Stats{Records: ix.live, Terms: len(ix.termIDs), AvgLength: ix.avgLen()}
 }
 
+// StatsOf is Stats over the records of the groups (nil: every group).
+// Terms counts the words held by at least one of those records.
+func (ix *Index) StatsOf(groups []string) Stats {
+	if groups == nil {
+		return ix.Stats()
+	}
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	v := ix.view(groups, make([]bool, len(ix.groups)), nil)
+	st := Stats{Records: v.live, AvgLength: v.avg}
+	if v.live == 0 {
+		return st
+	}
+	for i := range ix.terms {
+		if t := &ix.terms[i]; t.used && v.docFreq(t) > 0 {
+			st.Terms++
+		}
+	}
+	return st
+}
+
 // DocFreq returns how many records contain the term (in the tokenizer's
 // form).
 func (ix *Index) DocFreq(term string) int {
@@ -293,7 +403,107 @@ func (ix *Index) DocFreq(term string) int {
 	if !ok {
 		return 0
 	}
-	return ix.terms[tid].list.docFreq()
+	return ix.terms[tid].df
+}
+
+// DocFreqIn is DocFreq over the records of the groups (nil: every group).
+func (ix *Index) DocFreqIn(term string, groups []string) int {
+	if groups == nil {
+		return ix.DocFreq(term)
+	}
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	tid, ok := ix.termIDs[term]
+	if !ok {
+		return 0
+	}
+	v := ix.view(groups, make([]bool, len(ix.groups)), nil)
+	return v.docFreq(&ix.terms[tid])
+}
+
+// view is the part of the index one search sees: every group, or the
+// groups marked in vis.
+type view struct {
+	vis  []bool   // by group id; nil sees every group
+	set  []uint16 // the visible group ids, in the order given
+	live int
+	avg  float64
+}
+
+// view marks the named groups in vis, which must be all false and as long
+// as ix.groups, and sums their statistics. Unknown names are ignored. set
+// receives the visible ids.
+func (ix *Index) view(groups []string, vis []bool, set []uint16) view {
+	v := view{vis: vis, set: set}
+	total := 0.0
+	for _, name := range groups {
+		gid, ok := ix.groupIDs[name]
+		if !ok || vis[gid] {
+			continue
+		}
+		vis[gid] = true
+		v.set = append(v.set, gid)
+		v.live += ix.groups[gid].live
+		total += ix.groups[gid].totalLen
+	}
+	if v.live > 0 {
+		v.avg = total / float64(v.live)
+	}
+	return v
+}
+
+// lists appends the term's lists of the visible groups to out.
+func (v *view) lists(t *term, out []*groupList) []*groupList {
+	switch {
+	case v.vis == nil:
+		for i := range t.lists {
+			out = append(out, &t.lists[i])
+		}
+	case len(v.set)*8 < len(t.lists):
+		// Few groups visible among many: look each one up.
+		for _, g := range v.set {
+			if i, ok := t.find(g); ok {
+				out = append(out, &t.lists[i])
+			}
+		}
+	default:
+		for i := range t.lists {
+			if v.vis[t.lists[i].group] {
+				out = append(out, &t.lists[i])
+			}
+		}
+	}
+	return out
+}
+
+// docFreq is the number of visible records holding the term.
+func (v *view) docFreq(t *term) int {
+	if v.vis == nil {
+		return t.df
+	}
+	n := 0
+	if len(v.set)*8 < len(t.lists) {
+		for _, g := range v.set {
+			if i, ok := t.find(g); ok {
+				n += t.lists[i].docFreq()
+			}
+		}
+		return n
+	}
+	for i := range t.lists {
+		if v.vis[t.lists[i].group] {
+			n += t.lists[i].docFreq()
+		}
+	}
+	return n
+}
+
+// list returns the term's postings of one group, nil when it has none.
+func (t *term) list(g uint16) *postings {
+	if i, ok := t.find(g); ok {
+		return &t.lists[i].postings
+	}
+	return nil
 }
 
 func (ix *Index) avgLen() float64 {
@@ -336,17 +546,32 @@ func (ix *Index) removeLocked(slot int32) {
 	if ix.live == 0 {
 		ix.totalLen = 0 // no drift carried into the next records
 	}
+	g := &ix.groups[d.group]
+	g.live--
+	g.totalLen -= d.length
+	if g.live == 0 {
+		// Every list of the group emptied with its last record below,
+		// so nothing refers to the id any more.
+		delete(ix.groupIDs, g.name)
+		*g = group{}
+		ix.freeGroups = append(ix.freeGroups, d.group)
+	}
 	for _, tid := range d.terms {
 		t := &ix.terms[tid]
-		t.list.dead++
+		t.df--
+		i, _ := t.find(d.group)
+		l := &t.lists[i].postings
+		l.dead++
 		switch {
-		case t.list.docFreq() == 0:
+		case t.df == 0:
 			ix.vocabRemove(tid)
 			delete(ix.termIDs, t.text)
 			ix.terms[tid] = term{}
 			ix.freeTerms = append(ix.freeTerms, tid)
-		case t.list.dead >= 8 && t.list.dead*2 > len(t.list.slots):
-			ix.compactList(&t.list, nil)
+		case l.docFreq() == 0:
+			t.lists = slices.Delete(t.lists, i, i+1)
+		case l.dead >= 8 && l.dead*2 > len(l.slots):
+			ix.compactList(l, nil)
 		}
 	}
 	d.terms = nil
@@ -397,8 +622,9 @@ func (ix *Index) renumber() {
 		}
 	}
 	for tid := range ix.terms {
-		if ix.terms[tid].used {
-			ix.compactList(&ix.terms[tid].list, renum)
+		t := &ix.terms[tid]
+		for i := range t.lists {
+			ix.compactList(&t.lists[i].postings, renum)
 		}
 	}
 	ix.docs = docs

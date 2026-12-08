@@ -552,7 +552,7 @@ func BenchmarkVariants(b *testing.B) {
 	for _, w := range []string{"kubernetes", "receive", "deployment"} {
 		b.Run(w, func(b *testing.B) {
 			for range b.N {
-				ix.variants(w)
+				ix.variants(w, &view{})
 			}
 		})
 	}

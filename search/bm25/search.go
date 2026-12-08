@@ -40,6 +40,16 @@ type SearchOptions struct {
 	// 1/(1+edits) of what the word would score, so exact matches stay
 	// ahead. 0 turns expansion off.
 	ExpandBelow int
+	// Groups, when not nil, is the set of groups the search sees. A record
+	// of another group is neither scored, counted, filtered nor a source of
+	// a spelling variant. Nil sees every group. Empty sees nothing.
+	//
+	// The search then ranks as an index of the visible records alone
+	// would: the record count, the average length and every term's and
+	// phrase's document frequency are those of the visible groups, and a
+	// spelling variant is a word one of their records holds, ordered by
+	// its document frequency among them.
+	Groups []string
 }
 
 // Hit is one search result.
@@ -96,6 +106,10 @@ type scratch struct {
 	filtSet []int32
 	pairs   []slotTF
 	pos     [][]uint32
+	vis     []bool // by group id, the visible groups
+	visSet  []uint16
+	lists   []*groupList
+	phrase  []*postings
 }
 
 var scratchPool = sync.Pool{New: func() any { return &scratch{} }}
@@ -129,6 +143,10 @@ func (s *scratch) release() {
 		s.filt[t] = 0
 	}
 	s.exclSet, s.filtSet = s.exclSet[:0], s.filtSet[:0]
+	for _, g := range s.visSet {
+		s.vis[g] = false
+	}
+	s.visSet = s.visSet[:0]
 	scratchPool.Put(s)
 }
 
@@ -158,6 +176,10 @@ func (ix *Index) Search(q Query, o SearchOptions) Result {
 		return Result{}
 	}
 
+	if o.Groups != nil && len(o.Groups) == 0 {
+		return Result{}
+	}
+
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
 	if ix.live == 0 {
@@ -165,9 +187,20 @@ func (ix *Index) Search(q Query, o SearchOptions) Result {
 	}
 	s := getScratch(len(ix.docs))
 	defer s.release()
+	v := view{live: ix.live, avg: ix.avgLen()}
+	if o.Groups != nil {
+		if len(s.vis) < len(ix.groups) {
+			s.vis = make([]bool, len(ix.groups))
+		}
+		v = ix.view(o.Groups, s.vis, s.visSet[:0])
+		s.visSet = v.set
+		if v.live == 0 {
+			return Result{}
+		}
+	}
 
 	for _, p := range neg {
-		s.pairs = ix.match(p, s.pairs[:0], s)
+		s.pairs = ix.match(p, s.pairs[:0], s, &v)
 		for _, m := range s.pairs {
 			if !s.excl[m.slot] {
 				s.excl[m.slot] = true
@@ -177,11 +210,11 @@ func (ix *Index) Search(q Query, o SearchOptions) Result {
 	}
 
 	var res Result
-	cands := ix.evaluate(pos, o, s)
+	cands := ix.evaluate(pos, o, s, &v)
 	if o.ExpandBelow > 0 && len(cands) < o.ExpandBelow && len(neg) == 0 {
-		if wider, expanded := ix.expand(pos); expanded != nil {
+		if wider, expanded := ix.expand(pos, &v); expanded != nil {
 			s.resetTouched()
-			cands = ix.evaluate(wider, o, s)
+			cands = ix.evaluate(wider, o, s, &v)
 			res.Expanded = expanded
 		}
 	}
@@ -210,15 +243,16 @@ func normalize(p Phrase) Phrase {
 	return out
 }
 
-// evaluate scores every record matching a positive clause, drops excluded
-// and filtered records, and returns the candidates the Match mode keeps.
-func (ix *Index) evaluate(clauses []evalClause, o SearchOptions, s *scratch) []candidate {
-	n := float64(ix.live)
-	avg := ix.avgLen()
+// evaluate scores every visible record matching a positive clause, drops
+// excluded and filtered records, and returns the candidates the Match mode
+// keeps.
+func (ix *Index) evaluate(clauses []evalClause, o SearchOptions, s *scratch, v *view) []candidate {
+	n := float64(v.live)
+	avg := v.avg
 	for ci, c := range clauses {
 		bit := uint64(1) << ci
 		for _, a := range c {
-			s.pairs = ix.match(a.phrase, s.pairs[:0], s)
+			s.pairs = ix.match(a.phrase, s.pairs[:0], s, v)
 			if len(s.pairs) == 0 {
 				continue
 			}
@@ -265,32 +299,29 @@ func (ix *Index) evaluate(clauses []evalClause, o SearchOptions, s *scratch) []c
 	return cands
 }
 
-// match appends every live record containing the phrase, with the
-// phrase's weighted frequency in it, in slot order. Its length is the
-// phrase's document frequency.
-func (ix *Index) match(p Phrase, out []slotTF, s *scratch) []slotTF {
+// match appends every visible live record containing the phrase, with the
+// phrase's weighted frequency in it, in slot order within each group. Its
+// length is the phrase's document frequency among the visible records.
+func (ix *Index) match(p Phrase, out []slotTF, s *scratch, v *view) []slotTF {
 	if len(p) == 1 {
 		tid, ok := ix.termIDs[p[0].Term]
 		if !ok {
 			return out
 		}
-		l := &ix.terms[tid].list
-		for i, slot := range l.slots {
-			if ix.docs[slot].live {
-				out = append(out, slotTF{slot: slot, tf: l.tf[i]})
+		s.lists = v.lists(&ix.terms[tid], s.lists[:0])
+		for _, l := range s.lists {
+			for i, slot := range l.slots {
+				if ix.docs[slot].live {
+					out = append(out, slotTF{slot: slot, tf: l.tf[i]})
+				}
 			}
 		}
 		return out
 	}
 
-	// Distinct terms of the phrase, each with its list and a cursor.
-	type src struct {
-		l      *postings
-		cursor int
-		at     int // entry of the current record
-	}
-	var srcs []src
-	which := make([]int, len(p)) // token -> source
+	// The distinct terms of the phrase; which maps a token to its term.
+	var terms []*term
+	which := make([]int, len(p))
 	byTerm := map[string]int{}
 	for i, t := range p {
 		j, ok := byTerm[t.Term]
@@ -299,11 +330,50 @@ func (ix *Index) match(p Phrase, out []slotTF, s *scratch) []slotTF {
 			if !ok {
 				return out
 			}
-			j = len(srcs)
+			j = len(terms)
 			byTerm[t.Term] = j
-			srcs = append(srcs, src{l: &ix.terms[tid].list})
+			terms = append(terms, &ix.terms[tid])
 		}
 		which[i] = j
+	}
+	// A phrase matches within one group: every term must have a list
+	// there. The term in the fewest groups leads.
+	lead := 0
+	for j := range terms {
+		if len(terms[j].lists) < len(terms[lead].lists) {
+			lead = j
+		}
+	}
+	s.lists = v.lists(terms[lead], s.lists[:0])
+	for _, gl := range s.lists {
+		s.phrase = s.phrase[:0]
+		for j := range terms {
+			if j == lead {
+				s.phrase = append(s.phrase, &gl.postings)
+			} else if l := terms[j].list(gl.group); l != nil {
+				s.phrase = append(s.phrase, l)
+			} else {
+				break
+			}
+		}
+		if len(s.phrase) == len(terms) {
+			out = ix.matchLists(p, which, s.phrase, out, s)
+		}
+	}
+	return out
+}
+
+// matchLists appends the records of one group that hold the phrase, given
+// the group's list of each distinct term of the phrase.
+func (ix *Index) matchLists(p Phrase, which []int, lists []*postings, out []slotTF, s *scratch) []slotTF {
+	type src struct {
+		l      *postings
+		cursor int
+		at     int // entry of the current record
+	}
+	srcs := make([]src, len(lists))
+	for j, l := range lists {
+		srcs[j].l = l
 	}
 	driver := 0
 	for j := range srcs {
@@ -378,8 +448,9 @@ next:
 }
 
 // expand widens each plain term of the positive clauses with its
-// vocabulary variants. It returns nil maps when nothing was added.
-func (ix *Index) expand(clauses []evalClause) ([]evalClause, map[string][]string) {
+// vocabulary variants among the visible records. It returns nil maps when
+// nothing was added.
+func (ix *Index) expand(clauses []evalClause, v *view) ([]evalClause, map[string][]string) {
 	var expanded map[string][]string
 	out := make([]evalClause, len(clauses))
 	for ci, c := range clauses {
@@ -395,13 +466,13 @@ func (ix *Index) expand(clauses []evalClause) ([]evalClause, map[string][]string
 				continue
 			}
 			word := a.phrase[0].Term
-			for _, v := range ix.variants(word) {
-				text := ix.terms[v.tid].text
+			for _, vr := range ix.variants(word, v) {
+				text := ix.terms[vr.tid].text
 				if have[text] {
 					continue
 				}
 				have[text] = true
-				out[ci] = append(out[ci], evalAlt{phrase: Phrase{{Term: text}}, factor: a.factor / float64(1+v.dist)})
+				out[ci] = append(out[ci], evalAlt{phrase: Phrase{{Term: text}}, factor: a.factor / float64(1+vr.dist)})
 				if expanded == nil {
 					expanded = map[string][]string{}
 				}
