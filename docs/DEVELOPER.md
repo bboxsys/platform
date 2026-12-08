@@ -365,7 +365,14 @@ user's `tokens_valid_after` to now and write the revocation at
 account issues are dropped at the next write, except `jwt.All` and the
 keys of the account's legacy set (`Store.LegacyJWTKeys`: every identity
 whose stored token the first start of v0.39.0 cleared, since a JWT handed
-out before may carry no expiry). Revoking sessions does not unlink
+out before may carry no expiry). The clearing also revokes those keys
+on NATS at the moment of the clearing less a second
+(`revokeLegacyJWTs`), so a stored token or credentials file handed out
+before v0.39.0 no longer connects while a JWT minted after does: a
+user's and a service's at once (their JWTs are minted afresh after the
+start), an agent's 24 h and a minute later, once its paired JWT has
+renewed. A key still pending is kept in the legacy set and revoked at the
+next start if the admin stops first. Revoking sessions does not unlink
 Telegram.
 
 `UserToken(accountID, userID string, ttl time.Duration) (string, error)`

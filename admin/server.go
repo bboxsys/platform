@@ -48,6 +48,11 @@ type AdminServer struct {
 	// accountClaimsMu orders the read, change and signing of an account's
 	// JWT by revokeIdentity.
 	accountClaimsMu sync.Mutex
+	// legacyRevoke is the timer of the next legacy JWT revocation that is
+	// due (sessions.go, revokeLegacyJWTs); nil when none is pending.
+	legacyRevoke   *time.Timer
+	legacyRevokeMu sync.Mutex
+	legacyClosed   bool
 	// aiSession keeps the assistant's gateway identity's credentials
 	// (ai_gateway.go); nil until first used.
 	aiSession                 *ServiceSession
@@ -104,6 +109,7 @@ func (adminServer *AdminServer) Ready() bool {
 }
 
 func (adminServer *AdminServer) Close() {
+	adminServer.stopLegacyRevocations()
 	// No renewal of the assistant's identity runs while the store closes.
 	adminServer.closeAISession()
 	// Before the collectors: the gateway's default connections are theirs.

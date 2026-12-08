@@ -251,7 +251,16 @@ func (adminServer *AdminServer) longestJWTLifetime(accountID string) time.Durati
 // older than the longest JWT lifetime the account issues, signs the
 // account again and pushes it, as revokeNodeKey does.
 func (adminServer *AdminServer) revokeIdentity(accountID, publicKey string, at time.Time) error {
-	if accountID == "" || publicKey == "" {
+	if publicKey == "" {
+		return nil
+	}
+	return adminServer.revokeKeys(accountID, []string{publicKey}, at)
+}
+
+// revokeKeys is revokeIdentity for several keys of one account, in one
+// signing and one push.
+func (adminServer *AdminServer) revokeKeys(accountID string, publicKeys []string, at time.Time) error {
+	if accountID == "" || len(publicKeys) == 0 {
 		return nil
 	}
 	adminServer.accountClaimsMu.Lock()
@@ -267,7 +276,11 @@ func (adminServer *AdminServer) revokeIdentity(accountID, publicKey string, at t
 	if err != nil {
 		return err
 	}
-	claims.RevokeAt(publicKey, at)
+	for _, publicKey := range publicKeys {
+		if publicKey != "" {
+			claims.RevokeAt(publicKey, at)
+		}
+	}
 	adminServer.pruneRevocations(accountID, claims, time.Now().Add(-adminServer.longestJWTLifetime(accountID)))
 	if err := adminServer.signAccount(&account, claims); err != nil {
 		return err
@@ -394,6 +407,20 @@ const legacyJWTPrefix = "legacyjwtkeys"
 
 type legacyJWTKeySet struct {
 	Keys []string `json:"keys"`
+	// ClearedAt is when ClearStoredTokens first cleared a stored token of
+	// the account, in Unix seconds.
+	ClearedAt int64 `json:"cleared_at,omitempty"`
+	// Pending are the keys whose revocation is not written yet, with the
+	// kind of their identity (user, agent or service).
+	Pending map[string]string `json:"pending,omitempty"`
+}
+
+func (s *Store) legacyJWTKeySet(accountID string) (legacyJWTKeySet, error) {
+	var set legacyJWTKeySet
+	if err := s.GetScoped(accountID, legacyJWTPrefix, "set", &set); err != nil && !errors.Is(err, badger.ErrKeyNotFound) {
+		return set, err
+	}
+	return set, nil
 }
 
 // LegacyJWTKeys are the public keys of the account's identities that held
@@ -415,31 +442,43 @@ func (s *Store) LegacyJWTKeys(accountID string) (map[string]bool, error) {
 	return keys, nil
 }
 
-// addLegacyJWTKeys adds keys to the account's LegacyJWTKeys.
-func (s *Store) addLegacyJWTKeys(accountID string, keys []string) error {
+// addLegacyJWTKeys adds keys (public key to kind) to the account's
+// LegacyJWTKeys and to the keys whose revocation is pending, and sets
+// ClearedAt when it is not set yet.
+func (s *Store) addLegacyJWTKeys(accountID string, keys map[string]string, now time.Time) error {
 	if len(keys) == 0 {
 		return nil
 	}
-	have, err := s.LegacyJWTKeys(accountID)
+	set, err := s.legacyJWTKeySet(accountID)
 	if err != nil {
 		return err
 	}
-	for _, k := range keys {
-		if k != "" {
-			have[k] = true
-		}
+	have := map[string]bool{}
+	for _, k := range set.Keys {
+		have[k] = true
 	}
-	set := legacyJWTKeySet{Keys: make([]string, 0, len(have))}
-	for k := range have {
+	if set.Pending == nil {
+		set.Pending = map[string]string{}
+	}
+	for k, kind := range keys {
+		if k == "" || have[k] {
+			continue
+		}
+		have[k] = true
 		set.Keys = append(set.Keys, k)
+		set.Pending[k] = kind
 	}
 	slices.Sort(set.Keys)
+	if set.ClearedAt == 0 {
+		set.ClearedAt = now.Unix()
+	}
 	return s.PutScoped(accountID, legacyJWTPrefix, "set", &set)
 }
 
 // ClearStoredTokens clears the token earlier versions stored in every
 // user, agent and service record of every account, and adds the public key
-// of each record it clears to the account's LegacyJWTKeys first. It is
+// of each record it clears to the account's LegacyJWTKeys first, with its
+// revocation pending (AdminServer.revokeLegacyJWTs writes it). It is
 // idempotent: a second run finds none.
 func (s *Store) ClearStoredTokens() (StoredTokenCounts, error) {
 	var n StoredTokenCounts
@@ -447,8 +486,9 @@ func (s *Store) ClearStoredTokens() (StoredTokenCounts, error) {
 	if err != nil {
 		return n, err
 	}
+	now := time.Now()
 	for _, account := range *accounts {
-		if err := s.recordLegacyJWTKeys(account.ID); err != nil {
+		if err := s.recordLegacyJWTKeys(account.ID, now); err != nil {
 			return n, err
 		}
 		users, err := s.GetUsers(account.ID)
@@ -502,15 +542,15 @@ func (s *Store) ClearStoredTokens() (StoredTokenCounts, error) {
 
 // recordLegacyJWTKeys adds the public key of every user, agent and service
 // of the account that still holds a stored token to its LegacyJWTKeys.
-func (s *Store) recordLegacyJWTKeys(accountID string) error {
-	var keys []string
+func (s *Store) recordLegacyJWTKeys(accountID string, now time.Time) error {
+	keys := map[string]string{}
 	users, err := s.GetUsers(accountID)
 	if err != nil {
 		return err
 	}
 	for _, u := range *users {
 		if u.Token != "" {
-			keys = append(keys, u.PublicKey)
+			keys[u.PublicKey] = IdentityKindUser
 		}
 	}
 	agents, err := s.GetAgents(accountID)
@@ -519,7 +559,7 @@ func (s *Store) recordLegacyJWTKeys(accountID string) error {
 	}
 	for _, a := range *agents {
 		if a.Token != "" {
-			keys = append(keys, a.PublicKey)
+			keys[a.PublicKey] = IdentityKindAgent
 		}
 	}
 	services, err := s.GetServices(accountID)
@@ -528,10 +568,10 @@ func (s *Store) recordLegacyJWTKeys(accountID string) error {
 	}
 	for _, sv := range *services {
 		if sv.Token != "" {
-			keys = append(keys, sv.PublicKey)
+			keys[sv.PublicKey] = IdentityKindService
 		}
 	}
-	return s.addLegacyJWTKeys(accountID, keys)
+	return s.addLegacyJWTKeys(accountID, keys, now)
 }
 
 // clearStoredTokens runs ClearStoredTokens at the start and logs one line
@@ -543,4 +583,105 @@ func (adminServer *AdminServer) clearStoredTokens() {
 		event = adminServer.Logger.ErrorE().Err(err)
 	}
 	event.Int("users", n.Users).Int("agents", n.Agents).Int("services", n.Services).Msg("initialize: stored identity tokens cleared")
+	adminServer.revokeLegacyJWTs()
+}
+
+// legacyAgentRevocationDelay is how long after the clearing an agent's
+// legacy revocation waits: the JWTs a paired agent held then expire within
+// it, and the agent has renewed, so the revocation ends only the stored
+// tokens handed out before, which carry no expiry.
+var legacyAgentRevocationDelay = max(HostJWTLifetime, KubernetesJWTLifetime) + time.Minute
+
+// revokeLegacyJWTs writes the pending revocations of LegacyJWTKeys into
+// each account's JWT at ClearedAt - 1, so that a JWT handed out before
+// v0.39.0 (a stored token or a credentials file, with no expiry) no longer
+// connects to NATS, while one minted from the clearing on does. A user's
+// and a service's are due at once: their JWTs are minted afresh after the
+// start. An agent's is due legacyAgentRevocationDelay after the clearing,
+// so a paired agent is not cut off before it has renewed. A timer runs it
+// again at the next due time; a failure leaves the key pending for the
+// next start.
+func (adminServer *AdminServer) revokeLegacyJWTs() {
+	accounts, err := adminServer.st.GetAccounts()
+	if err != nil {
+		adminServer.Logger.ErrorE().Err(err).Msg("revoke: legacy JWTs: reading the accounts failed")
+		return
+	}
+	now := time.Now()
+	var next time.Time
+	for _, account := range *accounts {
+		set, err := adminServer.st.legacyJWTKeySet(account.ID)
+		if err != nil {
+			adminServer.Logger.ErrorE().Err(err).Str("accountID", account.ID).Msg("revoke: legacy JWTs: reading the set failed")
+			continue
+		}
+		if len(set.Pending) == 0 {
+			continue
+		}
+		cleared := time.Unix(set.ClearedAt, 0)
+		var due []string
+		counts := map[string]int{}
+		for key, kind := range set.Pending {
+			at := cleared
+			if kind == IdentityKindAgent {
+				at = cleared.Add(legacyAgentRevocationDelay)
+			}
+			if now.Before(at) {
+				if next.IsZero() || at.Before(next) {
+					next = at
+				}
+				continue
+			}
+			due = append(due, key)
+			counts[kind]++
+		}
+		if len(due) == 0 {
+			continue
+		}
+		slices.Sort(due)
+		if err := adminServer.revokeKeys(account.ID, due, cleared.Add(-time.Second)); err != nil {
+			adminServer.Logger.ErrorE().Err(err).Str("accountID", account.ID).Int("keys", len(due)).Msg("revoke: legacy JWTs: writing the revocations failed; left pending")
+			continue
+		}
+		if err := adminServer.st.dropPendingLegacyKeys(account.ID, due); err != nil {
+			adminServer.Logger.ErrorE().Err(err).Str("accountID", account.ID).Msg("revoke: legacy JWTs: updating the set failed")
+		}
+		adminServer.Logger.InfoE().Str("accountID", account.ID).Int("users", counts[IdentityKindUser]).
+			Int("agents", counts[IdentityKindAgent]).Int("services", counts[IdentityKindService]).
+			Msg("revoke: JWTs handed out before the stored tokens were cleared")
+	}
+	adminServer.legacyRevokeMu.Lock()
+	defer adminServer.legacyRevokeMu.Unlock()
+	if adminServer.legacyRevoke != nil {
+		adminServer.legacyRevoke.Stop()
+		adminServer.legacyRevoke = nil
+	}
+	if !next.IsZero() && !adminServer.legacyClosed {
+		adminServer.legacyRevoke = time.AfterFunc(time.Until(next), adminServer.revokeLegacyJWTs)
+	}
+}
+
+// stopLegacyRevocations stops the timer of revokeLegacyJWTs; the pending
+// keys stay in the store for the next start.
+func (adminServer *AdminServer) stopLegacyRevocations() {
+	adminServer.legacyRevokeMu.Lock()
+	defer adminServer.legacyRevokeMu.Unlock()
+	adminServer.legacyClosed = true
+	if adminServer.legacyRevoke != nil {
+		adminServer.legacyRevoke.Stop()
+		adminServer.legacyRevoke = nil
+	}
+}
+
+// dropPendingLegacyKeys removes keys from the account's pending legacy
+// revocations; they stay in LegacyJWTKeys.
+func (s *Store) dropPendingLegacyKeys(accountID string, keys []string) error {
+	set, err := s.legacyJWTKeySet(accountID)
+	if err != nil {
+		return err
+	}
+	for _, k := range keys {
+		delete(set.Pending, k)
+	}
+	return s.PutScoped(accountID, legacyJWTPrefix, "set", &set)
 }
