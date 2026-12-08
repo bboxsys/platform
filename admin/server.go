@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2854,6 +2855,47 @@ func applyAPITokenUpdate(existing, update *APIToken) {
 	existing.UpdatedAt = time.Now()
 }
 
+// destinationChanges names the fields that say where a credential's secret
+// is sent and differ between the stored record and the updated one: id,
+// metadata.resource_type, metadata.endpoint, metadata.tags.ai_provider and
+// every metadata.tags.oidc_* key added, removed or changed, in that order.
+// Names only, never values.
+func destinationChanges(existing, updated *APIToken) []string {
+	var fields []string
+	if existing.ID != updated.ID {
+		fields = append(fields, "id")
+	}
+	if existing.Metadata.ResourceType != updated.Metadata.ResourceType {
+		fields = append(fields, "metadata.resource_type")
+	}
+	if existing.Metadata.Endpoint != updated.Metadata.Endpoint {
+		fields = append(fields, "metadata.endpoint")
+	}
+	if existing.Metadata.Tags["ai_provider"] != updated.Metadata.Tags["ai_provider"] {
+		fields = append(fields, "metadata.tags.ai_provider")
+	}
+	var oidc []string
+	for k := range existing.Metadata.Tags {
+		if strings.HasPrefix(k, "oidc_") {
+			oidc = append(oidc, k)
+		}
+	}
+	for k := range updated.Metadata.Tags {
+		if _, ok := existing.Metadata.Tags[k]; !ok && strings.HasPrefix(k, "oidc_") {
+			oidc = append(oidc, k)
+		}
+	}
+	slices.Sort(oidc)
+	for _, k := range oidc {
+		a, inA := existing.Metadata.Tags[k]
+		b, inB := updated.Metadata.Tags[k]
+		if inA != inB || a != b {
+			fields = append(fields, "metadata.tags."+k)
+		}
+	}
+	return fields
+}
+
 // createAPIToken validates and stores a new token in the given scope and
 // writes the 201 response. Name conflicts within the scope are rejected.
 func (adminServer *AdminServer) createAPIToken(w http.ResponseWriter, r *http.Request, scope APITokenScope, op string) {
@@ -2900,7 +2942,19 @@ func (adminServer *AdminServer) updateAPIToken(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
-	applyAPITokenUpdate(existing, update)
+	updated := *existing
+	applyAPITokenUpdate(&updated, update)
+	if existing.Token != "" && (update.Token == "" || update.Token == APITokenMaskedSecret) {
+		if fields := destinationChanges(existing, &updated); len(fields) > 0 {
+			adminServer.Logger.InfoE().Str("op", op).Str("name", existing.Name).Strs("fields", fields).Msg("apitoken: a change of destination without the secret refused")
+			writeJSONBody(w, http.StatusBadRequest, map[string]any{
+				"error":  "the secret is required to change where it is sent",
+				"fields": fields,
+			})
+			return
+		}
+	}
+	*existing = updated
 	if err := adminServer.st.PutAPIToken(accountID, existing); err != nil {
 		adminServer.writeAPITokenError(w, err, op)
 		return

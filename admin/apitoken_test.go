@@ -384,7 +384,7 @@ func TestAPITokenHandlers(t *testing.T) {
 	})
 
 	t.Run("update preserves the secret when absent or masked", func(t *testing.T) {
-		for _, body := range []string{`{"id":"renamed"}`, `{"token":"` + APITokenMaskedSecret + `"}`, `{"token":""}`} {
+		for _, body := range []string{`{"id":"me@x"}`, `{"token":"` + APITokenMaskedSecret + `"}`, `{"token":""}`} {
 			rr := do(member, bearer(adminServer.UpdateAPIToken), http.MethodPut, "/api/v1/apitokens/mine", body, nameVar("mine"))
 			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 			stored, err := adminServer.Store().GetAPIToken(tenant, member.user.PublicKey, "mine")
@@ -417,11 +417,11 @@ func TestAPITokenHandlers(t *testing.T) {
 		}{
 			{"list", member, bearer(adminServer.GetAPITokens), http.MethodGet, "/api/v1/apitokens", "", nil},
 			{"get", member, bearer(adminServer.GetAPIToken), http.MethodGet, "/api/v1/apitokens/mine", "", nameVar("mine")},
-			{"update", member, bearer(adminServer.UpdateAPIToken), http.MethodPut, "/api/v1/apitokens/mine", `{"id":"y"}`, nameVar("mine")},
+			{"update", member, bearer(adminServer.UpdateAPIToken), http.MethodPut, "/api/v1/apitokens/mine", `{"id":"me@x"}`, nameVar("mine")},
 			{"create", member, bearer(adminServer.CreateAPIToken), http.MethodPost, "/api/v1/apitokens", `{"name":"fresh","type":"custom","token":"` + testSecret + `"}`, nil},
 			{"account list", member, bearer(adminServer.GetAccountAPITokens), http.MethodGet, "/api/v1/accounts/me/apitokens", "", nil},
 			{"account get", member, bearer(adminServer.GetAccountAPIToken), http.MethodGet, "/api/v1/accounts/me/apitokens/controller", "", nameVar("controller")},
-			{"account update", admin, requireAdmin(adminServer.UpdateAccountAPIToken), http.MethodPut, "/api/v1/accounts/me/apitokens/controller", `{"id":"z"}`, nameVar("controller")},
+			{"account update", admin, requireAdmin(adminServer.UpdateAccountAPIToken), http.MethodPut, "/api/v1/accounts/me/apitokens/controller", `{"type":"bearer"}`, nameVar("controller")},
 			{"account create", admin, requireAdmin(adminServer.CreateAccountAPIToken), http.MethodPost, "/api/v1/accounts/me/apitokens", `{"name":"fresh","type":"bearer","token":"` + testSecret + `"}`, nil},
 			{"delete", member, bearer(adminServer.DeleteAPIToken), http.MethodDelete, "/api/v1/apitokens/fresh", "", nameVar("fresh")},
 			{"account delete", admin, requireAdmin(adminServer.DeleteAccountAPIToken), http.MethodDelete, "/api/v1/accounts/me/apitokens/fresh", "", nameVar("fresh")},
