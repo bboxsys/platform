@@ -3624,9 +3624,6 @@ func (adminServer *AdminServer) syncFederatedUser(conn *user.OIDCConnection, cla
 			if idpAuthoritative {
 				cur.SetRoles(roles)
 			}
-			if claims.Picture != "" {
-				cur.Picture = claims.Picture
-			}
 			return nil
 		})
 		if err != nil {
@@ -3659,9 +3656,6 @@ func (adminServer *AdminServer) syncFederatedUser(conn *user.OIDCConnection, cla
 				}
 				cur.OAuthProvider = providerKey
 				cur.OAuthSubject = claims.Subject
-				if claims.Picture != "" {
-					cur.Picture = claims.Picture
-				}
 				return nil
 			})
 			if err != nil {
@@ -3686,7 +3680,6 @@ func (adminServer *AdminServer) syncFederatedUser(conn *user.OIDCConnection, cla
 		AccountID:     provisionAccountID,
 		OAuthProvider: providerKey,
 		OAuthSubject:  claims.Subject,
-		Picture:       claims.Picture,
 	})
 	if err != nil {
 		return nil, false, err

@@ -81,6 +81,14 @@ async function removePhoto() {
   }
 }
 
+// Only the photo the user uploaded, stored as a data: URL, is shown; an
+// identity provider's picture is an address on another host, which the
+// console's Content-Security-Policy does not load. Initials otherwise.
+const photo = computed(() => {
+  const p = user.value?.profile_photo || ''
+  return /^data:image\//i.test(p) ? p : ''
+})
+
 const initials = computed(() => {
   const u = user.value
   if (!u) return '?'
@@ -98,7 +106,7 @@ const initials = computed(() => {
       <CardContent class="grid gap-4">
         <div class="flex items-center gap-4">
           <Avatar class="size-16">
-            <AvatarImage v-if="user?.profile_photo || user?.picture" :src="user.profile_photo || user.picture || ''" />
+            <AvatarImage v-if="photo" :src="photo" />
             <AvatarFallback class="text-lg">{{ initials }}</AvatarFallback>
           </Avatar>
           <div class="grid gap-1">

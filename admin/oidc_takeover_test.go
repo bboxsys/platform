@@ -122,3 +122,32 @@ func TestSyncFederatedUserSameIssuerNoCrossLink(t *testing.T) {
 	assert.False(t, isNewA2)
 	assert.Equal(t, uA.ID, uA2.ID)
 }
+
+// TestSyncFederatedUserKeepsNoProviderPicture: the identity provider's
+// picture is an address on another host; no user record takes it, neither
+// a new one nor one a later sign-in or a link by e-mail updates.
+func TestSyncFederatedUserKeepsNoProviderPicture(t *testing.T) {
+	adminServer := newTestAdminServer(t, t.TempDir()+"/admin.db")
+	account := makeAccount(t, adminServer, "tenant-picture")
+	conn := &user.OIDCConnection{AccountID: account, Slug: "p", Enabled: true, IssuerURL: "https://idp.tenant-picture.example", ClientID: "client-p", AutoProvision: true, DefaultRoles: []string{user.RoleUser}}
+	claims := &OIDCClaims{Subject: "subject-picture", Email: "person@tenant-picture.example", EmailVerified: true, Picture: "https://pictures.example.com/person.png"}
+
+	u, isNew, err := adminServer.syncFederatedUser(conn, claims, account, nil)
+	require.NoError(t, err)
+	require.True(t, isNew)
+	assert.Empty(t, u.Picture, "a new record")
+
+	u, isNew, err = adminServer.syncFederatedUser(conn, claims, account, nil)
+	require.NoError(t, err)
+	require.False(t, isNew)
+	assert.Empty(t, u.Picture, "a later sign-in")
+	stored, err := adminServer.Store().GetUserByID(account, u.ID)
+	require.NoError(t, err)
+	assert.Empty(t, stored.Picture)
+
+	_, err = adminServer.Store().NewUser(&user.UserConfig{Email: "local@tenant-picture.example", AccountID: account, Password: "s3cret-pass", Roles: []string{user.RoleUser}})
+	require.NoError(t, err)
+	linked, _, err := adminServer.syncFederatedUser(conn, &OIDCClaims{Subject: "subject-local", Email: "local@tenant-picture.example", EmailVerified: true, Picture: claims.Picture}, account, nil)
+	require.NoError(t, err)
+	assert.Empty(t, linked.Picture, "a link by e-mail")
+}
