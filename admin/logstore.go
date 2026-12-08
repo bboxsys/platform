@@ -71,8 +71,9 @@ type LogStore struct {
 	sinceBytes   atomic.Int64 // bytes written since then
 	pruning      atomic.Bool  // a prune goroutine runs
 	pruneAgain   atomic.Bool  // a prune was asked for while one ran
+	pruneMu      sync.Mutex   // guards closed and the start of a prune goroutine
 	pruneWG      sync.WaitGroup
-	closed       atomic.Bool
+	closed       bool
 }
 
 // LogQuery defines filters for querying log entries.
@@ -247,11 +248,14 @@ func (ls *LogStore) PutLogEntry(entry *logentry.LogEntry) error {
 // schedulePrune runs Prune on a goroutine of its own, one at a time: a
 // prune asked for while one runs runs once more after it.
 func (ls *LogStore) schedulePrune() {
-	if ls.closed.Load() {
-		return
-	}
 	if !ls.pruning.CompareAndSwap(false, true) {
 		ls.pruneAgain.Store(true)
+		return
+	}
+	ls.pruneMu.Lock()
+	defer ls.pruneMu.Unlock()
+	if ls.closed {
+		ls.pruning.Store(false)
 		return
 	}
 	ls.pruneWG.Add(1)
@@ -267,7 +271,7 @@ func (ls *LogStore) schedulePrune() {
 			}
 		}
 		ls.pruning.Store(false)
-		if ls.pruneAgain.Load() && !ls.closed.Load() {
+		if ls.pruneAgain.Load() {
 			ls.schedulePrune()
 		}
 	}()
@@ -276,7 +280,9 @@ func (ls *LogStore) schedulePrune() {
 // Close waits for a running prune, and the one asked for meanwhile, and
 // closes the store.
 func (ls *LogStore) Close() error {
-	ls.closed.Store(true)
+	ls.pruneMu.Lock()
+	ls.closed = true
+	ls.pruneMu.Unlock()
 	ls.pruneWG.Wait()
 	return ls.Store.Close()
 }
