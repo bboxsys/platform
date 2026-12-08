@@ -52,6 +52,7 @@ var aiDeniedRoutes = []string{
 	"/api/v1/logout",
 	"/api/v1/register",
 	"/api/v1/users/*/token",
+	"/api/v1/users/*/revoke-sessions",
 	"/api/v1/oauth",
 	"/api/v1/oidc/*/authorize",
 	"/api/v1/oidc/*/callback",

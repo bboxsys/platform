@@ -568,3 +568,14 @@ func TestLogoutAnswers(t *testing.T) {
 	assert.NotContains(t, rr.Body.String(), `"token"`)
 	assert.Equal(t, http.StatusUnauthorized, f.as_(f.member, f.tenant, "GET", "/api/v1/logout", nil, t).status)
 }
+
+// TestRevokeSessionsNeverTools: the revoke-sessions routes are never the
+// assistant's tools (aiDeniedRoutes; the document tags them Auth).
+func TestRevokeSessionsNeverTools(t *testing.T) {
+	include, err := aiToolFilter(openapiSpec)
+	require.NoError(t, err)
+	for _, p := range []string{"/api/v1/users/me/revoke-sessions", "/api/v1/users/a:b@example.com/revoke-sessions", "/api/v1/users/{userID}/revoke-sessions"} {
+		assert.False(t, include("POST", p), p)
+	}
+	assert.True(t, include("GET", "/api/v1/users/a:b@example.com"), "the neighbour stays a tool")
+}
