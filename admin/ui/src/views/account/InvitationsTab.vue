@@ -38,7 +38,7 @@ const confirmOpen = ref(false)
 
 async function doRevoke() {
   if (!pendingRevoke.value) return
-  await invitationsApi.revoke(pendingRevoke.value.token)
+  await invitationsApi.revoke(pendingRevoke.value.id, props.accountId)
   toast.success(`Revoked invitation for ${pendingRevoke.value.email}`)
   invitations.run()
 }

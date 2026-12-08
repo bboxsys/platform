@@ -31,7 +31,7 @@ onMounted(async () => {
     return
   }
   try {
-    invitation.value = await invitationsApi.getPublic(token.value)
+    invitation.value = await invitationsApi.lookup(token.value)
     if (invitation.value.status !== 'pending') error.value = `This invitation is ${invitation.value.status}.`
   } catch (e) {
     error.value = errorMessage(e)
@@ -51,7 +51,7 @@ async function accept() {
   busy.value = true
   error.value = ''
   try {
-    const res = await invitationsApi.accept(token.value, {
+    const res = await invitationsApi.redeem(token.value, {
       firstname: form.value.firstname,
       lastname: form.value.lastname,
       password: form.value.password,

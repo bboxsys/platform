@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { useDark } from '@vueuse/core'
 import { toast } from 'vue-sonner'
 import { meApi } from '@/api/admin'
@@ -17,6 +18,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import TwoFactorCard from '@/components/TwoFactorCard.vue'
 
 const session = useSessionStore()
+const router = useRouter()
 const isDark = useDark()
 const user = computed(() => session.user)
 
@@ -30,9 +32,12 @@ async function changePassword() {
   }
   pwBusy.value = true
   try {
-    await meApi.changePassword(pw.value.current, pw.value.next)
-    toast.success('Password changed')
+    // A change ends every session of the user, this one included: the
+    // store signs out and the login card asks for the new password.
+    await session.changePassword(pw.value.current, pw.value.next)
     pw.value = { current: '', next: '', confirm: '' }
+    toast.success('Password changed. Sign in with the new one.')
+    router.push('/login')
   } catch (e) {
     toast.error(errorMessage(e))
   } finally {

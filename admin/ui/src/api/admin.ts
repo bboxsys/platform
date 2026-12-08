@@ -1,4 +1,4 @@
-import { createAssistantClient, request, streamEvents, type RequestAuth, type RequestOptions } from '@bboxsys/ui'
+import { attachmentFilename, createAssistantClient, request, requestText, streamEvents, type RequestAuth, type RequestOptions } from '@bboxsys/ui'
 import { adminBase, useSessionStore } from '@/stores/session'
 import type {
   Account, AccountConfig, AccountStats, Activity, Agent, AgentConfiguration, AgentConfigurationOptions, AICredentialCheck, AIModelsInput, AIModelsResult, AICredentialKind, AIDocument, AIEvent,
@@ -6,7 +6,7 @@ import type {
   AIUsageRunsPage, AIUsageRunsQuery, AIUsageSession, APIToken, APITokenInput,
   CertificateInfo, GatewayAlias, GatewayGrant, GatewayGrantInput, GatewayKey, GatewayKeyCreated, GatewayKeyInput, GatewaySpend, GatewayUpstream, IdentityName, Invitation, InvitationAcceptRequest, InvitationConfig, LogBucket, LoginResponse, LogEntry, NatsConnz,
   NatsVarz, OAuthNewUserResponse, OAuthPublicConfig, OIDCConnection, OIDCConnectionInput, PKIStatus,
-  ManagedAgentState, PairingToken, PairingTokenCreated, PairingTokenInput, PublicInvitation, QueueRecord, SecretAuditRecord,
+  ManagedAgentState, PairingToken, PairingTokenCreated, PairingTokenInput, PublicInvitation, QueueRecord, RevokeSessionsResponse, SecretAuditRecord,
   SecretInput, SecretView, Service, ServiceEndpoint, StoreMetricsEntry, User, UserConfig, UserDetail } from '@bboxsys/ui'
 
 // The SPA is served by the admin server, so the API is always same-origin
@@ -22,6 +22,18 @@ function auth(): RequestAuth {
 
 function call<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   return request<T>(`${base()}${path}`, { auth: auth(), ...opts })
+}
+
+// A credentials file as the admin answers it: minted at the call, kept by
+// nothing, and named by its Content-Disposition.
+export interface CredentialsFile {
+  text: string
+  filename: string
+}
+
+async function credentialsFile(path: string, fallback: string, opts: RequestOptions = {}): Promise<CredentialsFile> {
+  const res = await requestText(`${base()}${path}`, { auth: auth(), method: 'POST', ...opts })
+  return { text: res.text, filename: attachmentFilename(res.headers.get('Content-Disposition'), fallback) }
 }
 
 // Super admins may pass account_id to act on another tenant; the server
@@ -53,6 +65,12 @@ export const usersApi = {
     call<void>(`/api/v1/users/${encodeURIComponent(userId)}/totp`, { method: 'DELETE', query: scoped(accountId) }),
   create: (cfg: UserConfig) => call<User>('/api/v1/users', { method: 'POST', json: cfg }),
   remove: (id: string) => call<void>(`/api/v1/users/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  // The signed-in user's own NATS credentials file. No route answers
+  // another user's.
+  credentials: () => credentialsFile('/api/v1/users/me/credentials', 'user.creds'),
+  // Ends every session of a user: tokens issued before now are refused.
+  revokeSessions: (userId: string, accountId?: string) =>
+    call<RevokeSessionsResponse>(`/api/v1/users/${encodeURIComponent(userId)}/revoke-sessions`, { method: 'POST', query: scoped(accountId) }),
   unlock: (accountId: string, userId: string) =>
     call<Activity>(`/api/v1/accounts/${encodeURIComponent(accountId)}/users/${encodeURIComponent(userId)}/unlock`, { method: 'POST' }),
   activities: (accountId?: string) => call<Activity[]>('/api/v1/activities', { query: scoped(accountId) }),
@@ -81,8 +99,6 @@ export const meApi = {
   startTOTP: () => call<TOTPEnrolment>('/api/v1/users/me/totp', { method: 'POST' }),
   confirmTOTP: (code: string) => call<void>('/api/v1/users/me/totp/confirm', { method: 'POST', json: { code } }),
   removeTOTP: (code: string) => call<void>('/api/v1/users/me/totp/remove', { method: 'POST', json: { code } }),
-  changePassword: (current_password: string, new_password: string) =>
-    call<{ status: string }>('/api/v1/users/me/password', { method: 'PUT', json: { current_password, new_password } }),
   setTheme: (theme_preference: 'system' | 'dark' | 'light') =>
     call<{ theme_preference: string }>('/api/v1/users/me/theme', { method: 'PUT', json: { theme_preference } }),
   preferences: () => call<Record<string, string>>('/api/v1/users/me/preferences'),
@@ -101,11 +117,15 @@ export const meApi = {
 export const invitationsApi = {
   list: (accountId?: string) => call<Invitation[]>('/api/v1/invitations', { query: accountId ? { account_id: accountId } : {} }),
   create: (cfg: InvitationConfig) => call<Invitation>('/api/v1/invitations', { method: 'POST', json: cfg }),
-  revoke: (token: string) => call<void>(`/api/v1/invitations/${encodeURIComponent(token)}`, { method: 'DELETE' }),
-  // Public: no session required.
-  getPublic: (token: string) => request<PublicInvitation>(`${adminBase()}/api/v1/invitations/${encodeURIComponent(token)}`),
-  accept: (token: string, req: InvitationAcceptRequest) =>
-    request<LoginResponse>(`${adminBase()}/api/v1/invitations/${encodeURIComponent(token)}/accept`, { method: 'POST', json: req }),
+  // By the invitation's id, never its token.
+  revoke: (id: string, accountId?: string) =>
+    call<void>(`/api/v1/invitations/${encodeURIComponent(id)}`, { method: 'DELETE', query: scoped(accountId) }),
+  // Public: no session required. The token goes in the body, never in a
+  // path or a query, so no request log holds it.
+  lookup: (token: string) =>
+    request<PublicInvitation>(`${adminBase()}/api/v1/invitations/lookup`, { method: 'POST', json: { token } }),
+  redeem: (token: string, req: InvitationAcceptRequest) =>
+    request<LoginResponse>(`${adminBase()}/api/v1/invitations/redeem`, { method: 'POST', json: { ...req, token } }),
 }
 
 // Per-account OIDC/SSO connection. get() returns 404 when none is configured.
@@ -121,6 +141,9 @@ export const servicesApi = {
   list: () => call<Service[]>('/api/v1/services'),
   create: (cfg: UserConfig) => call<Service>('/api/v1/services', { method: 'POST', json: cfg }),
   remove: (id: string) => call<void>(`/api/v1/services/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  // A service's NATS credentials file, minted at the call (administrators).
+  credentials: (id: string, accountId?: string) =>
+    credentialsFile(`/api/v1/services/${encodeURIComponent(id)}/credentials`, 'service.creds', { query: scoped(accountId) }),
 }
 
 // What stored identities stand for (super admins): a user's store id or
@@ -232,7 +255,7 @@ export const oauthApi = {
 }
 
 // A type alias (not an interface) so it satisfies the query Record type.
-export type LogSummaryField = 'service' | 'host' | 'level' | 'component' | 'message'
+export type LogSummaryField = 'service' | 'host' | 'level' | 'component' | 'message' | 'account'
 
 export type LogQuery = {
   /** Page size; the server defaults to 200 when absent. */
@@ -241,6 +264,8 @@ export type LogQuery = {
   service?: string
   host?: string
   level?: string
+  /** The account an entry arrived in. */
+  account?: string
   search?: string
   /** RFC 3339, Unix seconds or milliseconds, or a duration such as "15m" meaning that long before now. */
   since?: string
@@ -250,9 +275,9 @@ export type LogQuery = {
 
 export const opsApi = {
   logs: (q: LogQuery) => call<LogEntry[]>('/api/v1/logs', { query: q }),
-  logsCount: (q: LogQuery) => call<{ count: number }>('/api/v1/logs/count', { query: { service: q.service, host: q.host, level: q.level, search: q.search, since: q.since, until: q.until } }),
+  logsCount: (q: LogQuery) => call<{ count: number }>('/api/v1/logs/count', { query: { service: q.service, host: q.host, level: q.level, account: q.account, search: q.search, since: q.since, until: q.until } }),
   logsSummary: (q: LogQuery & { by?: LogSummaryField; limit?: number }) =>
-    call<{ by: LogSummaryField; buckets: LogBucket[] }>('/api/v1/logs/summary', { query: { by: q.by, limit: q.limit, service: q.service, host: q.host, level: q.level, search: q.search, since: q.since, until: q.until } }),
+    call<{ by: LogSummaryField; buckets: LogBucket[] }>('/api/v1/logs/summary', { query: { by: q.by, limit: q.limit, service: q.service, host: q.host, level: q.level, account: q.account, search: q.search, since: q.since, until: q.until } }),
   logLevel: () => call<{ level: string }>('/api/v1/config/loglevel'),
   setLogLevel: (level: string) => call<{ level: string }>('/api/v1/config/loglevel', { method: 'PUT', json: { level } }),
   logMaxEntries: () => call<{ max_entries: number }>('/api/v1/config/logmaxentries'),
