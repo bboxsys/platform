@@ -2,9 +2,9 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import { DownloadIcon, LockOpenIcon, MoreHorizontalIcon, PlusIcon, Trash2Icon } from '@lucide/vue'
+import { DownloadIcon, LockOpenIcon, LogOutIcon, MoreHorizontalIcon, PlusIcon, Trash2Icon } from '@lucide/vue'
 import { usersApi } from '@/api/admin'
-import { useAsync, errorMessage } from '@bboxsys/ui'
+import { useAsync, errorMessage, saveText } from '@bboxsys/ui'
 import { useSessionStore } from '@/stores/session'
 import type { Activity, User } from '@bboxsys/ui'
 import { fmtRelative } from '@bboxsys/ui'
@@ -61,15 +61,46 @@ async function unlock(u: User) {
   }
 }
 
-// NATS user credentials in the .creds layout nats CLI and clients accept.
-function downloadCreds(u: User) {
-  const creds = `-----BEGIN NATS USER JWT-----\n${u.token}\n------END NATS USER JWT------\n\n-----BEGIN USER NKEY SEED-----\n${u.seed}\n------END USER NKEY SEED------\n`
-  const blob = new Blob([creds], { type: 'text/plain' })
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob)
-  a.download = `${u.email}.creds`
-  a.click()
-  URL.revokeObjectURL(a.href)
+// The signed-in user's row: the only one whose credentials file can be
+// downloaded, since no route answers another user's.
+function isSelf(u: User): boolean {
+  return !!u.publicKey && u.publicKey === session.user?.publicKey
+}
+
+// The caller's own NATS credentials file (.creds), minted at the call and
+// saved as the admin answers it.
+async function downloadCreds() {
+  try {
+    const file = await usersApi.credentials()
+    saveText(file.text, file.filename)
+  } catch (e) {
+    toast.error(errorMessage(e))
+  }
+}
+
+const pendingRevoke = ref<User | null>(null)
+const revokeOpen = ref(false)
+
+const revokeDescription = computed(() => {
+  const u = pendingRevoke.value
+  if (!u) return ''
+  return isSelf(u)
+    ? 'Every session you have, this one included, ends now. Sign in again to continue.'
+    : `Every session of ${u.email} ends now, in every browser and tool.`
+})
+
+// Ends every session of the user: tokens issued before now are refused.
+// The caller's own ends this one too.
+async function doRevokeSessions() {
+  const u = pendingRevoke.value
+  if (!u) return
+  await usersApi.revokeSessions(u.id, props.accountId)
+  if (isSelf(u)) {
+    session.logout()
+    router.push('/login')
+    return
+  }
+  toast.success(`Ended every session of ${u.email}`)
 }
 </script>
 
@@ -110,7 +141,8 @@ function downloadCreds(u: User) {
         <DropdownMenuContent align="end">
           <DropdownMenuItem @click="router.push(`/accounts/${accountId}/users/${encodeURIComponent(row.id)}`)">Open</DropdownMenuItem>
           <DropdownMenuItem v-if="activityById.get(row.id)?.locked" @click="unlock(row)"><LockOpenIcon /> Unlock</DropdownMenuItem>
-          <DropdownMenuItem :disabled="!row.token || !row.seed" @click="downloadCreds(row)"><DownloadIcon /> Download credentials</DropdownMenuItem>
+          <DropdownMenuItem v-if="isSelf(row)" @click="downloadCreds"><DownloadIcon /> Download credentials</DropdownMenuItem>
+          <DropdownMenuItem @click="pendingRevoke = row; revokeOpen = true"><LogOutIcon /> Revoke sessions</DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" :disabled="row.id === session.user?.id" @click="pendingDelete = row; confirmOpen = true">
             <Trash2Icon /> Delete
@@ -127,6 +159,16 @@ function downloadCreds(u: User) {
     confirm-text="Delete"
     destructive
     :action="doDelete"
+    @error="m => toast.error(m)"
+  />
+
+  <ConfirmDialog
+    v-model:open="revokeOpen"
+    title="Revoke sessions?"
+    :description="revokeDescription"
+    confirm-text="Revoke sessions"
+    destructive
+    :action="doRevokeSessions"
     @error="m => toast.error(m)"
   />
 </template>

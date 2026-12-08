@@ -1,14 +1,17 @@
 <script lang="ts">
-// The assistant's text is Markdown from the model, with charts as fenced
-// code blocks tagged echarts (see ai.ChartGuidance). Splitting is done on
-// marked's token stream: every top-level token that is not a chart block
-// is rendered to HTML in order, and a chart block becomes an AssistantChart.
-// The HTML passes through DOMPurify because model output is untrusted:
-// raw HTML in the text, scripts, event handlers, and javascript: URLs are
-// stripped before v-html sees them. marked and DOMPurify are loaded on
-// first use, so an app that never opens the assistant does not ship them.
-// Exported for the unit tests.
+// Markdown from a model, a note, a document, an event or a report. Splitting
+// is done on marked's token stream: every top-level token that is not a chart
+// block is rendered to HTML in order. With `charts`, a fenced code block
+// tagged echarts (see ai.ChartGuidance) becomes an AssistantChart; without
+// it, such a block is shown as code. Only the assistant's conversation draws
+// charts: elsewhere the text may come from anyone who can write a document.
+// The HTML passes through the kit's one sanitizer (lib/sanitize.ts) because
+// the text is untrusted: scripts, event handlers, javascript: URLs, style,
+// forms and remote images are removed or made inert before v-html sees
+// them. marked and DOMPurify are loaded on first use, so an app that never
+// renders Markdown does not ship them. Exported for the unit tests.
 import type { Token, TokensList } from 'marked'
+import { sanitizeHTML } from '../../lib/sanitize'
 
 export type Segment =
   | { kind: 'html'; key: number; html: string }
@@ -23,21 +26,10 @@ const CHART_LANG = 'echarts'
 
 let enginePromise: Promise<MarkdownEngine> | null = null
 
-// Loads marked and DOMPurify once. Links open in a new tab and never carry
-// the opener; set after sanitizing so the attributes cannot be forged by
-// the text itself.
+// Loads marked and DOMPurify once.
 export function loadMarkdownEngine(): Promise<MarkdownEngine> {
   if (!enginePromise) {
-    enginePromise = Promise.all([import('marked'), import('dompurify')]).then(([m, d]) => {
-      const purify = d.default
-      purify.addHook('afterSanitizeAttributes', node => {
-        if (node.tagName === 'A') {
-          node.setAttribute('target', '_blank')
-          node.setAttribute('rel', 'noopener noreferrer')
-        }
-      })
-      return { marked: m.marked, purify }
-    })
+    enginePromise = Promise.all([import('marked'), import('dompurify')]).then(([m, d]) => ({ marked: m.marked, purify: d.default }))
   }
   return enginePromise
 }
@@ -46,10 +38,12 @@ export function renderMarkdown(engine: MarkdownEngine, tokens: Token[], links: T
   const list = Object.assign([] as Token[], { links }) as TokensList
   list.push(...tokens)
   const html = engine.marked.parser(list, { gfm: true, breaks: false, async: false }) as string
-  return engine.purify.sanitize(html, { USE_PROFILES: { html: true } })
+  return sanitizeHTML(engine.purify, html)
 }
 
-export function splitSegments(engine: MarkdownEngine, text: string): Segment[] {
+// charts: whether an echarts block becomes a chart segment (else it stays
+// a code block of the HTML).
+export function splitSegments(engine: MarkdownEngine, text: string, charts = false): Segment[] {
   const tokens = engine.marked.lexer(text, { gfm: true })
   const out: Segment[] = []
   let pending: Token[] = []
@@ -60,7 +54,7 @@ export function splitSegments(engine: MarkdownEngine, text: string): Segment[] {
     pending = []
   }
   for (const t of tokens) {
-    if (t.type === 'code' && (t.lang ?? '').trim().toLowerCase() === CHART_LANG) {
+    if (charts && t.type === 'code' && (t.lang ?? '').trim().toLowerCase() === CHART_LANG) {
       flush()
       // An unterminated fence (text still streaming in) lexes as a code
       // token whose raw text has no closing fence line.
@@ -84,6 +78,9 @@ const props = defineProps<{
   // The text is still arriving: an unfinished chart block shows a
   // placeholder instead of a parse error.
   streaming?: boolean
+  // Draw echarts blocks as charts. Off by default: only the assistant's
+  // conversation sets it.
+  charts?: boolean
 }>()
 
 // The rendered segments; until the engine has loaded (the first render
@@ -94,10 +91,10 @@ let gone = false
 
 function render(text: string) {
   if (!engine) return
-  segments.value = splitSegments(engine, text)
+  segments.value = splitSegments(engine, text, props.charts)
 }
 
-watch(() => props.text, text => {
+watch([() => props.text, () => props.charts], ([text]) => {
   if (engine) {
     render(text)
     return

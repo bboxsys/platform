@@ -7,11 +7,20 @@ export const outstanding = ref(0)
 export class HttpError extends Error {
   status: number
   body: string
+  // The answer's headers, when there was an answer.
+  headers?: Headers
 
-  constructor(status: number, body: string, message?: string) {
+  constructor(status: number, body: string, message?: string, headers?: Headers) {
     super(message ?? `${status}: ${body || 'request failed'}`)
     this.status = status
     this.body = body
+    this.headers = headers
+  }
+
+  // The wait the answer's Retry-After asks for, in whole seconds, or
+  // undefined when it names none.
+  get retryAfter(): number | undefined {
+    return retryAfterSeconds(this.headers?.get('Retry-After') ?? null)
   }
 
   get json(): unknown {
@@ -21,6 +30,21 @@ export class HttpError extends Error {
       return undefined
     }
   }
+}
+
+// retryAfterSeconds reads a Retry-After value, delay-seconds or an HTTP
+// date, as whole seconds from now (never below 0). Anything else is
+// undefined.
+export function retryAfterSeconds(value: string | null, now: number = Date.now()): number | undefined {
+  const v = value?.trim()
+  if (!v) return undefined
+  if (/^\d+$/.test(v)) return Number(v)
+  // An HTTP date names its day and month; Date.parse alone would read
+  // "-5" as a year.
+  if (!/^[A-Za-z]{3},/.test(v)) return undefined
+  const at = Date.parse(v)
+  if (Number.isNaN(at)) return undefined
+  return Math.max(0, Math.ceil((at - now) / 1000))
 }
 
 export interface RequestAuth {
@@ -84,7 +108,10 @@ export function withQuery(url: string, query?: RequestOptions['query']): string 
   return qs ? `${url}${url.includes('?') ? '&' : '?'}${qs}` : url
 }
 
-export async function request<T>(url: string, opts: RequestOptions = {}): Promise<T> {
+// send runs the request and answers the response with its body read as
+// text. A status outside 2xx is an HttpError carrying the body and the
+// headers.
+async function send(url: string, opts: RequestOptions): Promise<{ res: Response; text: string }> {
   const { auth, json, query, headers: extraHeaders, ...init } = opts
   const headers = buildHeaders(auth, json !== undefined)
   if (extraHeaders) new Headers(extraHeaders).forEach((v, k) => headers.set(k, v))
@@ -99,18 +126,37 @@ export async function request<T>(url: string, opts: RequestOptions = {}): Promis
     if (!res.ok) {
       // Only a bearer-authenticated 401 signals an expired session; a basic-auth
       // login 401 is a failed sign-in and must not trigger a logout/redirect.
+      // A 429 or a 403 (a sign-in limit, a locked account) never does.
       if (res.status === 401 && auth?.token) onUnauthorized?.()
-      throw new HttpError(res.status, text)
+      throw new HttpError(res.status, text, undefined, res.headers)
     }
-    if (!text) return undefined as T
-    try {
-      return JSON.parse(text) as T
-    } catch {
-      // A 2xx response with a non-JSON body (e.g. a proxy returning an HTML
-      // error page) should surface as a clear HttpError, not a raw SyntaxError.
-      throw new HttpError(res.status, text, 'expected a JSON response but received a non-JSON body')
-    }
+    return { res, text }
   } finally {
     outstanding.value--
   }
+}
+
+export async function request<T>(url: string, opts: RequestOptions = {}): Promise<T> {
+  const { res, text } = await send(url, opts)
+  if (!text) return undefined as T
+  try {
+    return JSON.parse(text) as T
+  } catch {
+    // A 2xx response with a non-JSON body (e.g. a proxy returning an HTML
+    // error page) should surface as a clear HttpError, not a raw SyntaxError.
+    throw new HttpError(res.status, text, 'expected a JSON response but received a non-JSON body', res.headers)
+  }
+}
+
+// A text answer with its headers, for a route that answers a file.
+export interface TextResponse {
+  text: string
+  headers: Headers
+}
+
+// requestText is request for an answer that is not JSON (a credentials
+// file): the body as it came, and the headers that name it.
+export async function requestText(url: string, opts: RequestOptions = {}): Promise<TextResponse> {
+  const { res, text } = await send(url, opts)
+  return { text, headers: res.headers }
 }

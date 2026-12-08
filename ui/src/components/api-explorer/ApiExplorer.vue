@@ -107,7 +107,19 @@ const selectedParams = computed(() => (spec.value && selected.value ? resolvePar
 const paramValues = ref<Record<string, string>>({})
 const bodyText = ref('')
 
+const running = ref(false)
+const result = ref<{ status: number; ms: number; contentType: string; body: string } | null>(null)
+const runError = ref('')
+// Bumped on every call and every selection, so that an answer belongs to
+// the operation on screen: one that arrives after another operation was
+// selected is dropped.
+let runGen = 0
+
 watch(selected, sel => {
+  runGen++
+  running.value = false
+  result.value = null
+  runError.value = ''
   paramValues.value = {}
   bodyText.value = ''
   if (!sel || !spec.value) return
@@ -120,14 +132,11 @@ watch(selected, sel => {
   if (json?.schema) bodyText.value = JSON.stringify(exampleFor(spec.value, json.schema), null, 2)
 })
 
-const running = ref(false)
-const result = ref<{ status: number; ms: number; contentType: string; body: string } | null>(null)
-const runError = ref('')
-
 async function run() {
   const sel = selected.value
   const svc = service.value
   if (!sel || !svc || !canRun.value) return
+  const g = ++runGen
   running.value = true
   runError.value = ''
   result.value = null
@@ -156,6 +165,7 @@ async function run() {
     const t0 = performance.now()
     const res = await fetch(url, init)
     const text = await res.text()
+    if (g !== runGen) return
     let body = text
     try {
       body = JSON.stringify(JSON.parse(text), null, 2)
@@ -170,9 +180,9 @@ async function run() {
       body,
     }
   } catch (e) {
-    runError.value = (e as Error).message
+    if (g === runGen) runError.value = (e as Error).message
   } finally {
-    running.value = false
+    if (g === runGen) running.value = false
   }
 }
 

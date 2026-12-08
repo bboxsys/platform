@@ -2,7 +2,7 @@
 import { computed, onMounted } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import {
-  ActivityIcon, BotIcon, BuildingIcon, CpuIcon, DatabaseIcon, ExternalLinkIcon, GaugeIcon, WaypointsIcon, KeyRoundIcon, ListChecksIcon, LogOutIcon,
+  ActivityIcon, BotIcon, BuildingIcon, CpuIcon, DatabaseIcon, ExternalLinkIcon, GaugeIcon, WaypointsIcon, KeyRoundIcon, ListChecksIcon, LogOutIcon, MonitorOffIcon,
   LockKeyholeIcon, ScrollTextIcon, ServerIcon, ShieldCheckIcon, SquareTerminalIcon, UserIcon,
 } from '@lucide/vue'
 import logo from '@/assets/logo.svg'
@@ -18,7 +18,8 @@ import {
 } from '@/components/ui/sidebar'
 import { useSessionStore } from '@/stores/session'
 import { useBrandingStore } from '@/stores/branding'
-import { AppNoticeBand, focusPageScroll, outstanding, ThemeToggle } from '@bboxsys/ui'
+import { AppNoticeBand, errorMessage, focusPageScroll, outstanding, ThemeToggle } from '@bboxsys/ui'
+import { toast } from 'vue-sonner'
 
 const route = useRoute()
 const router = useRouter()
@@ -100,6 +101,17 @@ function logout() {
   session.logout()
   router.push('/login')
 }
+
+// Ends every session of the signed-in user, in every browser and tool,
+// then this one. On a failure the session stays and says why.
+async function signOutEverywhere() {
+  try {
+    await session.signOutEverywhere()
+    router.push('/login')
+  } catch (e) {
+    toast.error(errorMessage(e))
+  }
+}
 </script>
 
 <template>
@@ -175,6 +187,7 @@ function logout() {
             <DropdownMenuItem as-child><RouterLink to="/credentials"><KeyRoundIcon /> Credentials</RouterLink></DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem @click="logout"><LogOutIcon /> Sign out</DropdownMenuItem>
+            <DropdownMenuItem @click="signOutEverywhere"><MonitorOffIcon /> Sign out everywhere</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </SidebarFooter>

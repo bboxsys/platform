@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { DownloadIcon, MoreHorizontalIcon, PlusIcon, Trash2Icon } from '@lucide/vue'
 import { servicesApi } from '@/api/admin'
-import { useAsync } from '@bboxsys/ui'
+import { useAsync, errorMessage, saveText } from '@bboxsys/ui'
 import type { Service } from '@bboxsys/ui'
 import { fmtDay, shortKey } from '@bboxsys/ui'
 import { DataTable, type Column } from '@bboxsys/ui'
@@ -41,13 +41,16 @@ async function doDelete() {
   services.run()
 }
 
-function downloadCreds(s: Service) {
-  const creds = `-----BEGIN NATS USER JWT-----\n${s.token}\n------END NATS USER JWT------\n\n-----BEGIN USER NKEY SEED-----\n${s.seed}\n------END USER NKEY SEED------\n`
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(new Blob([creds], { type: 'text/plain' }))
-  a.download = `${s.name}.creds`
-  a.click()
-  URL.revokeObjectURL(a.href)
+// The service's NATS credentials file (.creds), minted at the call and
+// saved as the admin answers it. The row's own account names where to
+// look, so a super administrator gets the file of the service listed.
+async function downloadCreds(s: Service) {
+  try {
+    const file = await servicesApi.credentials(s.id, s.account_id)
+    saveText(file.text, file.filename)
+  } catch (e) {
+    toast.error(errorMessage(e))
+  }
 }
 </script>
 
@@ -73,7 +76,7 @@ function downloadCreds(s: Service) {
           <Button variant="ghost" size="icon-sm" aria-label="Actions"><MoreHorizontalIcon /></Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem :disabled="!row.token || !row.seed" @click="downloadCreds(row)"><DownloadIcon /> Download credentials</DropdownMenuItem>
+          <DropdownMenuItem @click="downloadCreds(row)"><DownloadIcon /> Download credentials</DropdownMenuItem>
           <DropdownMenuItem variant="destructive" @click="pendingDelete = row; confirmOpen = true"><Trash2Icon /> Delete</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>

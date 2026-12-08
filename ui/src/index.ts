@@ -1,5 +1,7 @@
 // Shared libraries
 export * from './lib/http'
+// Saving a file an answer carries (a credentials file) under its name.
+export * from './lib/download'
 export * from './lib/format'
 export * from './lib/geo'
 export { cn } from './lib/utils'
@@ -8,6 +10,9 @@ export * from './composables/usePolling'
 export * from './composables/usePagedList'
 export * from './lib/objectTable'
 export * from './lib/apitokenAuth'
+// The fields of a stored credential's destination an edit would move,
+// which the admin refuses to change without the secret.
+export * from './lib/apitokenDestination'
 export * from './lib/aiCredential'
 // The assistant conversation API client (sessions, streamed runs, the
 // selectable assistants); the components below render it.
@@ -17,6 +22,8 @@ export * from './lib/httpStatus'
 // Opt-in: an app attaches focusPageScroll to its content root's click so
 // keyboard scrolling returns to the page after a background click.
 export * from './lib/pageScrollFocus'
+// The one sanitizer configuration for text rendered as HTML.
+export { SANITIZE_CONFIG, sanitizeHTML } from './lib/sanitize'
 
 // Theme: the token bridge for canvas renderers, chart and tone helpers, and
 // the persisted light/dark mode. The stylesheet itself is
@@ -64,4 +71,5 @@ export { default as ThemeToggle } from './components/ThemeToggle.vue'
 export { default as AssistantChat } from './components/assistant/AssistantChat.vue'
 export { default as AssistantDrawer } from './components/assistant/AssistantDrawer.vue'
 export { default as AssistantMarkdown } from './components/assistant/AssistantMarkdown.vue'
+export { safeChartOption } from './components/assistant/chartOption'
 export { default as DocsGate } from './components/DocsGate.vue'

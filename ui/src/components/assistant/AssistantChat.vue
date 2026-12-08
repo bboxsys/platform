@@ -544,7 +544,7 @@ defineExpose({ modelLabel, ready })
               </div>
               <div v-else-if="it.kind === 'assistant'" class="flex justify-start">
                 <div class="max-w-[85%] rounded-lg border bg-card px-3 py-2 text-sm" :class="hasChart(it.text) ? 'w-full' : ''">
-                  <AssistantMarkdown :text="it.text" :streaming="isStreaming(it)" />
+                  <AssistantMarkdown :text="it.text" :streaming="isStreaming(it)" charts />
                 </div>
               </div>
               <div v-else-if="it.kind === 'thinking'" class="text-xs text-muted-foreground">

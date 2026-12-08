@@ -43,6 +43,36 @@ const busy = ref(false)
 
 onMounted(() => props.session.bootstrapEndpoints())
 
+// waitText says how long Retry-After asks to wait: seconds under a minute,
+// whole minutes (rounded up) from there.
+function waitText(seconds: number): string {
+  if (seconds < 60) return seconds <= 1 ? '1 second' : `${seconds} seconds`
+  const m = Math.ceil(seconds / 60)
+  return m === 1 ? '1 minute' : `${m} minutes`
+}
+
+// signInError says what a refused sign-in means. A 429 is the server's
+// limit on sign-in attempts from this address, a 403 a locked account;
+// both say when to try again when the answer has a Retry-After.
+function signInError(e: unknown): string {
+  if (!(e instanceof HttpError)) return (e as Error).message
+  const wait = e.retryAfter
+  switch (e.status) {
+    case 401:
+      return 'Email or password is incorrect.'
+    case 429:
+      return wait !== undefined
+        ? `Too many sign-in attempts. Try again in ${waitText(wait)}.`
+        : 'Too many sign-in attempts. Try again later.'
+    case 403:
+      return wait !== undefined
+        ? `This account is locked after too many failed sign-ins. Try again in ${waitText(wait)}.`
+        : 'This account is locked. Ask an administrator to unlock it.'
+    default:
+      return e.message
+  }
+}
+
 async function submit() {
   error.value = ''
   busy.value = true
@@ -50,9 +80,7 @@ async function submit() {
     await props.session.login(email.value.trim(), password.value)
     emit('success')
   } catch (e) {
-    if (e instanceof HttpError && e.status === 403) error.value = 'This account is locked. Ask an administrator to unlock it.'
-    else if (e instanceof HttpError && e.status === 401) error.value = 'Email or password is incorrect.'
-    else error.value = (e as Error).message
+    error.value = signInError(e)
   } finally {
     busy.value = false
   }

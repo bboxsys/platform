@@ -127,3 +127,105 @@ describe('createSessionStore (adminBase)', () => {
     expect(fetchMock.mock.calls[1][0]).toBe('https://remote:8901/api/v1/login')
   })
 })
+
+describe('createSessionStore (no identity secrets in the browser)', () => {
+  const withSecrets = {
+    ...loginResponse,
+    user: { ...loginResponse.user, seed: 'SUAMADEUPSEEDFORTHISTESTONLY', token: 'made.up.stored-jwt' },
+  } as unknown as LoginResponse
+
+  it('adopt stores the user without a seed or a stored token', async () => {
+    const s = createSessionStore({ storageKey: 'test.session' })()
+    s.adopt(withSecrets)
+    expect(s.user).not.toHaveProperty('seed')
+    expect(s.user).not.toHaveProperty('token')
+    expect(s.user?.email).toBe('me@example.com')
+    await nextTick()
+    const raw = localStorage.getItem('test.session') ?? ''
+    expect(raw).not.toContain('SUAMADEUPSEED')
+    expect(raw).not.toContain('made.up.stored-jwt')
+    expect(JSON.parse(raw).token).toBe('jwt-token')
+  })
+
+  it('login stores neither either', async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(endpoints))
+      .mockResolvedValueOnce(jsonResponse(withSecrets))
+    const s = createSessionStore({ storageKey: 'test.session' })()
+    await s.login('me@example.com', 'pw')
+    await nextTick()
+    const stored = JSON.parse(localStorage.getItem('test.session') ?? '{}')
+    expect(stored.user).not.toHaveProperty('seed')
+    expect(stored.user).not.toHaveProperty('token')
+  })
+
+  it('load removes both from an old stored session and writes it back at once', () => {
+    localStorage.setItem('test.session', JSON.stringify({
+      user: withSecrets.user, token: 'session-jwt', accountId: 'acct', isSuperAdmin: false, loginService: '', serviceEndpoints: endpoints,
+    }))
+    const s = createSessionStore({ storageKey: 'test.session' })()
+    // Written back before anything changes the session.
+    const stored = JSON.parse(localStorage.getItem('test.session') ?? '{}')
+    expect(stored.user).not.toHaveProperty('seed')
+    expect(stored.user).not.toHaveProperty('token')
+    expect(stored.token).toBe('session-jwt')
+    expect(stored.user.email).toBe('me@example.com')
+    expect(s.user).not.toHaveProperty('seed')
+    expect(s.isAuthenticated).toBe(true)
+  })
+
+  it('load leaves a clean stored session as it is', () => {
+    const clean = JSON.stringify({
+      user: loginResponse.user, token: 'session-jwt', accountId: 'acct', isSuperAdmin: false, loginService: '', serviceEndpoints: endpoints,
+    })
+    localStorage.setItem('test.session', clean)
+    const set = vi.spyOn(localStorage, 'setItem')
+    createSessionStore({ storageKey: 'test.session' })()
+    expect(set.mock.calls.filter(([k]) => k === 'test.session')).toEqual([])
+    expect(localStorage.getItem('test.session')).toBe(clean)
+  })
+})
+
+describe('createSessionStore (ending sessions)', () => {
+  function signedIn() {
+    const loginService = 'https://admin.example:8901'
+    localStorage.setItem('test.session', JSON.stringify({
+      user: loginResponse.user, token: 'session-jwt', accountId: 'acct', isSuperAdmin: false, loginService, serviceEndpoints: endpoints,
+    }))
+    return createSessionStore({ storageKey: 'test.session' })()
+  }
+
+  it('signOutEverywhere revokes the sessions with the bearer, then signs out', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ tokens_valid_after: 1767225600 }))
+    const s = signedIn()
+    const res = await s.signOutEverywhere()
+    expect(res.tokens_valid_after).toBe(1767225600)
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('https://admin.example:8901/api/v1/users/me/revoke-sessions')
+    expect(init.method).toBe('POST')
+    expect((init.headers as Headers).get('Authorization')).toBe('Bearer session-jwt')
+    expect(s.isAuthenticated).toBe(false)
+  })
+
+  it('signOutEverywhere keeps the session when the revoke fails', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'internal' }, 500))
+    const s = signedIn()
+    await expect(s.signOutEverywhere()).rejects.toThrow()
+    expect(s.isAuthenticated).toBe(true)
+  })
+
+  it('changePassword signs out after a 200 and not after a refusal', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'current password is incorrect' }, 400))
+    const s = signedIn()
+    await expect(s.changePassword('old', 'new-password')).rejects.toThrow()
+    expect(s.isAuthenticated).toBe(true)
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({ status: 'ok' }))
+    await s.changePassword('old', 'new-password')
+    const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit]
+    expect(url).toBe('https://admin.example:8901/api/v1/users/me/password')
+    expect(init.method).toBe('PUT')
+    expect(JSON.parse(String(init.body))).toEqual({ current_password: 'old', new_password: 'new-password' })
+    expect(s.isAuthenticated).toBe(false)
+  })
+})

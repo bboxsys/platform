@@ -39,15 +39,36 @@ export interface OIDCConnectionInput {
   default_roles: string[]
 }
 
+// An identity as the admin answers it (IdentityView in admin/server.go):
+// never its seed and never a stored token. A credentials file comes only
+// from its own route (POST users/me/credentials, POST
+// services/{id}/credentials), minted at the call.
 export interface UserBase {
   id: string
   created_at: string
   roles: string[]
   publicKey: string
   claims: unknown
-  token: string
-  seed: string
   account_id: string
+  // Unix seconds: a token issued before it is refused. 0 or absent when
+  // never set.
+  tokens_valid_after?: number
+}
+
+// The operator as GET /api/v1/admin answers it (OperatorView): no seed and
+// no token.
+export interface Operator {
+  id: string
+  created_at: string
+  name: string
+  public_key: string
+  claims: unknown
+}
+
+// The answer of POST users/me/revoke-sessions and
+// users/{userID}/revoke-sessions.
+export interface RevokeSessionsResponse {
+  tokens_valid_after: number
 }
 
 export interface User extends UserBase {
@@ -185,9 +206,9 @@ export interface InvitationConfig {
   account_id?: string
 }
 
+// What POST /api/v1/invitations/lookup answers: never the token.
 export interface PublicInvitation {
   id: string
-  token: string
   account_id: string
   account_name: string
   invited_by_name: string
@@ -479,6 +500,12 @@ export interface LogEntry {
   component: string
   /** OS hostname of the node that published the entry; absent from entries stored before it was recorded. */
   hostname?: string
+  /** The account the entry arrived in, stamped by the collector; absent from entries stored before it was. */
+  account?: string
+  /** The public key of the identity that published the entry, from its subject; absent when unknown. */
+  sender?: string
+  /** The collector cut the entry to its size cap. */
+  truncated?: boolean
   fields?: Record<string, unknown>
 }
 
@@ -841,6 +868,9 @@ export interface AIUsageRecord {
   duration: number
   at: string
   source_account?: string
+  // The public key that published the record over NATS; absent for a
+  // record written in process.
+  sender?: string
 }
 
 // Cumulative counters (usage.Totals).
@@ -865,6 +895,7 @@ export interface AIUsageHeartbeat {
   interval_seconds: number
   totals: AIUsageTotals
   source_account?: string
+  sender?: string
 }
 
 // One running instance as the collector knows it (GET /api/v1/ai/usage/instances).
@@ -878,6 +909,8 @@ export interface AIInstanceSummary {
   provider?: string
   model?: string
   source_account?: string
+  // The sender of the last message accepted for the instance.
+  sender?: string
   started_at: string
   last_seen: string
   online: boolean

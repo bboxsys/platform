@@ -5,7 +5,7 @@ import { toast } from 'vue-sonner'
 import { LoaderCircleIcon, PencilIcon, PlugZapIcon, PlusIcon, Trash2Icon } from '@lucide/vue'
 import { accountTokensApi, aiApi, tokensApi } from '@/api/admin'
 import { useSessionStore } from '@/stores/session'
-import { useAsync, errorMessage } from '@bboxsys/ui'
+import { useAsync, errorMessage, secretDestinationChanges } from '@bboxsys/ui'
 import { API_TOKEN_TYPES, type AICredentialCheck, type AICredentialKind, type AIModelOption, type APIToken, type APITokenInput, type APITokenScope, type APITokenType } from '@bboxsys/ui'
 import {
   AI_EFFORTS, AI_EMBEDDING_PROVIDERS, AI_PROVIDER_DEFAULT_ENDPOINTS, AI_PROVIDER_LABELS, AI_RERANK_PROVIDERS, AI_RESOURCE_TYPE_EMBEDDING,
@@ -243,6 +243,11 @@ const editing = ref<APIToken | null>(null)
 const form = ref<TokenForm>(formFor('tokens'))
 const busy = ref(false)
 const isEdit = computed(() => editing.value !== null)
+// The fields of the stored destination this edit moves. The admin keeps a
+// secret where it was sent unless the secret comes with the move, so the
+// secret is asked for again whenever one moves.
+const moves = computed(() => (editing.value ? secretDestinationChanges(editing.value, toInput(form.value)) : []))
+const secretRequired = computed(() => !isEdit.value || moves.value.length > 0)
 const dialogSpec = computed(() => TABS[dialogTab.value])
 
 // Switching the provider of a model or embedding credential moves a
@@ -512,7 +517,8 @@ async function doDelete() {
             The API key the model gateway sends to one of its upstreams. Save it in the gateway's account under the name the upstream's credential key gives. Callers never see it.
           </template>
           The secret is encrypted at rest and never returned by the API.
-          <template v-if="isEdit"> Leave the secret blank to keep the stored value.</template>
+          <template v-if="isEdit && moves.length"> This edit changes where the secret is sent, so enter the secret again.</template>
+          <template v-else-if="isEdit"> Leave the secret blank to keep the stored value.</template>
         </DialogDescription>
       </DialogHeader>
       <form id="token-form" class="grid gap-4" @submit.prevent="save">
@@ -552,7 +558,7 @@ async function doDelete() {
           </div>
           <div class="grid gap-1.5">
             <Label for="tvalue">Secret</Label>
-            <Input id="tvalue" v-model="form.token" type="password" :required="!isEdit" class="font-mono" autocomplete="off" />
+            <Input id="tvalue" v-model="form.token" type="password" :required="secretRequired" class="font-mono" autocomplete="off" />
           </div>
           <div class="grid gap-1.5">
             <Label for="tendpoint">Endpoint</Label>
@@ -578,7 +584,7 @@ async function doDelete() {
         <template v-else-if="dialogTab === 'claude'">
           <div class="grid gap-1.5">
             <Label for="tclaudekey">API key</Label>
-            <Input id="tclaudekey" v-model="form.token" type="password" :required="!isEdit" class="font-mono" placeholder="sk-ant-..." autocomplete="off" />
+            <Input id="tclaudekey" v-model="form.token" type="password" :required="secretRequired" class="font-mono" placeholder="sk-ant-..." autocomplete="off" />
           </div>
           <div class="grid grid-cols-3 gap-4">
             <div class="col-span-2 grid gap-1.5">
@@ -681,7 +687,7 @@ async function doDelete() {
           </div>
           <div class="grid gap-1.5">
             <Label for="totherkey">API key</Label>
-            <Input id="totherkey" v-model="form.token" type="password" class="font-mono" placeholder="optional for a local server" autocomplete="off" @blur="discoverModels" />
+            <Input id="totherkey" v-model="form.token" type="password" :required="moves.length > 0" class="font-mono" placeholder="optional for a local server" autocomplete="off" @blur="discoverModels" />
           </div>
           <div class="flex items-center justify-between gap-4 text-xs">
             <span v-if="discovering" class="text-muted-foreground">Asking the server for its models</span>
@@ -701,7 +707,7 @@ async function doDelete() {
           <div class="grid gap-1.5">
             <Label for="tembedkey">API key</Label>
             <Input
-              id="tembedkey" v-model="form.token" type="password" :required="!isEdit && form.ai.provider === 'voyage'"
+              id="tembedkey" v-model="form.token" type="password" :required="(!isEdit && form.ai.provider === 'voyage') || moves.length > 0"
               :placeholder="form.ai.provider === 'voyage' ? '' : 'optional for a local server'" class="font-mono" autocomplete="off"
             />
           </div>
@@ -733,7 +739,7 @@ async function doDelete() {
         <template v-else-if="dialogTab === 'rerankers'">
           <div class="grid gap-1.5">
             <Label for="trerankkey">API key</Label>
-            <Input id="trerankkey" v-model="form.token" type="password" placeholder="optional for a local server" class="font-mono" autocomplete="off" />
+            <Input id="trerankkey" v-model="form.token" type="password" :required="moves.length > 0" placeholder="optional for a local server" class="font-mono" autocomplete="off" />
           </div>
           <div class="grid grid-cols-2 gap-4">
             <div class="grid gap-1.5">
@@ -763,7 +769,7 @@ async function doDelete() {
         <template v-else-if="dialogTab === 'gateway'">
           <div class="grid gap-1.5">
             <Label for="tgatewaykey">API key</Label>
-            <Input id="tgatewaykey" v-model="form.token" type="password" :required="!isEdit" class="font-mono" autocomplete="off" />
+            <Input id="tgatewaykey" v-model="form.token" type="password" :required="secretRequired" class="font-mono" autocomplete="off" />
           </div>
           <div class="grid gap-1.5">
             <Label for="tgatewayendpoint">Endpoint</Label>
@@ -780,7 +786,7 @@ async function doDelete() {
           </div>
           <div class="grid gap-1.5">
             <Label for="tmcpkey">Bearer token</Label>
-            <Input id="tmcpkey" v-model="form.token" type="password" class="font-mono" autocomplete="off" />
+            <Input id="tmcpkey" v-model="form.token" type="password" :required="moves.length > 0" class="font-mono" autocomplete="off" />
           </div>
           <div class="flex items-start gap-2">
             <Checkbox id="taitrust" :model-value="form.ai.trustReadOnly" class="mt-0.5" @update:model-value="v => (form.ai.trustReadOnly = v === true)" />

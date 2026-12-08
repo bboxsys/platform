@@ -3,11 +3,11 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { watchDebounced } from '@vueuse/core'
 import { toast } from 'vue-sonner'
 import { RefreshCwIcon, SearchIcon } from '@lucide/vue'
-import { opsApi } from '@/api/admin'
+import { accountsApi, opsApi } from '@/api/admin'
 import { useAsync, errorMessage } from '@bboxsys/ui'
 import { useSessionStore } from '@/stores/session'
-import type { LogEntry } from '@bboxsys/ui'
-import { fmtDateTime, fmtInt } from '@bboxsys/ui'
+import type { Account, LogEntry } from '@bboxsys/ui'
+import { fmtDateTime, fmtInt, shortKey } from '@bboxsys/ui'
 import { PageHeader } from '@bboxsys/ui'
 import { DataTable, type Column } from '@bboxsys/ui'
 import { StatusBadge } from '@bboxsys/ui'
@@ -15,13 +15,15 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import InspectorSheet, { type Fact } from '@/components/InspectorSheet.vue'
+import { useIdentityNames } from '@/lib/identityNames'
 
 const ALL = '__all__'
 const LEVELS = ['trace', 'debug', 'info', 'warn', 'error', 'fatal']
 const PAGE = 100
 
 const session = useSessionStore()
-const filters = reactive({ service: '', host: '', level: ALL, search: '' })
+const filters = reactive({ service: '', host: '', level: ALL, account: ALL, search: '' })
 const search = ref('')
 const follow = ref(false)
 
@@ -29,6 +31,7 @@ const query = computed(() => ({
   service: filters.service || undefined,
   host: filters.host || undefined,
   level: filters.level === ALL ? undefined : filters.level,
+  account: filters.account === ALL ? undefined : filters.account,
   search: filters.search || undefined,
 }))
 
@@ -43,6 +46,20 @@ const count = useAsync(() => opsApi.logsCount(query.value), { count: 0 })
 const level = useAsync(() => opsApi.logLevel(), { level: '' })
 const maxEntries = useAsync(() => opsApi.logMaxEntries(), { max_entries: 0 })
 const hasMore = computed(() => rows.value.length < count.data.value.count)
+
+// The collector stamps each entry with the account it arrived in and the
+// public key of its sender; the page names both where it can. Entries
+// stored before the stamps have neither.
+const accounts = useAsync(() => accountsApi.list(), [] as Account[])
+const accountById = computed(() => new Map(accounts.data.value.map(a => [a.id, a])))
+const names = useIdentityNames()
+
+function accountLabel(id?: string): string {
+  if (!id) return ''
+  return accountById.value.get(id)?.name || shortKey(id)
+}
+
+watch(rows, r => names.resolve(r.map(l => l.sender)))
 
 // Each reload bumps the generation; a page that arrives for an older
 // generation (the filters changed while it was in flight) is dropped.
@@ -108,6 +125,7 @@ onMounted(() => {
   reload()
   level.run()
   maxEntries.run()
+  accounts.run()
   timer = window.setInterval(() => { if (follow.value) poll() }, 5000)
 })
 onBeforeUnmount(() => window.clearInterval(timer))
@@ -128,6 +146,7 @@ function source(l: LogEntry): string {
 const columns: Column<LogEntry>[] = [
   { key: 'timestamp', label: 'Time', class: 'w-44 text-muted-foreground tabular-nums' },
   { key: 'level', label: 'Level', class: 'w-16' },
+  { key: 'account', label: 'Account', class: 'w-32 max-w-32', value: l => accountLabel(l.account) },
   { key: 'hostname', label: 'Host', class: 'w-32 max-w-32' },
   { key: 'source', label: 'Source', class: 'w-40 max-w-40', value: l => source(l) },
   { key: 'message', label: 'Message', class: 'whitespace-normal' },
@@ -144,6 +163,35 @@ function fieldEntries(fields?: Record<string, unknown>): [string, string][] {
   if (!fields) return []
   return Object.entries(fields).map(([k, v]) => [k, fieldValue(v)])
 }
+
+// The inspector: everything the row shows, and the sender, which it does
+// not.
+const selected = ref<LogEntry | null>(null)
+const inspectorOpen = ref(false)
+
+function inspect(l: LogEntry) {
+  selected.value = l
+  inspectorOpen.value = true
+}
+
+const facts = computed<Fact[]>(() => {
+  const l = selected.value
+  if (!l) return []
+  const who = names.lookup(l.sender)
+  return [
+    { label: 'Time', value: fmtDateTime(l.timestamp) },
+    { label: 'Level', value: l.level },
+    { label: 'Account', value: accountLabel(l.account), title: l.account },
+    { label: 'Account id', value: l.account, mono: true },
+    { label: 'Sender', value: who ? `${who.name} (${who.kind})` : (l.sender ? shortKey(l.sender) : ''), title: l.sender },
+    { label: 'Sender key', value: l.sender, mono: true },
+    { label: 'Host', value: l.hostname },
+    { label: 'Service', value: l.service },
+    { label: 'Component', value: l.component },
+    { label: 'Entry id', value: l.id, mono: true },
+    ...(l.truncated ? [{ label: 'Truncated', value: 'cut to the size cap by the collector' }] : []),
+  ]
+})
 
 async function setLevel(v: string) {
   try {
@@ -183,6 +231,13 @@ async function setLevel(v: string) {
           <SelectItem v-for="l in LEVELS" :key="l" :value="l">{{ l }}</SelectItem>
         </SelectContent>
       </Select>
+      <Select v-model="filters.account">
+        <SelectTrigger class="w-44"><SelectValue placeholder="Account" /></SelectTrigger>
+        <SelectContent>
+          <SelectItem :value="ALL">All accounts</SelectItem>
+          <SelectItem v-for="a in accounts.data.value" :key="a.id" :value="a.id">{{ a.name || shortKey(a.id) }}</SelectItem>
+        </SelectContent>
+      </Select>
       <Input v-model="filters.service" placeholder="Service (e.g. admin_server)" class="w-52" list="log-services" />
       <datalist id="log-services"><option v-for="s in services" :key="s" :value="s" /></datalist>
       <Input v-model="filters.host" placeholder="Host" class="w-44" list="log-hosts" />
@@ -207,10 +262,15 @@ async function setLevel(v: string) {
       :searchable="false"
       row-class="align-top"
       max-height="calc(100dvh - 15rem)"
+      clickable
       @load-more="loadMore"
+      @row-click="inspect"
     >
       <template #cell-timestamp="{ row }">{{ fmtDateTime(row.timestamp) }}</template>
       <template #cell-level="{ row }"><StatusBadge :status="row.level" /></template>
+      <template #cell-account="{ row }">
+        <span class="block truncate text-muted-foreground" :title="row.account">{{ accountLabel(row.account) }}</span>
+      </template>
       <template #cell-hostname="{ row }">
         <span class="block truncate text-muted-foreground" :title="row.hostname">{{ row.hostname ?? '' }}</span>
       </template>
@@ -231,4 +291,16 @@ async function setLevel(v: string) {
       </template>
     </DataTable>
   </div>
+
+  <InspectorSheet v-model:open="inspectorOpen" :title="selected ? fmtDateTime(selected.timestamp) : ''" :facts="facts" wide>
+    <template v-if="selected">
+      <p class="mt-2 whitespace-pre-wrap break-words font-mono text-xs">{{ selected.message }}</p>
+      <dl v-if="selected.fields" class="mt-3 grid grid-cols-[minmax(7rem,auto)_1fr] gap-x-4 gap-y-1 font-mono text-xs">
+        <template v-for="[k, v] in fieldEntries(selected.fields)" :key="k">
+          <dt class="text-muted-foreground">{{ k }}</dt>
+          <dd class="min-w-0 break-all">{{ v }}</dd>
+        </template>
+      </dl>
+    </template>
+  </InspectorSheet>
 </template>

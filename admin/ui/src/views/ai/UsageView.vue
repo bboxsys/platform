@@ -47,6 +47,10 @@ function nameIdentities() {
     ...byIdentity.data.value.map(g => g.key),
     ...sessions.data.value.map(s => s.identity),
     ...runs.value.map(r => r.user_id),
+    // The publishing identity of what arrived over NATS (the collector's
+    // stamp), on the runs and the instances.
+    ...runs.value.map(r => r.sender),
+    ...instances.data.value.map(i => i.sender),
   ])
 }
 
@@ -370,6 +374,10 @@ usePolling(() => { instances.run() }, 30_000, false)
         <div class="flex flex-col">
           <span class="font-medium">{{ row.instance }}</span>
           <span v-if="row.service" class="text-xs text-muted-foreground">{{ row.service }}</span>
+          <span v-if="row.source_account || row.sender" class="text-xs text-muted-foreground" :title="[row.source_account, row.sender].filter(Boolean).join(' ')">
+            <span v-if="row.source_account" class="font-mono">{{ shortKey(row.source_account) }}</span>
+            <span v-if="row.sender"> from {{ names.label(row.sender) }}</span>
+          </span>
         </div>
       </template>
       <template #cell-host="{ row }"><span class="text-muted-foreground">{{ row.host }}</span></template>
@@ -438,6 +446,7 @@ usePolling(() => { instances.run() }, 30_000, false)
           <span class="font-mono text-muted-foreground" :title="row.source_account || row.account_id">
             {{ shortKey(row.source_account || row.account_id) }}
           </span>
+          <span v-if="row.sender" class="block text-muted-foreground" :title="row.sender">from {{ names.label(row.sender) }}</span>
         </template>
         <template #cell-turns="{ row }">{{ fmtInt(row.turns) }}</template>
         <template #cell-tool_calls="{ row }">{{ fmtInt(row.tool_calls) }}</template>
