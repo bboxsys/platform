@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bboxsys/platform/admin/client"
 	"github.com/bboxsys/platform/messenger"
 	"github.com/bboxsys/platform/user"
 	"github.com/nats-io/jwt/v2"
@@ -320,6 +321,45 @@ func TestPasswordChangeEndsSessions(t *testing.T) {
 	require.Equal(t, http.StatusOK, r.status, string(r.body))
 	assert.Equal(t, http.StatusUnauthorized, f.do(t, old, f.tenant, "GET", "/api/v1/roles", nil).status)
 	assert.Equal(t, http.StatusUnauthorized, f.do(t, other, f.tenant, "GET", "/api/v1/roles", nil).status)
+}
+
+// TestPasswordChangeCountsTowardTheLock: the current password of a change
+// is checked as a sign-in checks it. Wrong ones count toward the user's
+// lock; while it holds, the change answers 403 with Retry-After before the
+// password is checked, the right one included; once it has passed the
+// change goes through.
+func TestPasswordChangeCountsTowardTheLock(t *testing.T) {
+	f := newVaultFixture(t)
+	st := f.as.Store()
+	bearer := bearerIssuedAt(t, f.as, f.tenant, &f.member.user.UserBase, time.Now())
+	change := func(current string) vaultReply {
+		return f.do(t, bearer, f.tenant, "PUT", "/api/v1/users/me/password", map[string]string{"current_password": current, "new_password": "a-new-password"})
+	}
+	for i := 0; i < client.LoginFailureLimit; i++ {
+		r := change("wrong-password")
+		require.Equal(t, http.StatusUnauthorized, r.status, "try %d: %s", i+1, r.body)
+	}
+	a, err := st.GetActivity(f.tenant, f.member.user.ID)
+	require.NoError(t, err)
+	require.True(t, a.Locked, "the failed changes set the sign-in lock")
+
+	r := change("pw")
+	require.Equal(t, http.StatusForbidden, r.status, string(r.body))
+	assert.JSONEq(t, `{"error":"account locked"}`, string(r.body))
+	assert.NotEmpty(t, r.header.Get("Retry-After"))
+	valid, err := st.ValidateUserPassword(f.tenant, f.member.user.ID, "pw")
+	require.NoError(t, err)
+	assert.True(t, valid, "no change while locked")
+
+	// The lock's time passes.
+	a.LockedAt = a.LockedAt.Add(-client.LoginLockDuration - time.Minute)
+	require.NoError(t, st.PutActivity(f.tenant, a))
+	r = change("pw")
+	require.Equal(t, http.StatusOK, r.status, string(r.body))
+	a, err = st.GetActivity(f.tenant, f.member.user.ID)
+	require.NoError(t, err)
+	assert.False(t, a.Locked)
+	assert.Zero(t, a.FailedLoginCount, "a right password clears the count")
 }
 
 // TestRevocationsArePruned: a write drops the entries older than the

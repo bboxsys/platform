@@ -16,6 +16,7 @@ type (
 	IDContextKey              = client.IDContextKey
 	IdentityStore             = client.IdentityStore
 	IdentityLookup            = client.IdentityLookup
+	LockedError               = client.LockedError
 	ServiceEndpoint           = client.ServiceEndpoint
 	ServiceEndpoints          = client.ServiceEndpoints
 	EndpointHealth            = client.EndpointHealth

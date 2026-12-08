@@ -4,6 +4,7 @@ package client
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -526,6 +527,38 @@ func (auth *Auth) checkPassword(st IdentityStore, accountID, userID, password st
 	valid, err = st.ValidateUserPassword(accountID, userID, password)
 	failed = err != nil || !valid
 	return valid, err
+}
+
+// LockedError is CheckPassword's answer while the user's password sign-in
+// is locked: no password was checked. Wait is how long the lock still
+// holds.
+type LockedError struct {
+	Until time.Time
+	Wait  time.Duration
+}
+
+func (e *LockedError) Error() string { return "account locked" }
+
+// RetryAfter is the Retry-After value of the wait, in whole seconds, at
+// least one.
+func (e *LockedError) RetryAfter() string { return retryAfter(e.Wait) }
+
+// CheckPassword checks a user's password as a password sign-in does, for a
+// route that asks a signed-in user for it again (a password change). While
+// the user's lock holds it answers a *LockedError and checks nothing; it
+// waits, as a sign-in does, while other checks of the user run; a wrong
+// password counts toward the lock and a right one clears the count.
+// userID is the user's store ID ({accountID}:{email}).
+func (auth *Auth) CheckPassword(accountID, userID, password string) (bool, error) {
+	st := auth.store()
+	if st == nil {
+		return false, errors.New("auth: no identity store")
+	}
+	until, locked := auth.beginPasswordCheck(st, accountID, userID)
+	if locked {
+		return false, &LockedError{Until: until, Wait: until.Sub(auth.clock())}
+	}
+	return auth.checkPassword(st, accountID, userID, password)
 }
 
 // splitAuthorization splits an Authorization header into its scheme and

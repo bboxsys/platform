@@ -89,6 +89,7 @@ func (f *vaultFixture) bearerFor(t *testing.T, account string, a *user.Agent) st
 type vaultReply struct {
 	status int
 	body   []byte
+	header http.Header
 }
 
 func (r vaultReply) decode(t *testing.T, v any) {
@@ -115,7 +116,7 @@ func (f *vaultFixture) do(t *testing.T, bearer, account, method, path string, bo
 	}
 	rr := httptest.NewRecorder()
 	f.as.Srv.Handler.ServeHTTP(rr, r)
-	return vaultReply{status: rr.Code, body: rr.Body.Bytes()}
+	return vaultReply{status: rr.Code, body: rr.Body.Bytes(), header: rr.Header()}
 }
 
 func (f *vaultFixture) as_(u tokenTestUser, account, method, path string, body any, t *testing.T) vaultReply {

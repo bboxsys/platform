@@ -1970,8 +1970,16 @@ func (adminServer *AdminServer) ChangeUserPassword(w http.ResponseWriter, r *htt
 		return
 	}
 
-	// Validate current password
-	valid, err := adminServer.st.ValidateUserPassword(accountID, u.ID, req.CurrentPassword)
+	// The current password is checked as a sign-in checks it: the user's
+	// lock answers first, and a wrong one counts toward it.
+	valid, err := adminServer.auth.CheckPassword(accountID, u.ID, req.CurrentPassword)
+	var locked *LockedError
+	if errors.As(err, &locked) {
+		adminServer.Logger.InfoE().Str("userID", u.ID).Msg("changeUserPassword: account locked")
+		w.Header().Set("Retry-After", locked.RetryAfter())
+		http.Error(w, `{"error":"account locked"}`, http.StatusForbidden)
+		return
+	}
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("changeUserPassword: error validating password")
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)

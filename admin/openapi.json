@@ -3944,14 +3944,17 @@
           "400": {
             "description": "Bad request (JSON-shaped body served as text/plain)"
           },
+          "401": {
+            "description": "Unauthorized (JSON-shaped body served as text/plain)"
+          },
+          "403": {
+            "description": "The user's password sign-in is locked; Retry-After gives the seconds. The current password is checked as a sign-in checks it, and a wrong one counts toward the lock (JSON-shaped body served as text/plain)"
+          },
           "404": {
             "description": "Not found (JSON-shaped body served as text/plain)"
           },
           "500": {
             "description": "Internal server error (JSON-shaped body served as text/plain)"
-          },
-          "401": {
-            "description": "Unauthorized (JSON-shaped body served as text/plain)"
           }
         },
         "description": "A successful change ends every session of the user, the caller's included (tokens_valid_after is set to now); the answer is unchanged."
