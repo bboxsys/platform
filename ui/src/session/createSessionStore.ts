@@ -2,7 +2,7 @@ import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { useDark } from '@vueuse/core'
 import { request, type RequestAuth } from '../lib/http'
-import type { LoginResponse, ServiceEndpoint, User } from '../types/admin'
+import type { LoginResponse, RevokeSessionsResponse, ServiceEndpoint, User } from '../types/admin'
 
 export interface StoredSession {
   user: User
@@ -29,6 +29,15 @@ export interface SessionStoreOptions {
   id?: string
 }
 
+// withoutSecrets is the user without an identity seed or a stored token,
+// whatever the answer carried: an admin server before v0.39.0 answered
+// both, and neither belongs in the browser's storage. The session's own
+// token is StoredSession.token, not a field of the user.
+function withoutSecrets(u: User): User {
+  const { seed: _seed, token: _token, ...rest } = u as User & { seed?: unknown; token?: unknown }
+  return rest as User
+}
+
 // createSessionStore builds the Pinia session store every bboxsys SPA uses:
 // login against the admin server with basic auth, the resulting NATS user JWT
 // and account id as RequestAuth for API calls, the service endpoint map, and
@@ -38,13 +47,26 @@ export interface SessionStoreOptions {
 export function createSessionStore(opts: SessionStoreOptions) {
   const { storageKey, adminBase, serverName = 'admin', id = 'session' } = opts
 
+  // load reads the stored session. One stored by an older kit can hold the
+  // user's seed and stored token: both are removed and the session is
+  // written back at once.
   function load(): StoredSession | null {
+    let stored: StoredSession | null
     try {
       const raw = localStorage.getItem(storageKey)
-      return raw ? (JSON.parse(raw) as StoredSession) : null
+      stored = raw ? (JSON.parse(raw) as StoredSession) : null
     } catch {
       return null
     }
+    if (stored?.user && typeof stored.user === 'object' && ('seed' in stored.user || 'token' in stored.user)) {
+      stored = { ...stored, user: withoutSecrets(stored.user) }
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(stored))
+      } catch {
+        // storage unavailable; the cleaned session lives in memory only
+      }
+    }
+    return stored
   }
 
   return defineStore(id, () => {
@@ -112,7 +134,7 @@ export function createSessionStore(opts: SessionStoreOptions) {
       const eps = res.service_endpoints ?? {}
       if (Object.keys(eps).length) endpoints.value = eps
       session.value = {
-        user: res.user,
+        user: withoutSecrets(res.user),
         token: res.token,
         accountId: res.user.account_id,
         isSuperAdmin: !!res.is_super_admin,
@@ -124,6 +146,36 @@ export function createSessionStore(opts: SessionStoreOptions) {
 
     function logout() {
       session.value = null
+    }
+
+    // The base the session's token came from; '' is same-origin.
+    function sessionBase(): string {
+      return session.value?.loginService || loginBase()
+    }
+
+    // signOutEverywhere ends every session of the signed-in user (POST
+    // users/me/revoke-sessions: tokens issued before now are refused, in
+    // every browser and tool), then this one. On a failure the session is
+    // kept and the error thrown, so the user can try again.
+    async function signOutEverywhere(): Promise<RevokeSessionsResponse> {
+      const res = await request<RevokeSessionsResponse>(`${sessionBase()}/api/v1/users/me/revoke-sessions`, {
+        method: 'POST',
+        auth: auth.value,
+      })
+      logout()
+      return res
+    }
+
+    // changePassword changes the signed-in user's password. The admin ends
+    // every session of the user on a change, this one included, so a
+    // success signs out here too: the app shows its login card.
+    async function changePassword(currentPassword: string, newPassword: string): Promise<void> {
+      await request<unknown>(`${sessionBase()}/api/v1/users/me/password`, {
+        method: 'PUT',
+        auth: auth.value,
+        json: { current_password: currentPassword, new_password: newPassword },
+      })
+      logout()
     }
 
     function patchUser(patch: Partial<User>) {
@@ -142,7 +194,7 @@ export function createSessionStore(opts: SessionStoreOptions) {
 
     return {
       session, endpoints, user, accountId, isSuperAdmin, isTenantAdmin, canAdminister, isAuthenticated, auth,
-      endpoint, loginBase, bootstrapEndpoints, login, adopt, logout, patchUser, applyTheme,
+      endpoint, loginBase, bootstrapEndpoints, login, adopt, logout, signOutEverywhere, changePassword, patchUser, applyTheme,
     }
   })
 }

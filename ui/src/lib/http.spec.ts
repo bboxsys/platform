@@ -1,12 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { request, withQuery, HttpError, outstanding } from './http'
+import { request, requestText, withQuery, HttpError, outstanding, retryAfterSeconds, setUnauthorizedHandler } from './http'
 
 // Builds a fake Response-like object good enough for request()/fetch mocking.
-function fakeResponse(opts: { ok?: boolean; status?: number; text: string }): Response {
+function fakeResponse(opts: { ok?: boolean; status?: number; text: string; headers?: Record<string, string> }): Response {
   const status = opts.status ?? (opts.ok === false ? 500 : 200)
   return {
     ok: opts.ok ?? status < 400,
     status,
+    headers: new Headers(opts.headers ?? {}),
     text: async () => opts.text,
   } as unknown as Response
 }
@@ -146,5 +147,71 @@ describe('HttpError.json', () => {
   it('returns undefined for a non-JSON body', () => {
     const e = new HttpError(400, 'plain text')
     expect(e.json).toBeUndefined()
+  })
+})
+
+describe('retryAfterSeconds', () => {
+  it('reads delay-seconds and an HTTP date, and nothing else', () => {
+    const now = Date.parse('2026-01-01T00:00:00Z')
+    expect(retryAfterSeconds('90', now)).toBe(90)
+    expect(retryAfterSeconds(' 0 ', now)).toBe(0)
+    expect(retryAfterSeconds('Thu, 01 Jan 2026 00:02:00 GMT', now)).toBe(120)
+    expect(retryAfterSeconds('Wed, 31 Dec 2025 23:00:00 GMT', now)).toBe(0)
+    expect(retryAfterSeconds('soon', now)).toBeUndefined()
+    expect(retryAfterSeconds('-5', now)).toBeUndefined()
+    expect(retryAfterSeconds('', now)).toBeUndefined()
+    expect(retryAfterSeconds(null, now)).toBeUndefined()
+  })
+})
+
+describe('sign-in limits', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    setUnauthorizedHandler(undefined)
+  })
+
+  it('carries Retry-After on a 429 and a locked 403, and signs out on neither', async () => {
+    const signedOut = vi.fn()
+    setUnauthorizedHandler(signedOut)
+    for (const [status, body] of [[429, '{"error":"too many sign-in attempts"}'], [403, '{"error":"account locked"}']] as const) {
+      vi.stubGlobal('fetch', vi.fn(async () => fakeResponse({ status, text: body, headers: { 'Retry-After': '42' } })))
+      for (const auth of [{ basic: { email: 'a@example.com', password: 'x' } }, { token: 'made-up' }]) {
+        const err = (await request('/api/v1/login', { auth }).catch((e: unknown) => e)) as HttpError
+        expect(err).toBeInstanceOf(HttpError)
+        expect(err.status).toBe(status)
+        expect(err.retryAfter).toBe(42)
+      }
+    }
+    expect(signedOut).not.toHaveBeenCalled()
+  })
+
+  it('still signs out on a bearer 401', async () => {
+    const signedOut = vi.fn()
+    setUnauthorizedHandler(signedOut)
+    vi.stubGlobal('fetch', vi.fn(async () => fakeResponse({ status: 401, text: '' })))
+    await request('/api/x', { auth: { token: 'made-up' } }).catch(() => {})
+    expect(signedOut).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('requestText', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('answers the body as it came, with the headers', async () => {
+    const body = '-----BEGIN NATS USER JWT-----\nmade.up.jwt\n------END NATS USER JWT------\n'
+    const fetchMock = vi.fn(async () => fakeResponse({ text: body, headers: { 'Content-Disposition': 'attachment; filename="svc.creds"' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    const out = await requestText('/api/v1/users/me/credentials', { method: 'POST', auth: { token: 'made-up' } })
+    expect(out.text).toBe(body)
+    expect(out.headers.get('Content-Disposition')).toBe('attachment; filename="svc.creds"')
+    const init = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1]
+    expect(init.method).toBe('POST')
+  })
+
+  it('throws HttpError on a non-2xx answer', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => fakeResponse({ status: 403, text: '{"error":"forbidden"}' })))
+    await expect(requestText('/api/x')).rejects.toBeInstanceOf(HttpError)
   })
 })

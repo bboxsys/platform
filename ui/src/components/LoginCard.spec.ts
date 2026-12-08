@@ -57,6 +57,26 @@ describe('LoginCard', () => {
     }
   })
 
+  it('shows a 429 and a locked 403 with the wait read from Retry-After', async () => {
+    const limited = (status: number, retryAfter?: string) =>
+      new HttpError(status, '', undefined, new Headers(retryAfter === undefined ? {} : { 'Retry-After': retryAfter }))
+    for (const [err, msg] of [
+      [limited(429, '30'), 'Too many sign-in attempts. Try again in 30 seconds.'],
+      [limited(429, '1'), 'Too many sign-in attempts. Try again in 1 second.'],
+      [limited(429, '61'), 'Too many sign-in attempts. Try again in 2 minutes.'],
+      [limited(429), 'Too many sign-in attempts. Try again later.'],
+      [limited(403, '900'), 'This account is locked after too many failed sign-ins. Try again in 15 minutes.'],
+      [limited(403, '60'), 'This account is locked after too many failed sign-ins. Try again in 1 minute.'],
+    ] as const) {
+      const wrapper = mount(LoginCard, { props: { session: fakeSession(async () => { throw err }), title: 'T' } })
+      await fillAndSubmit(wrapper)
+      expect(wrapper.find('[data-slot="login-error"]').text()).toBe(msg)
+      expect(wrapper.emitted('success')).toBeUndefined()
+      // The form stays usable for the next try.
+      expect(wrapper.find('button[type="submit"]').attributes('disabled')).toBeUndefined()
+    }
+  })
+
   it('offers the OAuth button only when enabled and emits oauth', async () => {
     const session = fakeSession(async () => {})
     const off = mount(LoginCard, { props: { session, title: 'T' } })
