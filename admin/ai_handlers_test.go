@@ -461,7 +461,7 @@ func TestAIToolSetExcludesSensitiveRoutes(t *testing.T) {
 	require.NoError(t, json.Unmarshal(openapiSpec, &spec))
 	denied := []string{
 		"/api/v1/servicecredentials/", "/api/v1/login", "/api/v1/logout", "/api/v1/register",
-		"/api/v1/oauth/", "/api/v1/oidc/", "/api/v1/invitations/{token}", "/jwt/",
+		"/api/v1/oauth/", "/api/v1/oidc/", "/api/v1/invitations", "/jwt/",
 		"/serviceendpoints/", "/api/v1/ai/", "/mcp",
 	}
 	names := map[string]bool{}
@@ -477,10 +477,12 @@ func TestAIToolSetExcludesSensitiveRoutes(t *testing.T) {
 	}
 	for _, name := range []string{"admin_get_service_credentials", "admin_login", "admin_logout", "admin_create_user_token",
 		"admin_oauth_authorize", "admin_oauth_callback", "admin_get_invitation", "admin_accept_invitation", "admin_noop",
-		"admin_bootstrap_service_endpoints", "admin_mcp", "admin_send_ai_message"} {
+		"admin_bootstrap_service_endpoints", "admin_mcp", "admin_send_ai_message",
+		// Their answers carry invitation tokens (0053).
+		"admin_list_invitations", "admin_create_invitation"} {
 		assert.False(t, names[name], "%s must not be generated", name)
 	}
-	for _, name := range []string{"admin_list_roles", "admin_list_invitations", "admin_create_user", "admin_list_service_endpoints"} {
+	for _, name := range []string{"admin_list_roles", "admin_create_user", "admin_list_service_endpoints"} {
 		assert.True(t, names[name], "%s must still be generated", name)
 	}
 
@@ -488,10 +490,11 @@ func TestAIToolSetExcludesSensitiveRoutes(t *testing.T) {
 	for _, p := range []string{"/api/v1/servicecredentials/acct/svc", "/api/v1/users/U123/token", "/api/v1/oidc/acme/authorize",
 		"/api/v1/oidc/acme/callback", "/api/v1/invitations/abc/accept", "/api/v1/oauth/google/authorize", "/api/v1/login/",
 		// Documented in v0.38.0 under Auth: sign-in configuration, never a tool.
-		"/api/v1/oidc/connection", "/api/v1/oidc/config"} {
+		"/api/v1/oidc/connection", "/api/v1/oidc/config", "/api/v1/invitations", "/api/v1/invitations/abc"} {
 		assert.False(t, include(http.MethodGet, p), p)
 	}
-	for _, p := range []string{"/api/v1/roles", "/api/v1/invitations", "/api/v1/users/U123"} {
+	assert.False(t, include(http.MethodPost, "/api/v1/invitations"), "the create answers a token")
+	for _, p := range []string{"/api/v1/roles", "/api/v1/users/U123"} {
 		assert.True(t, include(http.MethodGet, p), p)
 	}
 
