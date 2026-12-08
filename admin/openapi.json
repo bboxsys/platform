@@ -194,13 +194,6 @@
             "type": "object",
             "nullable": true
           },
-          "token": {
-            "type": "string",
-            "description": "Original issue-time NATS JWT; do not use for API auth"
-          },
-          "seed": {
-            "type": "string"
-          },
           "account_id": {
             "type": "string"
           },
@@ -241,7 +234,8 @@
               "type": "string"
             }
           }
-        }
+        },
+        "description": "As the routes answer it: no seed and no stored token. Only the credentials routes, agent pairing, sign-in and renewal, node pairing and the service credentials answer those."
       },
       "UserDetail": {
         "type": "object",
@@ -406,6 +400,10 @@
           "last_activity": {
             "type": "string",
             "format": "date-time"
+          },
+          "first_failed_login": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -433,19 +431,14 @@
             "type": "object",
             "nullable": true
           },
-          "token": {
-            "type": "string"
-          },
-          "seed": {
-            "type": "string"
-          },
           "account_id": {
             "type": "string"
           },
           "name": {
             "type": "string"
           }
-        }
+        },
+        "description": "As the routes answer it: no seed and no stored token. Only the credentials routes, agent pairing, sign-in and renewal, node pairing and the service credentials answer those."
       },
       "Agent": {
         "type": "object",
@@ -469,12 +462,6 @@
           "claims": {
             "type": "object",
             "nullable": true
-          },
-          "token": {
-            "type": "string"
-          },
-          "seed": {
-            "type": "string"
           },
           "account_id": {
             "type": "string"
@@ -515,7 +502,8 @@
             "format": "date-time",
             "description": "Last pairing, sign-in, renewal or secret read"
           }
-        }
+        },
+        "description": "As the routes answer it: no seed and no stored token. Only the credentials routes, agent pairing, sign-in and renewal, node pairing and the service credentials answer those."
       },
       "IdentityName": {
         "type": "object",
@@ -653,17 +641,12 @@
           "public_key": {
             "type": "string"
           },
-          "seed": {
-            "type": "string"
-          },
           "claims": {
             "type": "object",
             "nullable": true
-          },
-          "token": {
-            "type": "string"
           }
-        }
+        },
+        "description": "An operator as the routes answer it: no seed and no token."
       },
       "Token": {
         "type": "object",
@@ -758,9 +741,6 @@
         "type": "object",
         "properties": {
           "id": {
-            "type": "string"
-          },
-          "token": {
             "type": "string"
           },
           "account_id": {
@@ -1251,12 +1231,12 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "ULID; sorts by time"
+            "description": "ULID of the collector's clock at arrival; sorts by arrival"
           },
           "timestamp": {
             "type": "integer",
             "format": "int64",
-            "description": "Unix milliseconds"
+            "description": "Arrival time, Unix milliseconds"
           },
           "service": {
             "type": "string",
@@ -1290,6 +1270,18 @@
             "type": "object",
             "additionalProperties": true,
             "description": "Structured fields from the log call site"
+          },
+          "account": {
+            "type": "string",
+            "description": "The account the entry arrived in, set by the collector; absent from entries stored before v0.39.0"
+          },
+          "sender": {
+            "type": "string",
+            "description": "Public key of the publishing identity, from the subject, set by the collector; absent for the legacy subject sys.log.{service}"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Set when the collector cut the entry to 16,384 bytes of JSON"
           }
         },
         "description": "One centralized log entry."
@@ -1429,6 +1421,11 @@
           "ca": {
             "type": "object",
             "nullable": true
+          },
+          "expires": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When jwt expires; the admin mints it at the call, for 24 hours (ServiceJWTLifetime)."
           }
         }
       },
@@ -1959,6 +1956,10 @@
           "source_account": {
             "type": "string",
             "description": "NATS account the record arrived from, set by the collector."
+          },
+          "sender": {
+            "type": "string",
+            "description": "Public key of the publishing identity, from the subject, set by the collector; absent for in-process records and the legacy subjects"
           }
         }
       },
@@ -1989,7 +1990,8 @@
             "type": "string"
           },
           "source_account": {
-            "type": "string"
+            "type": "string",
+            "description": "NATS account the instance's last message arrived from, set by the collector."
           },
           "started_at": {
             "type": "string",
@@ -2011,6 +2013,10 @@
           "last_run_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "sender": {
+            "type": "string",
+            "description": "Public key named by the subject of the instance's last accepted message"
           }
         }
       },
@@ -2837,6 +2843,143 @@
             "format": "date-time"
           }
         }
+      },
+      "InvitationLookupRequest": {
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "The invitation's token, from the link's token query parameter."
+          }
+        }
+      },
+      "InvitationRedeemRequest": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "The invitation's token, from the link's token query parameter."
+          },
+          "email": {
+            "type": "string",
+            "description": "Defaults to the invitation email"
+          },
+          "password": {
+            "type": "string"
+          },
+          "firstname": {
+            "type": "string"
+          },
+          "lastname": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "password"
+        ]
+      },
+      "AIModelsRequest": {
+        "type": "object",
+        "required": [
+          "provider"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string",
+            "description": "A model provider of this server: anthropic, openai_compat, ollama, gateway."
+          },
+          "endpoint": {
+            "type": "string",
+            "description": "The endpoint the form holds; empty for the saved credential's."
+          },
+          "token": {
+            "type": "string",
+            "description": "A key typed into the form; never stored."
+          },
+          "name": {
+            "type": "string",
+            "description": "A saved credential whose key is used when token is empty. The saved key is used only with the credential's own provider and endpoint."
+          }
+        }
+      },
+      "AIModelsResult": {
+        "type": "object",
+        "required": [
+          "ok",
+          "provider",
+          "models"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "display_name": {
+                  "type": "string"
+                },
+                "context_window": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "message": {
+            "type": "string"
+          },
+          "error_kind": {
+            "type": "string",
+            "enum": [
+              "auth",
+              "not_found",
+              "unreachable",
+              "rejected",
+              "unsupported"
+            ]
+          }
+        }
+      },
+      "AISessionUpdate": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "credential": {
+            "type": "string",
+            "description": "Another model credential of the same provider."
+          }
+        },
+        "description": "At least one of title and credential."
+      },
+      "AIServiceInfo": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
       }
     }
   },
@@ -2886,10 +3029,13 @@
             "description": "Unauthorized (JSON-shaped body served as text/plain)"
           },
           "403": {
-            "description": "Account locked after 5 failed attempts (JSON-shaped body served as text/plain)"
+            "description": "Account locked after 5 failed attempts within 15 minutes, for 15 minutes; Retry-After gives the seconds (JSON-shaped body served as text/plain)"
           },
           "500": {
             "description": "Internal server error (JSON-shaped body served as text/plain)"
+          },
+          "429": {
+            "description": "Too many sign-in attempts from the address; Retry-After gives the seconds (JSON-shaped body served as text/plain)"
           }
         },
         "security": [
@@ -2906,7 +3052,7 @@
           "Auth"
         ],
         "summary": "Log out (basic auth only)",
-        "description": "Only works with basic auth; bearer callers receive 401. No server-side session exists, so this is informational.",
+        "description": "Only works with basic auth; bearer callers receive 401. It marks the user signed out and ends no token: use revokeMySessions for that.",
         "responses": {
           "200": {
             "description": "OK",
@@ -2971,6 +3117,12 @@
           },
           "401": {
             "description": "Unauthorized (JSON-shaped body served as text/plain)"
+          },
+          "403": {
+            "description": "Account locked (Basic only; JSON-shaped body served as text/plain)"
+          },
+          "429": {
+            "description": "Too many sign-in attempts from the address (Basic only; JSON-shaped body served as text/plain)"
           }
         }
       }
@@ -3547,7 +3699,7 @@
           "Users"
         ],
         "summary": "Delete a user",
-        "description": "Requires the administrator role (or super admin).",
+        "description": "Requires the administrator role (or super admin). The user's tokens are refused from the next request, and its key is written into the account's NATS revocations.",
         "security": [
           {
             "bearerAuth": []
@@ -3618,6 +3770,12 @@
           },
           "500": {
             "description": "Internal server error (JSON-shaped body served as text/plain)"
+          },
+          "403": {
+            "description": "The path, or the X-Blackbox-UserID header, names another user than the one signed in, or the account is locked (JSON-shaped body served as text/plain)"
+          },
+          "429": {
+            "description": "Too many sign-in attempts from the address (JSON-shaped body served as text/plain)"
           }
         },
         "security": [
@@ -3795,7 +3953,8 @@
           "401": {
             "description": "Unauthorized (JSON-shaped body served as text/plain)"
           }
-        }
+        },
+        "description": "A successful change ends every session of the user, the caller's included (tokens_valid_after is set to now); the answer is unchanged."
       }
     },
     "/api/v1/users/me/theme": {
@@ -4091,6 +4250,9 @@
           },
           "403": {
             "description": "Forbidden: super admin or administrator role required (JSON-shaped body served as text/plain)"
+          },
+          "404": {
+            "description": "No such user (JSON-shaped body served as text/plain)"
           }
         }
       }
@@ -4301,7 +4463,7 @@
           "Services"
         ],
         "summary": "Delete a service identity",
-        "description": "Super admin only (ADMIN account).",
+        "description": "Super admin only (ADMIN account). The service's tokens are refused from the next request, and its key is written into the account's NATS revocations.",
         "security": [
           {
             "bearerAuth": []
@@ -4482,7 +4644,7 @@
           "Agents"
         ],
         "summary": "Delete an agent",
-        "description": "Super admin only (ADMIN account). Deletes the agent, its secret grants and its pairing tokens. A managed agent answers 409.",
+        "description": "Super admin only (ADMIN account). Deletes the agent, its secret grants and its pairing tokens. A managed agent answers 409. The agent's tokens are refused from the next request, and its key is written into the account's NATS revocations.",
         "security": [
           {
             "bearerAuth": []
@@ -4535,7 +4697,7 @@
           "Agents"
         ],
         "summary": "Generate a full agent configuration",
-        "description": "Super admin only (ADMIN account). NATS credentials plus TLS material for installing on a host.",
+        "description": "Super admin only (ADMIN account). NATS credentials plus TLS material for installing on a host. The JWT is minted at the call and expires after the agent kind's lifetime (jwt_expires_at); the agent renews it.",
         "security": [
           {
             "bearerAuth": []
@@ -4867,7 +5029,7 @@
           "Services"
         ],
         "summary": "Mint NATS credentials for a service",
-        "description": "Super admin only (ADMIN account). Get-or-create on the account by name, then a per-service NATS user under it. TLS fields are always null.",
+        "description": "Super admin only (ADMIN account). Get-or-create on the account by name, then a per-service NATS user under it. The JWT is minted at the call and expires after 24 hours (expires); nothing stores it. TLS fields are always null.",
         "security": [
           {
             "bearerAuth": []
@@ -5843,147 +6005,6 @@
         }
       }
     },
-    "/api/v1/invitations/{token}": {
-      "get": {
-        "operationId": "getInvitation",
-        "tags": [
-          "Invitations"
-        ],
-        "summary": "Public invitation details",
-        "description": "Unauthenticated: used by the accept page.",
-        "parameters": [
-          {
-            "name": "token",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": ""
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicInvitation"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Bad request (JSON-shaped body served as text/plain)"
-          },
-          "404": {
-            "description": "Not found (JSON-shaped body served as text/plain)"
-          }
-        }
-      },
-      "delete": {
-        "operationId": "revokeInvitation",
-        "tags": [
-          "Invitations"
-        ],
-        "summary": "Revoke an invitation",
-        "description": "Requires the administrator role (or super admin). Cross-account revocation is super admin only.",
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/AccountID"
-          },
-          {
-            "name": "token",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": ""
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Revoked"
-          },
-          "400": {
-            "description": "Bad request (JSON-shaped body served as text/plain)"
-          },
-          "404": {
-            "description": "Not found (JSON-shaped body served as text/plain)"
-          },
-          "500": {
-            "description": "Internal server error (JSON-shaped body served as text/plain)"
-          },
-          "401": {
-            "description": "Unauthorized (JSON-shaped body served as text/plain)"
-          },
-          "403": {
-            "description": "Forbidden: super admin or administrator role required (JSON-shaped body served as text/plain)"
-          }
-        }
-      }
-    },
-    "/api/v1/invitations/{token}/accept": {
-      "post": {
-        "operationId": "acceptInvitation",
-        "tags": [
-          "Invitations"
-        ],
-        "summary": "Accept an invitation",
-        "description": "Unauthenticated. Creates the user and returns a login response.",
-        "parameters": [
-          {
-            "name": "token",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": ""
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/InvitationAcceptRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LoginResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Bad request (JSON-shaped body served as text/plain)"
-          },
-          "404": {
-            "description": "Not found (JSON-shaped body served as text/plain)"
-          },
-          "409": {
-            "description": "User already exists in this account (JSON-shaped body served as text/plain)"
-          },
-          "500": {
-            "description": "Internal server error (JSON-shaped body served as text/plain)"
-          }
-        }
-      }
-    },
     "/api/v1/logs": {
       "get": {
         "operationId": "listLogs",
@@ -6053,6 +6074,15 @@
               ]
             },
             "description": "Exact match on the level; lowercase"
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact match on the account the entry arrived in (an account public key); entries stored before v0.39.0 have none"
           },
           {
             "name": "search",
@@ -6177,6 +6207,15 @@
             "description": "Exact match on the level; lowercase"
           },
           {
+            "name": "account",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact match on the account the entry arrived in (an account public key); entries stored before v0.39.0 have none"
+          },
+          {
             "name": "search",
             "in": "query",
             "required": false,
@@ -6258,7 +6297,8 @@
                 "host",
                 "level",
                 "component",
-                "message"
+                "message",
+                "account"
               ]
             },
             "description": "Field to group by; default message"
@@ -6306,6 +6346,15 @@
               ]
             },
             "description": "Exact match on the level; lowercase"
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact match on the account the entry arrived in (an account public key); entries stored before v0.39.0 have none"
           },
           {
             "name": "search",
@@ -7232,6 +7281,98 @@
             }
           }
         }
+      },
+      "patch": {
+        "operationId": "updateAISession",
+        "tags": [
+          "AI"
+        ],
+        "summary": "Rename a session or change its model credential",
+        "description": "The new credential must be one the caller may choose, of the session's provider.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Session id (ULID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AISessionUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AISessionSummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Neither title nor credential, or a title too long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (JSON-shaped body served as text/plain)"
+          },
+          "404": {
+            "description": "Session not found or not owned by the caller, or no such model credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A run is in progress, or the credential is of another provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/ai/sessions/{id}/messages": {
@@ -7827,7 +7968,7 @@
             "name": "group",
             "in": "query",
             "required": false,
-            "description": "Grouping (default instance)",
+            "description": "Grouping (default instance); account is the account a record arrived from over NATS, else the run's account",
             "schema": {
               "type": "string",
               "enum": [
@@ -11692,6 +11833,682 @@
           },
           "404": {
             "description": "Unknown or disabled connection"
+          }
+        }
+      }
+    },
+    "/api/v1/ai/credentials/models": {
+      "post": {
+        "operationId": "listAICredentialModels",
+        "tags": [
+          "AI"
+        ],
+        "summary": "List the models of a provider's endpoint",
+        "description": "For the credential form: the models the endpoint serves, with the key typed into the form or a saved credential's. A saved key is sent only to its own endpoint (endpoint empty, or equal after trimming spaces and a trailing /) with its own provider; for another the key must be typed (400, no request made). A failed listing answers 200 with ok false and error_kind; the message never contains the key.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AIModelsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The listing ran; ok says whether it worked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIModelsResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body, unknown provider, or a saved key for another endpoint or provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (JSON-shaped body served as text/plain)"
+          },
+          "500": {
+            "description": "The saved credential could not be resolved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ai/services": {
+      "get": {
+        "operationId": "listAIServices",
+        "tags": [
+          "AI"
+        ],
+        "summary": "The assistants the console can talk to",
+        "description": "The admin's own assistant first, then each product's that registered with the assistant gateway. Conversations with a product's assistant go through /api/v1/ai/services/{service}/..., which relays its status and session routes and is not described here.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AIServiceInfo"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (JSON-shaped body served as text/plain)"
+          }
+        }
+      }
+    },
+    "/api/v1/users/me/credentials": {
+      "post": {
+        "operationId": "createMyCredentials",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "The caller's own NATS credentials file",
+        "description": "A user on record only; an agent or a service gets 403. Each call mints a new JWT; nothing keeps the file.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The NATS credentials file: a JWT minted at the call, expiring after the session lifetime, and the seed. Headers: Cache-Control no-store and Content-Disposition attachment with the file name.",
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "attachment; filename=\"{email}.creds\" or \"{name}.creds\""
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (JSON-shaped body served as text/plain)"
+          },
+          "403": {
+            "description": "Not a user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "User not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-ai-read-only": false
+      }
+    },
+    "/api/v1/services/{id}/credentials": {
+      "post": {
+        "operationId": "createServiceCredentials",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "A service's NATS credentials file",
+        "description": "An administrator of the service's account. {id} is the service's id, looked up in the caller's account or, for a super administrator, the one account_id names. Each call mints a new JWT; nothing keeps the file.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Service id ({accountID}:{name})"
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Super admins may name another account; ignored otherwise"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The NATS credentials file: a JWT minted at the call, expiring after the session lifetime, and the seed. Headers: Cache-Control no-store and Content-Disposition attachment with the file name.",
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "attachment; filename=\"{email}.creds\" or \"{name}.creds\""
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (JSON-shaped body served as text/plain)"
+          },
+          "403": {
+            "description": "An account administrator is required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Service or account not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-ai-read-only": false
+      }
+    },
+    "/api/v1/invitations/lookup": {
+      "post": {
+        "operationId": "lookupInvitation",
+        "tags": [
+          "Invitations"
+        ],
+        "summary": "Public invitation details",
+        "description": "Unauthenticated: used by the accept page. The token is in the body, at most 1 KiB; the answer has no token.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvitationLookupRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicInvitation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request (JSON-shaped body served as text/plain)"
+          },
+          "404": {
+            "description": "Not found (JSON-shaped body served as text/plain)"
+          }
+        }
+      }
+    },
+    "/api/v1/invitations/redeem": {
+      "post": {
+        "operationId": "redeemInvitation",
+        "tags": [
+          "Invitations"
+        ],
+        "summary": "Accept an invitation",
+        "description": "Unauthenticated. The token is in the body, at most 10 KiB. Creates the user and returns a login response.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvitationRedeemRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request (JSON-shaped body served as text/plain)"
+          },
+          "404": {
+            "description": "Not found (JSON-shaped body served as text/plain)"
+          },
+          "409": {
+            "description": "User already exists in this account (JSON-shaped body served as text/plain)"
+          },
+          "500": {
+            "description": "Internal server error (JSON-shaped body served as text/plain)"
+          }
+        }
+      }
+    },
+    "/api/v1/invitations/{invitation}": {
+      "get": {
+        "operationId": "getInvitation",
+        "tags": [
+          "Invitations"
+        ],
+        "summary": "Public invitation details",
+        "description": "Deprecated: the token is in the path. Answers as POST /api/v1/invitations/lookup with the header Deprecation: true; from v0.40.0 it answers 410.",
+        "parameters": [
+          {
+            "name": "invitation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The invitation's token"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicInvitation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request (JSON-shaped body served as text/plain)"
+          },
+          "404": {
+            "description": "Not found (JSON-shaped body served as text/plain)"
+          }
+        },
+        "deprecated": true
+      },
+      "delete": {
+        "operationId": "revokeInvitation",
+        "tags": [
+          "Invitations"
+        ],
+        "summary": "Revoke an invitation",
+        "description": "Requires the administrator role. Revokes the invitation of the caller's account, or for a super admin of the account account_id names, whose id is {invitation}. A value that is not such an id answers 404.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "invitation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The invitation's id, from the list"
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Super admins may name another account; ignored otherwise"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked"
+          },
+          "404": {
+            "description": "Not found (JSON-shaped body served as text/plain)"
+          },
+          "500": {
+            "description": "Internal server error (JSON-shaped body served as text/plain)"
+          },
+          "401": {
+            "description": "Unauthorized (JSON-shaped body served as text/plain)"
+          },
+          "403": {
+            "description": "Forbidden: super admin or administrator role required (JSON-shaped body served as text/plain)"
+          }
+        }
+      }
+    },
+    "/api/v1/invitations/{invitation}/accept": {
+      "post": {
+        "operationId": "acceptInvitation",
+        "tags": [
+          "Invitations"
+        ],
+        "summary": "Accept an invitation",
+        "description": "Deprecated: the token is in the path. Answers as POST /api/v1/invitations/redeem with the header Deprecation: true; from v0.40.0 it answers 410.",
+        "parameters": [
+          {
+            "name": "invitation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The invitation's token"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvitationAcceptRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request (JSON-shaped body served as text/plain)"
+          },
+          "404": {
+            "description": "Not found (JSON-shaped body served as text/plain)"
+          },
+          "409": {
+            "description": "User already exists in this account (JSON-shaped body served as text/plain)"
+          },
+          "500": {
+            "description": "Internal server error (JSON-shaped body served as text/plain)"
+          }
+        },
+        "deprecated": true
+      }
+    },
+    "/api/v1/users/me/revoke-sessions": {
+      "post": {
+        "operationId": "revokeMySessions",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "End every session of the caller",
+        "description": "A user on record only; an agent or a service gets 403. Sets the caller's tokens_valid_after to now: every token issued before this second, the one that made the call included, is refused from the next request, and the account's NATS revocations end its connections. A token minted in the same second stays valid. Telegram is not unlinked.",
+        "x-ai-read-only": false,
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The time from which the user's tokens are valid again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "tokens_valid_after"
+                  ],
+                  "properties": {
+                    "tokens_valid_after": {
+                      "type": "integer",
+                      "format": "int64",
+                      "description": "Unix seconds. Every token of the user issued before this second is refused, over HTTPS and NATS."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (JSON-shaped body served as text/plain)"
+          },
+          "403": {
+            "description": "Not a user on record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The revocation could not be stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/users/{userID}/revoke-sessions": {
+      "post": {
+        "operationId": "revokeUserSessions",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "End every session of a user",
+        "description": "An account administrator for a user of their account; a super administrator for a user of the account account_id names (their own by default). As revokeMySessions, for that user.",
+        "x-ai-read-only": false,
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "userID",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Format: {accountID}:{email}"
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Super administrators: the user's account."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The time from which the user's tokens are valid again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "tokens_valid_after"
+                  ],
+                  "properties": {
+                    "tokens_valid_after": {
+                      "type": "integer",
+                      "format": "int64",
+                      "description": "Unix seconds. Every token of the user issued before this second is refused, over HTTPS and NATS."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (JSON-shaped body served as text/plain)"
+          },
+          "403": {
+            "description": "Not an administrator of the account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such user or account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The revocation could not be stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
