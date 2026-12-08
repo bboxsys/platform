@@ -14,9 +14,10 @@
 //     or a referrer.
 //
 // sanitizeHTML takes the app's DOMPurify instance (the kit loads its own on
-// first use; an app may pass the one it imports). The URL rules are hooks
-// on that instance that act only inside sanitizeHTML, so another caller of
-// the same instance is not changed by them.
+// first use; an app may pass the one it imports). The URL rules are a hook
+// added to that instance at the start of each sanitizeHTML and removed, by
+// reference, at its end: another caller of the same instance is not changed
+// by them, and nothing it does to the instance's hooks takes them away.
 import type { Config, DOMPurify } from 'dompurify'
 
 export const SANITIZE_CONFIG: Readonly<Config> = Object.freeze({
@@ -64,11 +65,8 @@ function fixLink(el: Element) {
   el.setAttribute('rel', 'noopener noreferrer')
 }
 
-let active = 0
-const prepared = new WeakSet<object>()
-
 function afterSanitizeAttributes(node: Element) {
-  if (active === 0 || typeof node.getAttribute !== 'function') return
+  if (typeof node.getAttribute !== 'function') return
   const tag = node.tagName
   if (tag === 'A' || tag === 'AREA') {
     fixLink(node)
@@ -94,15 +92,13 @@ function afterSanitizeAttributes(node: Element) {
 }
 
 // The text's HTML, sanitized with SANITIZE_CONFIG and the URL rules above.
+// The hook is added last, so it runs after any hook another caller keeps on
+// the instance and has the last word on every URL.
 export function sanitizeHTML(purify: DOMPurify, html: string): string {
-  if (!prepared.has(purify)) {
-    purify.addHook('afterSanitizeAttributes', afterSanitizeAttributes)
-    prepared.add(purify)
-  }
-  active++
+  purify.addHook('afterSanitizeAttributes', afterSanitizeAttributes)
   try {
     return String(purify.sanitize(html, { ...SANITIZE_CONFIG }))
   } finally {
-    active--
+    purify.removeHook('afterSanitizeAttributes', afterSanitizeAttributes)
   }
 }
