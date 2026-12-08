@@ -5,7 +5,9 @@
 //   - DOMPurify's html profile: no script, no event handler, no javascript:
 //     address, no frame;
 //   - no style sheet, no style attribute, no form or form control, and no
-//     class or id attribute: the app's own style sheet (fixed, inset-0,
+//     id attribute; a class attribute keeps only the classes a renderer
+//     adds itself (CLASS_ALLOWED: language-*, hljs, hljs-*, cm-lp-*), and
+//     goes when none is left: the app's own style sheet (fixed, inset-0,
 //     z-50, ...) would otherwise lay the text over the page;
 //   - an image whose source is neither a data:image/ address nor of the
 //     page's own origin becomes a link to that address, so nothing is
@@ -19,14 +21,34 @@
 // first use; an app may pass the one it imports). The URL rules are a hook
 // added to that instance at the start of each sanitizeHTML and removed, by
 // reference, at its end: another caller of the same instance is not changed
-// by them, and nothing it does to the instance's hooks takes them away.
+// by them, and nothing it does to the instance's hooks takes them away. The
+// class rule is part of that hook, so SANITIZE_CONFIG alone is not the
+// whole rule: render through sanitizeHTML.
 import type { Config, DOMPurify } from 'dompurify'
 
 export const SANITIZE_CONFIG: Readonly<Config> = Object.freeze({
   USE_PROFILES: { html: true },
   FORBID_TAGS: ['style', 'form', 'input', 'button', 'select', 'textarea', 'option'],
-  FORBID_ATTR: ['style', 'class', 'id', 'srcset', 'background'],
+  FORBID_ATTR: ['style', 'id', 'srcset', 'background'],
 })
+
+// The classes a text may keep: those a renderer adds after Markdown is
+// turned into HTML (a code block's language-*, highlight.js's hljs and
+// hljs-*, a console's live preview cm-lp-*). No utility class of an app's
+// style sheet matches.
+const CLASS_ALLOWED = /^(?:language-[A-Za-z0-9_+#.-]+|hljs|hljs-[A-Za-z0-9_-]+|cm-lp-[A-Za-z0-9_-]+)$/
+
+export function isAllowedClass(name: string): boolean {
+  return CLASS_ALLOWED.test(name)
+}
+
+function filterClass(el: Element) {
+  const value = el.getAttribute('class')
+  if (value === null) return
+  const kept = value.split(/\s+/).filter((name) => name && isAllowedClass(name))
+  if (kept.length) el.setAttribute('class', kept.join(' '))
+  else el.removeAttribute('class')
+}
 
 const LINK_SCHEMES = new Set(['http:', 'https:', 'mailto:'])
 
@@ -69,6 +91,7 @@ function fixLink(el: Element) {
 
 function afterSanitizeAttributes(node: Element) {
   if (typeof node.getAttribute !== 'function') return
+  filterClass(node)
   const tag = node.tagName
   if (tag === 'A' || tag === 'AREA') {
     fixLink(node)

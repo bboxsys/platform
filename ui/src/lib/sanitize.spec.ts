@@ -3,7 +3,7 @@
 // asserted here (happy-dom's keeps a script element in place).
 import { describe, expect, it } from 'vitest'
 import DOMPurify from 'dompurify'
-import { isAllowedHref, isLocalSource, sanitizeHTML, SANITIZE_CONFIG } from './sanitize'
+import { isAllowedClass, isAllowedHref, isLocalSource, sanitizeHTML, SANITIZE_CONFIG } from './sanitize'
 
 function parse(html: string): HTMLElement {
   const div = document.createElement('div')
@@ -53,6 +53,24 @@ describe('sanitizeHTML', () => {
     expect(fetchedURLs(out)).toEqual([])
     expect(out.textContent).toContain('styled')
     expect(out.innerHTML).not.toContain(remote)
+  })
+
+  it('keeps only the classes a renderer adds', () => {
+    const out = parse(sanitizeHTML(DOMPurify, [
+      '<div class="fixed inset-0 z-50 bg-background">Session expired.</div>',
+      '<pre><code class="language-go hljs fixed">package main</code></pre>',
+      '<span class="hljs-keyword z-50">func</span>',
+      '<span class="cm-lp-wikilink inset-0" data-wikilink="Note">Note</span>',
+      '<a class="fixed" href="https://example.com/">a link</a>',
+    ].join('')))
+    const div = out.querySelector('div')
+    expect(div?.hasAttribute('class')).toBe(false)
+    expect(out.querySelector('code')?.getAttribute('class')).toBe('language-go hljs')
+    expect(out.querySelector('span.hljs-keyword')?.getAttribute('class')).toBe('hljs-keyword')
+    const wikilink = out.querySelector('span[data-wikilink]')
+    expect(wikilink?.getAttribute('class')).toBe('cm-lp-wikilink')
+    expect(out.querySelector('a')?.hasAttribute('class')).toBe(false)
+    expect(out.querySelector('.fixed, .inset-0, .z-50, .bg-background')).toBeNull()
   })
 
   it('shows a remote image as a link to it and fetches nothing', () => {
@@ -119,6 +137,15 @@ describe('sanitizeHTML', () => {
 })
 
 describe('the URL rules', () => {
+  it('allows the renderers\' classes alone', () => {
+    for (const name of ['language-go', 'language-c++', 'hljs', 'hljs-string', 'cm-lp-wikilink']) {
+      expect(isAllowedClass(name)).toBe(true)
+    }
+    for (const name of ['fixed', 'inset-0', 'z-50', 'bg-background', 'language-', 'hljs-', 'cm-lp-', 'xhljs', 'cm-lp']) {
+      expect(isAllowedClass(name)).toBe(false)
+    }
+  })
+
   it('tells local image sources from remote ones', () => {
     expect(isLocalSource('/a.png')).toBe(true)
     expect(isLocalSource('a.png')).toBe(true)
