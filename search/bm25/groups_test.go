@@ -303,7 +303,7 @@ func TestMaxGroups(t *testing.T) {
 	}
 }
 
-// TestHiddenGroupDoesNotMoveARanking is the count of issue 0014 at the
+// TestHiddenGroupDoesNotMoveARanking is the count of hidden matches at the
 // size of a unit test: a caller that sees one group writes two records of
 // equal length, one with a word and one with a word of its own, and reads
 // their order. The order must not depend on how many records of another

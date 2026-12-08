@@ -188,8 +188,8 @@ func TestManagedAgentPermissions(t *testing.T) {
 		}
 	}
 	session := func() []string {
-		// The admin API on its own routes' subjects only (contract 1.3).
-		// Logs and usage on the agent's own key's subjects (contract 5.1).
+		// The admin API on its own routes' subjects only.
+		// Logs and usage on the agent's own key's subjects.
 		return []string{"api.admin_service.GET.agents", "api.admin_service.POST.agents", "api.admin_service.GET.secrets", "_INBOX.>", user.AgentLogSubject(st.PublicKey), "sys.ai.usage.*." + st.PublicKey, "sys.log.agent"}
 	}
 

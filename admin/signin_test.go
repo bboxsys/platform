@@ -55,7 +55,7 @@ func (f *signInFixture) login(email, password string) *httptest.ResponseRecorder
 	return f.send(http.MethodGet, "/api/v1/login", basicAuthorization(email, password), nil)
 }
 
-// TestMalformedBasicOnTheRouter: the four cells of issue 0100 answer 401
+// TestMalformedBasicOnTheRouter: the four cells (two headers, two routes) answer 401
 // through the admin's handler chain.
 func TestMalformedBasicOnTheRouter(t *testing.T) {
 	f := newSignInFixture(t)

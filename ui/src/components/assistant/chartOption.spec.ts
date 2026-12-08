@@ -27,7 +27,7 @@ function tooltips(v: unknown, path = '$'): [string, Record<string, unknown>][] {
   })
 }
 
-// The block of issue 0023 (made up), with the variants its second harness
+// A made-up chart block, with the variants its second harness
 // ran: a series' tooltip, a data item's tooltip, the legend's tooltip and a
 // title's sublink.
 const hostile = {
@@ -119,7 +119,7 @@ describe('safeChartOption', () => {
 
   // A font value is written into the SVG text's style attribute as it is,
   // and a color can be an SVG paint: neither may carry a declaration or a
-  // url() (contract 8.5; the review's v9 to v11).
+  // url().
   it('keeps fonts to words and drops every url()', () => {
     const callout = 'http://203.0.113.9/css'
     const out = safeChartOption({

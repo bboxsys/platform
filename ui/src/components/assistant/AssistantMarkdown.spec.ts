@@ -69,7 +69,7 @@ describe('AssistantMarkdown', () => {
     expect(html.innerHTML).not.toMatch(/onerror|javascript:/i)
   })
 
-  it('fetches nothing and keeps no style or form (the made-up text of issue 0051)', async () => {
+  it('fetches nothing and keeps no style or form (a made-up text)', async () => {
     const engine = await loadMarkdownEngine()
     const remote = 'https://elsewhere.example.com'
     const text = [

@@ -22,7 +22,7 @@ func identityBearer(t *testing.T, as *AdminServer, account string, base user.Use
 	return tok
 }
 
-// TestCredentialsFile: the two credentials routes (contract 2.2).
+// TestCredentialsFile: the two credentials routes.
 func TestCredentialsFile(t *testing.T) {
 	as := newTestAdminServer(t, t.TempDir()+"/admin.db")
 	t.Cleanup(as.Close)

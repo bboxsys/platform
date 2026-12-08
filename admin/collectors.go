@@ -53,7 +53,7 @@ type Collectors struct {
 }
 
 // openCollectorSession opens the service session of an account's
-// log_collector identity (contract 1.4): credentials minted now and kept
+// log_collector identity: credentials minted now and kept
 // current on the attached client until Close. The account is known by its
 // ID, so none is made.
 func (col *Collectors) openCollectorSession(accountID, accountName string) (*ServiceSession, error) {

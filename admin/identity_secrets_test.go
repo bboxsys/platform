@@ -23,7 +23,7 @@ import (
 var seedShape = regexp.MustCompile(`S[OAUNCX][A-Z2-7]{56}`)
 
 // routesAnsweringSecrets are the only routes that answer an identity's
-// seed or JWT (contract 2.1); none is a GET under /api/v1 but the first.
+// seed or JWT; none is a GET under /api/v1 but the first.
 var routesAnsweringSecrets = map[string]bool{
 	"GET /api/v1/servicecredentials/{accountName}/{serviceName}": true,
 	"POST /api/v1/agents/configuration":                          true,

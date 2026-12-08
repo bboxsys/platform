@@ -17,7 +17,7 @@ vi.mock('./echarts', () => ({
 
 import AssistantChart, { applyDefaults } from './AssistantChart.vue'
 
-// The block of issue 0023 (made up): a string tooltip formatter and a title
+// A made-up chart block: a string tooltip formatter and a title
 // link, which ECharts would write as HTML and open.
 const block = JSON.stringify({
   title: { text: 'Totals (click)', link: 'javascript:void 0', target: 'self' },

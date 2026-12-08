@@ -15,7 +15,7 @@ import (
 )
 
 // machineBearerRoutes are the bearer routes an agent or a service still
-// reaches (contract 1.2): its own agent routes, a granted secret's value,
+// reaches: its own agent routes, a granted secret's value,
 // its own API tokens and the role list. Their handlers decide.
 var machineBearerRoutes = map[string]bool{
 	"GET /api/v1/agents/me/secrets":    true,

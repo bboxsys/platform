@@ -40,7 +40,7 @@ func signIn(auth *Auth, wrap func(http.HandlerFunc) http.HandlerFunc, addr, acco
 
 // TestMalformedBasicAnswers401: a Basic credential that is not base64, or
 // holds no colon, answers 401 on both wrappers and reaches no handler
-// (issue 0100: Basic went on after its 401 and panicked).
+// (a malformed Basic header answers 401 once and reaches no handler).
 func TestMalformedBasicAnswers401(t *testing.T) {
 	st := newFakeStore()
 	auth := signInAuth(st, newFakeClock())

@@ -185,7 +185,7 @@ func TestAgentConfigurationAppliesRolesAndPermissions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, claims.Permissions.Pub.Allow)
 	assert.True(t, claims.Tags.Contains(user.RoleAdministrator))
-	// Roles make no agent an administrator (contract 1.2).
+	// Roles make no agent an administrator.
 	assert.Equal(t, http.StatusForbidden, gate(t, adminServer, tenant, bearer, requireAdmin(adminServer)))
 
 	// Invalid roles are rejected before anything is written.
