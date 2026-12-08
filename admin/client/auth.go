@@ -17,10 +17,26 @@ import (
 )
 
 type AuthConfig struct {
-	BasicAuth       bool
-	Store           IdentityStore
+	BasicAuth bool
+	// Store serves Basic sign-in and the role gates. A Store also serves as
+	// Identities when that is nil.
+	Store IdentityStore
+	// Identities, when set, makes every bearer check ask whether the
+	// token's identity is on record (IdentityLookup). Without it a bearer
+	// is checked as before: signature, issuer, lifetime, trusted account.
+	Identities      IdentityLookup
 	Logger          *logger.Logger
 	TrustedAccounts []string
+}
+
+// IdentityLookup finds the identity (user, agent or service) behind a
+// token's subject in an account; *admin.Store satisfies it. With one, a
+// bearer is refused when the token has no expiry, when no identity of the
+// account has the subject's public key, and when the token was issued
+// before the identity's TokensValidAfter. There is no cache: a deletion
+// or a revocation acts on the next request.
+type IdentityLookup interface {
+	GetUserByPublicKey(accountID, publicKey string) (*user.User, error)
 }
 
 // Store is optional when middleware is used by distributed
@@ -29,6 +45,7 @@ type AuthConfig struct {
 type Auth struct {
 	basicAuth       bool
 	st              IdentityStore
+	identities      IdentityLookup
 	l               *logger.Logger
 	trustedAccounts []string
 	mu              sync.RWMutex
@@ -58,6 +75,10 @@ func NewAuth(authConfig AuthConfig) *Auth {
 	// The store serves Basic auth and the role gates alike, so it is kept
 	// whether or not Basic auth is enabled.
 	auth.st = authConfig.Store
+	auth.identities = authConfig.Identities
+	if auth.identities == nil && authConfig.Store != nil {
+		auth.identities = authConfig.Store
+	}
 	auth.trustedAccounts = authConfig.TrustedAccounts
 	auth.l = authConfig.Logger
 	return auth
@@ -73,11 +94,65 @@ func (auth *Auth) AddTrustedAccount(id string) {
 // their roles. Used by services that share a process with the admin
 // server (the media server, for example) and need to gate handlers by
 // the user's role on their own tenant account, not just by whether
-// the caller is in the super-admin ADMIN account.
+// the caller is in the super-admin ADMIN account. The store also becomes
+// the Identities every bearer check asks (AuthConfig.Identities).
 func (auth *Auth) SetStore(st IdentityStore) {
 	auth.mu.Lock()
 	defer auth.mu.Unlock()
 	auth.st = st
+	if st != nil {
+		auth.identities = st
+	}
+}
+
+// lookup returns the identities the bearer check asks, nil when none.
+func (auth *Auth) lookup() IdentityLookup {
+	auth.mu.RLock()
+	defer auth.mu.RUnlock()
+	return auth.identities
+}
+
+// bearer checks a bearer credential: the request's account is trusted,
+// the token is signed by it and within its lifetime, and with Identities
+// the token has an expiry, its subject is an identity of the account on
+// record, and it was not issued before that identity's TokensValidAfter.
+// On success it returns r with the token's subject as the context's user,
+// ValidTokenFromContext true and the claims; otherwise it has answered 401.
+func (auth *Auth) bearer(w http.ResponseWriter, r *http.Request, credential string) (*http.Request, bool) {
+	publicKey := AccountPublicKeyFromContext(r.Context())
+	if !auth.IsPublicKeyTrusted(publicKey) {
+		auth.l.InfoE().Str("publicKey", publicKey).Msg("authorization failed: account public key is not trusted")
+		http.Error(w, unauthorized, http.StatusUnauthorized)
+		return nil, false
+	}
+	claims, err := user.ValidateUserToken(credential, publicKey)
+	if err != nil {
+		auth.l.InfoE().Err(err).Msg("authorization failed: error validating token from token string")
+		http.Error(w, unauthorized, http.StatusUnauthorized)
+		return nil, false
+	}
+	if ids := auth.lookup(); ids != nil {
+		if claims.Expires == 0 {
+			auth.l.InfoE().Str("subject", claims.Subject).Msg("authorization failed: the token has no expiry")
+			http.Error(w, unauthorized, http.StatusUnauthorized)
+			return nil, false
+		}
+		id, err := ids.GetUserByPublicKey(AccountIDFromContext(r.Context()), claims.Subject)
+		if err != nil || id == nil || id.PublicKey == "" || id.PublicKey != claims.Subject {
+			auth.l.InfoE().Str("subject", claims.Subject).Msg("authorization failed: no identity on record")
+			http.Error(w, unauthorized, http.StatusUnauthorized)
+			return nil, false
+		}
+		if claims.IssuedAt < id.TokensValidAfter {
+			auth.l.InfoE().Str("subject", claims.Subject).Msg("authorization failed: the token was issued before the identity's sessions were revoked")
+			http.Error(w, unauthorized, http.StatusUnauthorized)
+			return nil, false
+		}
+	}
+	ctx := context.WithValue(r.Context(), idContextUserID, claims.Subject)
+	ctx = context.WithValue(ctx, authContextValidTokenKey, true)
+	ctx = context.WithValue(ctx, authContextClaimsKey, claims)
+	return r.WithContext(ctx), true
 }
 
 type AuthContextKey struct {
@@ -126,51 +201,28 @@ func (auth *Auth) Basic(h http.HandlerFunc) http.HandlerFunc {
 func (auth *Auth) Bearer(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		authorizationHeader := r.Header.Get("authorization")
-		if authorizationHeader != "" {
-			field := strings.Split(authorizationHeader, " ")
-			if len(field) == 2 {
-				// Handle authentication schemes
-				// https://developer.mozilla.org/en-US/docs/Web/HTTP/Authentication
-				// Bearer
-				// Basic (username/password)
-				scheme := field[0]
-				credential := field[1]
-				switch scheme {
-				case "Bearer":
-					publicKey := AccountPublicKeyFromContext(r.Context())
-					if !auth.IsPublicKeyTrusted(publicKey) {
-						auth.l.InfoE().Str("publicKey", publicKey).Strs("trustedAccounts", auth.trustedAccounts).Msg("authorization failed: account public key is not trusted")
-						http.Error(w, unauthorized, http.StatusUnauthorized)
-						return
-					}
-					// Here we can look at claims and make authorization decisions.
-					if claims, err := user.ValidateUserToken(credential, publicKey); err != nil {
-						auth.l.InfoE().Err(err).Msg("authorization failed: error validating token from token string")
-						http.Error(w, unauthorized, http.StatusUnauthorized)
-						return
-					} else {
-						em := r.WithContext(context.WithValue(r.Context(), idContextUserID, claims.Subject))
-						er := em.WithContext(context.WithValue(em.Context(), authContextValidTokenKey, true))
-						h(w, er.WithContext(context.WithValue(er.Context(), authContextClaimsKey, claims)))
-					}
-				case "Basic":
-					auth.l.Info("authorization failed: basic auth not supported on this endpoint")
-					http.Error(w, unauthorized, http.StatusUnauthorized)
-					return
-				default:
-					auth.l.InfoE().Str("scheme", logName(scheme)).Msg("authorization failed: authorization scheme not supported")
-					http.Error(w, unauthorized, http.StatusUnauthorized)
-					return
-				}
-			} else {
-				auth.l.Info("authorization failed: no authorization scheme provided")
-				http.Error(w, unauthorized, http.StatusUnauthorized)
-				return
-			}
-		} else {
+		if authorizationHeader == "" {
 			auth.l.Info("authorization failed: bearer token required but not provided")
 			http.Error(w, unauthorized, http.StatusUnauthorized)
 			return
+		}
+		scheme, credential, ok := splitAuthorization(authorizationHeader)
+		if !ok {
+			auth.l.Info("authorization failed: no authorization scheme provided")
+			http.Error(w, unauthorized, http.StatusUnauthorized)
+			return
+		}
+		switch scheme {
+		case "Bearer":
+			if rr, ok := auth.bearer(w, r, credential); ok {
+				h(w, rr)
+			}
+		case "Basic":
+			auth.l.Info("authorization failed: basic auth not supported on this endpoint")
+			http.Error(w, unauthorized, http.StatusUnauthorized)
+		default:
+			auth.l.InfoE().Str("scheme", logName(scheme)).Msg("authorization failed: authorization scheme not supported")
+			http.Error(w, unauthorized, http.StatusUnauthorized)
 		}
 	}
 }
@@ -179,52 +231,29 @@ func (auth *Auth) Bearer(h http.HandlerFunc) http.HandlerFunc {
 func (auth *Auth) BasicOrBearer(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		authorizationHeader := r.Header.Get("authorization")
-		if authorizationHeader != "" {
-			field := strings.Split(authorizationHeader, " ")
-			if len(field) == 2 {
-				// Handle authentication schemes
-				// https://developer.mozilla.org/en-US/docs/Web/HTTP/Authentication
-				// Bearer
-				// Basic (username/password)
-				scheme := field[0]
-				credential := field[1]
-				switch scheme {
-				case "Basic":
-					if rr, ok := auth.basicSignIn(w, r, credential); ok {
-						h(w, rr)
-					}
-					return
-				case "Bearer":
-					publicKey := AccountPublicKeyFromContext(r.Context())
-					if !auth.IsPublicKeyTrusted(publicKey) {
-						auth.l.InfoE().Str("publicKey", publicKey).Strs("trustedAccounts", auth.trustedAccounts).Msg("authorization failed: account public key is not trusted")
-						http.Error(w, unauthorized, http.StatusUnauthorized)
-						return
-					}
-					if claims, err := user.ValidateUserToken(credential, publicKey); err != nil {
-						auth.l.InfoE().Err(err).Msg("authorization failed: error validating token from token string")
-						http.Error(w, unauthorized, http.StatusUnauthorized)
-						return
-					} else {
-						// Add user uuid, validtoken=true, and claims to context
-						em := r.WithContext(context.WithValue(r.Context(), idContextUserID, claims.Subject))
-						er := em.WithContext(context.WithValue(em.Context(), authContextValidTokenKey, true))
-						h(w, er.WithContext(context.WithValue(er.Context(), authContextClaimsKey, claims)))
-					}
-				default:
-					auth.l.InfoE().Str("scheme", logName(scheme)).Msg("authorization failed: authorization scheme not supported")
-					http.Error(w, unauthorized, http.StatusUnauthorized)
-					return
-				}
-			} else {
-				auth.l.Info("authorization failed: no authorization scheme provided")
-				http.Error(w, unauthorized, http.StatusUnauthorized)
-				return
-			}
-		} else {
+		if authorizationHeader == "" {
 			auth.l.Info("authorization failed: bearer token required but not provided")
 			http.Error(w, unauthorized, http.StatusUnauthorized)
 			return
+		}
+		scheme, credential, ok := splitAuthorization(authorizationHeader)
+		if !ok {
+			auth.l.Info("authorization failed: no authorization scheme provided")
+			http.Error(w, unauthorized, http.StatusUnauthorized)
+			return
+		}
+		switch scheme {
+		case "Basic":
+			if rr, ok := auth.basicSignIn(w, r, credential); ok {
+				h(w, rr)
+			}
+		case "Bearer":
+			if rr, ok := auth.bearer(w, r, credential); ok {
+				h(w, rr)
+			}
+		default:
+			auth.l.InfoE().Str("scheme", logName(scheme)).Msg("authorization failed: authorization scheme not supported")
+			http.Error(w, unauthorized, http.StatusUnauthorized)
 		}
 	}
 }

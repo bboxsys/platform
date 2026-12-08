@@ -15,6 +15,7 @@ type (
 	IDConfig                  = client.IDConfig
 	IDContextKey              = client.IDContextKey
 	IdentityStore             = client.IdentityStore
+	IdentityLookup            = client.IdentityLookup
 	ServiceEndpoint           = client.ServiceEndpoint
 	ServiceEndpoints          = client.ServiceEndpoints
 	EndpointHealth            = client.EndpointHealth

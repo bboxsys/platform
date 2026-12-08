@@ -1,10 +1,13 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -367,9 +370,140 @@ func TestWrappersRefuseAgentsAndServices(t *testing.T) {
 				r.Header.Set("authorization", "Bearer "+token)
 				rr := httptest.NewRecorder()
 				wrap(okHandler(&called)).ServeHTTP(rr, r)
-				assert.Equal(t, http.StatusForbidden, rr.Code)
+				// A key no record holds fails the bearer check itself.
+				want := http.StatusForbidden
+				if caller == "not on record" {
+					want = http.StatusUnauthorized
+				}
+				assert.Equal(t, want, rr.Code)
 				assert.False(t, called)
 			})
 		}
 	}
+}
+
+// lookupOnly is an IdentityLookup and nothing more, as a service that is
+// handed the admin's identities but no sign-in store has.
+type lookupOnly struct{ ids map[string]*user.User }
+
+func (l lookupOnly) GetUserByPublicKey(accountID, publicKey string) (*user.User, error) {
+	if u, ok := l.ids[key(accountID, publicKey)]; ok {
+		return u, nil
+	}
+	return &user.User{}, nil
+}
+
+// TestBearerAsksIdentities: with Identities a bearer is refused (401, the
+// usual body) without an expiry, for a subject no record holds, and when
+// issued before the identity's TokensValidAfter; one issued in that very
+// second passes. Bearer and BasicOrBearer check alike. Without Identities
+// the check is as before.
+func TestBearerAsksIdentities(t *testing.T) {
+	kp, err := nkeys.CreateAccount()
+	require.NoError(t, err)
+	accountPK, err := kp.PublicKey()
+	require.NoError(t, err)
+	u, _, err := user.NewUser(&user.UserConfig{Email: "bearer@example.com", AccountID: accountPK}, kp)
+	require.NoError(t, err)
+	gone, _, err := user.NewUser(&user.UserConfig{Email: "gone@example.com", AccountID: accountPK}, kp)
+	require.NoError(t, err)
+	at := func(b *user.UserBase, iat time.Time, exp time.Time) string {
+		c := jwt.NewUserClaims(b.PublicKey)
+		c.IssuedAt = iat.Unix()
+		if !exp.IsZero() {
+			c.Expires = exp.Unix()
+		}
+		// Encode overwrites IssuedAt with now; a token of an earlier
+		// second is made by hand from the claims' own encoding.
+		tok, err := encodeAt(c, kp, iat)
+		require.NoError(t, err)
+		return tok
+	}
+	now := time.Now().Truncate(time.Second)
+	hour := now.Add(time.Hour)
+	ids := lookupOnly{ids: map[string]*user.User{key(accountPK, u.PublicKey): u}}
+
+	call := func(auth *Auth, wrap func(*Auth, http.HandlerFunc) http.HandlerFunc, token string) (int, string) {
+		called := false
+		r := ctxReq(accountPK, accountPK, "")
+		r.Header.Set("authorization", "Bearer "+token)
+		rr := httptest.NewRecorder()
+		wrap(auth, okHandler(&called))(rr, r)
+		assert.Equal(t, rr.Code == http.StatusOK, called)
+		return rr.Code, rr.Body.String()
+	}
+	wrappers := map[string]func(*Auth, http.HandlerFunc) http.HandlerFunc{
+		"Bearer":        (*Auth).Bearer,
+		"BasicOrBearer": (*Auth).BasicOrBearer,
+	}
+	for name, wrap := range wrappers {
+		t.Run(name, func(t *testing.T) {
+			u.TokensValidAfter = 0
+			auth := NewAuth(AuthConfig{Logger: testLogger(), Identities: ids, TrustedAccounts: []string{accountPK}})
+			code, _ := call(auth, wrap, at(&u.UserBase, now, hour))
+			assert.Equal(t, http.StatusOK, code, "on record, with an expiry")
+
+			code, body := call(auth, wrap, at(&u.UserBase, now, time.Time{}))
+			assert.Equal(t, http.StatusUnauthorized, code, "no expiry")
+			assert.Equal(t, unauthorized+"\n", body)
+
+			code, _ = call(auth, wrap, at(&gone.UserBase, now, hour))
+			assert.Equal(t, http.StatusUnauthorized, code, "not on record")
+
+			u.TokensValidAfter = now.Unix()
+			code, _ = call(auth, wrap, at(&u.UserBase, now.Add(-time.Second), hour))
+			assert.Equal(t, http.StatusUnauthorized, code, "issued before the not-before")
+			code, _ = call(auth, wrap, at(&u.UserBase, now, hour))
+			assert.Equal(t, http.StatusOK, code, "issued in the not-before's second")
+			u.TokensValidAfter = 0
+
+			plain := NewAuth(AuthConfig{Logger: testLogger(), TrustedAccounts: []string{accountPK}})
+			code, _ = call(plain, wrap, at(&gone.UserBase, now, time.Time{}))
+			assert.Equal(t, http.StatusOK, code, "without Identities: as before")
+		})
+	}
+
+	// A Store serves as Identities, through AuthConfig and SetStore alike.
+	store := newFakeStore()
+	byStore := NewAuth(AuthConfig{Logger: testLogger(), Store: store, TrustedAccounts: []string{accountPK}})
+	code, _ := call(byStore, (*Auth).Bearer, at(&u.UserBase, now, hour))
+	assert.Equal(t, http.StatusUnauthorized, code, "the store has no record of it")
+	store.usersByPubKey[key(accountPK, u.PublicKey)] = u
+	code, _ = call(byStore, (*Auth).Bearer, at(&u.UserBase, now, hour))
+	assert.Equal(t, http.StatusOK, code)
+	later := NewAuth(AuthConfig{Logger: testLogger(), TrustedAccounts: []string{accountPK}})
+	later.SetStore(newFakeStore())
+	code, _ = call(later, (*Auth).Bearer, at(&u.UserBase, now, hour))
+	assert.Equal(t, http.StatusUnauthorized, code, "SetStore sets Identities")
+}
+
+// encodeAt signs the claims as Encode does, with the issue time iat in
+// place of now.
+func encodeAt(c *jwt.UserClaims, kp nkeys.KeyPair, iat time.Time) (string, error) {
+	tok, err := c.Encode(kp)
+	if err != nil {
+		return "", err
+	}
+	parts := strings.Split(tok, ".")
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var payload map[string]any
+	if err := dec.Decode(&payload); err != nil {
+		return "", err
+	}
+	payload["iat"] = iat.Unix()
+	raw, err = json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	signing := parts[0] + "." + base64.RawURLEncoding.EncodeToString(raw)
+	sig, err := kp.Sign([]byte(signing))
+	if err != nil {
+		return "", err
+	}
+	return signing + "." + base64.RawURLEncoding.EncodeToString(sig), nil
 }
