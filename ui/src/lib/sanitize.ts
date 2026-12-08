@@ -4,7 +4,9 @@
 //
 //   - DOMPurify's html profile: no script, no event handler, no javascript:
 //     address, no frame;
-//   - no style sheet, no style attribute, no form or form control;
+//   - no style sheet, no style attribute, no form or form control, and no
+//     class or id attribute: the app's own style sheet (fixed, inset-0,
+//     z-50, ...) would otherwise lay the text over the page;
 //   - an image whose source is neither a data:image/ address nor of the
 //     page's own origin becomes a link to that address, so nothing is
 //     fetched until the reader follows it; srcset and the background
@@ -23,7 +25,7 @@ import type { Config, DOMPurify } from 'dompurify'
 export const SANITIZE_CONFIG: Readonly<Config> = Object.freeze({
   USE_PROFILES: { html: true },
   FORBID_TAGS: ['style', 'form', 'input', 'button', 'select', 'textarea', 'option'],
-  FORBID_ATTR: ['style', 'srcset', 'background'],
+  FORBID_ATTR: ['style', 'class', 'id', 'srcset', 'background'],
 })
 
 const LINK_SCHEMES = new Set(['http:', 'https:', 'mailto:'])

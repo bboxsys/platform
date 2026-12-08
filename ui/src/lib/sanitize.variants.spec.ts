@@ -33,6 +33,18 @@ describe('sanitizeHTML, variants', () => {
     }
   })
 
+  // The app's own style sheet (Tailwind) has fixed, inset-0 and z-50 for its
+  // dialogs: with a class, a text could lay a full-page layer over the
+  // console. An id could match the app's own selectors the same way.
+  it('does not let a text position itself over the page through the app classes', () => {
+    const out = parse(sanitizeHTML(DOMPurify,
+      `<div class="fixed inset-0 z-50 bg-background" id="app">Session expired. <a href="${remote}/login">Sign in again</a></div>`))
+    const div = out.querySelector('div')
+    expect(div).not.toBeNull()
+    expect(div?.hasAttribute('class')).toBe(false)
+    expect(div?.hasAttribute('id')).toBe(false)
+  })
+
   // The URL rules are a hook on the instance. Another caller of the same
   // DOMPurify instance that clears its hooks (removeAllHooks, or
   // removeHook('afterSanitizeAttributes'), which pops the last hook added)
