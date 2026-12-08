@@ -36,11 +36,33 @@ const (
 	OfflineAfter = 3
 )
 
-// UsageSubject is where an instance publishes each Record.
+// UsageSubject is the legacy subject of an instance's records, for a
+// publisher without a public key.
 func UsageSubject(instance string) string { return SubjectPrefix + ".usage." + instance }
 
-// HeartbeatSubject is where an instance publishes its Heartbeat.
+// HeartbeatSubject is the legacy subject of an instance's heartbeats, for
+// a publisher without a public key.
 func HeartbeatSubject(instance string) string { return SubjectPrefix + ".heartbeat." + instance }
+
+// UsageSubjectFor is where an instance whose publisher has the given
+// public key publishes each Record: sys.ai.usage.{instance}.{publicKey}.
+// An empty key gives the legacy subject.
+func UsageSubjectFor(instance, publicKey string) string {
+	if publicKey == "" {
+		return UsageSubject(instance)
+	}
+	return UsageSubject(instance) + "." + publicKey
+}
+
+// HeartbeatSubjectFor is where an instance whose publisher has the given
+// public key publishes its Heartbeat: sys.ai.heartbeat.{instance}.{publicKey}.
+// An empty key gives the legacy subject.
+func HeartbeatSubjectFor(instance, publicKey string) string {
+	if publicKey == "" {
+		return HeartbeatSubject(instance)
+	}
+	return HeartbeatSubject(instance) + "." + publicKey
+}
 
 // Record is one run as stored and reported: the ai.RunRecord plus where it
 // ran. ID is unique (a ULID), so a collector can store records idempotently.
@@ -57,6 +79,10 @@ type Record struct {
 	// SourceAccount is the NATS account the record arrived from, set by the
 	// collector, not by the instance.
 	SourceAccount string `json:"source_account,omitempty"`
+	// Sender is the public key the record's subject names, set by the
+	// collector; "" for a record that came in process or on the legacy
+	// subject.
+	Sender string `json:"sender,omitempty"`
 }
 
 // Totals are cumulative counters.
@@ -98,16 +124,36 @@ type Heartbeat struct {
 	IntervalSeconds int    `json:"interval_seconds"`
 	Totals          Totals `json:"totals"`
 	SourceAccount   string `json:"source_account,omitempty"`
+	// Sender is the public key the heartbeat's subject names, set by the
+	// collector.
+	Sender string `json:"sender,omitempty"`
 }
 
 // Publisher sends bytes on a NATS subject. *messenger.Client satisfies it.
+// A Publisher that also has a PublicKey() string method answering a
+// non-empty key (as *messenger.Client does) publishes on the per-key
+// subjects, UsageSubjectFor and HeartbeatSubjectFor; any other on the
+// legacy ones.
 type Publisher interface {
 	PublishRaw(subject string, data []byte) error
+}
+
+// publisherKey is the public key p publishes as, or "".
+func publisherKey(p Publisher) string {
+	if k, ok := p.(interface{ PublicKey() string }); ok {
+		return k.PublicKey()
+	}
+	return ""
 }
 
 // Local receives records and heartbeats in-process, for a host that is
 // itself the collector (the admin server's own assistant). The admin's
 // AIUsageStore satisfies it.
+//
+// A Local that also has a ReserveInstance(name string) method, as
+// AIUsageStore does, is told the Recorder's instance name when the
+// Recorder is made: the collector then drops what arrives over NATS under
+// that name.
 type Local interface {
 	PutRecord(r Record) error
 	PutHeartbeat(h Heartbeat) error

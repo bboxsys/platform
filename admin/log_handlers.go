@@ -60,7 +60,7 @@ func logTimeWindow(w http.ResponseWriter, r *http.Request, q *LogQuery) bool {
 
 // GetLogs returns paginated log entries.
 // Query params: limit (default DefaultLogLimit), offset, service, host,
-// level, search, since, until, sort (asc/desc)
+// level, account, search, since, until, sort (asc/desc)
 func (adminServer *AdminServer) GetLogs(w http.ResponseWriter, r *http.Request) {
 	if adminServer.logStore == nil {
 		http.Error(w, `{"error":"log store not initialized"}`, http.StatusServiceUnavailable)
@@ -91,6 +91,7 @@ func (adminServer *AdminServer) GetLogs(w http.ResponseWriter, r *http.Request) 
 	if level := r.URL.Query().Get("level"); level != "" {
 		query.Level = level
 	}
+	query.Account = r.URL.Query().Get("account")
 	if search := r.URL.Query().Get("search"); search != "" {
 		query.Search = search
 	}
@@ -113,7 +114,7 @@ func (adminServer *AdminServer) GetLogs(w http.ResponseWriter, r *http.Request) 
 }
 
 // GetLogsCount returns the total count of log entries matching optional filters.
-// Query params: service, host, level, search, since, until
+// Query params: service, host, level, account, search, since, until
 func (adminServer *AdminServer) GetLogsCount(w http.ResponseWriter, r *http.Request) {
 	if adminServer.logStore == nil {
 		http.Error(w, `{"error":"log store not initialized"}`, http.StatusServiceUnavailable)
@@ -130,6 +131,7 @@ func (adminServer *AdminServer) GetLogsCount(w http.ResponseWriter, r *http.Requ
 	if level := r.URL.Query().Get("level"); level != "" {
 		query.Level = level
 	}
+	query.Account = r.URL.Query().Get("account")
 	if search := r.URL.Query().Get("search"); search != "" {
 		query.Search = search
 	}
@@ -155,9 +157,9 @@ func (adminServer *AdminServer) GetLogsCount(w http.ResponseWriter, r *http.Requ
 const DefaultLogSummaryLimit = 10
 
 // GetLogsSummary returns the matching entries counted by one field.
-// Query params: by (service, host, level, component, message; default
-// message), limit (default DefaultLogSummaryLimit), service, host, level,
-// search, since, until
+// Query params: by (service, host, level, component, message, account;
+// default message), limit (default DefaultLogSummaryLimit), service, host,
+// level, account, search, since, until
 func (adminServer *AdminServer) GetLogsSummary(w http.ResponseWriter, r *http.Request) {
 	if adminServer.logStore == nil {
 		http.Error(w, `{"error":"log store not initialized"}`, http.StatusServiceUnavailable)
@@ -167,6 +169,7 @@ func (adminServer *AdminServer) GetLogsSummary(w http.ResponseWriter, r *http.Re
 		Service: r.URL.Query().Get("service"),
 		Host:    r.URL.Query().Get("host"),
 		Level:   r.URL.Query().Get("level"),
+		Account: r.URL.Query().Get("account"),
 		Search:  r.URL.Query().Get("search"),
 	}
 	if !logTimeWindow(w, r, query) {

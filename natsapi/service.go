@@ -204,7 +204,7 @@ func (s *Service) handle(sv *served, st *micro.EndpointStats, req *nats.Msg) {
 	// dropped before anything is published.
 	if !ValidInbox(req.Reply) {
 		sv.count(st, start, false)
-		s.log(sv, req.Subject, pathOnly(hdr.Get(HeaderPath)), http.StatusBadRequest, start, "reply")
+		s.log(sv, req.Subject, logger.LoggablePath(hdr.Get(HeaderPath)), http.StatusBadRequest, start, "reply")
 		return
 	}
 	w := newResponseWriter(sv.nc, req.Reply, hdr.Get(HeaderReplyToken), sv.chunk)
@@ -227,26 +227,20 @@ func (s *Service) handle(sv *served, st *micro.EndpointStats, req *nats.Msg) {
 	r, body, code, reason := s.buildRequest(sv, req, hdr)
 	if code != 0 {
 		http.Error(w, reason, code)
-		s.log(sv, req.Subject, pathOnly(hdr.Get(HeaderPath)), code, start, "")
+		s.log(sv, req.Subject, logger.LoggablePath(hdr.Get(HeaderPath)), code, start, "")
 		return
 	}
 	if body != nil {
 		defer body.Close()
 	}
+	// The line names the route's template when the handler gave one to
+	// logger.LogPath: its path can hold a token.
+	r, loggedPath := logger.TrackPath(r)
 	s.o.Handler.ServeHTTP(w, r)
 	if !w.wroteHeader {
 		w.WriteHeader(http.StatusOK)
 	}
-	s.log(sv, req.Subject, r.URL.Path, w.status, start, "")
-}
-
-// pathOnly drops the query of a request path: a query can carry what a
-// caller searched for, and the log line never holds it.
-func pathOnly(p string) string {
-	if i := strings.IndexByte(p, '?'); i >= 0 {
-		return p[:i]
-	}
-	return p
+	s.log(sv, req.Subject, loggedPath(), w.status, start, "")
 }
 
 // log writes the request line. reason names why a request was dropped

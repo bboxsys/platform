@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -174,51 +175,134 @@ func newRequestID() string {
 	return hex.EncodeToString(b[:])
 }
 
+// MaxRequestIDLength is the longest X-Request-Id LogRequest keeps.
+const MaxRequestIDLength = 64
+
+// MaxLoggedPathBytes is the longest path an access line carries; a longer
+// one is cut there.
+const MaxLoggedPathBytes = 2048
+
+// validRequestID reports whether an inbound X-Request-Id may be kept: 1 to
+// MaxRequestIDLength characters of [A-Za-z0-9._-].
+func validRequestID(id string) bool {
+	if id == "" || len(id) > MaxRequestIDLength {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '.', c == '_', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// LoggablePath returns path as a log line may carry it: its query dropped,
+// every byte that JSON would escape or that is not printable ASCII
+// percent-encoded (so the line's JSON is as long as the path), and cut to
+// MaxLoggedPathBytes without splitting an escape. A path from
+// URL.EscapedPath changes only where it holds '&', written %26.
+func LoggablePath(path string) string {
+	if i := strings.IndexByte(path, '?'); i >= 0 {
+		path = path[:i]
+	}
+	const hexDigits = "0123456789ABCDEF"
+	var b strings.Builder
+	for i := 0; i < len(path) && b.Len() < MaxLoggedPathBytes; i++ {
+		c := path[i]
+		switch {
+		case c <= ' ' || c >= 0x7f, c == '"', c == '\\', c == '&', c == '<', c == '>':
+			if b.Len()+3 > MaxLoggedPathBytes {
+				return b.String()
+			}
+			b.WriteByte('%')
+			b.WriteByte(hexDigits[c>>4])
+			b.WriteByte(hexDigits[c&15])
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// TrackPath returns r with a place for LogPath to name its path, and a
+// function that answers, once the handler has run, the path a log line
+// may carry: the one named with LogPath, else r's own, through
+// LoggablePath. It is for a server that writes a request line of its own
+// beside LogRequest's (natsapi); a LogRequest inside the handler shares
+// the place.
+func TrackPath(r *http.Request) (*http.Request, func() string) {
+	state, ok := r.Context().Value(requestLogKey{}).(*requestLogState)
+	if !ok {
+		state = &requestLogState{}
+		r = r.WithContext(context.WithValue(r.Context(), requestLogKey{}, state))
+	}
+	return r, func() string { return state.loggedPath(r) }
+}
+
 // requestLogState is what a handler tells LogRequest about its request.
 type requestLogState struct {
-	omitQuery atomic.Bool
+	path atomic.Pointer[string]
 }
 
 type requestLogKey struct{}
 
-// OmitQuery keeps the request's query string out of the access log line
-// LogRequest writes for it: the line names the path alone. A handler
-// whose query carries what must not be logged (identities, search text)
-// calls it. Outside LogRequest it does nothing.
-func OmitQuery(r *http.Request) {
+// loggedPath is the path a log line of r carries.
+func (s *requestLogState) loggedPath(r *http.Request) string {
+	if p := s.path.Load(); p != nil {
+		return LoggablePath(*p)
+	}
+	return LoggablePath(r.URL.EscapedPath())
+}
+
+// OmitQuery is kept for callers written before the access line named the
+// path alone. It does nothing: LogRequest never writes a query.
+//
+// Deprecated: the access line never carries the query.
+func OmitQuery(r *http.Request) {}
+
+// LogPath has the access line LogRequest writes for r name path instead of
+// the request's own path. A handler whose path can carry what must not be
+// logged (a token) calls it with its route's template, such as
+// "/api/v1/invitations/{invitation}". A query in path is dropped. Outside
+// LogRequest it does nothing.
+func LogPath(r *http.Request, path string) {
 	if state, ok := r.Context().Value(requestLogKey{}).(*requestLogState); ok {
-		state.omitQuery.Store(true)
+		if i := strings.IndexByte(path, '?'); i >= 0 {
+			path = path[:i]
+		}
+		state.path.Store(&path)
 	}
 }
 
 // LogRequest is HTTP middleware that emits a structured access log for each
 // request with typed fields (method, uri, status, clientIP, latencyMs,
-// requestID) instead of an interpolated string. It honors an inbound
-// X-Request-Id header and echoes the request id back on the response so it can
-// be correlated across services and in the admin Logs UI.
+// requestID) instead of an interpolated string. The uri is the request's
+// path alone, never its query, or what the handler named with LogPath,
+// through LoggablePath. An inbound X-Request-Id is kept only when
+// validRequestID accepts it; otherwise a new id replaces it on the request.
+// The id is echoed back on the response so it can be correlated across
+// services and in the admin Logs UI.
 func (l *Logger) LogRequest(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestID := r.Header.Get("X-Request-Id")
-		if requestID == "" {
+		if !validRequestID(requestID) {
 			requestID = newRequestID()
+			r.Header.Set("X-Request-Id", requestID)
 		}
 		w.Header().Set("X-Request-Id", requestID)
 
 		sr := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		state := &requestLogState{}
+		r, path := TrackPath(r)
 		start := time.Now()
-		next.ServeHTTP(sr, r.WithContext(context.WithValue(r.Context(), requestLogKey{}, state)))
+		next.ServeHTTP(sr, r)
 		latency := time.Since(start)
 
-		uri := r.URL.String()
-		if state.omitQuery.Load() {
-			u := *r.URL
-			u.RawQuery, u.ForceQuery = "", false
-			uri = u.String()
-		}
 		l.InfoE().
 			Str("method", r.Method).
-			Str("uri", uri).
+			Str("uri", path()).
 			Int("status", sr.status).
 			Str("clientIP", clientip.FromRequest(r).String()).
 			Dur("latency", latency).
@@ -253,6 +337,11 @@ func (l *Logger) AttachHook(hook zerolog.Hook) *Logger {
 // This is the structured replacement for AttachHook on the NATS log path: the
 // capture writer is part of the MultiLevelWriter created in NewLogger, so it
 // survives SetLevel and needs no re-attach when the level changes.
+//
+// When pub has a public key (a PublicKey() string method, as
+// *messenger.Client has, answering non-empty), entries go on
+// sys.log.{service}.{publicKey}, the subject the collector binds to the
+// sender; otherwise on the legacy sys.log.{service}.
 func (l *Logger) AttachPublisher(pub NATSPublisher, service string, maxPerSec int64) *Logger {
 	if l.capture != nil {
 		l.capture.attach(pub, service, maxPerSec)

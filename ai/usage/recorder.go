@@ -36,8 +36,9 @@ var instancePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 // RecorderOptions configures a Recorder.
 type RecorderOptions struct {
-	// Instance names the AI instance; it is the last token of the NATS
-	// subjects, so it must match [A-Za-z0-9_-]+. Required.
+	// Instance names the AI instance; it is a token of the NATS subjects,
+	// so it must match [A-Za-z0-9_-]+. Required. With Local set, Local is
+	// asked to reserve it (see Local).
 	Instance string
 	// Service is the hosting service, when there is one.
 	Service string
@@ -74,6 +75,9 @@ type RecorderOptions struct {
 // stops them and releases the publishing goroutine.
 type Recorder struct {
 	opts RecorderOptions
+	// usageSubject and heartbeatSubject are where the Publisher sends.
+	usageSubject     string
+	heartbeatSubject string
 
 	// mu guards totals and orders store writes against the heartbeat's
 	// recount, so a record is never counted twice or missed.
@@ -118,11 +122,20 @@ func NewRecorder(o RecorderOptions) (*Recorder, error) {
 	if o.HeartbeatInterval <= 0 {
 		o.HeartbeatInterval = DefaultHeartbeatInterval
 	}
+	key := ""
+	if o.Publisher != nil {
+		key = publisherKey(o.Publisher)
+	}
 	r := &Recorder{
-		opts:    o,
-		pub:     make(chan Record, publishQueue),
-		pubDone: make(chan struct{}),
-		stop:    make(chan struct{}),
+		opts:             o,
+		usageSubject:     UsageSubjectFor(o.Instance, key),
+		heartbeatSubject: HeartbeatSubjectFor(o.Instance, key),
+		pub:              make(chan Record, publishQueue),
+		pubDone:          make(chan struct{}),
+		stop:             make(chan struct{}),
+	}
+	if l, ok := o.Local.(interface{ ReserveInstance(name string) }); ok {
+		l.ReserveInstance(o.Instance)
 	}
 	go r.publishLoop()
 	return r, nil
@@ -200,7 +213,7 @@ func (r *Recorder) publishRecord(rec Record) error {
 	if err != nil {
 		return err
 	}
-	return r.opts.Publisher.PublishRaw(UsageSubject(r.opts.Instance), data)
+	return r.opts.Publisher.PublishRaw(r.usageSubject, data)
 }
 
 func (r *Recorder) toOutbox(rec Record) {
@@ -340,7 +353,7 @@ func (r *Recorder) heartbeat() {
 	if r.opts.Publisher != nil {
 		data, err := json.Marshal(h)
 		if err == nil {
-			err = r.opts.Publisher.PublishRaw(HeartbeatSubject(r.opts.Instance), data)
+			err = r.opts.Publisher.PublishRaw(r.heartbeatSubject, data)
 		}
 		if err != nil {
 			r.logDebug(err, "usage: publish heartbeat")

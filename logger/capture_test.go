@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -167,7 +168,7 @@ func TestLogRequestPublishesStructuredEntry(t *testing.T) {
 	require.NotNil(t, access, "expected an http request access log entry")
 	require.NotNil(t, access.Fields)
 	assert.Equal(t, "GET", access.Fields["method"])
-	assert.Equal(t, "/api/v1/things?x=1", access.Fields["uri"])
+	assert.Equal(t, "/api/v1/things", access.Fields["uri"], "the path alone, never the query")
 	assert.EqualValues(t, http.StatusTeapot, access.Fields["status"])
 	assert.Contains(t, access.Fields, "clientIP")
 	assert.Contains(t, access.Fields, "latencyMs")
@@ -248,25 +249,114 @@ func TestSetLevelKeepsCaptureWriter(t *testing.T) {
 	assert.True(t, found, "capture writer should survive SetLevel")
 }
 
-func TestLogRequestOmitsQueryWhenAsked(t *testing.T) {
+// accessLine serves one request through LogRequest and returns the
+// response and the access line it published.
+func accessLine(t *testing.T, req *http.Request, h http.HandlerFunc) (*httptest.ResponseRecorder, logentry.LogEntry) {
+	t.Helper()
 	pub := &fakePublisher{connected: true}
 	l := NewLogger("acme", "svc")
 	l.AttachPublisher(pub, "svc", 100)
-
-	handler := l.LogRequest(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		OmitQuery(r)
-	}))
-	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/names?id=secret", nil))
-
-	entries := pub.waitForEntries(1)
-	var found bool
-	for _, e := range entries {
+	if h == nil {
+		h = func(http.ResponseWriter, *http.Request) {}
+	}
+	rec := httptest.NewRecorder()
+	l.LogRequest(h).ServeHTTP(rec, req)
+	for _, e := range pub.waitForEntries(1) {
 		if e.Message == "http request" {
-			assert.Equal(t, "/api/v1/names", e.Fields["uri"])
-			found = true
+			return rec, e
 		}
 	}
-	assert.True(t, found)
-	// Outside LogRequest it does nothing.
+	t.Fatal("no access line")
+	return nil, logentry.LogEntry{}
+}
+
+func TestLogRequestWritesThePathAlone(t *testing.T) {
+	cases := map[string]string{
+		"/api/v1/names?id=secret":                    "/api/v1/names",
+		"/api/v1/oidc/x/callback?code=abc&state=def": "/api/v1/oidc/x/callback",
+		"/api/v1/logs/count?search=text":             "/api/v1/logs/count",
+		"/api/v1/things?":                            "/api/v1/things",
+		"/api/v1/docs/a%3Fb":                         "/api/v1/docs/a%3Fb",
+		"/api/v1/docs/a%2Fb?x=1":                     "/api/v1/docs/a%2Fb",
+	}
+	for target, want := range cases {
+		_, e := accessLine(t, httptest.NewRequest(http.MethodGet, target, nil), nil)
+		assert.Equal(t, want, e.Fields["uri"], target)
+		assert.NotContains(t, e.Fields["uri"], "?", target)
+	}
+}
+
+func TestLogRequestCutsALongPath(t *testing.T) {
+	long := "/api/v1/documents/" + strings.Repeat("a", 900000)
+	_, e := accessLine(t, httptest.NewRequest(http.MethodGet, long, nil), nil)
+	uri, _ := e.Fields["uri"].(string)
+	assert.Len(t, uri, MaxLoggedPathBytes)
+	assert.True(t, strings.HasPrefix(long, uri))
+}
+
+func TestLoggablePathIsAsLongInJSONAsItIs(t *testing.T) {
+	// '&' is legal in a path and EscapedPath keeps it, but JSON writes it
+	// as six bytes: the line would be three times the cut.
+	long := "/api/v1/invitations/" + strings.Repeat("&", 900000)
+	_, e := accessLine(t, httptest.NewRequest(http.MethodGet, long, nil), nil)
+	uri, _ := e.Fields["uri"].(string)
+	assert.LessOrEqual(t, len(uri), MaxLoggedPathBytes)
+	assert.True(t, strings.HasPrefix(uri, "/api/v1/invitations/%26%26"))
+	assert.False(t, strings.HasSuffix(uri, "%") || strings.HasSuffix(uri, "%2"), "a cut never splits an escape")
+	b, err := json.Marshal(uri)
+	require.NoError(t, err)
+	assert.Equal(t, len(uri)+2, len(b))
+
+	cases := map[string]string{
+		"/a/b%2Fc":           "/a/b%2Fc",
+		"/a/{invitation}":    "/a/{invitation}",
+		"/a/x&y?z=1":         "/a/x%26y",
+		"/a/<\"\\>":          "/a/%3C%22%5C%3E",
+		"/a/\x01 \x7f\u00e9": "/a/%01%20%7F%C3%A9",
+	}
+	for in, want := range cases {
+		assert.Equal(t, want, LoggablePath(in), in)
+	}
+	assert.Len(t, LoggablePath("/"+strings.Repeat("\u00e9", 2000)), MaxLoggedPathBytes-1)
+}
+
+func TestLogRequestNamesTheTemplateGivenToLogPath(t *testing.T) {
+	_, e := accessLine(t, httptest.NewRequest(http.MethodGet, "/api/v1/invitations/tok3n-value?x=1", nil), func(w http.ResponseWriter, r *http.Request) {
+		LogPath(r, "/api/v1/invitations/{invitation}")
+	})
+	assert.Equal(t, "/api/v1/invitations/{invitation}", e.Fields["uri"])
+
+	_, e = accessLine(t, httptest.NewRequest(http.MethodPost, "/api/v1/invitations/tok3n-value/accept", nil), func(w http.ResponseWriter, r *http.Request) {
+		LogPath(r, "/api/v1/invitations/{invitation}/accept?token=x")
+	})
+	assert.Equal(t, "/api/v1/invitations/{invitation}/accept", e.Fields["uri"], "a query in the template is dropped")
+
+	// Outside LogRequest they do nothing.
+	LogPath(httptest.NewRequest(http.MethodGet, "/x", nil), "/y")
 	OmitQuery(httptest.NewRequest(http.MethodGet, "/?id=x", nil))
+}
+
+func TestLogRequestKeepsOnlyAShortPlainRequestID(t *testing.T) {
+	kept := []string{"abc123", "a", "A.b_c-9", strings.Repeat("x", MaxRequestIDLength)}
+	for _, id := range kept {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("X-Request-Id", id)
+		rec, e := accessLine(t, req, nil)
+		assert.Equal(t, id, rec.Header().Get("X-Request-Id"))
+		assert.Equal(t, id, e.Fields["requestID"])
+	}
+	refused := []string{strings.Repeat("x", MaxRequestIDLength+1), strings.Repeat("y", 900000), "a b", "a/b", "id\u00e9", "a\"b", "a{b}"}
+	for _, id := range refused {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("X-Request-Id", id)
+		var seen string
+		rec, e := accessLine(t, req, func(w http.ResponseWriter, r *http.Request) {
+			seen = r.Header.Get("X-Request-Id")
+		})
+		got := rec.Header().Get("X-Request-Id")
+		assert.NotEqual(t, id, got)
+		assert.True(t, validRequestID(got), "a generated id replaces it")
+		assert.Equal(t, got, e.Fields["requestID"], "the generated id is the one logged")
+		assert.Equal(t, got, seen, "and the one the handler sees")
+	}
 }
