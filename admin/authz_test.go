@@ -199,8 +199,10 @@ func TestUnlockUserCrossTenant(t *testing.T) {
 	tenantB := makeAccount(t, adminServer, "tenant-b")
 	tenantC := makeAccount(t, adminServer, "tenant-c")
 
-	// Seed a locked activity in tenant C.
-	lockedUserID := "locked-user"
+	// Seed a locked user in tenant C: an unknown user answers 404.
+	locked, err := adminServer.Store().NewUser(&user.UserConfig{Email: "locked@tenant-c.example.com", Password: "pw", AccountID: tenantC})
+	require.NoError(t, err)
+	lockedUserID := locked.ID
 	require.NoError(t, adminServer.Store().PutActivity(tenantC, user.Activity{
 		ID:               lockedUserID,
 		Locked:           true,
@@ -232,7 +234,9 @@ func TestUnlockUserCrossTenant(t *testing.T) {
 	})
 
 	t.Run("tenant admin can unlock its own account", func(t *testing.T) {
-		ownUserID := "own-user"
+		own, err := adminServer.Store().NewUser(&user.UserConfig{Email: "own@tenant-b.example.com", Password: "pw", AccountID: tenantB})
+		require.NoError(t, err)
+		ownUserID := own.ID
 		require.NoError(t, adminServer.Store().PutActivity(tenantB, user.Activity{
 			ID:     ownUserID,
 			Locked: true,

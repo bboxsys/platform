@@ -134,7 +134,9 @@ func TestTurnThroughTheAdminAssistant(t *testing.T) {
 		tool, input string
 		want        *apitool.Request
 	}{
-		{"admin_get_user", `{"userID":"a b/c"}`, &apitool.Request{Method: "GET", Path: "/api/v1/users/a%20b%2Fc"}},
+		{"admin_get_user", `{"userID":"a b:c"}`, &apitool.Request{Method: "GET", Path: "/api/v1/users/a%20b:c"}},
+		// A path parameter is one segment: a slash is refused (0026).
+		{"admin_get_user", `{"userID":"a b/c"}`, nil},
 		{"admin_delete_user", `{"userID":"x"}`, &apitool.Request{Method: "DELETE", Path: "/api/v1/users/x"}},
 		{"admin_api_request", `{"method":"post","path":"/api/v1/roles","query":{"a":"1"},"body":{"x":1}}`,
 			&apitool.Request{Method: "POST", Path: "/api/v1/roles", Query: url.Values{"a": {"1"}}, Body: json.RawMessage(`{"x":1}`)}},
