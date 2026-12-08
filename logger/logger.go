@@ -302,6 +302,11 @@ func (l *Logger) AttachHook(hook zerolog.Hook) *Logger {
 // This is the structured replacement for AttachHook on the NATS log path: the
 // capture writer is part of the MultiLevelWriter created in NewLogger, so it
 // survives SetLevel and needs no re-attach when the level changes.
+//
+// When pub has a public key (a PublicKey() string method, as
+// *messenger.Client has, answering non-empty), entries go on
+// sys.log.{service}.{publicKey}, the subject the collector binds to the
+// sender; otherwise on the legacy sys.log.{service}.
 func (l *Logger) AttachPublisher(pub NATSPublisher, service string, maxPerSec int64) *Logger {
 	if l.capture != nil {
 		l.capture.attach(pub, service, maxPerSec)

@@ -17,11 +17,27 @@ type NATSPublisher interface {
 	IsConnected() bool
 }
 
+// keyedPublisher is a publisher that knows its identity's public key, as
+// *messenger.Client does.
+type keyedPublisher interface {
+	PublicKey() string
+}
+
+// subjectFor is the subject pub publishes service's entries on: the
+// per-key subject when pub has a public key, the legacy one otherwise.
+func subjectFor(pub NATSPublisher, service string) string {
+	if k, ok := pub.(keyedPublisher); ok {
+		return logentry.NATSSubjectFor(service, k.PublicKey())
+	}
+	return logentry.NATSSubject(service)
+}
+
 // NATSHook is a zerolog Hook that publishes log events to NATS.
 type NATSHook struct {
 	publisher NATSPublisher
 	service   string
 	component string
+	subject   string
 
 	// Rate limiting
 	count       atomic.Int64
@@ -51,6 +67,9 @@ func NewNATSHook(opts *NATSHookOptions) *NATSHook {
 		component: opts.Component,
 		maxPerSec: maxPerSec,
 	}
+	if opts.Publisher != nil {
+		h.subject = subjectFor(opts.Publisher, opts.Service)
+	}
 	h.windowStart.Store(time.Now().UnixNano())
 	return h
 }
@@ -79,7 +98,7 @@ func (h *NATSHook) Run(e *zerolog.Event, level zerolog.Level, msg string) {
 		return
 	}
 
-	subject := logentry.NATSSubject(h.service)
+	subject := h.subject
 	// Fire-and-forget: don't block the caller
 	go func() {
 		_ = h.publisher.PublishRaw(subject, data)

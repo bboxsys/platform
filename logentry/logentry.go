@@ -20,7 +20,19 @@ type LogEntry struct {
 	Component string                 `json:"component"`          // sub-component within service
 	Hostname  string                 `json:"hostname,omitempty"` // OS hostname of the publishing node
 	Fields    map[string]interface{} `json:"fields,omitempty"`   // structured fields from the log call site
+	// Account and Sender are set by the collector that stores the entry:
+	// the account it arrived in and the public key its subject names
+	// ("" for the legacy subject). A publisher's own values are discarded.
+	Account string `json:"account,omitempty"`
+	Sender  string `json:"sender,omitempty"`
+	// Truncated is set by the collector when it cut the entry to
+	// MaxEntryBytes.
+	Truncated bool `json:"truncated,omitempty"`
 }
+
+// MaxEntryBytes is the most JSON a collected entry keeps; a larger one is
+// cut to it.
+const MaxEntryBytes = 16384
 
 var (
 	hostnameOnce sync.Once
@@ -36,15 +48,27 @@ func localHostname() string {
 }
 
 // NATSSubjectPrefix is the base subject for log publishing.
-// Full subject: sys.log.{service}
+// Full subject: sys.log.{service}.{publicKey}, where publicKey is the
+// publishing identity's; sys.log.{service} is the legacy form.
 const NATSSubjectPrefix = "sys.log"
 
 // NATSSubjectWildcard matches all service log subjects.
 const NATSSubjectWildcard = "sys.log.>"
 
-// NATSSubject returns the NATS subject for a given service name.
+// NATSSubject returns the legacy NATS subject for a given service name,
+// for a publisher without a public key.
 func NATSSubject(service string) string {
 	return NATSSubjectPrefix + "." + service
+}
+
+// NATSSubjectFor returns the subject a publisher whose identity has the
+// given public key publishes a service's entries on. An empty key gives
+// the legacy subject.
+func NATSSubjectFor(service, publicKey string) string {
+	if publicKey == "" {
+		return NATSSubject(service)
+	}
+	return NATSSubjectPrefix + "." + service + "." + publicKey
 }
 
 // NewLogEntry creates a new LogEntry with a ULID and current timestamp.

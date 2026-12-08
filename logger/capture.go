@@ -37,6 +37,9 @@ type captureWriter struct {
 // publisherRef wraps a NATSPublisher so it can be stored in an atomic.Pointer.
 type publisherRef struct {
 	pub NATSPublisher
+	// subject is where pub publishes: the per-key subject when pub has a
+	// public key, the legacy one otherwise.
+	subject string
 }
 
 // standardKeys are the zerolog/logger-managed keys that are lifted into
@@ -61,7 +64,7 @@ func (cw *captureWriter) attach(pub NATSPublisher, service string, maxPerSec int
 	cw.service = service
 	cw.maxPerSec.Store(maxPerSec)
 	cw.windowStart.Store(time.Now().UnixNano())
-	cw.publisher.Store(&publisherRef{pub: pub})
+	cw.publisher.Store(&publisherRef{pub: pub, subject: subjectFor(pub, service)})
 }
 
 // Write implements io.Writer. It parses one zerolog JSON event, builds a
@@ -111,7 +114,7 @@ func (cw *captureWriter) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 
-	subject := logentry.NATSSubject(cw.service)
+	subject := ref.subject
 	pub := ref.pub
 	// Fire-and-forget: don't block the caller.
 	go func() {
