@@ -89,6 +89,10 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 	msg.Header.Set(HeaderPath, path)
+	// The reply inbox, the body inbox and the token are three separate
+	// draws, fresh for each request.
+	token := NewToken()
+	msg.Header.Set(HeaderReplyToken, token)
 
 	// Read the first chunk of the body. If the body ends inside it, the
 	// request is a single message; otherwise the service pulls the rest.
@@ -101,8 +105,11 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		msg.Data = first
 		if rest {
-			server := &bodyServer{body: req.Body, chunk: chunk}
-			bodySubject := t.Conn.NewInbox()
+			server := &bodyServer{body: req.Body, chunk: chunk, token: token}
+			bodySubject := NewInbox(t.Conn)
+			if !ValidInbox(bodySubject) {
+				return nil, errInboxPrefix
+			}
 			bodySub, err = t.Conn.Subscribe(bodySubject, server.serve)
 			if err != nil {
 				return nil, fmt.Errorf("natsapi: body subscription: %w", err)
@@ -111,7 +118,11 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 
-	inbox := t.Conn.NewInbox()
+	inbox := NewInbox(t.Conn)
+	if !ValidInbox(inbox) {
+		unsubscribe(bodySub)
+		return nil, errInboxPrefix
+	}
 	sub, err := t.Conn.SubscribeSync(inbox)
 	if err != nil {
 		unsubscribe(bodySub)
@@ -123,7 +134,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("natsapi: publish: %w", err)
 	}
 
-	body := &chunkBody{sub: sub, bodySub: bodySub, timeout: t.timeout(), ctx: ctx}
+	body := &chunkBody{sub: sub, bodySub: bodySub, token: token, timeout: t.timeout(), ctx: ctx}
 	first, err := body.next()
 	if err != nil {
 		body.Close()
@@ -190,17 +201,28 @@ func readChunk(r io.Reader, chunk int) (data []byte, more bool, err error) {
 }
 
 // bodyServer answers the service's chunk requests from the request body.
+// A pull is answered only to an inbox, and only when it carries the
+// request's token or, from a service older than the token, none; every
+// chunk carries the token.
 type bodyServer struct {
 	mu    sync.Mutex
 	body  io.Reader
 	chunk int
+	token string
 	done  bool
 }
 
 func (b *bodyServer) serve(m *nats.Msg) {
+	if !ValidInbox(m.Reply) {
+		return
+	}
+	if got := headerValue(m.Header, HeaderReplyToken); got != "" && !sameToken(got, b.token) {
+		return
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	reply := &nats.Msg{Subject: m.Reply, Header: nats.Header{}}
+	reply.Header.Set(HeaderReplyToken, b.token)
 	if b.done {
 		reply.Header.Set(HeaderEnd, "1")
 		_ = m.RespondMsg(reply)
@@ -220,6 +242,11 @@ func (b *bodyServer) serve(m *nats.Msg) {
 type chunkBody struct {
 	sub     *nats.Subscription
 	bodySub *nats.Subscription
+	token   string
+	// tokened is set once a message with the request's token arrived:
+	// the service is not an older one, and a message without the token
+	// is no longer taken.
+	tokened bool
 	timeout time.Duration
 	ctx     context.Context
 	buf     []byte
@@ -227,17 +254,30 @@ type chunkBody struct {
 	closed  bool
 }
 
+// next waits for the next message of the answer, at most the timeout in
+// all. A message with another token is dropped and the wait goes on.
 func (c *chunkBody) next() (*nats.Msg, error) {
 	ctx, cancel := context.WithTimeout(c.ctx, c.timeout)
 	defer cancel()
-	msg, err := c.sub.NextMsgWithContext(ctx)
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) && c.ctx.Err() == nil {
-			return nil, fmt.Errorf("natsapi: timed out waiting for the service: %w", err)
+	for {
+		msg, err := c.sub.NextMsgWithContext(ctx)
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && c.ctx.Err() == nil {
+				return nil, fmt.Errorf("natsapi: timed out waiting for the service: %w", err)
+			}
+			return nil, err
 		}
-		return nil, err
+		switch got := headerValue(msg.Header, HeaderReplyToken); {
+		case got == "":
+			// A service older than the token sends none.
+			if !c.tokened {
+				return msg, nil
+			}
+		case sameToken(got, c.token):
+			c.tokened = true
+			return msg, nil
+		}
 	}
-	return msg, nil
 }
 
 func (c *chunkBody) Read(p []byte) (int, error) {
