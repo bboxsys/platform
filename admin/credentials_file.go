@@ -1,0 +1,120 @@
+package admin
+
+import (
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/bboxsys/platform/user"
+	"github.com/gorilla/mux"
+	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nkeys"
+)
+
+// The credentials routes hand a NATS credentials file once, in their one
+// answer: a JWT minted at the call that expires after the session lifetime,
+// and the identity's seed. Nothing keeps the file and no list carries it.
+// A user gets only their own; an administrator gets a service's of an
+// account they administer, never another user's or an agent's.
+
+// MyCredentials serves POST /api/v1/users/me/credentials: the caller's own
+// file. Only a user on record may call it.
+func (adminServer *AdminServer) MyCredentials(w http.ResponseWriter, r *http.Request) {
+	c := adminServer.callerOf(r)
+	if c.Kind != IdentityKindUser {
+		adminServer.logCredentials(c, c.PublicKey, "refused: not a user")
+		writeErrorJSON(w, http.StatusForbidden, "a user is required")
+		return
+	}
+	u, err := adminServer.st.GetUserByPublicKey(c.Account, c.PublicKey)
+	if err != nil || u == nil || u.PublicKey != c.PublicKey {
+		adminServer.logCredentials(c, c.ID, "not found")
+		writeErrorJSON(w, http.StatusNotFound, "user not found")
+		return
+	}
+	adminServer.writeCredentialsFile(w, c, u.ID, c.Account, &u.UserBase, u.Email)
+}
+
+// ServiceCredentialsFile serves POST /api/v1/services/{id}/credentials: a
+// service's file, for an administrator of its account. {id} is the
+// service's id, looked up in the caller's account or, for a super
+// administrator, the one ?account_id= names.
+func (adminServer *AdminServer) ServiceCredentialsFile(w http.ResponseWriter, r *http.Request) {
+	c := adminServer.callerOf(r)
+	id := mux.Vars(r)["id"]
+	account, ok := adminServer.targetAccount(w, r, c)
+	if !ok {
+		adminServer.logCredentials(c, id, "refused")
+		return
+	}
+	svc, err := adminServer.st.GetServiceByID(account, id)
+	if err != nil || svc == nil || svc.ID != id || svc.PublicKey == "" {
+		adminServer.logCredentials(c, id, "not found")
+		writeErrorJSON(w, http.StatusNotFound, "service not found")
+		return
+	}
+	adminServer.writeCredentialsFile(w, c, svc.ID, account, &svc.UserBase, svc.Name)
+}
+
+// writeCredentialsFile mints the identity's JWT and answers the file,
+// named {name}.creds.
+func (adminServer *AdminServer) writeCredentialsFile(w http.ResponseWriter, c idCaller, targetID, account string, id *user.UserBase, name string) {
+	kp, err := adminServer.st.GetAccountKeyPair(account)
+	if err != nil {
+		adminServer.Logger.ErrorE().Err(err).Str("target", targetID).Msg("credentials: reading the account key failed")
+		adminServer.logCredentials(c, targetID, "failed")
+		writeErrorJSON(w, http.StatusInternalServerError, "the credentials could not be made")
+		return
+	}
+	file, err := credentialsFile(id, kp, time.Duration(adminServer.tokenMinutes)*time.Minute)
+	if err != nil {
+		adminServer.Logger.ErrorE().Err(err).Str("target", targetID).Msg("credentials: minting failed")
+		adminServer.logCredentials(c, targetID, "failed")
+		writeErrorJSON(w, http.StatusInternalServerError, "the credentials could not be made")
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+credentialsFileName(name)+`.creds"`)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(file)
+	adminServer.logCredentials(c, targetID, "issued")
+}
+
+// credentialsFile mints the identity's JWT for ttl and formats it with the
+// seed as a NATS credentials file.
+func credentialsFile(id *user.UserBase, kp nkeys.KeyPair, ttl time.Duration) ([]byte, error) {
+	token, err := id.MintToken(kp, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return jwt.FormatUserConfig(token, []byte(id.Seed))
+}
+
+// credentialsFileName keeps a name to the characters a file name in a
+// header may hold.
+func credentialsFileName(name string) string {
+	name = strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			return r
+		case r == '.', r == '_', r == '-', r == '@', r == '+':
+			return r
+		}
+		return '_'
+	}, name)
+	if strings.Trim(name, ".") == "" {
+		return "credentials"
+	}
+	return name
+}
+
+// logCredentials writes the one line of a credentials call: who, whose,
+// and the outcome. Never the file.
+func (adminServer *AdminServer) logCredentials(c idCaller, targetID, outcome string) {
+	adminServer.Logger.InfoE().
+		Str("caller", c.ID).
+		Str("target", targetID).
+		Str("outcome", outcome).
+		Msg("credentials file")
+}

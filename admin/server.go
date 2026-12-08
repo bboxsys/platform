@@ -716,6 +716,8 @@ func (adminServer *AdminServer) AddHandlers() {
 	/////////////////////////////////////////////////////////////////////////////////////////
 	adminServer.Router.HandleFunc("/api/v1/users", adminServer.auth.RequireAdmin(adminAccountID, adminServer.GetUsers)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/users", adminServer.auth.RequireAdmin(adminAccountID, adminServer.NewUser)).Methods("POST")
+	// The caller's own credentials file (registered before {userID}).
+	adminServer.Router.HandleFunc("/api/v1/users/me/credentials", adminServer.auth.Bearer(adminServer.MyCredentials)).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/users/{userID}", adminServer.auth.RequireAdmin(adminAccountID, adminServer.DeleteUser)).Methods("DELETE")
 
 	adminServer.Router.HandleFunc("/api/v1/users/{userID}", adminServer.auth.RequireAdmin(adminAccountID, adminServer.GetUser)).Methods("GET")
@@ -754,6 +756,7 @@ func (adminServer *AdminServer) AddHandlers() {
 	adminServer.Router.HandleFunc("/api/v1/services", adminServer.auth.RequireAdmin(adminAccountID, adminServer.GetServices)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/services", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.NewService)).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/services/{id}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.DeleteService)).Methods("DELETE")
+	adminServer.Router.HandleFunc("/api/v1/services/{id}/credentials", adminServer.auth.RequireAdmin(adminAccountID, adminServer.ServiceCredentialsFile)).Methods("POST")
 
 	/////////////////////////////////////////////////////////////////////////////////////////
 	// Agent pairing, sign-in and renewal (pairing.go). Pair and sign-in
