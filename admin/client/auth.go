@@ -49,10 +49,15 @@ type Auth struct {
 	l               *logger.Logger
 	trustedAccounts []string
 	mu              sync.RWMutex
-	// loginMu orders the read-modify-write of failed sign-ins.
+	// loginMu orders the read-modify-write of failed sign-ins, and guards
+	// checking and loginDone.
 	loginMu sync.Mutex
-	limiter *signInLimiter
-	now     func() time.Time
+	// checking counts the password checks running per user (loginKey).
+	checking map[string]int
+	// loginDone is signalled, on loginMu, when a password check ends.
+	loginDone *sync.Cond
+	limiter   *signInLimiter
+	now       func() time.Time
 }
 
 func (auth *Auth) IsPublicKeyTrusted(publicKey string) bool {
@@ -436,28 +441,87 @@ func (auth *Auth) basicSignIn(w http.ResponseWriter, r *http.Request, credential
 		http.Error(w, unauthorized, http.StatusUnauthorized)
 		return nil, false
 	}
-	auth.loginMu.Lock()
-	until, locked := lockedUntil(st, accountID, userID, auth.clock())
-	auth.loginMu.Unlock()
+	until, locked := auth.beginPasswordCheck(st, accountID, userID)
 	if locked {
 		auth.l.InfoE().Str("userID", userID).Msg("authorization failed: account locked")
 		w.Header().Set("Retry-After", retryAfter(until.Sub(auth.clock())))
 		http.Error(w, `{"error":"account locked"}`, http.StatusForbidden)
 		return nil, false
 	}
-	valid, err := st.ValidateUserPassword(accountID, userID, password)
+	valid, err := auth.checkPassword(st, accountID, userID, password)
 	if err != nil || !valid {
 		event := auth.l.InfoE().Str("user", logName(name)).Str("userID", userID)
 		if err != nil {
 			event = event.Err(err)
 		}
 		event.Msg("authorization failed: user and password combination not valid")
-		auth.recordFailedLogin(r)
 		http.Error(w, unauthorized, http.StatusUnauthorized)
 		return nil, false
 	}
-	auth.clearFailedLogins(st, accountID, userID)
 	return r.WithContext(context.WithValue(r.Context(), authContextValidBasicAuthKey, true)), true
+}
+
+// loginKey names a user in Auth.checking.
+func loginKey(accountID, userID string) string {
+	return accountID + "\x00" + userID
+}
+
+// beginPasswordCheck answers the user's lock, or reserves one of the
+// password checks the lock allows: the failures in the window and the
+// checks running never pass LoginFailureLimit together, so no more than
+// that many passwords are checked before the lock holds, however many
+// tries arrive at once. A try past the limit waits for a running check to
+// end and looks again: it then finds the lock, or a count a success reset.
+// A reservation is ended by checkPassword.
+func (auth *Auth) beginPasswordCheck(st IdentityStore, accountID, userID string) (time.Time, bool) {
+	key := loginKey(accountID, userID)
+	auth.loginMu.Lock()
+	defer auth.loginMu.Unlock()
+	if auth.loginDone == nil {
+		auth.loginDone = sync.NewCond(&auth.loginMu)
+	}
+	if auth.checking == nil {
+		auth.checking = map[string]int{}
+	}
+	for {
+		now := auth.clock()
+		a, err := st.GetActivity(accountID, userID)
+		if err != nil {
+			a = user.Activity{}
+		}
+		if until, locked := activityLock(a, now); locked {
+			return until, true
+		}
+		if failuresInWindow(a, now)+auth.checking[key] < LoginFailureLimit {
+			auth.checking[key]++
+			return time.Time{}, false
+		}
+		auth.loginDone.Wait()
+	}
+}
+
+// checkPassword checks the password under the reservation
+// beginPasswordCheck made, then, under the same lock that ends the
+// reservation, counts a failure or clears the count.
+func (auth *Auth) checkPassword(st IdentityStore, accountID, userID, password string) (valid bool, err error) {
+	failed := true
+	defer func() {
+		key := loginKey(accountID, userID)
+		auth.loginMu.Lock()
+		defer auth.loginMu.Unlock()
+		if failed {
+			auth.recordFailedLoginLocked(st, accountID, userID)
+		} else {
+			auth.clearFailedLoginsLocked(st, accountID, userID)
+		}
+		if auth.checking[key]--; auth.checking[key] <= 0 {
+			delete(auth.checking, key)
+		}
+		auth.loginDone.Broadcast()
+	}()
+	valid, err = st.ValidateUserPassword(accountID, userID, password)
+	failed = err != nil || !valid
+	return valid, err
 }
 
 // splitAuthorization splits an Authorization header into its scheme and
@@ -516,29 +580,34 @@ const (
 	LoginLockDuration  = 15 * time.Minute
 )
 
-// lockedUntil reports whether the user's password sign-in is locked at now,
-// and until when.
-func lockedUntil(st IdentityStore, accountID, userID string, now time.Time) (time.Time, bool) {
-	a, err := st.GetActivity(accountID, userID)
-	if err != nil || !a.Locked {
+// activityLock reports whether the activity's lock holds at now, and until
+// when.
+func activityLock(a user.Activity, now time.Time) (time.Time, bool) {
+	if !a.Locked {
 		return time.Time{}, false
 	}
 	until := a.LockedAt.Add(LoginLockDuration)
 	return until, now.Before(until)
 }
 
-// recordFailedLogin counts a failed password for the user the ID middleware
-// found, creating its activity record when there is none, and sets the lock
-// at the LoginFailureLimit-th failure within LoginFailureWindow.
-func (auth *Auth) recordFailedLogin(r *http.Request) {
-	accountID := AccountIDFromContext(r.Context())
-	userID := UserIDFromContext(r.Context())
-	st := auth.store()
-	if accountID == "" || userID == "" || st == nil {
-		return
+// failuresInWindow is the count of failed passwords that still counts at
+// now: none once a lock has ended or the window has passed, as
+// recordFailedLoginLocked counts them.
+func failuresInWindow(a user.Activity, now time.Time) int {
+	if a.Locked && !now.Before(a.LockedAt.Add(LoginLockDuration)) {
+		return 0
 	}
-	auth.loginMu.Lock()
-	defer auth.loginMu.Unlock()
+	if a.FirstFailedLogin.IsZero() || now.Sub(a.FirstFailedLogin) > LoginFailureWindow {
+		return 0
+	}
+	return a.FailedLoginCount
+}
+
+// recordFailedLoginLocked counts a failed password for the user, creating
+// its activity record when there is none, and sets the lock at the
+// LoginFailureLimit-th failure within LoginFailureWindow. The caller holds
+// loginMu.
+func (auth *Auth) recordFailedLoginLocked(st IdentityStore, accountID, userID string) {
 	now := auth.clock()
 	a, err := st.GetActivity(accountID, userID)
 	if err != nil {
@@ -566,11 +635,9 @@ func (auth *Auth) recordFailedLogin(r *http.Request) {
 	}
 }
 
-// clearFailedLogins ends the user's count and any lock after a successful
-// password sign-in.
-func (auth *Auth) clearFailedLogins(st IdentityStore, accountID, userID string) {
-	auth.loginMu.Lock()
-	defer auth.loginMu.Unlock()
+// clearFailedLoginsLocked ends the user's count and any lock after a
+// successful password sign-in. The caller holds loginMu.
+func (auth *Auth) clearFailedLoginsLocked(st IdentityStore, accountID, userID string) {
 	a, err := st.GetActivity(accountID, userID)
 	if err != nil || (a.FailedLoginCount == 0 && !a.Locked && a.FirstFailedLogin.IsZero()) {
 		return
