@@ -7951,7 +7951,7 @@
           "AI"
         ],
         "summary": "AI usage totals by group",
-        "description": "Super admin only (ADMIN account). Totals of the runs since a time, grouped by instance ({instance}@{host}), model, account, UTC day (YYYY-MM-DD), identity (the caller: user_id) or alias (the model gateway alias). Days sort ascending, other groups by runs descending. Totals carry the cost the runs reported (usage.cost_micros).",
+        "description": "Super admin only (ADMIN account). Totals of the runs since a time, grouped by instance ({instance}@{host}), model, account, UTC day (YYYY-MM-DD), identity (the caller: user_id; a record that arrived over NATS counts apart, under {source_account}/{sender}/{user_id}, since the identity it names is its publisher's word) or alias (the model gateway alias). Days sort ascending, other groups by runs descending. Totals carry the cost the runs reported (usage.cost_micros).",
         "security": [
           {
             "bearerAuth": []

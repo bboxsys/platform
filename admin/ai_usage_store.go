@@ -251,13 +251,18 @@ func (s *AIUsageStore) PutRecord(r usage.Record) error {
 	if found {
 		return nil
 	}
-	if err := s.Store.PutOneWithTTL(key, r, s.retention); err != nil {
-		return err
-	}
-
 	id := aiInstanceID(r.Instance, r.Host)
 	row, ok, err := s.getInstance(id)
 	if err != nil {
+		return err
+	}
+	// While the row is online and has a sender, a record of another sender
+	// is refused, as a heartbeat is: it would name the row's account under
+	// another identity's key.
+	if ok && row.Sender != "" && r.Sender != row.Sender && online(row.AIInstanceSummary, s.now()) {
+		return errAIRecordSender
+	}
+	if err := s.Store.PutOneWithTTL(key, r, s.retention); err != nil {
 		return err
 	}
 	if !ok {
@@ -272,11 +277,9 @@ func (s *AIUsageStore) PutRecord(r usage.Record) error {
 	if r.SourceAccount != "" {
 		row.SourceAccount = r.SourceAccount
 	}
-	// A record names the row's sender only when the row has none or is
-	// offline: one from another sender does not take over an online row.
-	if r.Sender != row.Sender && (row.Sender == "" || !online(row.AIInstanceSummary, s.now())) {
-		row.Sender = r.Sender
-	}
+	// The row's sender and account change together: an online row with a
+	// sender takes no record of another sender (above).
+	row.Sender = r.Sender
 	if r.At.After(row.LastRunAt) {
 		row.LastRunAt = r.At
 	}
@@ -290,8 +293,12 @@ func (s *AIUsageStore) PutRecord(r usage.Record) error {
 }
 
 // errAIHeartbeatSender is PutHeartbeat's answer to a heartbeat from
-// another sender than the online row's.
-var errAIHeartbeatSender = errors.New("ai usage: heartbeat from another sender than the instance's")
+// another sender than the online row's, and errAIRecordSender PutRecord's
+// to such a record.
+var (
+	errAIHeartbeatSender = errors.New("ai usage: heartbeat from another sender than the instance's")
+	errAIRecordSender    = errors.New("ai usage: record from another sender than the instance's")
+)
 
 // PutHeartbeat creates or updates the instance the heartbeat describes.
 // LastSeen only moves forward (a late heartbeat never hides a newer run).
@@ -636,7 +643,15 @@ func aiUsageGroupKey(group string) (func(usage.Record) string, error) {
 	case AIUsageGroupDay:
 		return func(r usage.Record) string { return r.At.UTC().Format("2006-01-02") }, nil
 	case AIUsageGroupIdentity:
-		return func(r usage.Record) string { return r.UserID }, nil
+		// The identity a record that arrived over NATS names is its
+		// publisher's word: it is counted apart, under the account and
+		// the key it came from ({source_account}/{sender}/{user_id}).
+		return func(r usage.Record) string {
+			if r.Sender != "" {
+				return r.SourceAccount + "/" + r.Sender + "/" + r.UserID
+			}
+			return r.UserID
+		}, nil
 	case AIUsageGroupAlias:
 		return func(r usage.Record) string { return r.Alias }, nil
 	}
@@ -780,5 +795,11 @@ func (s *AIUsageStore) handleAIUsageMessage(accountID, subject string, data []by
 	}
 	r.SourceAccount = accountID
 	r.Sender = sender
-	return s.PutRecord(r)
+	if err := s.PutRecord(r); err != nil {
+		if errors.Is(err, errAIRecordSender) {
+			return s.gate.drop(accountID, sender, kind, dropSender)
+		}
+		return err
+	}
+	return nil
 }

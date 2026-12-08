@@ -118,7 +118,7 @@ func TestUsageCollectChecksTimeSizeAndSubject(t *testing.T) {
 	// keeps the publisher's ULID as its key.
 	ok.SourceAccount, ok.Sender = "spoofed", "spoofed"
 	require.NoError(t, us.handleAIUsageMessage("acct", subject, usageJSON(t, ok)))
-	require.NoError(t, us.handleAIUsageMessage("acct", "sys.ai.usage.agent", usageJSON(t, aiTestRecord(now, "agent", "h1", "acct", "m", 1, ""))), "the legacy subject is accepted in v0.39.0")
+	require.NoError(t, us.handleAIUsageMessage("acct", "sys.ai.usage.agent", usageJSON(t, aiTestRecord(now, "agent", "h2", "acct", "m", 1, ""))), "the legacy subject is accepted in v0.39.0")
 	runs, total, err := us.Runs(AIRunQuery{})
 	require.NoError(t, err)
 	require.Equal(t, 2, total)
@@ -132,8 +132,12 @@ func TestUsageCollectChecksTimeSizeAndSubject(t *testing.T) {
 	assert.Equal(t, key, keyed.Sender)
 	ins, err = us.Instances()
 	require.NoError(t, err)
-	require.Len(t, ins, 1)
-	assert.Equal(t, key, ins[0].Sender)
+	require.Len(t, ins, 2)
+	for _, in := range ins {
+		if in.Host == "h1" {
+			assert.Equal(t, key, in.Sender)
+		}
+	}
 }
 
 func TestUsageCollectKeepsAnOnlineInstanceToItsSender(t *testing.T) {
@@ -150,13 +154,20 @@ func TestUsageCollectKeepsAnOnlineInstanceToItsSender(t *testing.T) {
 	clock.add(time.Second)
 	assert.Equal(t, dropSender, dropReason(beat(other, 1)), "another sender while the row is online")
 	assert.Equal(t, dropSender, dropReason(beat("", 1)), "a legacy heartbeat while a sender holds the row")
-	// A record from another sender is stored but does not take the row.
+	// A record from another sender is refused too: stored, it would name
+	// the row's account under the other key.
 	r := aiTestRecord(clock.now(), "agent", "h1", "acct", "m", 1, "")
-	require.NoError(t, us.handleAIUsageMessage("acct", usage.UsageSubjectFor("agent", other), usageJSON(t, r)))
+	assert.Equal(t, dropSender, dropReason(us.handleAIUsageMessage("other-acct", usage.UsageSubjectFor("agent", other), usageJSON(t, r))))
+	_, total, err := us.Runs(AIRunQuery{})
+	require.NoError(t, err)
+	assert.Zero(t, total)
 	ins, err := us.Instances()
 	require.NoError(t, err)
 	require.Len(t, ins, 1)
 	assert.Equal(t, owner, ins[0].Sender)
+	assert.Equal(t, "acct", ins[0].SourceAccount)
+	// The owner's own record is taken.
+	require.NoError(t, us.handleAIUsageMessage("acct", usage.UsageSubjectFor("agent", owner), usageJSON(t, aiTestRecord(clock.now(), "agent", "h1", "acct", "m", 1, ""))))
 	clock.add(time.Second)
 	require.NoError(t, beat(owner, 3))
 	ins, _ = us.Instances()
@@ -237,4 +248,31 @@ func TestUsageStoreOpenRemovesRowsAhead(t *testing.T) {
 	_, total, err := us.Runs(AIRunQuery{})
 	require.NoError(t, err)
 	assert.Equal(t, 1, total, "records keep their keys")
+}
+
+// TestUsageSummaryByIdentityKeepsWhatArrivedOverNATSApart: the identity a
+// record that arrived over NATS names is its publisher's word, so the
+// identity summary counts it under the account and the key it came from,
+// never under the identity it names.
+func TestUsageSummaryByIdentityKeepsWhatArrivedOverNATSApart(t *testing.T) {
+	us := newTestAIUsageStore(t)
+	now := time.Now().UTC()
+	us.now = func() time.Time { return now }
+	key := testSenderKey(t)
+	const named = "admin-account:someone@example.com"
+
+	local := aiTestRecord(now, "gateway", "hub", "acct", "m", 1, "")
+	local.UserID = named
+	require.NoError(t, us.PutRecord(local))
+	claimed := aiTestRecord(now, "agent", "h1", "acct", "m", 1, "")
+	claimed.UserID = named
+	require.NoError(t, us.handleAIUsageMessage("agents-account", usage.UsageSubjectFor("agent", key), usageJSON(t, claimed)))
+
+	groups, err := us.Summary(now.Add(-time.Hour), AIUsageGroupIdentity)
+	require.NoError(t, err)
+	keys := map[string]int64{}
+	for _, g := range groups {
+		keys[g.Key] = g.Totals.Runs
+	}
+	assert.Equal(t, map[string]int64{named: 1, "agents-account/" + key + "/" + named: 1}, keys)
 }

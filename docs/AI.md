@@ -813,7 +813,7 @@ Every instance reports what it spends; nothing has to be turned on.
   - its subject's instance is the message's;
   - it is at most 8,192 bytes;
   - it is within the rate: per sender 50 a second with a burst of 1,000,
-    per account 500;
+    per account 500, checked before it is decoded;
   - its instance is not one an in-process Recorder reserved (a Recorder
     whose Local is the store calls `ReserveInstance`: `gateway`,
     `admin_service`);
@@ -822,8 +822,11 @@ Every instance reports what it spends; nothing has to be turned on.
   - a heartbeat is not more than a minute ahead.
 
   They stamp `source_account` and `sender` (the subject's key). While an
-  instance row is online, a heartbeat from another sender than the row's
-  is dropped. The admin's own instance writes in process through `Local`.
+  instance row is online, a heartbeat or a record from another sender than
+  the row's is dropped, so a row's account and sender change together.
+  The identity summary counts a record that arrived over NATS under
+  `{source_account}/{sender}/{user_id}`: the identity it names is its
+  publisher's word. The admin's own instance writes in process through `Local`.
   At open, the store deletes instance rows dated more than a minute ahead.
 - **Model gateway.** The gateway (`ai/gateway`) is an instance too
   (`gateway`, service `gateway_server`): one record per call it relays,
