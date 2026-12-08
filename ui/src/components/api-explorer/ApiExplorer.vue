@@ -9,7 +9,7 @@ import { Textarea } from '../../ui/textarea'
 import { Alert, AlertDescription } from '../../ui/alert'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select'
 import {
-  exampleFor, listEndpoints, METHOD_TONES, resolveParams, schemaLabel, type EndpointRow, type OpenAPISpec,
+  exampleFor, listEndpoints, METHOD_TONES, resolveParams, runnable, schemaLabel, serverFor, type EndpointRow, type OpenAPISpec,
 } from './openapi'
 
 export interface ApiService {
@@ -25,6 +25,9 @@ const props = defineProps<{
   services: ApiService[]
   // Auth headers added to every "try it" request (Authorization, X-Blackbox-AccountID).
   authHeaders?: () => Record<string, string>
+  // Run reads only: GET and HEAD, unless the document marks the operation
+  // x-ai-read-only: false. Other operations are shown and not sent.
+  readOnly?: boolean
 }>()
 
 const serviceName = ref(props.services[0]?.name ?? '')
@@ -89,6 +92,15 @@ const grouped = computed(() => {
 })
 
 const selected = computed(() => endpoints.value.find(e => e.id === selectedId.value) ?? null)
+// The base URL a call of the selected operation goes to (its servers, else
+// the service's base URL).
+const callBase = computed(() => {
+  const sel = selected.value
+  const svc = service.value
+  if (!sel || !svc || !spec.value) return ''
+  return serverFor(spec.value, sel, svc.specUrl, svc.baseUrl)
+})
+const canRun = computed(() => !!selected.value && runnable(selected.value, !!props.readOnly))
 const selectedParams = computed(() => (spec.value && selected.value ? resolveParams(spec.value, selected.value.op) : []))
 
 // Try-it state, rebuilt when the selection changes.
@@ -115,7 +127,7 @@ const runError = ref('')
 async function run() {
   const sel = selected.value
   const svc = service.value
-  if (!sel || !svc) return
+  if (!sel || !svc || !canRun.value) return
   running.value = true
   runError.value = ''
   result.value = null
@@ -135,7 +147,7 @@ async function run() {
     }
     if (path.includes('{')) throw new Error(`Missing path parameter in ${path}`)
     const qs = query.toString()
-    const url = `${svc.baseUrl}${path}${qs ? `?${qs}` : ''}`
+    const url = `${callBase.value}${path}${qs ? `?${qs}` : ''}`
     const init: RequestInit = { method: sel.method, headers }
     if (bodyText.value.trim() && !['GET', 'HEAD'].includes(sel.method)) {
       headers['Content-Type'] = 'application/json'
@@ -173,7 +185,7 @@ function responseEntries(row: EndpointRow) {
   <div class="flex h-full min-h-0">
     <div class="flex w-80 shrink-0 flex-col border-r">
       <div class="grid gap-2 border-b p-3">
-        <Select v-model="serviceName">
+        <Select v-if="services.length > 1" v-model="serviceName">
           <SelectTrigger class="w-full"><SelectValue placeholder="Service" /></SelectTrigger>
           <SelectContent>
             <SelectItem v-for="s in services" :key="s.name" :value="s.name">{{ s.name }}</SelectItem>
@@ -221,7 +233,7 @@ function responseEntries(row: EndpointRow) {
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <Badge variant="outline" :class="['justify-center font-mono', METHOD_TONES[selected.method]]">{{ selected.method }}</Badge>
-            <code class="text-sm font-medium">{{ service?.baseUrl }}{{ selected.path }}</code>
+            <code class="text-sm font-medium">{{ callBase }}{{ selected.path }}</code>
           </div>
           <p v-if="selected.op.summary" class="mt-1 text-sm font-medium">{{ selected.op.summary }}</p>
           <p v-if="selected.op.description" class="mt-1 whitespace-pre-wrap text-xs text-muted-foreground">{{ selected.op.description }}</p>
@@ -247,7 +259,14 @@ function responseEntries(row: EndpointRow) {
         </div>
 
         <div class="flex items-center gap-3">
-          <Button size="sm" :disabled="running" @click="run"><PlayIcon /> {{ running ? 'Running' : 'Send request' }}</Button>
+          <Button
+            size="sm"
+            :disabled="running || !canRun"
+            :title="canRun ? undefined : `Reads only: ${selected.method} is not sent from here`"
+            @click="run"
+          >
+            <PlayIcon /> {{ running ? 'Running' : 'Send request' }}
+          </Button>
           <span v-if="result" class="text-xs tabular-nums text-muted-foreground">
             <Badge :variant="result.status < 400 ? 'secondary' : 'destructive'">{{ result.status }} {{ httpStatusText(result.status) }}</Badge>
             {{ result.ms }} ms · {{ result.contentType }}

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
-  listEndpoints, resolveParams, resolveSchema, exampleFor, schemaLabel,
-  type OpenAPISpec,
+  listEndpoints, resolveParams, resolveSchema, exampleFor, schemaLabel, runnable, serverFor,
+  type EndpointRow, type OpenAPISpec,
 } from './openapi'
 
 const spec: OpenAPISpec = {
@@ -117,5 +117,54 @@ describe('schemaLabel', () => {
     expect(schemaLabel({ type: 'string' })).toBe('string')
     expect(schemaLabel({})).toBe('object')
     expect(schemaLabel(undefined)).toBe('')
+  })
+})
+
+describe('serverFor', () => {
+  const doc: OpenAPISpec = {
+    openapi: '3.0.3',
+    info: { title: 'Brian API', version: '1' },
+    servers: [{ url: 'https://doc.example.com/' }],
+    paths: {
+      '/a': { servers: [{ url: 'https://a.example.com:9920' }], get: { summary: 'A' } } as never,
+      '/b': { get: { summary: 'B', servers: [{ url: 'https://op.example.com' }] } },
+      '/c': { servers: [{ url: '/' }], get: { summary: 'C' } } as never,
+      '/d': { get: { summary: 'D' } },
+    },
+  }
+  const row = (path: string): EndpointRow => listEndpoints(doc).find(r => r.path === path)!
+  const page = 'https://brian.example.com/settings/api'
+
+  it('takes the operation, then the path item, then the document', () => {
+    expect(serverFor(doc, row('/b'), '/api/v1/openapi.json', '', page)).toBe('https://op.example.com')
+    expect(serverFor(doc, row('/a'), '/api/v1/openapi.json', '', page)).toBe('https://a.example.com:9920')
+    expect(serverFor(doc, row('/d'), '/api/v1/openapi.json', '', page)).toBe('https://doc.example.com')
+  })
+
+  it('resolves a relative server against the document URL', () => {
+    expect(serverFor(doc, row('/c'), '/api/v1/openapi.json', '', page)).toBe('https://brian.example.com')
+    expect(serverFor(doc, row('/c'), 'https://admin.example.com/api/v1/openapi.json', '', page)).toBe('https://admin.example.com')
+  })
+
+  it('falls back to the base URL without servers', () => {
+    const bare: OpenAPISpec = { openapi: '3.0.3', info: { title: 't', version: '1' }, paths: { '/x': { get: { summary: 'X' } } } }
+    const r = listEndpoints(bare)[0]!
+    expect(serverFor(bare, r, '/api/v1/openapi.json', 'https://svc.example.com/', page)).toBe('https://svc.example.com')
+    expect(serverFor(bare, r, '/api/v1/openapi.json', '', page)).toBe('')
+  })
+})
+
+describe('runnable', () => {
+  it('runs everything unless read-only', () => {
+    expect(runnable({ method: 'DELETE', op: {} }, false)).toBe(true)
+  })
+  it('runs GET and HEAD only when read-only', () => {
+    expect(runnable({ method: 'GET', op: {} }, true)).toBe(true)
+    expect(runnable({ method: 'HEAD', op: {} }, true)).toBe(true)
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) expect(runnable({ method, op: {} }, true)).toBe(false)
+  })
+  it('does not run a GET marked as a write', () => {
+    expect(runnable({ method: 'GET', op: { 'x-ai-read-only': false } }, true)).toBe(false)
+    expect(runnable({ method: 'GET', op: { 'x-ai-read-only': false } }, false)).toBe(true)
   })
 })

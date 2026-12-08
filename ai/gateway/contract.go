@@ -21,7 +21,8 @@ func newContract() *apicontract.Contract {
 		ops = append(ops,
 			apicontract.Operation{
 				Method: http.MethodPost, Path: prefix + "/embeddings", ID: "createEmbeddings" + suffix,
-				Summary: "Embed texts with an embedding alias",
+				RequestSchema: withoutProvider(apicontract.Schema[EmbeddingRequest]()),
+				Summary:       "Embed texts with an embedding alias",
 				Description: "The OpenAI embeddings shape. model is an alias; input a string or at most 1000 strings. " +
 					"The alias's fixed dimensions and input_type win, and a different value from the caller is a 400. " +
 					"encoding_format is float only. The data policy is the alias's; a caller's provider object is a 400. " +
@@ -30,7 +31,8 @@ func newContract() *apicontract.Contract {
 			},
 			apicontract.Operation{
 				Method: http.MethodPost, Path: prefix + "/rerank", ID: "rerank" + suffix,
-				Summary: "Score documents against a query with a rerank alias",
+				RequestSchema: withoutProvider(apicontract.Schema[RerankRequest]()),
+				Summary:       "Score documents against a query with a rerank alias",
 				Description: "The Cohere and Jina rerank shape: model (an alias), query, documents (at most 1000), top_n. " +
 					"results are index and relevance_score, best first. " + over,
 				ResponseSchema: apicontract.Schema[RerankResponse](),
@@ -46,7 +48,8 @@ func newContract() *apicontract.Contract {
 			},
 			apicontract.Operation{
 				Method: http.MethodPost, Path: prefix + "/chat/completions", ID: "createChatCompletion" + suffix,
-				Summary: "Complete a chat with a chat alias",
+				RequestSchema: upstreamBody("The OpenAI chat completions request: model (an alias), messages, and the upstream's other fields."),
+				Summary:       "Complete a chat with a chat alias",
 				Description: "The OpenAI chat completions shape, streamed (stream: true, server-sent events) or whole. model is an alias; the body goes to the upstream with model set to the alias's model, the alias's data policy as provider, and stream_options.include_usage on a stream. A caller's provider object is a 400. " +
 					"An upstream answer other than 200 reaches the caller as it came, except a 401 or 403 about the gateway's key, which is a 502. On a 429, a 5xx, a timeout or an unreachable upstream the alias's fallback is tried once, before anything is sent. " +
 					"A spent budget is a 429 budget_exceeded with Retry-After and X-Should-Retry: false. Bodies are at most 32 MiB. " + over,
@@ -54,7 +57,8 @@ func newContract() *apicontract.Contract {
 			},
 			apicontract.Operation{
 				Method: http.MethodPost, Path: prefix + "/messages", ID: "createMessage" + suffix,
-				Summary: "Send an Anthropic Messages request with a messages alias",
+				RequestSchema: upstreamBody("The Anthropic Messages request: model (an alias), max_tokens, messages, and the upstream's other fields."),
+				Summary:       "Send an Anthropic Messages request with a messages alias",
 				Description: "The Anthropic Messages API, passed through: the body unchanged but for model, set to the alias's model when it differs; anthropic-version and anthropic-beta forwarded as they are; a stream relayed event by event, pings included. " +
 					"The gateway's own Anthropic key goes upstream; the caller's credential (Authorization or x-api-key: a platform token or a gateway key) never does. x-claude-code-session-id and x-claude-code-agent-id go into the usage record. " +
 					"Errors the gateway makes are in Anthropic's shape; an upstream error reaches the caller as it came, with retry-after, x-should-retry and anthropic-ratelimit-* headers, except a 401 or 403 about the gateway's key, which is a 502. Fallback and budget as for chat completions. " +
@@ -66,8 +70,9 @@ func newContract() *apicontract.Contract {
 			},
 			apicontract.Operation{
 				Method: http.MethodPost, Path: prefix + "/messages/count_tokens", ID: "countMessageTokens" + suffix,
-				Summary:     "Count the tokens of an Anthropic Messages request",
-				Description: "Passed through like messages. It costs nothing, leaves no usage record and is not held to a budget. A bedrock or vertex alias answers 400: count_tokens is not offered by this upstream. " + over,
+				RequestSchema: upstreamBody("The Anthropic count_tokens request: model (an alias), messages, and the upstream's other fields."),
+				Summary:       "Count the tokens of an Anthropic Messages request",
+				Description:   "Passed through like messages. It costs nothing, leaves no usage record and is not held to a budget. A bedrock or vertex alias answers 400: count_tokens is not offered by this upstream. " + over,
 				Parameters: []apicontract.Parameter{
 					{Name: "beta", In: "query", Description: "Passed on when true.", Schema: map[string]any{"type": "string"}},
 				},
@@ -100,6 +105,7 @@ func newContract() *apicontract.Contract {
 		},
 		apicontract.Operation{
 			Method: http.MethodPut, Path: adminBase + "/grants/{identity}", ID: "putGatewayGrant",
+			RequestSchema:  apicontract.Schema[GrantInput](),
 			Summary:        "Set the aliases an identity may call",
 			Description:    adminOnly + "Body {aliases: [...]}; \"*\" allows every alias. The identity is a user's store id ({accountID}:{email}) or the public key of an agent or a service. Records who changed it and when. A static grant answers 409.",
 			ResponseSchema: apicontract.Schema[GrantInfo](),
@@ -113,5 +119,28 @@ func newContract() *apicontract.Contract {
 	)
 	ops = append(ops, keyOperations()...)
 	ops = append(ops, budgetOperations()...)
+	for i := range ops {
+		ops[i].Tags = []string{Tag}
+	}
 	return apicontract.New("Model gateway", "", ops...)
+}
+
+// Tag is the OpenAPI tag of every gateway operation.
+const Tag = "Gateway"
+
+// OpenAPI is the gateway's OpenAPI document, as it serves it at
+// /api/v1/openapi.json: every route, with no server.
+func OpenAPI() []byte { return newContract().Document() }
+
+// withoutProvider drops provider from a request schema: the field exists
+// to be refused (the data policy is the alias's).
+func withoutProvider(schema map[string]any) map[string]any {
+	delete(schema["properties"].(map[string]any), "provider")
+	return schema
+}
+
+// upstreamBody is a request body passed to the upstream: an object
+// described, not a copy of a vendor's schema.
+func upstreamBody(description string) map[string]any {
+	return map[string]any{"type": "object", "description": description + " Passed to the upstream as it is but for model.", "additionalProperties": true}
 }

@@ -159,6 +159,14 @@ func (s *Server) ServeOpenAPI(spec []byte)     // GET /api/v1/openapi.json, unau
 func SPAHandler(fsys fs.FS) http.Handler
 ```
 
+A service whose routes are described by `apicontract` serves the
+contract's document there. An `apicontract.Operation` has `Tags` and a
+`RequestSchema` (a required JSON request body, documentation only), and
+every `{name}` of its path that it does not declare becomes a required
+string path parameter. `apicontract.NewWithInfo` sets the document's
+description; `Schema[T]` leaves out an empty `required`, as OpenAPI 3.0
+wants.
+
 `ServerOptions` (the one struct every service builds): `Application`,
 `Component`, static TLS (`PrivateKey/Certificate/CA` PEM bytes), OR
 `CertificateFile` + `PrivateKeyFile` (paths, followed while serving; below)
@@ -319,6 +327,20 @@ reads, users/me/*; RequireAdmin -- account-local user/invitation/activity
 management, accounts/me/apitokens writes; RequireSuperAdmin -- accounts,
 services, agents, identity-names, serviceendpoints, pki, proxy, logs,
 metrics.
+
+Every `/api/v1` route is in `admin/openapi.json` (written by hand,
+embedded, exported as `admin.OpenAPI()`) but the document's own route:
+`TestOpenAPIDocumentsRoutes` fails on any other, so a new route is
+documented in the change that adds it. An operation tagged `Auth` is never
+an assistant tool; a `GET` with side effects is marked
+`x-ai-read-only: false` (`GET /api/v1/servicecredentials/...`), which a
+read-only API browser will not run. v0.38.0 removed the 501 placeholders
+(`PUT`/`DELETE /api/v1/admin`, `PUT`/`DELETE /api/v1/accounts`,
+`GET`/`PUT /api/v1/accounts/{accountID}`, `PUT /api/v1/users`,
+`PUT /api/v1/users/{userID}`, `GET`/`PUT`/`DELETE
+/api/v1/users/{userID}/token`, `GET /api/v1/register`,
+`PUT /api/v1/serviceendpoints/{endpointURL}`) and documented the OIDC
+routes.
 
 `GET /api/v1/identity-names?id=ID&id=ID...` (super admins) names the
 identities that stores keep as ids: a user's store id
@@ -1962,7 +1984,9 @@ lower-case letters, digits, `-`, `_`, `.`.
 | `budget.daily_usd`, `budget.monthly_usd` | the spend limit of every caller whose grant sets none, administrators included; UTC periods; empty or "0" is none |
 
 **Routes.** All bearer-authenticated; an unknown query parameter is a 400
-(`apicontract`, document at `GET /api/v1/openapi.json`).
+(`apicontract`, document at `GET /api/v1/openapi.json`, exported as
+`gateway.OpenAPI()`, every operation tagged `Gateway` with its request
+body; `TestOpenAPIMatchesRoutes` holds it to the router).
 
 | Route | Who | What |
 |---|---|---|

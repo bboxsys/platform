@@ -11,18 +11,9 @@ import (
 )
 
 // routesNotDocumented are the /api/v1 routes openapi.json does not
-// describe: placeholders that answer 501, the document itself, and older
-// routes not yet written up. Do not add to it: document a new route.
+// describe: the document itself. Do not add to it: document a new route.
 var routesNotDocumented = map[string]bool{
-	"PUT /api/v1/accounts/{accountID}": true, "GET /api/v1/accounts/{accountID}": true,
-	"PUT /api/v1/accounts": true, "DELETE /api/v1/accounts": true,
-	"PUT /api/v1/admin": true, "DELETE /api/v1/admin": true,
-	"GET /api/v1/register": true, "GET /api/v1/openapi.json": true,
-	"PUT /api/v1/users": true, "PUT /api/v1/users/{userID}": true, "DELETE /api/v1/users/{id}": true,
-	"GET /api/v1/users/{userID}/token": true, "PUT /api/v1/users/{userID}/token": true, "DELETE /api/v1/users/{userID}/token": true,
-	"PUT /api/v1/serviceendpoints/{endpointURL}": true,
-	"GET /api/v1/oidc/config":                    true, "GET /api/v1/oidc/connection": true, "PUT /api/v1/oidc/connection": true,
-	"DELETE /api/v1/oidc/connection": true, "GET /api/v1/oidc/{slug}/authorize": true, "GET /api/v1/oidc/{slug}/callback": true,
+	"GET /api/v1/openapi.json": true,
 }
 
 // TestOpenAPIDocumentsRoutes checks the router's /api/v1 routes against
@@ -90,6 +81,8 @@ func TestAssistantNeverHandlesAgentCredentials(t *testing.T) {
 		{"POST", "/api/v1/agents/pair"}, {"POST", "/api/v1/agents/signin"}, {"POST", "/api/v1/agents/renew"},
 		{"POST", "/api/v1/pairing-tokens"}, {"GET", "/api/v1/secrets/db/value"}, {"PUT", "/api/v1/secrets/db"},
 		{"POST", "/api/v1/nodes/pair"}, {"POST", "/api/v1/nodes/pairing-tokens"},
+		{"GET", "/api/v1/oidc/config"}, {"GET", "/api/v1/oidc/connection"}, {"PUT", "/api/v1/oidc/connection"},
+		{"GET", "/api/v1/servicecredentials/a/b"},
 	} {
 		assert.False(t, include(c.method, c.path), "%s %s", c.method, c.path)
 	}

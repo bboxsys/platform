@@ -486,10 +486,12 @@ func TestAIToolSetExcludesSensitiveRoutes(t *testing.T) {
 
 	// Concrete paths, as api_request sends them.
 	for _, p := range []string{"/api/v1/servicecredentials/acct/svc", "/api/v1/users/U123/token", "/api/v1/oidc/acme/authorize",
-		"/api/v1/oidc/acme/callback", "/api/v1/invitations/abc/accept", "/api/v1/oauth/google/authorize", "/api/v1/login/"} {
+		"/api/v1/oidc/acme/callback", "/api/v1/invitations/abc/accept", "/api/v1/oauth/google/authorize", "/api/v1/login/",
+		// Documented in v0.38.0 under Auth: sign-in configuration, never a tool.
+		"/api/v1/oidc/connection", "/api/v1/oidc/config"} {
 		assert.False(t, include(http.MethodGet, p), p)
 	}
-	for _, p := range []string{"/api/v1/roles", "/api/v1/oidc/connection", "/api/v1/invitations", "/api/v1/users/U123"} {
+	for _, p := range []string{"/api/v1/roles", "/api/v1/invitations", "/api/v1/users/U123"} {
 		assert.True(t, include(http.MethodGet, p), p)
 	}
 

@@ -33,7 +33,8 @@ const (
 	MaxPageLimit = 200
 )
 
-// Parameter is one query parameter of an operation.
+// Parameter is one parameter of an operation: a query parameter, or a path
+// parameter (New adds one for every {name} of a path that declares none).
 type Parameter struct {
 	Name        string         `json:"name"`
 	In          string         `json:"in"`
@@ -46,15 +47,30 @@ type Parameter struct {
 // Summary are required. Responses is generated from ResponseSchema when
 // empty.
 type Operation struct {
-	Method         string         `json:"-"`
-	Path           string         `json:"-"`
-	ID             string         `json:"operationId"`
-	Summary        string         `json:"summary"`
-	Description    string         `json:"description"`
-	Parameters     []Parameter    `json:"parameters"`
+	Method      string      `json:"-"`
+	Path        string      `json:"-"`
+	ID          string      `json:"operationId"`
+	Summary     string      `json:"summary"`
+	Description string      `json:"description"`
+	Tags        []string    `json:"tags,omitempty"`
+	Parameters  []Parameter `json:"parameters"`
+	// RequestBody is written by New from RequestSchema.
+	RequestBody    map[string]any `json:"requestBody,omitempty"`
 	Responses      map[string]any `json:"responses"`
 	ResponseSchema map[string]any `json:"-"`
+	// RequestSchema, when set, is the operation's required JSON request
+	// body. It is documentation only: Wrap does not read the body.
+	RequestSchema map[string]any `json:"-"`
 }
+
+// Info is the document's title and description.
+type Info struct {
+	Title       string
+	Description string
+}
+
+// DefaultDescription is the document's description when New is used.
+const DefaultDescription = "Documented query operations. Calls keep the signed-in user's account scope and authorization."
 
 // Contract is a set of operations and their OpenAPI document.
 type Contract struct {
@@ -89,11 +105,18 @@ func Paging() []Parameter {
 	}
 }
 
-// New builds the contract and its document. base is the path every
-// operation's Path is relative to. It panics on an operation without an ID
-// or summary, as a missing contract would otherwise surface only to the
-// model.
+// New builds the contract and its document, with DefaultDescription. base
+// is the path every operation's Path is relative to. It panics on an
+// operation without an ID or summary, as a missing contract would
+// otherwise surface only to the model.
 func New(title, base string, operations ...Operation) *Contract {
+	return NewWithInfo(Info{Title: title, Description: DefaultDescription}, base, operations...)
+}
+
+// NewWithInfo is New with the document's title and description given.
+// Every {name} of an operation's path that the operation does not declare
+// as a path parameter is added as a required string one, in path order.
+func NewWithInfo(info Info, base string, operations ...Operation) *Contract {
 	paths := map[string]map[string]Operation{}
 	c := &Contract{operations: map[string]Operation{}}
 	for _, operation := range operations {
@@ -106,6 +129,13 @@ func New(title, base string, operations ...Operation) *Contract {
 		}
 		if operation.Parameters == nil {
 			operation.Parameters = []Parameter{}
+		}
+		operation.Parameters = withPathParameters(base+operation.Path, operation.Parameters)
+		if operation.RequestSchema != nil {
+			operation.RequestBody = map[string]any{
+				"required": true,
+				"content":  map[string]any{"application/json": map[string]any{"schema": operation.RequestSchema}},
+			}
 		}
 		if operation.Responses == nil {
 			schema := operation.ResponseSchema
@@ -127,7 +157,7 @@ func New(title, base string, operations ...Operation) *Contract {
 	var err error
 	c.document, err = json.Marshal(map[string]any{
 		"openapi":    "3.0.3",
-		"info":       map[string]string{"title": title, "version": "1.0.0", "description": "Documented query operations. Calls keep the signed-in user's account scope and authorization."},
+		"info":       map[string]string{"title": info.Title, "version": "1.0.0", "description": info.Description},
 		"paths":      paths,
 		"components": map[string]any{"securitySchemes": map[string]any{"bearerAuth": map[string]string{"type": "http", "scheme": "bearer"}}},
 		"security":   []any{map[string]any{"bearerAuth": []string{}}},
@@ -136,6 +166,33 @@ func New(title, base string, operations ...Operation) *Contract {
 		panic(err)
 	}
 	return c
+}
+
+// withPathParameters adds a required string path parameter for every
+// {name} of path that params does not declare in the path.
+func withPathParameters(path string, params []Parameter) []Parameter {
+	declared := map[string]bool{}
+	for _, p := range params {
+		if p.In == "path" {
+			declared[p.Name] = true
+		}
+	}
+	var added []Parameter
+	for _, segment := range strings.Split(path, "/") {
+		if !strings.HasPrefix(segment, "{") || !strings.HasSuffix(segment, "}") {
+			continue
+		}
+		name := strings.TrimSuffix(strings.TrimPrefix(segment, "{"), "}")
+		if declared[name] {
+			continue
+		}
+		declared[name] = true
+		added = append(added, Parameter{Name: name, In: "path", Description: "The " + name + " of the path.", Required: true, Schema: map[string]any{"type": "string"}})
+	}
+	if len(added) == 0 {
+		return params
+	}
+	return append(added, params...)
 }
 
 // Document is the OpenAPI 3 document.

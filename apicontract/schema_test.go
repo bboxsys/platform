@@ -46,3 +46,13 @@ func TestSchemaFollowsJSONTags(t *testing.T) {
 		t.Fatalf("required: %v", required)
 	}
 }
+
+// TestSchemaLeavesOutAnEmptyRequired: OpenAPI 3.0 wants required non-empty.
+func TestSchemaLeavesOutAnEmptyRequired(t *testing.T) {
+	type optional struct {
+		Note string `json:"note,omitempty"`
+	}
+	if _, ok := Schema[optional]()["required"]; ok {
+		t.Fatal("an empty required list was written")
+	}
+}

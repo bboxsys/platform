@@ -16,10 +16,13 @@ const props = withDefaults(defineProps<{
   exclude?: string[]
   // Endpoint kind sorted first, typically the app's own service.
   primary?: string
+  // Run reads only (see ApiExplorer).
+  readOnly?: boolean
 }>(), {
   include: () => [],
   exclude: () => ['login_service', 'controller_service'],
   primary: '',
+  readOnly: false,
 })
 
 onMounted(() => props.session.bootstrapEndpoints())
@@ -53,6 +56,6 @@ function authHeaders(): Record<string, string> {
 
 <template>
   <div class="h-full min-h-0">
-    <ApiExplorer :services="services" :auth-headers="authHeaders" />
+    <ApiExplorer :services="services" :auth-headers="authHeaders" :read-only="readOnly" />
   </div>
 </template>

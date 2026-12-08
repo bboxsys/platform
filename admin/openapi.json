@@ -2776,6 +2776,67 @@
         "required": [
           "code"
         ]
+      },
+      "OIDCConnection": {
+        "type": "object",
+        "description": "An account's OpenID Connect sign-in connection. Answers never carry client_secret.",
+        "properties": {
+          "account_id": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string",
+            "description": "The connection's login slug, unique across accounts"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "issuer_url": {
+            "type": "string"
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "client_secret": {
+            "type": "string",
+            "description": "Write only: never answered. Omitted on a PUT, the stored secret is kept."
+          },
+          "redirect_uri": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "groups_claim": {
+            "type": "string"
+          },
+          "group_role_mappings": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "auto_provision": {
+            "type": "boolean"
+          },
+          "default_roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
       }
     }
   },
@@ -4855,7 +4916,8 @@
           "403": {
             "description": "Forbidden: super admin or administrator role required (JSON-shaped body served as text/plain)"
           }
-        }
+        },
+        "x-ai-read-only": false
       }
     },
     "/api/v1/pki/status": {
@@ -11313,6 +11375,323 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/v1/oidc/config": {
+      "get": {
+        "operationId": "getOIDCConfig",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Whether OIDC sign-in is enabled",
+        "description": "Unauthenticated: the sign-in page reads it. By slug, or by account_id; enabled false when there is no enabled connection. Never the client secret.",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The connection's login slug"
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The account whose connection to report"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "slug": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "enabled"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/oidc/connection": {
+      "get": {
+        "operationId": "getOIDCConnection",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Get the account's OIDC connection",
+        "description": "Requires the administrator role (or super admin). Without the client secret.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Another account's connection; super admins only"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OIDCConnection"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No OIDC connection configured (JSON-shaped body served as text/plain)"
+          },
+          "401": {
+            "description": "Unauthorized (JSON-shaped body served as text/plain)"
+          },
+          "403": {
+            "description": "Forbidden: administrator role required (JSON-shaped body served as text/plain)"
+          }
+        }
+      },
+      "put": {
+        "operationId": "putOIDCConnection",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Create or replace the account's OIDC connection",
+        "description": "Requires the administrator role (or super admin). Defaults are applied before validation; a slug another account uses is a 409. Body at most 64 KiB. Answers the connection without the client secret.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Another account's connection; super admins only"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OIDCConnection"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OIDCConnection"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body or connection (JSON-shaped body served as text/plain)"
+          },
+          "409": {
+            "description": "Not stored, for example a slug in use (JSON-shaped body served as text/plain)"
+          },
+          "401": {
+            "description": "Unauthorized (JSON-shaped body served as text/plain)"
+          },
+          "403": {
+            "description": "Forbidden: administrator role required (JSON-shaped body served as text/plain)"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteOIDCConnection",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Remove the account's OIDC connection",
+        "description": "Requires the administrator role (or super admin). Removes the connection and its slug.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Another account's connection; super admins only"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "result": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error (JSON-shaped body served as text/plain)"
+          },
+          "401": {
+            "description": "Unauthorized (JSON-shaped body served as text/plain)"
+          },
+          "403": {
+            "description": "Forbidden: administrator role required (JSON-shaped body served as text/plain)"
+          }
+        }
+      }
+    },
+    "/api/v1/oidc/{slug}/authorize": {
+      "get": {
+        "operationId": "oidcAuthorize",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Start OIDC sign-in",
+        "description": "A browser redirect: 302 to the identity provider's authorize URL for an enabled connection.",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The connection's login slug"
+          },
+          {
+            "name": "invite_token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Ties the flow to an invitation"
+          },
+          {
+            "name": "return_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Same-origin path to return to"
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirect to the identity provider"
+          },
+          "404": {
+            "description": "Unknown or disabled connection"
+          },
+          "500": {
+            "description": "Internal server error (JSON-shaped body served as text/plain)"
+          }
+        }
+      }
+    },
+    "/api/v1/oidc/{slug}/callback": {
+      "get": {
+        "operationId": "oidcCallback",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Complete OIDC sign-in",
+        "description": "A browser redirect from the identity provider: 302 to the return path stored with the state, the session in the URL fragment (#session=, base64url JSON), or #oidc_error= on a failure.",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The connection's login slug"
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The authorization code"
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The single-use state"
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirect to the return path"
+          },
+          "400": {
+            "description": "code and state are required"
+          },
+          "404": {
+            "description": "Unknown or disabled connection"
           }
         }
       }

@@ -457,7 +457,8 @@ func keyOperations() []apicontract.Operation {
 		},
 		{
 			Method: http.MethodPost, Path: adminBase + "/keys", ID: "createGatewayKey",
-			Summary: "Make a gateway key for the caller's own identity",
+			RequestSchema: apicontract.Schema[KeyInput](),
+			Summary:       "Make a gateway key for the caller's own identity",
 			Description: noKey + "Body {name, expires_in_days}: name 1 to 64 printable characters; expires_in_days 0 or absent " +
 				"for no expiry, at most 3650. The caller must be an administrator or hold a grant. At most 20 keys per identity " +
 				"(409 after). Answers 201 with key, the secret (bgw_...), shown only here. The key calls the model routes as its " +

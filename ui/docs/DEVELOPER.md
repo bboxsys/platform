@@ -453,6 +453,7 @@ ws(s) URLs to http(s), points each at `/api/v1/openapi.json`, sorts
 `primary` first, prepends `include`, and renders `ApiExplorer` with the
 session's bearer token and account id as auth headers. The admin SPA passes
 `include` with its same-origin service and adds `admin_service` to `exclude`.
+`readOnly` is passed through to `ApiExplorer` (default false).
 
 ## Admin API types
 
@@ -1071,7 +1072,8 @@ interface ApiService {
 }
 ```
 
-Props: `services: ApiService[]`, `authHeaders?: () => Record<string, string>`.
+Props: `services: ApiService[]`, `authHeaders?: () => Record<string, string>`,
+`readOnly?: boolean`.
 Pass `authHeaders` as a FUNCTION so each request re-reads the current
 token. The wrapper must give it bounded height (`h-full min-h-0`) -- it
 scrolls internally. A typical mount
@@ -1081,6 +1083,19 @@ a simpler app mounts it with a single same-origin service and no auth.
 
 Every bboxsys service serves its spec at `GET /api/v1/openapi.json`
 (unauthenticated).
+
+A call goes to the first `servers` entry of the operation, else of its path
+item, else of the document, else the service's `baseUrl`; a relative server
+URL resolves against `specUrl` (itself resolved against the page). So one
+document that spans several services, each path carrying its service's
+server, is browsed and run as one list (`serverFor` in `openapi.ts`). The
+address shown above an operation is the one called. The service picker is
+hidden when `services` has one entry.
+
+With `readOnly`, only `GET` and `HEAD` run, and not an operation the
+document marks `x-ai-read-only: false` (a `GET` with side effects); any
+other operation is shown with its parameters and body, and its button is
+off (`runnable` in `openapi.ts`).
 
 The result badge and the documented responses show the standard reason
 phrase beside each status code (`200 OK`, `412 Precondition Failed`), from

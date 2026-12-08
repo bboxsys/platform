@@ -692,8 +692,6 @@ func (adminServer *AdminServer) AddHandlers() {
 	/////////////////////////////////////////////////////////////////////////////////////////
 	adminServer.Router.HandleFunc("/api/v1/admin", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetOperators)).Methods("GET")
 	//adminServer.s.Router.HandleFunc("/api/v1/admin", adminServer.auth.BasicOrBearer(adminServer.NewAdmin)).Methods("POST")
-	adminServer.Router.HandleFunc("/api/v1/admin", adminServer.auth.RequireSuperAdmin(adminAccountID, server.EndpointNotImplemented)).Methods("PUT")
-	adminServer.Router.HandleFunc("/api/v1/admin", adminServer.auth.RequireSuperAdmin(adminAccountID, server.EndpointNotImplemented)).Methods("DELETE")
 
 	/////////////////////////////////////////////////////////////////////////////////////////
 	// Account Management (super admin only, except /accounts/me)
@@ -702,14 +700,10 @@ func (adminServer *AdminServer) AddHandlers() {
 	adminServer.Router.HandleFunc("/api/v1/accounts/stats", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetAccountStats)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/accounts", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetAccounts)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/accounts", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.NewAccount)).Methods("POST")
-	adminServer.Router.HandleFunc("/api/v1/accounts", adminServer.auth.RequireSuperAdmin(adminAccountID, server.EndpointNotImplemented)).Methods("PUT")
-	adminServer.Router.HandleFunc("/api/v1/accounts", adminServer.auth.RequireSuperAdmin(adminAccountID, server.EndpointNotImplemented)).Methods("DELETE")
 
 	adminServer.Router.HandleFunc("/api/v1/accounts/name/{accountName}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetAccountByName)).Methods("GET")
 
-	adminServer.Router.HandleFunc("/api/v1/accounts/{accountID}", adminServer.auth.RequireSuperAdmin(adminAccountID, server.EndpointNotImplemented)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/accounts/{accountID}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.DeleteAccount)).Methods("DELETE")
-	adminServer.Router.HandleFunc("/api/v1/accounts/{accountID}", adminServer.auth.RequireSuperAdmin(adminAccountID, server.EndpointNotImplemented)).Methods("PUT")
 
 	/////////////////////////////////////////////////////////////////////////////////////////
 	// Roles
@@ -721,17 +715,11 @@ func (adminServer *AdminServer) AddHandlers() {
 	/////////////////////////////////////////////////////////////////////////////////////////
 	adminServer.Router.HandleFunc("/api/v1/users", adminServer.auth.RequireAdmin(adminAccountID, adminServer.GetUsers)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/users", adminServer.auth.RequireAdmin(adminAccountID, adminServer.NewUser)).Methods("POST")
-	adminServer.Router.HandleFunc("/api/v1/users", adminServer.auth.RequireAdmin(adminAccountID, server.EndpointNotImplemented)).Methods("PUT")
-	adminServer.Router.HandleFunc("/api/v1/users/{id}", adminServer.auth.RequireAdmin(adminAccountID, adminServer.DeleteUser)).Methods("DELETE")
+	adminServer.Router.HandleFunc("/api/v1/users/{userID}", adminServer.auth.RequireAdmin(adminAccountID, adminServer.DeleteUser)).Methods("DELETE")
 
 	adminServer.Router.HandleFunc("/api/v1/users/{userID}", adminServer.auth.RequireAdmin(adminAccountID, adminServer.GetUser)).Methods("GET")
-	adminServer.Router.HandleFunc("/api/v1/users/{userID}", adminServer.auth.Bearer(server.EndpointNotImplemented)).Methods("DELETE")
-	adminServer.Router.HandleFunc("/api/v1/users/{userID}", adminServer.auth.Bearer(server.EndpointNotImplemented)).Methods("PUT")
 
 	adminServer.Router.HandleFunc("/api/v1/users/{userID}/token", adminServer.auth.BasicOrBearer(adminServer.CreateToken)).Methods("POST")
-	adminServer.Router.HandleFunc("/api/v1/users/{userID}/token", server.EndpointNotImplemented).Methods("GET")
-	adminServer.Router.HandleFunc("/api/v1/users/{userID}/token", server.EndpointNotImplemented).Methods("DELETE")
-	adminServer.Router.HandleFunc("/api/v1/users/{userID}/token", server.EndpointNotImplemented).Methods("PUT")
 
 	// Profile photo upload - users can upload their own photo
 	adminServer.Router.HandleFunc("/api/v1/users/me/photo", adminServer.auth.Bearer(adminServer.UploadProfilePhoto)).Methods("POST")
@@ -754,7 +742,6 @@ func (adminServer *AdminServer) AddHandlers() {
 	// Activities - account admin or super admin
 	adminServer.Router.HandleFunc("/api/v1/activities", adminServer.auth.RequireAdmin(adminAccountID, adminServer.GetActivities)).Methods("GET")
 
-	adminServer.Router.HandleFunc("/api/v1/register", server.EndpointNotImplemented).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/login", adminServer.auth.Basic(adminServer.Login)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/logout", adminServer.auth.BasicOrBearer(adminServer.Logout)).Methods("GET")
 
@@ -838,7 +825,6 @@ func (adminServer *AdminServer) AddHandlers() {
 	adminServer.Router.HandleFunc("/api/v1/serviceendpoints", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetServiceEndpoints)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/serviceendpoints/kind/{kind}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetServiceEndpointsByKind)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/serviceendpoints", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.NewServiceEndpoint)).Methods("POST")
-	adminServer.Router.HandleFunc("/api/v1/serviceendpoints/{endpointURL}", server.EndpointNotImplemented).Methods("PUT")
 	adminServer.Router.HandleFunc("/api/v1/serviceendpoints/{endpointURL}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.DeleteServiceEndpoint)).Methods("DELETE")
 
 	/////////////////////////////////////////////////////////////////////////////////////////
@@ -1584,12 +1570,13 @@ func (adminServer *AdminServer) CreateToken(w http.ResponseWriter, r *http.Reque
 }
 func (adminServer *AdminServer) DeleteUser(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
-	id := vars["id"]
+	id := vars["userID"]
 	accountID := AccountIDFromContext(r.Context())
 	err := adminServer.st.DeleteUser(accountID, id)
 	if err != nil {
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		adminServer.Logger.ErrorE().Err(err).Msg("error deleting user")
+		return
 	}
 	adminServer.Logger.InfoE().Str("userID", id).Msg("user deleted")
 

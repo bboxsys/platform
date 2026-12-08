@@ -67,7 +67,12 @@ func schema(t reflect.Type) map[string]any {
 				required = append(required, name)
 			}
 		}
-		return map[string]any{"type": "object", "properties": properties, "required": required}
+		out := map[string]any{"type": "object", "properties": properties}
+		// OpenAPI 3.0 wants required non-empty when present.
+		if len(required) > 0 {
+			out["required"] = required
+		}
+		return out
 	case reflect.Slice, reflect.Array:
 		return map[string]any{"type": "array", "items": schema(t.Elem())}
 	case reflect.Map:

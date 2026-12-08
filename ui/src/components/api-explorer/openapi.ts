@@ -4,7 +4,7 @@
 export interface OpenAPISpec {
   openapi: string
   info: { title: string; version: string; description?: string }
-  servers?: { url: string }[]
+  servers?: Server[]
   tags?: { name: string; description?: string }[]
   paths: Record<string, PathItem>
   components?: {
@@ -32,6 +32,14 @@ export interface Operation {
     content?: Record<string, { schema?: Schema }>
   }
   responses?: Record<string, { description?: string; content?: Record<string, { schema?: Schema }> }>
+  servers?: Server[]
+  // false marks an operation with side effects whatever its method.
+  'x-ai-read-only'?: boolean
+}
+
+export interface Server {
+  url: string
+  description?: string
 }
 
 export interface Parameter {
@@ -70,6 +78,8 @@ export interface EndpointRow {
   path: string
   op: Operation
   tag: string
+  // The path item's servers, when it has its own.
+  pathServers?: Server[]
 }
 
 const METHODS = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options']
@@ -77,13 +87,39 @@ const METHODS = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options']
 export function listEndpoints(spec: OpenAPISpec): EndpointRow[] {
   const rows: EndpointRow[] = []
   for (const [path, item] of Object.entries(spec.paths ?? {})) {
+    const pathServers = (item as unknown as { servers?: Server[] }).servers
     for (const method of METHODS) {
       const op = item[method]
       if (!op) continue
-      rows.push({ id: `${method} ${path}`, method: method.toUpperCase(), path, op, tag: op.tags?.[0] ?? 'Other' })
+      const row: EndpointRow = { id: `${method} ${path}`, method: method.toUpperCase(), path, op, tag: op.tags?.[0] ?? 'Other' }
+      if (pathServers?.length) row.pathServers = pathServers
+      rows.push(row)
     }
   }
   return rows
+}
+
+// serverFor is the base URL a call of row goes to: the first server of the
+// operation, else of its path item, else of the document, else baseUrl. A
+// relative server URL resolves against the document's URL, itself resolved
+// against the page. No trailing slash.
+export function serverFor(
+  spec: OpenAPISpec, row: EndpointRow, specUrl: string, baseUrl: string,
+  pageUrl: string = globalThis.location?.href ?? 'http://localhost/',
+): string {
+  const server = row.op.servers?.[0] ?? row.pathServers?.[0] ?? spec.servers?.[0]
+  if (!server?.url) return baseUrl.replace(/\/+$/, '')
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(server.url)) return server.url.replace(/\/+$/, '')
+  const resolved = new URL(server.url, new URL(specUrl, pageUrl))
+  return `${resolved.origin}${resolved.pathname}`.replace(/\/+$/, '')
+}
+
+// runnable says whether the explorer may send row's operation. In
+// read-only mode only GET and HEAD run, and not an operation the document
+// marks x-ai-read-only: false.
+export function runnable(row: Pick<EndpointRow, 'method' | 'op'>, readOnly: boolean): boolean {
+  if (!readOnly) return true
+  return (row.method === 'GET' || row.method === 'HEAD') && row.op['x-ai-read-only'] !== false
 }
 
 export function resolveRef<T>(spec: OpenAPISpec, ref: string): T | undefined {
