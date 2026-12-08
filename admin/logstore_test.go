@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"github.com/bboxsys/platform/logentry"
 	"github.com/bboxsys/platform/logger"
 	"github.com/bboxsys/platform/server"
+	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -33,7 +35,7 @@ func seedLogStore(t *testing.T, n int, end time.Time) *LogStore {
 			level = "error"
 		}
 		require.NoError(t, ls.PutLogEntry(&logentry.LogEntry{
-			ID:        ts.UTC().Format("20060102150405.000"),
+			ID:        testLogID(ts, uint64(i)),
 			Timestamp: ts.UnixMilli(),
 			Service:   "admin_server",
 			Level:     level,
@@ -41,6 +43,21 @@ func seedLogStore(t *testing.T, n int, end time.Time) *LogStore {
 		}))
 	}
 	return ls
+}
+
+// testLogID is the ULID of ts with n as its entropy, as the collector
+// keys an entry.
+func testLogID(ts time.Time, n uint64) string {
+	var u ulid.ULID
+	if err := u.SetTime(uint64(ts.UnixMilli())); err != nil {
+		panic(err)
+	}
+	e := make([]byte, 10)
+	binary.BigEndian.PutUint64(e[2:], n)
+	if err := u.SetEntropy(e); err != nil {
+		panic(err)
+	}
+	return u.String()
 }
 
 func TestLogStoreTimeWindow(t *testing.T) {
