@@ -147,6 +147,10 @@ func (s *scratch) release() {
 		s.vis[g] = false
 	}
 	s.visSet = s.visSet[:0]
+	// The pool outlives the search: it keeps no pointer into an index.
+	clear(s.lists[:cap(s.lists)])
+	clear(s.phrase[:cap(s.phrase)])
+	s.lists, s.phrase = s.lists[:0], s.phrase[:0]
 	scratchPool.Put(s)
 }
 
