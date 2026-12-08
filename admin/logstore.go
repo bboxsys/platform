@@ -358,27 +358,61 @@ func plainJSON(s string) bool {
 	return true
 }
 
-// containsFold reports whether b holds sub (lower case ASCII) in any case,
-// allocating nothing.
+// containsFold reports whether b holds sub (lower case ASCII) as
+// strings.ToLower would find it, allocating nothing: an ASCII letter in any
+// case, and also the two characters outside ASCII that ToLower folds into
+// it, U+0130 for 'i' and U+212A (KELVIN SIGN) for 'k', as their UTF-8 bytes.
 func containsFold(b, sub []byte) bool {
-	n := len(sub)
-	for i := 0; i+n <= len(b); i++ {
-		j := 0
-		for ; j < n; j++ {
-			c := b[i+j]
-			if 'A' <= c && c <= 'Z' {
-				c += 'a' - 'A'
-			}
-			if c != sub[j] {
-				break
-			}
+	if len(sub) == 0 {
+		return true
+	}
+	first := sub[0]
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
 		}
-		if j == n {
+		if c != first && !(first == 'i' && c == foldDottedI[0]) && !(first == 'k' && c == foldKelvin[0]) {
+			continue
+		}
+		if hasFoldPrefix(b[i:], sub) {
 			return true
 		}
 	}
 	return false
 }
+
+// hasFoldPrefix reports whether b begins with sub as containsFold matches it.
+func hasFoldPrefix(b, sub []byte) bool {
+	p := 0
+	for _, want := range sub {
+		if p >= len(b) {
+			return false
+		}
+		c := b[p]
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		switch {
+		case c == want:
+			p++
+		case want == 'i' && bytes.HasPrefix(b[p:], foldDottedI):
+			p += len(foldDottedI)
+		case want == 'k' && bytes.HasPrefix(b[p:], foldKelvin):
+			p += len(foldKelvin)
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// foldDottedI and foldKelvin are the UTF-8 of the only characters outside
+// ASCII that strings.ToLower folds into ASCII: U+0130 into 'i' and U+212A
+// into 'k'. TestContainsFoldKnowsEveryFoldIntoASCII holds the list.
+var (
+	foldDottedI = []byte("\u0130")
+	foldKelvin  = []byte("\u212a")
+)
 
 // keyBounds are the first and the last key a walk for m may visit.
 func (m *logMatcher) keyBounds() (lo, hi []byte) {

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/bboxsys/platform/logentry"
@@ -143,4 +144,45 @@ func TestCutJSONMeasuresTheEncoding(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A search folds as strings.ToLower does: U+212A (KELVIN SIGN) is a 'k' and
+// U+0130 an 'i', in the raw prefilter as in the match.
+func TestSearchFoldsAsToLowerDoes(t *testing.T) {
+	ls := openLogStore(t, t.TempDir(), LogStoreOptions{})
+	defer ls.Close()
+	// An id without a K or k (ids of 2026 begin 01K, which would let the
+	// prefilter pass by chance; the rest of a real id may or may not hold one).
+	now := time.UnixMilli(1000)
+	require.NotContains(t, strings.ToLower(testLogID(now, 1)), "k")
+	require.NoError(t, ls.PutLogEntry(&logentry.LogEntry{
+		ID: testLogID(now, 1), Timestamp: now.UnixMilli(),
+		Service: "svc", Level: "info", Message: "K",
+	}))
+	// The old match: strings.Contains(strings.ToLower(message), strings.ToLower(search)).
+	require.True(t, strings.Contains(strings.ToLower("K"), "k"))
+
+	got, _, err := ls.GetLogEntries(&LogQuery{Search: "k"})
+	require.NoError(t, err)
+	require.Len(t, got, 1, "search k")
+	n, err := ls.GetLogEntriesCount(&LogQuery{Search: "K"})
+	require.NoError(t, err)
+	require.Equal(t, 1, n, "count search K")
+}
+
+func TestContainsFoldKnowsEveryFoldIntoASCII(t *testing.T) {
+	for r := rune(utf8.RuneSelf); r <= unicode.MaxRune; r++ {
+		if !utf8.ValidRune(r) {
+			continue
+		}
+		lower := strings.ToLower(string(r))
+		if lower[0] >= utf8.RuneSelf {
+			continue
+		}
+		require.True(t, containsFold([]byte("x"+string(r)+"y"), []byte("x"+lower+"y")), "%U folds into %q", r, lower)
+	}
+	require.True(t, containsFold([]byte("{\"message\":\"Ok \u0130D\"}"), []byte("ok id")))
+	require.False(t, containsFold([]byte("\u212a"), []byte("kk")))
+	require.False(t, containsFold([]byte("\u0131"), []byte("i")))
+	require.True(t, containsFold([]byte("abc"), nil))
 }
