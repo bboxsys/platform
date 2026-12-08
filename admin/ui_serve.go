@@ -98,11 +98,32 @@ func (b HostBranding) Metadata() map[string]interface{} {
 	return md
 }
 
+// consoleOrigins are the https and wss origins of the stored endpoint map:
+// what the console's document may connect to besides its own origin.
+func (adminServer *AdminServer) consoleOrigins() []string {
+	endpoints, err := adminServer.st.GetServiceEndpoints()
+	if err != nil {
+		return nil
+	}
+	urls := make([]string, 0, len(endpoints))
+	for _, e := range endpoints {
+		urls = append(urls, e.URL)
+	}
+	return server.EndpointOrigins(urls)
+}
+
+// console wraps a handler of the console's own routes with its headers
+// (server.ConsoleHeaders), the origins read from the endpoint map on each
+// request.
+func (adminServer *AdminServer) console(h http.Handler) http.Handler {
+	return server.ConsoleHeaders(h, adminServer.consoleOrigins)
+}
+
 func (adminServer *AdminServer) addUIHandlers() {
-	adminServer.Router.HandleFunc("/serviceendpoints/", adminServer.serviceEndpointsBootstrap).Methods("GET")
-	adminServer.Router.HandleFunc("/branding/", adminServer.brandingBootstrap).Methods("GET")
+	adminServer.Router.Handle("/serviceendpoints/", adminServer.console(http.HandlerFunc(adminServer.serviceEndpointsBootstrap))).Methods("GET")
+	adminServer.Router.Handle("/branding/", adminServer.console(http.HandlerFunc(adminServer.brandingBootstrap))).Methods("GET")
 	if adminServer.uiFS == nil {
-		adminServer.Router.HandleFunc("/", server.EndpointNotImplemented).Methods("GET")
+		adminServer.Router.Handle("/", adminServer.console(server.EndpointNotImplemented)).Methods("GET")
 		return
 	}
 	if h := hostFavicon(adminServer.branding.LogoURL); h != nil {
@@ -115,7 +136,7 @@ func (adminServer *AdminServer) addUIHandlers() {
 	// return index.html for API calls like GET /api/v1/login. SPAHandler already
 	// serves assets and falls back to index.html for unknown paths, so the
 	// NotFoundHandler alone is sufficient and never shadows an API route.
-	adminServer.Router.NotFoundHandler = server.SPAHandler(adminServer.uiFS)
+	adminServer.Router.NotFoundHandler = adminServer.console(server.SPAHandler(adminServer.uiFS))
 }
 
 // serviceEndpointsBootstrap is unauthenticated: the SPA needs the endpoint
