@@ -300,7 +300,13 @@ func (s *Server) addRoutes() {
 			trusted = append(trusted, k)
 		}
 	}
-	s.auth = admin.NewAuth(admin.AuthConfig{Logger: s.Logger, TrustedAccounts: trusted})
+	ac := admin.AuthConfig{Logger: s.Logger, TrustedAccounts: trusted}
+	if s.opts.IdentityStore != nil {
+		// The bearer check asks the identity store: a token of an identity
+		// that is not on record, or issued before its not-before, is refused.
+		ac.Identities = s.opts.IdentityStore
+	}
+	s.auth = admin.NewAuth(ac)
 	s.contract = newContract()
 
 	s.Router.Use(s.credentialsMiddleware)
