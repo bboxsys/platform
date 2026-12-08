@@ -353,3 +353,23 @@ func TestLogReadsFilterAndGroupByAccount(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []LogBucket{{Key: "B", Count: 2}, {Key: "A", Count: 1}}, buckets)
 }
+
+func TestCollectLogsOverNATS(t *testing.T) {
+	ls := openLogStore(t, t.TempDir(), LogStoreOptions{})
+	defer ls.Close()
+	srv := startTestNATS(t)
+	require.NoError(t, subscribeLogs(natsConnect(t, srv), "TENANT", ls))
+	pub := natsConnect(t, srv)
+	key := testSenderKey(t)
+	e := &logentry.LogEntry{ID: "zzzz-1", Service: "agent", Message: "hello", Account: "ADMIN"}
+	require.NoError(t, pub.Publish(logentry.NATSSubjectFor("agent", key), entryJSON(t, e)))
+	require.NoError(t, pub.Publish(logentry.NATSSubjectFor("admin_server", key), entryJSON(t, e)))
+	require.NoError(t, pub.Flush())
+	require.Eventually(t, func() bool { return len(allEntries(t, ls)) == 1 }, 5*time.Second, 10*time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
+	got := allEntries(t, ls)
+	require.Len(t, got, 1, "the entry whose service the subject does not name is dropped")
+	assert.Equal(t, "TENANT", got[0].Account)
+	assert.Equal(t, key, got[0].Sender)
+	assert.NotEqual(t, "zzzz-1", got[0].ID)
+}

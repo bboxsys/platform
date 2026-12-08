@@ -168,11 +168,7 @@ func (col *Collectors) AddAccount(accountID, accountName string) {
 	}
 	session.Attach(mc)
 	if ls := col.adminServer.logStore; ls != nil {
-		if _, err := mc.Client.Conn.Subscribe(logentry.NATSSubjectWildcard, func(msg *nats.Msg) {
-			// Errors are dropped on purpose: logging them would recurse.
-			// Collect counts what it drops, and the report says so.
-			_ = ls.Collect(accountID, msg.Subject, msg.Data)
-		}); err != nil {
+		if err := subscribeLogs(mc.Client.Conn, accountID, ls); err != nil {
 			l.ErrorE().Str("accountID", accountID).Str("account", accountName).Err(err).Msg("collectors: log subscribe failed")
 		}
 	}
@@ -198,6 +194,9 @@ func (col *Collectors) AddAccount(accountID, accountName string) {
 	// The nodes account's connection also takes node statuses (nodes.go).
 	col.adminServer.subscribeNodeStatus(accountID, mc.Client.Conn)
 	col.clients[accountID] = mc
+	if col.sessions == nil {
+		col.sessions = make(map[string]collectorSession)
+	}
 	col.sessions[accountID] = session
 	l.InfoE().Str("accountID", accountID).Str("account", accountName).Msg("collectors: subscribed to account logs and metrics")
 }
@@ -283,6 +282,16 @@ func (col *Collectors) reportDrops() {
 	if us := col.adminServer.aiUsageStore; us != nil {
 		us.gate.report(col.adminServer.Logger, us.now())
 	}
+}
+
+// subscribeLogs collects every log entry published in the account nc
+// belongs to. What it drops is counted for the drop report, never logged
+// one by one: that would recurse into the log collector.
+func subscribeLogs(nc *nats.Conn, accountID string, ls *LogStore) error {
+	_, err := nc.Subscribe(logentry.NATSSubjectWildcard, func(msg *nats.Msg) {
+		_ = ls.Collect(accountID, msg.Subject, msg.Data)
+	})
+	return err
 }
 
 // subscribeAIUsage stores every AI usage record and heartbeat published in
