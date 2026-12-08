@@ -14,7 +14,13 @@
 //   - every tooltip, the top-level one and each nested one (series, data
 //     item, legend), is drawn as rich text, never as HTML;
 //   - anything that is not JSON data (a function, a class instance) is
-//     dropped, and so is a __proto__ key.
+//     dropped, and so is a __proto__ key;
+//   - ECharts' SVG painter writes a text's font family, size, weight and
+//     style into a style attribute as they are, and a color can be an SVG
+//     paint: so at any depth a string holding url( (any case) is dropped,
+//     fontFamily, fontStyle, fontWeight and font are kept only as plain
+//     words (letters, digits, spaces, '-', ',', '.', quotes), and fontSize
+//     only as a number or a pixel size.
 import type { EChartsOption } from 'echarts'
 
 export const TOP_LEVEL_KEYS: readonly string[] = [
@@ -33,6 +39,20 @@ const DROP = Symbol('drop')
 // it and lower-cases the next letter before it tests for image://).
 const IMAGE_SYMBOL = /^\s*(empty)?image:\/\//i
 
+// A string ECharts may turn into a fetch: a CSS or SVG url().
+const URL_FUNCTION = /url\s*\(/i
+
+// What a font key may hold: words, never a declaration or a function.
+const FONT_WORDS = /^[\w \-,.'"]*$/
+const FONT_KEYS = new Set(['fontFamily', 'fontStyle', 'fontWeight', 'font'])
+const PIXEL_SIZE = /^\d+(\.\d+)?(px)?$/
+
+function fontValue(key: string, value: unknown): unknown {
+  if (typeof value !== 'string') return value
+  if (key === 'fontSize') return PIXEL_SIZE.test(value) ? value : DROP
+  return FONT_WORDS.test(value) ? value : DROP
+}
+
 const isPlainObject = (v: unknown): v is Record<string, unknown> => {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return false
   const proto = Object.getPrototypeOf(v)
@@ -48,7 +68,7 @@ function richText(v: unknown): unknown {
 function clean(v: unknown, depth: number): unknown {
   if (v === null || typeof v === 'boolean') return v
   if (typeof v === 'number') return Number.isFinite(v) ? v : null
-  if (typeof v === 'string') return IMAGE_SYMBOL.test(v) ? DROP : v
+  if (typeof v === 'string') return IMAGE_SYMBOL.test(v) || URL_FUNCTION.test(v) ? DROP : v
   if (depth >= MAX_DEPTH) return DROP
   if (Array.isArray(v)) {
     return v.map(item => {
@@ -62,6 +82,7 @@ function clean(v: unknown, depth: number): unknown {
     if (DROPPED_KEYS.has(key)) continue
     if (key === 'formatter' && typeof value === 'string') continue
     let c = clean(value, depth + 1)
+    if (c !== DROP && (FONT_KEYS.has(key) || key === 'fontSize')) c = fontValue(key, c)
     if (c !== DROP && key === 'tooltip') c = richText(c)
     if (c === DROP) continue
     out[key] = c

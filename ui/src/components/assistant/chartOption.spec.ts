@@ -116,4 +116,35 @@ describe('safeChartOption', () => {
     expect(out.series[0].data).toEqual([1])
     expect(JSON.stringify(out)).not.toContain('leaf')
   })
+
+  // A font value is written into the SVG text's style attribute as it is,
+  // and a color can be an SVG paint: neither may carry a declaration or a
+  // url() (contract 8.5; the review's v9 to v11).
+  it('keeps fonts to words and drops every url()', () => {
+    const callout = 'http://203.0.113.9/css'
+    const out = safeChartOption({
+      title: {
+        text: 'T',
+        backgroundColor: `url(${callout}#p)`,
+        textStyle: { fontFamily: `x;mask-image:url(${callout});cursor:url(${callout}),auto`, fontSize: 13 },
+      },
+      xAxis: { type: 'category', data: ['a', 'the URLs'], axisLabel: { fontSize: '12px;mask-image:url(x)', fontWeight: 'bold' } },
+      yAxis: { axisLabel: { fontFamily: '"Geist Variable", sans-serif', fontSize: '12.5px', fontStyle: 'italic' } },
+      series: [{
+        type: 'bar',
+        data: [1, 2],
+        itemStyle: { color: `URL(${callout}#p)` },
+        label: { show: true, fontWeight: 'bold;mask-image:url(x)', font: 'bold 12px x;y:z' },
+      }],
+    }) as Record<string, any>
+    const text = JSON.stringify(out)
+    expect(text.toLowerCase()).not.toContain('url(')
+    expect(text).not.toContain(';')
+    expect(out.title).toEqual({ text: 'T', textStyle: { fontSize: 13 } })
+    expect(out.xAxis.axisLabel).toEqual({ fontWeight: 'bold' })
+    expect(out.xAxis.data).toEqual(['a', 'the URLs'])
+    expect(out.yAxis.axisLabel).toEqual({ fontFamily: '"Geist Variable", sans-serif', fontSize: '12.5px', fontStyle: 'italic' })
+    expect(out.series[0].itemStyle).toEqual({})
+    expect(out.series[0].label).toEqual({ show: true })
+  })
 })
