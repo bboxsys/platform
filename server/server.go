@@ -277,7 +277,11 @@ func (server *Server) addMiddlewareHandlers() http.Handler {
 	// it: a method missing here fails the browser's preflight with 405 and
 	// the request never reaches a handler or a log.
 	methodsOk := handlers.AllowedMethods([]string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
-	return APIHeaders(handlers.CORS(originsOk, headersOk, methodsOk)(server.Router))
+	// Retry-After is not a CORS-safelisted response header: a console on
+	// another origin reads the wait of a 429 or a locked 403 only when the
+	// answer names it.
+	exposedOk := handlers.ExposedHeaders([]string{"Retry-After"})
+	return APIHeaders(handlers.CORS(originsOk, headersOk, methodsOk, exposedOk)(server.Router))
 }
 
 var EndpointNotImplemented = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
