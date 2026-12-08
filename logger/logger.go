@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/rs/zerolog"
 
@@ -200,15 +199,47 @@ func validRequestID(id string) bool {
 	return true
 }
 
-// cutUTF8 returns s cut to at most n bytes, at a UTF-8 boundary.
-func cutUTF8(s string, n int) string {
-	if len(s) <= n {
-		return s
+// LoggablePath returns path as a log line may carry it: its query dropped,
+// every byte that JSON would escape or that is not printable ASCII
+// percent-encoded (so the line's JSON is as long as the path), and cut to
+// MaxLoggedPathBytes without splitting an escape. A path from
+// URL.EscapedPath changes only where it holds '&', written %26.
+func LoggablePath(path string) string {
+	if i := strings.IndexByte(path, '?'); i >= 0 {
+		path = path[:i]
 	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
+	const hexDigits = "0123456789ABCDEF"
+	var b strings.Builder
+	for i := 0; i < len(path) && b.Len() < MaxLoggedPathBytes; i++ {
+		c := path[i]
+		switch {
+		case c <= ' ' || c >= 0x7f, c == '"', c == '\\', c == '&', c == '<', c == '>':
+			if b.Len()+3 > MaxLoggedPathBytes {
+				return b.String()
+			}
+			b.WriteByte('%')
+			b.WriteByte(hexDigits[c>>4])
+			b.WriteByte(hexDigits[c&15])
+		default:
+			b.WriteByte(c)
+		}
 	}
-	return s[:n]
+	return b.String()
+}
+
+// TrackPath returns r with a place for LogPath to name its path, and a
+// function that answers, once the handler has run, the path a log line
+// may carry: the one named with LogPath, else r's own, through
+// LoggablePath. It is for a server that writes a request line of its own
+// beside LogRequest's (natsapi); a LogRequest inside the handler shares
+// the place.
+func TrackPath(r *http.Request) (*http.Request, func() string) {
+	state, ok := r.Context().Value(requestLogKey{}).(*requestLogState)
+	if !ok {
+		state = &requestLogState{}
+		r = r.WithContext(context.WithValue(r.Context(), requestLogKey{}, state))
+	}
+	return r, func() string { return state.loggedPath(r) }
 }
 
 // requestLogState is what a handler tells LogRequest about its request.
@@ -217,6 +248,14 @@ type requestLogState struct {
 }
 
 type requestLogKey struct{}
+
+// loggedPath is the path a log line of r carries.
+func (s *requestLogState) loggedPath(r *http.Request) string {
+	if p := s.path.Load(); p != nil {
+		return LoggablePath(*p)
+	}
+	return LoggablePath(r.URL.EscapedPath())
+}
 
 // OmitQuery is kept for callers written before the access line named the
 // path alone. It does nothing: LogRequest never writes a query.
@@ -241,8 +280,8 @@ func LogPath(r *http.Request, path string) {
 // LogRequest is HTTP middleware that emits a structured access log for each
 // request with typed fields (method, uri, status, clientIP, latencyMs,
 // requestID) instead of an interpolated string. The uri is the request's
-// path alone, never its query, cut to MaxLoggedPathBytes, or what the
-// handler named with LogPath. An inbound X-Request-Id is kept only when
+// path alone, never its query, or what the handler named with LogPath,
+// through LoggablePath. An inbound X-Request-Id is kept only when
 // validRequestID accepts it; otherwise a new id replaces it on the request.
 // The id is echoed back on the response so it can be correlated across
 // services and in the admin Logs UI.
@@ -256,18 +295,14 @@ func (l *Logger) LogRequest(next http.Handler) http.Handler {
 		w.Header().Set("X-Request-Id", requestID)
 
 		sr := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		state := &requestLogState{}
+		r, path := TrackPath(r)
 		start := time.Now()
-		next.ServeHTTP(sr, r.WithContext(context.WithValue(r.Context(), requestLogKey{}, state)))
+		next.ServeHTTP(sr, r)
 		latency := time.Since(start)
 
-		path := r.URL.EscapedPath()
-		if p := state.path.Load(); p != nil {
-			path = *p
-		}
 		l.InfoE().
 			Str("method", r.Method).
-			Str("uri", cutUTF8(path, MaxLoggedPathBytes)).
+			Str("uri", path()).
 			Int("status", sr.status).
 			Str("clientIP", clientip.FromRequest(r).String()).
 			Dur("latency", latency).

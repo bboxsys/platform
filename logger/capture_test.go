@@ -292,10 +292,32 @@ func TestLogRequestCutsALongPath(t *testing.T) {
 	uri, _ := e.Fields["uri"].(string)
 	assert.Len(t, uri, MaxLoggedPathBytes)
 	assert.True(t, strings.HasPrefix(long, uri))
+}
 
-	// A cut never splits a character.
-	assert.Equal(t, "ab", cutUTF8("ab\u00e9", 3))
-	assert.Equal(t, "ab\u00e9", cutUTF8("ab\u00e9", 4))
+func TestLoggablePathIsAsLongInJSONAsItIs(t *testing.T) {
+	// '&' is legal in a path and EscapedPath keeps it, but JSON writes it
+	// as six bytes: the line would be three times the cut.
+	long := "/api/v1/invitations/" + strings.Repeat("&", 900000)
+	_, e := accessLine(t, httptest.NewRequest(http.MethodGet, long, nil), nil)
+	uri, _ := e.Fields["uri"].(string)
+	assert.LessOrEqual(t, len(uri), MaxLoggedPathBytes)
+	assert.True(t, strings.HasPrefix(uri, "/api/v1/invitations/%26%26"))
+	assert.False(t, strings.HasSuffix(uri, "%") || strings.HasSuffix(uri, "%2"), "a cut never splits an escape")
+	b, err := json.Marshal(uri)
+	require.NoError(t, err)
+	assert.Equal(t, len(uri)+2, len(b))
+
+	cases := map[string]string{
+		"/a/b%2Fc":           "/a/b%2Fc",
+		"/a/{invitation}":    "/a/{invitation}",
+		"/a/x&y?z=1":         "/a/x%26y",
+		"/a/<\"\\>":          "/a/%3C%22%5C%3E",
+		"/a/\x01 \x7f\u00e9": "/a/%01%20%7F%C3%A9",
+	}
+	for in, want := range cases {
+		assert.Equal(t, want, LoggablePath(in), in)
+	}
+	assert.Len(t, LoggablePath("/"+strings.Repeat("\u00e9", 2000)), MaxLoggedPathBytes-1)
 }
 
 func TestLogRequestNamesTheTemplateGivenToLogPath(t *testing.T) {
