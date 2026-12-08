@@ -384,6 +384,72 @@ func TestRenewByProof(t *testing.T) {
 	}
 }
 
+// TestRenewSendsProof renews by bearer with a fresh proof of the seed as
+// the body, over HTTPS and over NATS, against an admin that refuses a
+// bearer alone and a proof it has seen: five renewals in a row each pass
+// with the bearer, none falls back to the proof alone.
+func TestRenewSendsProof(t *testing.T) {
+	for _, over := range []string{"https", "nats"} {
+		t.Run(over, func(t *testing.T) {
+			pki := newTestPKI(t)
+			f := newFakeAdmin(t, pki)
+			f.requireProof = true
+			if over == "nats" {
+				f.startNATS(0, 0)
+				f.transports = []user.Transport{{Kind: user.TransportNATS, URL: f.natsURL()}}
+			}
+			dir := t.TempDir()
+			cfgFile := filepath.Join(dir, "blackbox-agent.json")
+			f.writeConfig(cfgFile)
+
+			_, a := newCommand(Options{Name: "test-agent"})
+			a.configFile = cfgFile
+			a.configDir = dir
+			s := &session{a: a}
+			if err := s.load(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			var l *link
+			if over == "nats" {
+				// No admin URL: the renewal can only go over the link.
+				s.mu.Lock()
+				s.cfg.AdminURL = ""
+				s.mu.Unlock()
+				var err error
+				l, err = a.dial(context.Background(), s, f.transports[0], 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(l.close)
+			}
+			const chained = 5
+			for i := range chained {
+				if _, err := s.renew(context.Background(), l); err != nil {
+					t.Fatalf("renewal %d: %v", i+1, err)
+				}
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if f.renewals != chained || f.bearerProofs != chained || f.proofs != 0 {
+				t.Fatalf("renewals %d, by bearer with proof %d, by proof alone %d", f.renewals, f.bearerProofs, f.proofs)
+			}
+			n := 0
+			for _, c := range f.calls {
+				if c.path != "/api/v1/agents/renew" {
+					continue
+				}
+				n++
+				if c.bearer == "" || c.transport != over {
+					t.Fatalf("renewal over %s, bearer %t", c.transport, c.bearer != "")
+				}
+			}
+			if n != chained {
+				t.Fatalf("%d renewal calls", n)
+			}
+		})
+	}
+}
+
 func TestSecretGetFetchesWithoutFiles(t *testing.T) {
 	pki := newTestPKI(t)
 	f := newFakeAdmin(t, pki)

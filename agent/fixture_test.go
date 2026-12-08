@@ -142,8 +142,14 @@ type fakeAdmin struct {
 	signIns    int
 	renewals   int
 	proofs     int
-	transports []user.Transport
-	vault      map[string]*secrets.Secret
+	// bearerProofs counts renewals by bearer that carried a valid proof;
+	// requireProof refuses one without, and a proof seen before, as the
+	// admin does from v0.40.0.
+	bearerProofs int
+	requireProof bool
+	seenProofs   map[string]bool
+	transports   []user.Transport
+	vault        map[string]*secrets.Secret
 	// config is the product section GET agents/me/config answers.
 	config json.RawMessage
 }
@@ -349,22 +355,43 @@ func (f *fakeAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.signIns++
 		writeJSON(w, http.StatusOK, f.configuration("kubernetes"))
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/agents/renew":
-		if bearer == "" {
-			var body map[string]string
-			json.NewDecoder(r.Body).Decode(&body)
+		var body map[string]string
+		json.NewDecoder(r.Body).Decode(&body)
+		validProof := func() bool {
 			at, err := time.Parse(time.RFC3339, body["at"])
 			sig, serr := base64.RawURLEncoding.DecodeString(body["signature"])
 			kp, kerr := nkeys.FromPublicKey(body["public_key"])
-			if err != nil || serr != nil || kerr != nil || body["public_key"] != f.publicKey ||
-				time.Since(at).Abs() > 5*time.Minute ||
-				kp.Verify([]byte("renew:"+body["public_key"]+":"+body["at"]), sig) != nil {
+			return err == nil && serr == nil && kerr == nil && body["public_key"] == f.publicKey &&
+				time.Since(at).Abs() <= 5*time.Minute &&
+				kp.Verify([]byte("renew:"+body["public_key"]+":"+body["at"]), sig) == nil
+		}
+		if bearer == "" {
+			if !validProof() {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "renewal refused"})
 				return
 			}
 			f.proofs++
-		} else if !authorized() {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-			return
+		} else {
+			if !authorized() {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+				return
+			}
+			claims, _ := jwt.DecodeUserClaims(bearer)
+			proved := validProof() && claims != nil && claims.Subject == body["public_key"]
+			if f.requireProof {
+				key := body["public_key"] + ":" + body["at"]
+				if !proved || f.seenProofs[key] {
+					writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "renewal refused"})
+					return
+				}
+				if f.seenProofs == nil {
+					f.seenProofs = map[string]bool{}
+				}
+				f.seenProofs[key] = true
+			}
+			if proved {
+				f.bearerProofs++
+			}
 		}
 		f.renewals++
 		tok := f.mintLocked(f.lifetime)
