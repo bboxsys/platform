@@ -11,7 +11,8 @@ import (
 
 // MaxHeaderBytes bounds a request's header block on every server NewServer
 // makes; a request over it is answered 431. A product's own http.Server
-// sets the same.
+// sets the same. net/http reads up to 4 KiB past it before it refuses over
+// HTTP/1.1, and over HTTP/2 a block over it resets the stream.
 const MaxHeaderBytes = 65536
 
 // ConsolePolicy is the Content-Security-Policy of a console document: its

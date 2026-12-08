@@ -209,7 +209,9 @@ X-Blackbox-AccountID, X-Filename, X-Last-Modified`, and exposes
 origin reads the wait of a 429 or a locked 403.
 
 `NewServer` sets `MaxHeaderBytes` (`server.MaxHeaderBytes`, 64 KiB; 431
-above it) and `server.APIHeaders`: `X-Content-Type-Options: nosniff` and
+above it over HTTP/1.1, where Go reads up to 4 KiB more before it refuses,
+so a header block of about 68 KiB may still pass; over HTTP/2 a block over
+it resets the stream instead of answering 431) and `server.APIHeaders`: `X-Content-Type-Options: nosniff` and
 `Cache-Control: no-store` (a handler may set its own) on every answer
 under `/api/`, `/v1/` and `/mcp`. A console's document and bootstrap
 routes go through `server.ConsoleHeaders(h, origins)`: on HTML answers the
