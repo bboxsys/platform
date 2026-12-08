@@ -62,10 +62,11 @@ func recount(t *testing.T, ls *LogStore) (n, b int64) {
 }
 
 func TestLogStorePrunesToNinetyPercentOfTheBytes(t *testing.T) {
-	ls := openLogStore(t, t.TempDir(), LogStoreOptions{MaxEntries: 100000, MaxBytes: 256 << 10})
+	ls := openLogStore(t, t.TempDir(), LogStoreOptions{})
 	defer ls.Close()
 	start := time.Now().Add(-time.Hour)
 	ids := putEntries(t, ls, start, 0, 600, 1000) // about 600 KiB
+	ls.maxBytes.Store(256 << 10)
 
 	n, b := ls.Size()
 	rn, rb := recount(t, ls)
@@ -90,11 +91,12 @@ func TestLogStorePrunesToNinetyPercentOfTheBytes(t *testing.T) {
 }
 
 func TestLogStorePrunesToNinetyPercentOfTheEntries(t *testing.T) {
-	ls := openLogStore(t, t.TempDir(), LogStoreOptions{MaxEntries: 200})
+	ls := openLogStore(t, t.TempDir(), LogStoreOptions{})
 	defer ls.Close()
 	require.Equal(t, DefaultLogMaxBytes, ls.MaxBytes())
+	require.Equal(t, DefaultLogMaxEntries, ls.MaxEntries())
 	putEntries(t, ls, time.Now().Add(-time.Hour), 0, 500, 0)
-	require.NoError(t, ls.Prune())
+	ls.SetMaxEntries(200)
 	n, _ := ls.Size()
 	require.Equal(t, int64(180), n)
 	count, err := ls.GetLogEntriesCount(&LogQuery{})
@@ -112,9 +114,17 @@ func TestLogStoreWritesPruneOnTheirOwn(t *testing.T) {
 	require.NoError(t, ls.Close(), "close waits for a running prune")
 
 	ls = openLogStore(t, ls.Location, LogStoreOptions{MaxEntries: 100000, MaxBytes: 8 << 20})
-	defer ls.Close()
 	_, b := ls.Size()
-	require.LessOrEqual(t, b, int64(8<<20)+int64(logPruneEveryBytes), "pruned while written, by the count of open")
+	require.LessOrEqual(t, b, int64(8<<20), "pruned while written, by the count of open")
+
+	// Over the bound in entries, the same.
+	ls.SetMaxEntries(300)
+	putEntries(t, ls, time.Now().Add(-time.Minute), 0, 700, 0)
+	require.NoError(t, ls.Close())
+	ls = openLogStore(t, ls.Location, LogStoreOptions{MaxEntries: 300, MaxBytes: 8 << 20})
+	defer ls.Close()
+	n, _ := ls.Size()
+	require.LessOrEqual(t, n, int64(300))
 }
 
 func TestLogStoreOpenCountsAndRemovesStrayKeys(t *testing.T) {

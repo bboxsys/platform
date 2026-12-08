@@ -60,9 +60,9 @@ type LogStoreOptions struct {
 type LogStore struct {
 	*store.Store
 	log        *logger.Logger
-	mu         sync.Mutex // guards the bounds and serializes prunes
-	maxEntries int
-	maxBytes   int64
+	mu         sync.Mutex // serializes prunes
+	maxEntries atomic.Int64
+	maxBytes   atomic.Int64
 
 	entries atomic.Int64 // entries in the store
 	bytes   atomic.Int64 // their bytes, key plus value
@@ -120,13 +120,14 @@ func NewLogStoreWithOptions(location string, o LogStoreOptions, log *logger.Logg
 	if err != nil {
 		return nil, err
 	}
-	ls := &LogStore{
-		Store:      st,
-		log:        log,
-		maxEntries: o.MaxEntries,
-		maxBytes:   o.MaxBytes,
-	}
+	ls := &LogStore{Store: st, log: log}
+	ls.maxEntries.Store(int64(o.MaxEntries))
+	ls.maxBytes.Store(o.MaxBytes)
 	if err := ls.open(); err != nil {
+		_ = st.Close()
+		return nil, err
+	}
+	if err := ls.Prune(); err != nil { // bounds lowered since the last run
 		_ = st.Close()
 		return nil, err
 	}
@@ -143,7 +144,7 @@ func (adminServer *AdminServer) InitLogStoreWithOptions(location string, o LogSt
 	adminServer.logStore = ls
 	adminServer.logStopChan = make(chan struct{})
 	ls.StartGC(adminServer.logStopChan)
-	adminServer.Logger.InfoE().Str("location", location).Int("maxEntries", ls.maxEntries).Int64("maxBytes", ls.maxBytes).Msg("log store initialized")
+	adminServer.Logger.InfoE().Str("location", location).Int64("maxEntries", ls.maxEntries.Load()).Int64("maxBytes", ls.maxBytes.Load()).Msg("log store initialized")
 	return nil
 }
 
@@ -201,7 +202,8 @@ func (ls *LogStore) Size() (entries int64, bytes int64) {
 }
 
 // PutLogEntry stores a log entry and schedules a prune after every
-// logPruneEveryInserts writes or logPruneEveryBytes written.
+// logPruneEveryInserts writes or logPruneEveryBytes written, and whenever
+// the store is over a bound.
 func (ls *LogStore) PutLogEntry(entry *logentry.LogEntry) error {
 	value, err := json.Marshal(entry)
 	if err != nil {
@@ -236,6 +238,8 @@ func (ls *LogStore) PutLogEntry(entry *logentry.LogEntry) error {
 		ls.sinceInserts.Store(0)
 		ls.sinceBytes.Store(0)
 		ls.schedulePrune()
+	} else if ls.bytes.Load() > ls.maxBytes.Load() || ls.entries.Load() > ls.maxEntries.Load() {
+		ls.schedulePrune() // over a bound between two scheduled prunes
 	}
 	return nil
 }
@@ -255,9 +259,6 @@ func (ls *LogStore) schedulePrune() {
 		defer ls.pruneWG.Done()
 		for {
 			ls.pruneAgain.Store(false)
-			if ls.closed.Load() {
-				break
-			}
 			if err := ls.Prune(); err != nil {
 				ls.log.ErrorE().Err(err).Msg("log store prune error")
 			}
@@ -272,7 +273,8 @@ func (ls *LogStore) schedulePrune() {
 	}()
 }
 
-// Close waits for a running prune and closes the store.
+// Close waits for a running prune, and the one asked for meanwhile, and
+// closes the store.
 func (ls *LogStore) Close() error {
 	ls.closed.Store(true)
 	ls.pruneWG.Wait()
@@ -566,12 +568,13 @@ func (ls *LogStore) Prune() error {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 
+	maxEntries, maxBytes := ls.maxEntries.Load(), ls.maxBytes.Load()
 	n, b := ls.entries.Load(), ls.bytes.Load()
-	if n <= int64(ls.maxEntries) && b <= ls.maxBytes {
+	if n <= maxEntries && b <= maxBytes {
 		return nil
 	}
-	keepEntries := int64(ls.maxEntries) * 9 / 10
-	keepBytes := ls.maxBytes / 10 * 9
+	keepEntries := maxEntries * 9 / 10
+	keepBytes := maxBytes / 10 * 9
 
 	// Since ULIDs sort ascending by time, the first keys are the oldest.
 	var keys [][]byte
@@ -605,32 +608,24 @@ func (ls *LogStore) Prune() error {
 		ls.bytes.Store(0)
 	}
 	ls.log.InfoE().Int64("pruned", dn).Int64("prunedBytes", db).Int64("entries", n-dn).Int64("bytes", b-db).
-		Int("maxEntries", ls.maxEntries).Int64("maxBytes", ls.maxBytes).Msg("log store pruning")
+		Int64("maxEntries", maxEntries).Int64("maxBytes", maxBytes).Msg("log store pruning")
 	return nil
 }
 
 // MaxBytes returns the bound on the bytes of the entries.
 func (ls *LogStore) MaxBytes() int64 {
-	ls.mu.Lock()
-	defer ls.mu.Unlock()
-	return ls.maxBytes
+	return ls.maxBytes.Load()
 }
 
 // MaxEntries returns the current max entries limit.
 func (ls *LogStore) MaxEntries() int {
-	ls.mu.Lock()
-	defer ls.mu.Unlock()
-	return ls.maxEntries
+	return int(ls.maxEntries.Load())
 }
 
 // SetMaxEntries updates the max entries limit and prunes if the new limit is lower.
 func (ls *LogStore) SetMaxEntries(maxEntries int) {
-	ls.mu.Lock()
-	oldMax := ls.maxEntries
-	ls.maxEntries = maxEntries
-	ls.mu.Unlock()
-
-	if maxEntries < oldMax {
+	oldMax := ls.maxEntries.Swap(int64(maxEntries))
+	if int64(maxEntries) < oldMax {
 		if err := ls.Prune(); err != nil {
 			ls.log.ErrorE().Err(err).Msg("log store prune after SetMaxEntries error")
 		}
