@@ -223,7 +223,9 @@ type renewAnswer struct {
 var errUnauthorized = errors.New("renewal refused")
 
 // renewByBearer renews with the JWT as bearer, over HTTPS when the admin
-// URL answers and over the NATS link otherwise.
+// URL answers and over the NATS link otherwise. Each request carries a
+// fresh proof of the seed as its body (renewProof): an admin that requires
+// one renews only with it, an older one reads the bearer alone.
 func (s *session) renewByBearer(ctx context.Context, l *link) (renewAnswer, error) {
 	cfg := s.current()
 	base := s.adminBase()
@@ -233,12 +235,16 @@ func (s *session) renewByBearer(ctx context.Context, l *link) (renewAnswer, erro
 		if err != nil {
 			return renewAnswer{}, err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/agents/renew", nil)
+		proof, _ := renewProof(cfg.Seed)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/agents/renew", bodyOf(proof))
 		if err != nil {
 			return renewAnswer{}, err
 		}
 		req.Header.Set("Authorization", "Bearer "+cfg.JWT)
 		req.Header.Set(natsapi.HeaderAccountID, cfg.AccountID)
+		if proof != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		resp, err := client.Do(req)
 		if err == nil {
 			return readRenewAnswer(resp)
@@ -246,7 +252,8 @@ func (s *session) renewByBearer(ctx context.Context, l *link) (renewAnswer, erro
 		httpErr = err
 	}
 	if l != nil && l.mc != nil {
-		resp, err := l.Do(ctx, http.MethodPost, "/api/v1/agents/renew", nil)
+		proof, _ := renewProof(cfg.Seed)
+		resp, err := l.Do(ctx, http.MethodPost, "/api/v1/agents/renew", bodyOf(proof))
 		if err != nil {
 			return renewAnswer{}, err
 		}
@@ -267,25 +274,10 @@ func (s *session) renewByProof(ctx context.Context) (renewAnswer, error) {
 	if base == "" {
 		return renewAnswer{}, errors.New("the JWT has expired and there is no admin URL to renew at")
 	}
-	kp, err := nkeys.FromSeed([]byte(cfg.Seed))
-	if err != nil {
-		return renewAnswer{}, errors.New("the configuration's seed is not valid")
-	}
-	defer kp.Wipe()
-	publicKey, err := kp.PublicKey()
+	body, err := renewProof(cfg.Seed)
 	if err != nil {
 		return renewAnswer{}, err
 	}
-	at := time.Now().UTC().Format(time.RFC3339)
-	sig, err := kp.Sign([]byte("renew:" + publicKey + ":" + at))
-	if err != nil {
-		return renewAnswer{}, err
-	}
-	body, _ := json.Marshal(map[string]string{
-		"public_key": publicKey,
-		"at":         at,
-		"signature":  base64.RawURLEncoding.EncodeToString(sig),
-	})
 	client, err := s.a.httpClient(cfg.CA, "")
 	if err != nil {
 		return renewAnswer{}, err
@@ -301,6 +293,40 @@ func (s *session) renewByProof(ctx context.Context) (renewAnswer, error) {
 		return renewAnswer{}, err
 	}
 	return readRenewAnswer(resp)
+}
+
+// renewProof is the admin's RenewProof as JSON: the seed's public key, the
+// time and the seed's signature of renew:{public_key}:{at}, base64url. The
+// time carries nanoseconds, so that every request has a proof of its own
+// and a second within the admin's window is never taken for a replay.
+func renewProof(seed string) ([]byte, error) {
+	kp, err := nkeys.FromSeed([]byte(seed))
+	if err != nil {
+		return nil, errors.New("the configuration's seed is not valid")
+	}
+	defer kp.Wipe()
+	publicKey, err := kp.PublicKey()
+	if err != nil {
+		return nil, err
+	}
+	at := time.Now().UTC().Format(time.RFC3339Nano)
+	sig, err := kp.Sign([]byte("renew:" + publicKey + ":" + at))
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]string{
+		"public_key": publicKey,
+		"at":         at,
+		"signature":  base64.RawURLEncoding.EncodeToString(sig),
+	})
+}
+
+// bodyOf is a request body for b, nil for none.
+func bodyOf(b []byte) io.Reader {
+	if b == nil {
+		return nil
+	}
+	return bytes.NewReader(b)
 }
 
 func readRenewAnswer(resp *http.Response) (renewAnswer, error) {

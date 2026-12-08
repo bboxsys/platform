@@ -24,6 +24,7 @@ type ControllerConfig struct {
 	Application        string `json:"application"`
 	Port               int    `json:"port"`
 	MonitorPort        int    `json:"monitor_port"`
+	MonitorHost        string `json:"monitor_host"` // empty is DefaultMonitorHost
 	OperatorJWT        string `json:"operator_jwt"`
 	SystemAccountID    string `json:"system_account_id"`
 	ResolverURL        string `json:"resolver_url"`
@@ -118,6 +119,10 @@ func NewController(controllerConfig ControllerConfig) *Controller {
 	options := &natsd.Options{}
 	options.Port = controllerConfig.Port
 	options.HTTPPort = controllerConfig.MonitorPort
+	options.HTTPHost = controllerConfig.MonitorHost
+	if options.HTTPHost == "" {
+		options.HTTPHost = DefaultMonitorHost
+	}
 	// The hosting process owns SIGINT and SIGTERM and closes the controller
 	// in its own order; the server must not exit the process on its own.
 	options.NoSigs = true
@@ -130,6 +135,9 @@ func NewController(controllerConfig ControllerConfig) *Controller {
 		options.JetStreamMaxMemory = controllerConfig.JetStreamMaxMemory
 		options.JetStreamMaxStore = controllerConfig.JetStreamMaxStore
 		options.JetStreamDomain = controllerConfig.JetStreamDomain
+		// The JetStream API stays strict (the server's default): it refuses
+		// a request with fields it does not know.
+		options.NoJetStreamStrict = false
 	}
 	options.TrustedOperators = make([]*jwt.OperatorClaims, 0)
 	operatorClaims, err := jwt.DecodeOperatorClaims(controllerConfig.OperatorJWT)
@@ -288,6 +296,12 @@ func (controller *Controller) SetReady() {
 	defer controller.mu.Unlock()
 	controller.ready = true
 }
+
+// DefaultMonitorHost is the address the monitoring listener (MonitorPort)
+// binds when ControllerConfig.MonitorHost is empty. Its pages answer
+// without a credential, so by default only the machine, or the pod,
+// reaches them.
+const DefaultMonitorHost = "127.0.0.1"
 
 // DefaultHandshakeFirstFallback is how long a server with HandshakeFirst
 // waits for a client's TLS before it sends INFO in the clear.

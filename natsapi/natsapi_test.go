@@ -528,9 +528,12 @@ func TestTransportUsesTheConnectionsInboxPrefix(t *testing.T) {
 	if string(body) != "10000" {
 		t.Fatalf("service read %s bytes, want 10000", body)
 	}
-	// The service's own pulls of the body come back to its inbox.
-	ri := f.serverNC.NewRespInbox()
-	serverInbox := ri[:strings.LastIndex(ri, ".")+1]
+	// The service's own pulls of the body come back to an inbox it drew,
+	// _INBOX and one token: the server connection has no prefix.
+	serverInbox := func(subject string) bool {
+		rest, ok := strings.CutPrefix(subject, "_INBOX.")
+		return ok && len(rest) == 22 && !strings.Contains(rest, ".")
+	}
 	seen := 0
 	for {
 		m, err := sniff.NextMsg(200 * time.Millisecond)
@@ -540,7 +543,7 @@ func TestTransportUsesTheConnectionsInboxPrefix(t *testing.T) {
 		switch {
 		case strings.HasPrefix(m.Subject, prefix+"."):
 			seen++
-		case strings.HasPrefix(m.Subject, serverInbox):
+		case serverInbox(m.Subject):
 		default:
 			t.Errorf("a message went to %q, outside the client's inbox prefix", m.Subject)
 		}

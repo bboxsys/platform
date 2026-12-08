@@ -27,18 +27,32 @@
 // message with X-Body-Stream naming a subject it serves, and the service
 // requests successive chunks from it until one arrives with X-End.
 //
+// Replies and body pulls are bound to the caller. The caller draws a fresh
+// inbox for the reply, another for the body, and a token, each from
+// crypto/rand (NewInbox, NewToken), and sends the token in X-Reply-Token.
+// The service refuses a reply subject or a body stream that is not an
+// inbox (ValidInbox) before the handler runs, and sends the token back on
+// every reply message and every body pull.
+//
 // Service discovery uses the nats micro protocol: every served account
 // answers $SRV.PING, $SRV.INFO and $SRV.STATS with the service name and one
-// endpoint per verb.
+// endpoint per verb. natsapi answers them itself, with micro's documents,
+// and only to an inbox (ValidInbox), like every other reply.
 package natsapi
 
 import (
+	"crypto/rand"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/nats-io/nats.go"
 )
 
 const (
@@ -56,6 +70,10 @@ const (
 	// HeaderBodyStream names the subject a service pulls request body
 	// chunks from when the body does not fit in the request message.
 	HeaderBodyStream = "X-Body-Stream"
+	// HeaderReplyToken carries the caller's per-request token. The service
+	// sends it back on every reply message and every body pull, and the
+	// caller drops a message that carries another one.
+	HeaderReplyToken = "X-Reply-Token"
 	// HeaderTransport is set on every bridged request so handlers and logs
 	// can tell a NATS call from an HTTPS call.
 	HeaderTransport = "X-Transport"
@@ -88,7 +106,97 @@ var (
 	ErrBadURL = errors.New("natsapi: request URL must be nats://{service}/api/...")
 	// ErrNotConnected is returned when the transport has no connection.
 	ErrNotConnected = errors.New("natsapi: not connected")
+	// ErrReplyToken is returned for a reply that does not carry the
+	// request's token.
+	ErrReplyToken = errors.New("natsapi: reply without the request's token")
+	// errInboxPrefix is returned when the connection's inbox prefix does
+	// not give inboxes a service accepts.
+	errInboxPrefix = errors.New("natsapi: the connection's inbox prefix is not under " + inboxRoot)
 )
+
+// inboxRoot is the first token of every subject a service replies to or
+// pulls a body from.
+const inboxRoot = "_INBOX"
+
+// maxInboxLen bounds a reply or body stream subject.
+const maxInboxLen = 255
+
+// tokenAlphabet is base62; tokenLen characters of it carry about 131 bits.
+const (
+	tokenAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+	tokenLen      = 22
+)
+
+// NewToken returns 22 base62 characters from crypto/rand.
+func NewToken() string {
+	out := make([]byte, 0, tokenLen)
+	buf := make([]byte, 2*tokenLen)
+	for len(out) < tokenLen {
+		if _, err := rand.Read(buf); err != nil {
+			// crypto/rand does not fail on supported platforms; a token
+			// that is not random must never be used.
+			panic("natsapi: crypto/rand: " + err.Error())
+		}
+		for _, b := range buf {
+			// 248 is the largest multiple of 62 under 256: no bias.
+			if b < 248 && len(out) < tokenLen {
+				out = append(out, tokenAlphabet[b%62])
+			}
+		}
+	}
+	return string(out)
+}
+
+// NewInbox returns a fresh inbox for nc: its inbox prefix, or _INBOX when
+// it has none, then a NewToken. An agent's connection keeps its own prefix
+// (_INBOX.{publicKey}), which is all its JWT may subscribe to.
+func NewInbox(nc *nats.Conn) string {
+	prefix := inboxRoot
+	if nc != nil && nc.Opts.InboxPrefix != "" {
+		prefix = nc.Opts.InboxPrefix
+	}
+	return prefix + "." + NewToken()
+}
+
+// ValidInbox reports whether subject is one a service may reply to or pull
+// a body from: _INBOX and at least one more token, at most 255 bytes, no
+// token empty or holding a wildcard, whitespace or a control character.
+func ValidInbox(subject string) bool {
+	if len(subject) > maxInboxLen || !strings.HasPrefix(subject, inboxRoot+".") || !utf8.ValidString(subject) {
+		return false
+	}
+	for _, tok := range strings.Split(subject, ".") {
+		if tok == "" {
+			return false
+		}
+		for _, c := range tok {
+			if c == '*' || c == '>' || unicode.IsSpace(c) || unicode.IsControl(c) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// sameToken compares a message's token with the request's in constant
+// time; two empty tokens are the same.
+func sameToken(got, want string) bool {
+	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+}
+
+// headerValue reads a NATS header, whose keys are case-sensitive, by its
+// canonical key first and then by any spelling.
+func headerValue(h nats.Header, key string) string {
+	if v := h.Get(key); v != "" {
+		return v
+	}
+	for k, vs := range h {
+		if len(vs) > 0 && strings.EqualFold(k, key) {
+			return vs[0]
+		}
+	}
+	return ""
+}
 
 var serviceNameRegexp = regexp.MustCompile(`^[A-Za-z0-9\-_]+$`)
 
@@ -197,6 +305,7 @@ var protocolHeaders = map[string]bool{
 	HeaderSeq:        true,
 	HeaderEnd:        true,
 	HeaderBodyStream: true,
+	HeaderReplyToken: true,
 }
 
 // isProtocolHeader takes a canonical HTTP header key.
