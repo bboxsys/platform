@@ -36,6 +36,9 @@ type Activity struct {
 	LoginCount       int       `json:"login_count"`
 	FailedLoginCount int       `json:"failed_login_count"`
 	LastFailedLogin  time.Time `json:"last_failed_login"`
+	// FirstFailedLogin is the first failure of the current count's window
+	// (client.LoginFailureWindow); zero when nothing is counted.
+	FirstFailedLogin time.Time `json:"first_failed_login,omitzero"`
 	Locked           bool      `json:"locked"`
 	LockedAt         time.Time `json:"locked_at"`
 	LoggedIn         bool      `json:"loggedin"`

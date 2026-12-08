@@ -3,9 +3,7 @@ package client
 
 import (
 	"context"
-	"encoding/base64"
 	"net/http"
-	"strings"
 
 	"github.com/bboxsys/platform/logger"
 	"github.com/bboxsys/platform/user"
@@ -46,7 +44,13 @@ var (
 	idContextAccountPublicKey IDContextKey = IDContextKey{Key: "accountPublicKey"}
 )
 
-// Prefer variables in headers "X-Blackbox-{}". Next look in query parameters.
+// Middleware puts the account and the user of a request in its context.
+// The account comes from the X-Blackbox-AccountID header, else the path, else
+// the query. For a request with Basic credentials the user (and its account)
+// is taken from the pair's e-mail address alone, never from a header, the
+// path or the query, so that the password checked is that user's. Otherwise
+// the user comes from the X-Blackbox-UserID header, the path, the query, or
+// the subject of a bearer token, in that order.
 func (id *ID) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		vars := mux.Vars(r)
@@ -63,51 +67,29 @@ func (id *ID) Middleware(next http.Handler) http.Handler {
 			accountID = q.Get("accountID")
 		}
 		accountPublicKey = accountID
-		userIDHeader := r.Header.Get("X-Blackbox-UserID")
-		if userIDHeader != "" {
+		scheme, credential, _ := splitAuthorization(r.Header.Get("authorization"))
+		if scheme == "Basic" {
+			if id.basicAuth && id.st != nil {
+				if name, _, ok := decodeBasic(credential); ok {
+					if u, acctID, err := id.st.GetUserByEmail(name); err != nil {
+						id.l.InfoE().Str("email", logName(name)).Err(err).Msg("id failed: error getting user id via email")
+					} else {
+						userID = u.ID
+						accountID = acctID
+					}
+				}
+			}
+		} else if userIDHeader := r.Header.Get("X-Blackbox-UserID"); userIDHeader != "" {
 			userID = userIDHeader
 		} else if vars["userID"] != "" {
 			userID = vars["userID"]
 		} else if q.Get("userID") != "" {
 			userID = q.Get("userID")
-		} else {
-			authorizationHeader := r.Header.Get("authorization")
-			if authorizationHeader != "" {
-				field := strings.Split(authorizationHeader, " ")
-				if len(field) == 2 {
-					scheme := field[0]
-					credential := field[1]
-					switch scheme {
-					case "Bearer":
-						if claims, err := user.ValidateUserToken(credential, accountPublicKey); err != nil {
-							id.l.InfoE().Err(err).Msg("unable to get id from token")
-						} else {
-							userID = claims.Subject
-						}
-					case "Basic":
-						if id.basicAuth {
-							b, err := base64.StdEncoding.DecodeString(credential)
-							if err != nil {
-								id.l.InfoE().Err(err).Msg("id failed: error base64 decoding email/password from auth header")
-							}
-							pair := strings.SplitN(string(b), ":", 2)
-							switch pair[0] {
-							default:
-								u, acctID, err := id.st.GetUserByEmail(pair[0])
-								if err != nil {
-									id.l.InfoE().Str("email", pair[0]).Err(err).Msg("id failed: error getting user id via email")
-									break
-								}
-								userID = u.ID
-								if accountID == "" {
-									accountID = acctID
-								}
-							}
-						} else {
-							// Basic authentication not supported when running distributed API endpoints.
-						}
-					}
-				}
+		} else if scheme == "Bearer" {
+			if claims, err := user.ValidateUserToken(credential, accountPublicKey); err != nil {
+				id.l.InfoE().Err(err).Msg("unable to get id from token")
+			} else {
+				userID = claims.Subject
 			}
 		}
 		ea := r.WithContext(context.WithValue(r.Context(), idContextUserID, userID))

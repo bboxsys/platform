@@ -1524,6 +1524,16 @@ func (adminServer *AdminServer) CreateToken(w http.ResponseWriter, r *http.Reque
 	id := vars["userID"]
 	accountID := AccountIDFromContext(r.Context())
 	if ValidBasicAuthFromContext(r.Context()) {
+		// A token only for the user the password was checked for: the ID
+		// middleware takes a Basic request's user from the pair's e-mail
+		// alone, so the path, and the user header when one is sent, must
+		// name that same user.
+		header := r.Header.Get("X-Blackbox-UserID")
+		if id != UserIDFromContext(r.Context()) || (header != "" && header != id) {
+			adminServer.Logger.InfoE().Str("userID", UserIDFromContext(r.Context())).Msg("createtoken: refused for another user")
+			http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
+			return
+		}
 		uu, err := adminServer.st.GetUserByID(accountID, id)
 		if err != nil {
 			adminServer.Logger.ErrorE().Str("userID", id).Err(err).Msg("createtoken: error getting user from database")
@@ -2024,16 +2034,21 @@ func (adminServer *AdminServer) UnlockUser(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	if _, err := adminServer.st.GetUserByID(accountID, userID); err != nil {
+		http.Error(w, `{"error":"user not found"}`, http.StatusNotFound)
+		return
+	}
+	// A user without an activity record (the first administrator, an
+	// invited user) gets one.
 	activity, err := adminServer.st.GetActivity(accountID, userID)
 	if err != nil {
-		adminServer.Logger.ErrorE().Str("userID", userID).Err(err).Msg("unlockUser: error getting activity")
-		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
-		return
+		activity = user.Activity{ID: userID}
 	}
 
 	activity.Locked = false
 	activity.LockedAt = time.Time{}
 	activity.FailedLoginCount = 0
+	activity.FirstFailedLogin = time.Time{}
 	err = adminServer.st.PutActivity(accountID, activity)
 	if err != nil {
 		adminServer.Logger.ErrorE().Str("userID", userID).Err(err).Msg("unlockUser: error saving activity")
