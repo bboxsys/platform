@@ -260,7 +260,8 @@ func (s *Server) Ready() bool {
 }
 
 // Close stops serving, sends the last usage heartbeat, writes what is
-// pending of each upstream's last call and closes the store. It is idempotent.
+// pending of each upstream's last call, closes the messenger connection
+// and closes the store. It is idempotent.
 func (s *Server) Close() {
 	s.mu.Lock()
 	if s.closed {
@@ -276,6 +277,11 @@ func (s *Server) Close() {
 	}
 	_ = s.rec.Close()
 	s.flushLastState()
+	// The messenger connection is the gateway's own: closed here, after the
+	// last heartbeat, so a restart of the services leaves none behind.
+	if s.MessengerClient != nil && s.MessengerClient.Client != nil {
+		s.MessengerClient.Close()
+	}
 	if err := s.st.Close(); err != nil {
 		s.Logger.ErrorE().Err(err).Msg("gateway: closing the store")
 	}

@@ -42,3 +42,22 @@ func TestServedOverNATS(t *testing.T) {
 	require.Len(t, ans.Data, 1)
 	require.Equal(t, f.user.identity, f.usage.last(t).UserID)
 }
+
+// TestCloseClosesTheMessengerConnection: the gateway's messenger
+// connection ends with the gateway, so a restart of the services opens a
+// new one and leaves none behind.
+func TestCloseClosesTheMessengerConnection(t *testing.T) {
+	connect := testNATS(t)
+	for range 2 {
+		f := newFixture(t, func(o *Options) { o.Server.NATSAPI = true })
+		f.gw.ServerOptions.MessengerAccountID = f.home.id
+		nc := connect()
+		mc, err := messenger.NewClientFromConn(nc, "unit_testing", ServiceName)
+		require.NoError(t, err)
+		f.gw.MessengerClient = mc
+		require.NoError(t, f.gw.StartNATSAPI())
+		f.gw.Close()
+		require.True(t, nc.IsClosed(), "the messenger connection is closed with the gateway")
+		f.gw.Close() // idempotent
+	}
+}
