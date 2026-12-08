@@ -3,12 +3,14 @@
 // and ECharts reads some of its strings as HTML or as an address to open: a
 // tooltip's string formatter becomes the tooltip's innerHTML, a title's link
 // and sublink are opened with window.open, an image:// symbol or an image
-// key is fetched. So:
+// key is fetched. ECharts' symbols strip a leading "empty" before they look
+// for image://, so "emptyImage://..." is fetched too. So:
 //
 //   - only the top-level keys a chart needs are kept (TOP_LEVEL_KEYS);
 //   - at any depth, every string formatter, every link, sublink, target,
-//     subtarget and image key, and every string starting image:// is dropped
-//     (in a list such a string becomes null, so positions hold);
+//     subtarget and image key, and every string starting image:// or
+//     emptyimage:// (any case) is dropped (in a list such a string becomes
+//     null, so positions hold);
 //   - every tooltip, the top-level one and each nested one (series, data
 //     item, legend), is drawn as rich text, never as HTML;
 //   - anything that is not JSON data (a function, a class instance) is
@@ -27,6 +29,10 @@ const MAX_DEPTH = 32
 
 const DROP = Symbol('drop')
 
+// An image symbol, plain or with ECharts' "empty" prefix (createSymbol strips
+// it and lower-cases the next letter before it tests for image://).
+const IMAGE_SYMBOL = /^\s*(empty)?image:\/\//i
+
 const isPlainObject = (v: unknown): v is Record<string, unknown> => {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return false
   const proto = Object.getPrototypeOf(v)
@@ -42,7 +48,7 @@ function richText(v: unknown): unknown {
 function clean(v: unknown, depth: number): unknown {
   if (v === null || typeof v === 'boolean') return v
   if (typeof v === 'number') return Number.isFinite(v) ? v : null
-  if (typeof v === 'string') return /^\s*image:\/\//i.test(v) ? DROP : v
+  if (typeof v === 'string') return IMAGE_SYMBOL.test(v) ? DROP : v
   if (depth >= MAX_DEPTH) return DROP
   if (Array.isArray(v)) {
     return v.map(item => {
