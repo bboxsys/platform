@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@bboxsys/ui": "file:../../ui",
+    "@fontsource-variable/geist": "^5.3.1",
     "@lucide/vue": "^1.37.0",
     "@tailwindcss/vite": "^4.3.3",
     "@vueuse/core": "^14.4.0",

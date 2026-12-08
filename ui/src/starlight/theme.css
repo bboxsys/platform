@@ -11,10 +11,12 @@
  * same names. The chart tokens mirror --chart-* in theme.css so a chart
  * builder shared with the SPA paints the same palette here.
  */
-@import url('https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap');
+/* Geist, shipped with the site (@fontsource-variable/geist, a peer
+   dependency of the kit): no font host is asked at run time. */
+@import "@fontsource-variable/geist";
 
 :root {
-	--sl-font: 'Geist', ui-sans-serif, system-ui, sans-serif;
+	--sl-font: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
 	--brand-hue: 258;
 
 	/* Dark theme, matching .dark in the kit. */

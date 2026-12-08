@@ -33,6 +33,10 @@
  *   chart   series identity only, assigned by entity in a fixed order.
  */
 
+/* The face --font-sans names, shipped with the app: no font host is asked
+   at run time. An @import must precede every other rule of this file. */
+@import "@fontsource-variable/geist";
+
 @custom-variant dark (&:is(.dark *));
 
 :root {
@@ -215,8 +219,8 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
-  /* The face is the app's to load (an @import url() in its own stylesheet,
-     which must precede every other rule); the token just names it. */
+  /* Geist Variable, imported at the top of this file from
+     @fontsource-variable/geist (a peer dependency of the kit). */
   --font-sans: 'Geist Variable', sans-serif;
   --font-heading: var(--font-sans);
 }
