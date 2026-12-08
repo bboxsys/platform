@@ -1877,8 +1877,10 @@ func (adminServer *AdminServer) UploadProfilePhoto(w http.ResponseWriter, r *htt
 		return
 	}
 
-	u.ProfilePhoto = "data:image/jpeg;base64," + base64Photo
-	err = adminServer.st.PutUser(accountID, u)
+	u, err = adminServer.st.UpdateUser(accountID, u.ID, func(cur *user.User) error {
+		cur.ProfilePhoto = "data:image/jpeg;base64," + base64Photo
+		return nil
+	})
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("uploadProfilePhoto: error saving user")
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
@@ -1906,8 +1908,10 @@ func (adminServer *AdminServer) DeleteProfilePhoto(w http.ResponseWriter, r *htt
 		return
 	}
 
-	u.ProfilePhoto = ""
-	err = adminServer.st.PutUser(accountID, u)
+	_, err = adminServer.st.UpdateUser(accountID, u.ID, func(cur *user.User) error {
+		cur.ProfilePhoto = ""
+		return nil
+	})
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("deleteProfilePhoto: error saving user")
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
@@ -2026,8 +2030,11 @@ func (adminServer *AdminServer) UpdateThemePreference(w http.ResponseWriter, r *
 		return
 	}
 
-	u.ThemePreference = req.ThemePreference
-	if err := adminServer.st.PutUser(accountID, u); err != nil {
+	u, err = adminServer.st.UpdateUser(accountID, u.ID, func(cur *user.User) error {
+		cur.ThemePreference = req.ThemePreference
+		return nil
+	})
+	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("updateThemePreference: error saving user")
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		return
@@ -2100,12 +2107,14 @@ func (adminServer *AdminServer) SetPreference(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if u.Preferences == nil {
-		u.Preferences = map[string]string{}
-	}
-	u.Preferences[key] = req.Value
-
-	if err := adminServer.st.PutUser(accountID, u); err != nil {
+	u, err = adminServer.st.UpdateUser(accountID, u.ID, func(cur *user.User) error {
+		if cur.Preferences == nil {
+			cur.Preferences = map[string]string{}
+		}
+		cur.Preferences[key] = req.Value
+		return nil
+	})
+	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("setPreference: error saving user")
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		return
@@ -2129,11 +2138,13 @@ func (adminServer *AdminServer) DeletePreference(w http.ResponseWriter, r *http.
 		return
 	}
 
-	if u.Preferences != nil {
-		delete(u.Preferences, key)
-	}
-
-	if err := adminServer.st.PutUser(accountID, u); err != nil {
+	u, err = adminServer.st.UpdateUser(accountID, u.ID, func(cur *user.User) error {
+		if cur.Preferences != nil {
+			delete(cur.Preferences, key)
+		}
+		return nil
+	})
+	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("deletePreference: error saving user")
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		return
@@ -3580,17 +3591,16 @@ func (adminServer *AdminServer) syncFederatedUser(conn *user.OIDCConnection, cla
 	// issuer from cross-linking on a shared (issuer, subject).
 	identity, foundKey, err := adminServer.st.ResolveFederatedIdentityScoped(provisionAccountID, conn.IssuerURL, claims.Subject)
 	if err == nil && identity != nil && identity.UserID != "" {
-		u, uerr := adminServer.st.GetUserByID(provisionAccountID, identity.UserID)
-		if uerr != nil {
-			return nil, false, uerr
-		}
-		if idpAuthoritative {
-			u.SetRoles(roles)
-		}
-		if claims.Picture != "" {
-			u.Picture = claims.Picture
-		}
-		if err := adminServer.st.PutUser(provisionAccountID, u); err != nil {
+		u, err := adminServer.st.UpdateUser(provisionAccountID, identity.UserID, func(cur *user.User) error {
+			if idpAuthoritative {
+				cur.SetRoles(roles)
+			}
+			if claims.Picture != "" {
+				cur.Picture = claims.Picture
+			}
+			return nil
+		})
+		if err != nil {
 			return nil, false, err
 		}
 		adminServer.linkFederatedIdentity(provisionAccountID, providerKey, foundKey, claims, u.ID)
@@ -3614,15 +3624,18 @@ func (adminServer *AdminServer) syncFederatedUser(conn *user.OIDCConnection, cla
 			if !claims.EmailVerified {
 				return nil, false, fmt.Errorf("identity provider has not verified email %s", claims.Email)
 			}
-			if idpAuthoritative {
-				existing.SetRoles(roles)
-			}
-			existing.OAuthProvider = providerKey
-			existing.OAuthSubject = claims.Subject
-			if claims.Picture != "" {
-				existing.Picture = claims.Picture
-			}
-			if err := adminServer.st.PutUser(existingAccount, existing); err != nil {
+			existing, err := adminServer.st.UpdateUser(existingAccount, existing.ID, func(cur *user.User) error {
+				if idpAuthoritative {
+					cur.SetRoles(roles)
+				}
+				cur.OAuthProvider = providerKey
+				cur.OAuthSubject = claims.Subject
+				if claims.Picture != "" {
+					cur.Picture = claims.Picture
+				}
+				return nil
+			})
+			if err != nil {
 				return nil, false, err
 			}
 			adminServer.linkFederatedIdentity(existingAccount, providerKey, "", claims, existing.ID)

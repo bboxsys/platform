@@ -18,6 +18,10 @@ type Store struct {
 	// agentNames serializes the writes that keep agent names unique in
 	// an account.
 	agentNames sync.Mutex
+	// users orders every write of a user record (PutUser, UpdateUser,
+	// DeleteUser): a write never puts back what another one changed in
+	// between, TokensValidAfter above all.
+	users sync.Mutex
 }
 
 type AdminStoreOptions struct {
@@ -134,8 +138,49 @@ func (s *Store) NewUser(userConfig *user.UserConfig) (*user.User, error) {
 	return u, nil
 }
 
-// PutUser stores a user with account scoping and maintains the email index
+// ErrUserNotFound is UpdateUser's answer for a user with no record.
+var ErrUserNotFound = errors.New("admin: user not found")
+
+// PutUser stores a user with account scoping and maintains the email index.
+// The stored TokensValidAfter never moves back: when the record holds a
+// later one than u, u takes it before the write. A change to a user that
+// exists goes through UpdateUser, which reads and writes under one lock.
 func (s *Store) PutUser(accountID string, u *user.User) error {
+	s.users.Lock()
+	defer s.users.Unlock()
+	var stored user.User
+	if err := s.GetScoped(accountID, "user", u.ID, &stored); err == nil && stored.TokensValidAfter > u.TokensValidAfter {
+		u.TokensValidAfter = stored.TokensValidAfter
+	}
+	return s.putUserLocked(accountID, u)
+}
+
+// UpdateUser reads the user's record, applies change to it and writes it,
+// all under the lock every user write takes, so no write in between is lost
+// and a user deleted in between is not written back. It answers the
+// written user, or ErrUserNotFound when there is no record. An error from
+// change writes nothing and is returned.
+func (s *Store) UpdateUser(accountID, userID string, change func(*user.User) error) (*user.User, error) {
+	s.users.Lock()
+	defer s.users.Unlock()
+	var u user.User
+	if err := s.GetScoped(accountID, "user", userID, &u); err != nil || u.ID == "" || u.ID != userID {
+		return nil, ErrUserNotFound
+	}
+	notBefore := u.TokensValidAfter
+	if err := change(&u); err != nil {
+		return nil, err
+	}
+	u.TokensValidAfter = max(u.TokensValidAfter, notBefore)
+	if err := s.putUserLocked(accountID, &u); err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+// putUserLocked writes the user and its e-mail index. The caller holds
+// s.users.
+func (s *Store) putUserLocked(accountID string, u *user.User) error {
 	// Store user in account scope: {accountID}:user:{userID}
 	err := s.PutScoped(accountID, "user", u.ID, u)
 	if err != nil {
@@ -308,6 +353,8 @@ func (s *Store) GetUserByName(accountID, name string) (*user.User, error) {
 
 // DeleteUser deletes a user and their email index
 func (s *Store) DeleteUser(accountID, userID string) error {
+	s.users.Lock()
+	defer s.users.Unlock()
 	// Get user first to delete email index
 	var u user.User
 	err := s.GetScoped(accountID, "user", userID, &u)

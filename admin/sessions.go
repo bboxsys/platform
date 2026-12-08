@@ -293,13 +293,18 @@ func (adminServer *AdminServer) identityDeleted(accountID, kind, publicKey strin
 // revokeUserSessions sets the user's TokensValidAfter to now, which ends
 // every token issued before this second, and writes the matching NATS
 // revocation (TokensValidAfter - 1, so a token minted in the same second
-// stays valid there too). It returns the new value.
+// stays valid there too). It returns the new value. The write is the
+// store's UpdateUser, so no other user write in between puts the old
+// value back.
 func (adminServer *AdminServer) revokeUserSessions(accountID string, u *user.User) (int64, error) {
 	now := time.Now().Unix()
-	u.TokensValidAfter = now
-	if err := adminServer.st.PutUser(accountID, u); err != nil {
+	if _, err := adminServer.st.UpdateUser(accountID, u.ID, func(cur *user.User) error {
+		cur.TokensValidAfter = max(cur.TokensValidAfter, now)
+		return nil
+	}); err != nil {
 		return 0, err
 	}
+	u.TokensValidAfter = max(u.TokensValidAfter, now)
 	if err := adminServer.revokeIdentity(accountID, u.PublicKey, time.Unix(now-1, 0)); err != nil {
 		adminServer.Logger.ErrorE().Err(err).Str("accountID", accountID).Str("userID", u.ID).Msg("revoke sessions: writing the revocation into the account failed")
 	}
