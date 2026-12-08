@@ -17,6 +17,8 @@ export * from './lib/httpStatus'
 // Opt-in: an app attaches focusPageScroll to its content root's click so
 // keyboard scrolling returns to the page after a background click.
 export * from './lib/pageScrollFocus'
+// The one sanitizer configuration for text rendered as HTML.
+export { SANITIZE_CONFIG, sanitizeHTML } from './lib/sanitize'
 
 // Theme: the token bridge for canvas renderers, chart and tone helpers, and
 // the persisted light/dark mode. The stylesheet itself is
@@ -64,4 +66,5 @@ export { default as ThemeToggle } from './components/ThemeToggle.vue'
 export { default as AssistantChat } from './components/assistant/AssistantChat.vue'
 export { default as AssistantDrawer } from './components/assistant/AssistantDrawer.vue'
 export { default as AssistantMarkdown } from './components/assistant/AssistantMarkdown.vue'
+export { safeChartOption } from './components/assistant/chartOption'
 export { default as DocsGate } from './components/DocsGate.vue'

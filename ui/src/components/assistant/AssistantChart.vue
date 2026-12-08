@@ -1,12 +1,14 @@
 <script lang="ts">
 // One chart from an echarts fenced block: the model's option, as JSON,
-// drawn by Apache ECharts under the kit's chart theme. JSON.parse is the
-// whole trust boundary: an option is data, never code, so no formatter
-// functions or callbacks reach ECharts. Colors, fonts, and mark styling
-// come from the theme (the prompt tells the model to leave them out), so a
-// chart from the model looks like every other chart in the app and
-// follows the light/dark switch. Exported for the unit tests.
+// drawn by Apache ECharts under the kit's chart theme. The option is data:
+// JSON.parse keeps functions out, and safeChartOption (chartOption.ts)
+// rebuilds it so that no string ECharts would read as HTML or as an address
+// reaches it, and every tooltip is drawn as rich text. Colors, fonts, and
+// mark styling come from the theme (the prompt tells the model to leave them
+// out), so a chart from the model looks like every other chart in the app
+// and follows the light/dark switch. Exported for the unit tests.
 import { chartTheme, type ChartTheme } from '../../theme/chartTheme'
+import { safeChartOption } from './chartOption'
 
 export type Option = Record<string, unknown>
 
@@ -55,10 +57,19 @@ export function echartsTheme(t: ChartTheme, fontFamily = 'sans-serif'): Record<s
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 const asList = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v : v ? [v] : []).filter(isRecord)
 
+// The colors of a rich-text tooltip: the popover's surface, border and ink.
+export interface TooltipColors {
+  background: string
+  border: string
+  ink: string
+}
+
+const LIGHT_TOOLTIP: TooltipColors = { background: '#ffffff', border: '#e1e0d9', ink: '#0b0b0b' }
+
 // Layout defaults the theme cannot carry: a tooltip on every chart, a grid
 // that fits its labels, the legend only when there is more than one
 // series, and bar ends rounded on the side away from the baseline.
-export function applyDefaults(option: Option): Option {
+export function applyDefaults(option: Option, colors: TooltipColors = LIGHT_TOOLTIP): Option {
   const out: Option = { ...option }
   const series = asList(out.series)
   const horizontal = asList(out.yAxis).some(a => a.type === 'category') && !asList(out.xAxis).some(a => a.type === 'category')
@@ -85,16 +96,24 @@ export function applyDefaults(option: Option): Option {
     })
   }
   const cartesian = series.some(s => s.type === 'bar' || s.type === 'line' || s.type === 'scatter')
-  // The tooltip is always the app's: whatever the model sent keeps its
-  // trigger and formatter, but the popover surface, text color, and
-  // border come from the theme class (its rules are !important).
+  // The tooltip is always the app's: whatever the option sent keeps its
+  // trigger, but it is drawn as rich text (never HTML) on the popover's
+  // surface, border and ink.
   const tooltip = isRecord(out.tooltip) ? out.tooltip : {}
   out.tooltip = {
     trigger: cartesian ? 'axis' : 'item',
+    confine: true,
     ...tooltip,
-    className: 'themed-tooltip',
-    textStyle: { ...(isRecord(tooltip.textStyle) ? tooltip.textStyle : {}), color: 'inherit', fontSize: 12 },
-    extraCssText: 'border-radius: 6px;',
+    renderMode: 'richText',
+    backgroundColor: colors.background,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: 6,
+    padding: [6, 10],
+    shadowBlur: 12,
+    shadowOffsetY: 4,
+    shadowColor: 'rgba(0, 0, 0, 0.25)',
+    textStyle: { ...(isRecord(tooltip.textStyle) ? tooltip.textStyle : {}), color: colors.ink, fontSize: 12 },
   }
   if (cartesian && out.grid === undefined) {
     out.grid = { left: 8, right: 16, top: out.title ? 44 : 24, bottom: series.length > 1 ? 36 : 12, containLabel: true }
@@ -113,7 +132,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { DownloadIcon } from '@lucide/vue'
 import type { ECharts } from 'echarts/core'
-import { token } from '../../theme/tokens'
+import { palette, token } from '../../theme/tokens'
 import { useTheme } from '../../theme/useTheme'
 
 const props = defineProps<{ source: string }>()
@@ -146,7 +165,9 @@ async function draw() {
     const name = `bbox-${themeEpoch.value}-${isDark.value ? 'dark' : 'light'}-${themeSeq++}`
     core.registerTheme(name, echartsTheme(chartTheme(isDark.value), getComputedStyle(el).fontFamily || 'sans-serif'))
     const c = core.init(el, name, { renderer: 'svg' })
-    c.setOption(applyDefaults(p.option))
+    const pal = palette.value
+    const colors = { background: token('--popover', pal.card), border: pal.border, ink: token('--popover-foreground', pal.ink) }
+    c.setOption(applyDefaults(safeChartOption(p.option) as unknown as Option, colors))
     chart.value = c
     failed.value = ''
   } catch (e) {
