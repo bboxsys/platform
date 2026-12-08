@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -196,6 +197,7 @@ func main() {
 	if queueServer != nil {
 		queueServer.Close()
 	}
+	closeSessions()
 	adminServer.Close()
 	if controllerServer != nil {
 		if err := controllerServer.Close(); err != nil {
@@ -322,11 +324,12 @@ func serviceEndpoints(c *config.Config) map[string]admin.ServiceEndpoint {
 }
 
 func connectMessenger(c *config.Config, l *logger.Logger, adminServer *admin.AdminServer, key, cert, ca []byte) {
-	sc, err := adminServer.ServiceCredentials("blackbox", "admin_server")
+	session, err := openSession(adminServer, "blackbox", "admin_server")
 	if err != nil {
 		l.ErrorE().Err(err).Msg("messenger: service credentials failed")
 		return
 	}
+	sc := session.Credentials()
 	err = adminServer.AddMessenger(&messenger.ClientOptions{
 		Application:   c.V.GetString("app.name"),
 		Component:     "admin_server",
@@ -342,6 +345,7 @@ func connectMessenger(c *config.Config, l *logger.Logger, adminServer *admin.Adm
 		l.ErrorE().Err(err).Msg("messenger: connect failed")
 		return
 	}
+	session.Attach(adminServer.MessengerClient)
 	l.Info("messenger client connected")
 }
 
@@ -358,4 +362,34 @@ func positive(v, def int) int {
 		return def
 	}
 	return v
+}
+
+// sessions are the service sessions this process opened (openSession):
+// each keeps a service identity's credentials current on its clients.
+var (
+	sessionsMu sync.Mutex
+	sessions   []*admin.ServiceSession
+)
+
+// openSession opens a ServiceSession of the service of the account and
+// keeps it until closeSessions.
+func openSession(adminServer *admin.AdminServer, accountName, serviceName string) (*admin.ServiceSession, error) {
+	s, err := adminServer.NewServiceSession(accountName, serviceName)
+	if err != nil {
+		return nil, err
+	}
+	sessionsMu.Lock()
+	sessions = append(sessions, s)
+	sessionsMu.Unlock()
+	return s, nil
+}
+
+// closeSessions stops every renewal, before the admin server closes.
+func closeSessions() {
+	sessionsMu.Lock()
+	defer sessionsMu.Unlock()
+	for _, s := range sessions {
+		s.Close()
+	}
+	sessions = nil
 }

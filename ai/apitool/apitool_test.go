@@ -539,3 +539,43 @@ func TestReadOnlyOverrides(t *testing.T) {
 		t.Error("a POST without an override stays a write")
 	}
 }
+
+// TestPathParameterStaysOneSegment (0026): a path parameter that is empty,
+// holds a slash or a backslash, or is a dot segment is refused before any
+// dispatch, by Execute and by Describe alike; other values are escaped into
+// one segment.
+func TestPathParameterStaysOneSegment(t *testing.T) {
+	var calls int32
+	tools, err := FromOpenAPI([]byte(testSpec), testRouter(t, &calls), Options{Prefix: "t_"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := byName(t, tools, "t_get_api_thing")
+	for _, id := range []string{"a/value", "one/photo", "..", ".", "", `a\b`, "../things", "/"} {
+		input, _ := json.Marshal(map[string]string{"id": id})
+		res, err := get.Execute(callerCtx(), input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.IsError || res.Content != "path parameter id must not hold a slash or be a dot segment" {
+			t.Errorf("id %q: %+v", id, res)
+		}
+		if _, ok := Describe(get, input); ok {
+			t.Errorf("id %q: Describe did not refuse", id)
+		}
+	}
+	if n := atomic.LoadInt32(&calls); n != 0 {
+		t.Fatalf("%d requests reached the router", n)
+	}
+	for _, id := range []string{"one", "a b", "a%2Fb", "...", ".hidden"} {
+		input, _ := json.Marshal(map[string]string{"id": id})
+		req, ok := Describe(get, input)
+		if !ok {
+			t.Errorf("id %q refused", id)
+			continue
+		}
+		if strings.Count(req.Path, "/") != strings.Count("/api/v1/things/x", "/") {
+			t.Errorf("id %q: path %s", id, req.Path)
+		}
+	}
+}

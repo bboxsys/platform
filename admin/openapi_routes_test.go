@@ -12,18 +12,26 @@ import (
 
 // routesNotDocumented are the /api/v1 routes openapi.json does not
 // describe: the document itself. Do not add to it: document a new route.
+//
+// The assistant relay, /api/v1/ai/services/{service}/{path}, is not on the
+// list because the walk never sees it: it is registered without a method
+// and passes any request to a product's conversation routes, so it is not
+// one operation to describe.
 var routesNotDocumented = map[string]bool{
 	"GET /api/v1/openapi.json": true,
 }
 
-// TestOpenAPIDocumentsRoutes checks the router's /api/v1 routes against
-// admin/openapi.json: every route outside routesNotDocumented is
-// documented, and the agent and secret routes are both routed and
-// documented.
+// TestOpenAPIDocumentsRoutes checks the router's /api/v1 routes, with the
+// assistant's (StartAI) and the assistant gateway's
+// (MountAssistantGateway), against admin/openapi.json: every route outside
+// routesNotDocumented is documented, and the agent and secret routes are
+// both routed and documented.
 func TestOpenAPIDocumentsRoutes(t *testing.T) {
 	adminServer := newTestAdminServer(t, t.TempDir()+"/admin.db")
 	t.Cleanup(adminServer.Close)
 	adminServer.AddHandlers()
+	require.NoError(t, adminServer.StartAI(AIOptions{Dir: t.TempDir()}))
+	adminServer.MountAssistantGateway(AssistantGatewayOptions{})
 
 	var spec struct {
 		Paths map[string]map[string]json.RawMessage `json:"paths"`
@@ -65,6 +73,12 @@ func TestOpenAPIDocumentsRoutes(t *testing.T) {
 		"PUT /api/v1/secrets/{name}/grants/{identity}", "DELETE /api/v1/secrets/{name}/grants/{identity}",
 		"GET /api/v1/nodes/pairing-tokens", "POST /api/v1/nodes/pairing-tokens", "DELETE /api/v1/nodes/pairing-tokens/{id}",
 		"GET /api/v1/nodes", "GET /api/v1/nodes/{name}", "DELETE /api/v1/nodes/{name}", "POST /api/v1/nodes/pair",
+		// The assistant's routes (0016).
+		"POST /api/v1/ai/credentials/models", "PATCH /api/v1/ai/sessions/{id}", "GET /api/v1/ai/services",
+		// Credentials files and the invitation token in the body (0019, 0045).
+		"POST /api/v1/users/me/credentials", "POST /api/v1/services/{id}/credentials",
+		"POST /api/v1/invitations/lookup", "POST /api/v1/invitations/redeem",
+		"GET /api/v1/invitations/{invitation}", "POST /api/v1/invitations/{invitation}/accept", "DELETE /api/v1/invitations/{invitation}",
 	} {
 		assert.True(t, routed[r], "%s is not routed", r)
 		assert.True(t, documented[r], "%s is not in openapi.json", r)

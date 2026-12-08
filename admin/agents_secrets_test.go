@@ -211,9 +211,8 @@ func TestManagedAgents(t *testing.T) {
 	reader, err := f.as.Store().GetAgentByName(f.tenant, "reader")
 	require.NoError(t, err)
 	assert.Equal(t, []string{user.RoleAdministrator}, reader.Roles)
-	claims, err := jwt.DecodeUserClaims(reader.Token)
-	require.NoError(t, err)
-	assert.True(t, claims.Tags.Contains(user.RoleAdministrator))
+	assert.Empty(t, reader.Token, "no token is stored")
+	assert.True(t, reader.Claims.Tags.Contains(user.RoleAdministrator), "the next JWT carries the role")
 
 	// Names: unique per account, a DNS label, an unmanaged agent's name
 	// cannot be taken over.

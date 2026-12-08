@@ -83,14 +83,21 @@ func TestGetUserByPublicKeyFallsBackToAgentsAndServices(t *testing.T) {
 	assert.Equal(t, usr.ID, u.ID)
 }
 
-func TestAgentAndServiceTokensPassRoleGates(t *testing.T) {
+// TestAgentAndServiceTokensFailRoleGates: agents and services never pass
+// RequireAdmin or RequireSuperAdmin, whatever their roles or account; users
+// on record pass by their role in their account, or as users of the admin
+// account.
+func TestAgentAndServiceTokensFailRoleGates(t *testing.T) {
 	adminServer := newTestAdminServer(t, t.TempDir()+"/admin.db")
 	tenant := makeAccount(t, adminServer, "tenant-gates")
+	admin := adminServer.AdminAccountID()
 	st := adminServer.Store()
 
 	adminAgent, err := st.NewAgent(&user.UserConfig{HostID: "host-admin", Hostname: "a", AccountID: tenant, Roles: []string{user.RoleAdministrator}})
 	require.NoError(t, err)
 	plainAgent, err := st.NewAgent(&user.UserConfig{HostID: "host-plain", Hostname: "b", AccountID: tenant})
+	require.NoError(t, err)
+	superAgent, err := st.NewAgent(&user.UserConfig{HostID: "host-super", Hostname: "c", AccountID: admin, Roles: []string{user.RoleAdministrator}})
 	require.NoError(t, err)
 
 	// Services created through ServiceCredentials have no roles.
@@ -98,24 +105,36 @@ func TestAgentAndServiceTokensPassRoleGates(t *testing.T) {
 	require.NoError(t, err)
 	adminSvc, err := st.NewService(&user.UserConfig{Name: "admin_worker", AccountID: tenant, Roles: []string{user.RoleAdministrator}})
 	require.NoError(t, err)
+	superSvc, err := st.NewService(&user.UserConfig{Name: "super_worker", AccountID: admin, Roles: []string{user.RoleAdministrator}})
+	require.NoError(t, err)
 
 	cases := []struct {
-		name  string
-		token string
-		admin int
+		name    string
+		account string
+		token   string
 	}{
-		{"agent with administrator role", adminAgent.Token, http.StatusOK},
-		{"agent without roles", plainAgent.Token, http.StatusForbidden},
-		{"service with administrator role", adminSvc.Token, http.StatusOK},
-		{"service from ServiceCredentials", creds.JWT, http.StatusForbidden},
+		{"agent with administrator role", tenant, mintBearer(t, adminServer, tenant, &adminAgent.UserBase)},
+		{"agent without roles", tenant, mintBearer(t, adminServer, tenant, &plainAgent.UserBase)},
+		{"agent of the admin account", admin, mintBearer(t, adminServer, admin, &superAgent.UserBase)},
+		{"service with administrator role", tenant, mintBearer(t, adminServer, tenant, &adminSvc.UserBase)},
+		{"service from ServiceCredentials", tenant, creds.JWT},
+		{"service of the admin account", admin, mintBearer(t, adminServer, admin, &superSvc.UserBase)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.admin, gate(t, adminServer, tenant, tc.token, requireAdmin(adminServer)), "RequireAdmin")
-			// Super admin is membership in the ADMIN account; a tenant identity never passes.
-			assert.Equal(t, http.StatusForbidden, gate(t, adminServer, tenant, tc.token, requireSuperAdmin(adminServer)), "RequireSuperAdmin")
+			assert.Equal(t, http.StatusForbidden, gate(t, adminServer, tc.account, tc.token, requireAdmin(adminServer)), "RequireAdmin")
+			assert.Equal(t, http.StatusForbidden, gate(t, adminServer, tc.account, tc.token, requireSuperAdmin(adminServer)), "RequireSuperAdmin")
 		})
 	}
+
+	tenantAdmin := makeTokenTestUser(t, adminServer, tenant, "admin@tenant-gates.example.com", []string{user.RoleAdministrator})
+	member := makeTokenTestUser(t, adminServer, tenant, "member@tenant-gates.example.com", []string{user.RoleUser})
+	viewer := makeTokenTestUser(t, adminServer, admin, "viewer@admin.example.com", []string{user.RoleViewer})
+	assert.Equal(t, http.StatusOK, gate(t, adminServer, tenant, tenantAdmin.bearer, requireAdmin(adminServer)))
+	assert.Equal(t, http.StatusForbidden, gate(t, adminServer, tenant, tenantAdmin.bearer, requireSuperAdmin(adminServer)))
+	assert.Equal(t, http.StatusForbidden, gate(t, adminServer, tenant, member.bearer, requireAdmin(adminServer)))
+	assert.Equal(t, http.StatusOK, gate(t, adminServer, admin, viewer.bearer, requireAdmin(adminServer)))
+	assert.Equal(t, http.StatusOK, gate(t, adminServer, admin, viewer.bearer, requireSuperAdmin(adminServer)))
 
 	// An untrusted-account or garbage token is still refused outright.
 	assert.Equal(t, http.StatusUnauthorized, gate(t, adminServer, tenant, "not-a-jwt", requireAdmin(adminServer)))
@@ -141,18 +160,17 @@ func TestAgentConfigurationAppliesRolesAndPermissions(t *testing.T) {
 	assert.Equal(t, []string{user.RoleViewer}, agent.Roles)
 	require.NotNil(t, agent.Permissions)
 	assert.ElementsMatch(t, perms.PublishAllow, agent.Permissions.PublishAllow)
-	claims, err := user.ValidateUserToken(agent.Token, tenant)
-	require.NoError(t, err)
-	assert.ElementsMatch(t, perms.PublishAllow, []string(claims.Permissions.Pub.Allow))
-	firstToken := agent.Token
+	assert.Empty(t, agent.Token, "no token is stored")
+	assert.ElementsMatch(t, user.OwnPublishAllow(perms.PublishAllow, agent.PublicKey), []string(agent.Claims.Permissions.Pub.Allow))
+	firstClaims := agent.Claims.ID
 
 	// Re-registering without roles or permissions leaves the agent alone.
 	_, _ = adminServer.AgentConfiguration(&user.AgentConfigurationOptions{AccountID: tenant, HostID: "host-cfg", Hostname: "cfg.local"})
 	agent, err = st.GetAgentByHostID(tenant, "host-cfg")
 	require.NoError(t, err)
-	assert.Equal(t, firstToken, agent.Token)
+	assert.Equal(t, firstClaims, agent.Claims.ID)
 
-	// Re-registering with roles updates the record and reissues the token.
+	// Re-registering with roles updates the record and its claims.
 	_, _ = adminServer.AgentConfiguration(&user.AgentConfigurationOptions{
 		AccountID: tenant, HostID: "host-cfg", Hostname: "cfg.local",
 		Roles: []string{user.RoleAdministrator}, Permissions: &user.NATSPermissions{},
@@ -161,12 +179,14 @@ func TestAgentConfigurationAppliesRolesAndPermissions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{user.RoleAdministrator}, agent.Roles)
 	assert.Nil(t, agent.Permissions, "empty permissions clear the restriction")
-	assert.NotEqual(t, firstToken, agent.Token)
-	claims, err = user.ValidateUserToken(agent.Token, tenant)
+	assert.Empty(t, agent.Token)
+	bearer := mintBearer(t, adminServer, tenant, &agent.UserBase)
+	claims, err := user.ValidateUserToken(bearer, tenant)
 	require.NoError(t, err)
 	assert.Empty(t, claims.Permissions.Pub.Allow)
 	assert.True(t, claims.Tags.Contains(user.RoleAdministrator))
-	assert.Equal(t, http.StatusOK, gate(t, adminServer, tenant, agent.Token, requireAdmin(adminServer)))
+	// Roles make no agent an administrator (contract 1.2).
+	assert.Equal(t, http.StatusForbidden, gate(t, adminServer, tenant, bearer, requireAdmin(adminServer)))
 
 	// Invalid roles are rejected before anything is written.
 	_, err = adminServer.AgentConfiguration(&user.AgentConfigurationOptions{AccountID: tenant, HostID: "host-bad", Hostname: "bad", Roles: []string{"root"}})

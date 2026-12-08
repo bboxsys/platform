@@ -1,6 +1,8 @@
 package user
 
 import (
+	"strings"
+
 	"github.com/nats-io/jwt/v2"
 )
 
@@ -26,12 +28,14 @@ func (p *NATSPermissions) IsEmpty() bool {
 }
 
 // apply copies the permissions onto the claims. Empty permissions leave the
-// claims untouched.
+// claims untouched. A publish allow list is bound to the identity the
+// claims are for (claims.Subject): its log and usage subjects are its own
+// alone (OwnPublishAllow).
 func (p *NATSPermissions) apply(claims *jwt.UserClaims) {
 	if p.IsEmpty() || claims == nil {
 		return
 	}
-	claims.Permissions.Pub.Allow = append(jwt.StringList(nil), p.PublishAllow...)
+	claims.Permissions.Pub.Allow = append(jwt.StringList(nil), OwnPublishAllow(p.PublishAllow, claims.Subject)...)
 	claims.Permissions.Pub.Deny = append(jwt.StringList(nil), p.PublishDeny...)
 	claims.Permissions.Sub.Allow = append(jwt.StringList(nil), p.SubscribeAllow...)
 	claims.Permissions.Sub.Deny = append(jwt.StringList(nil), p.SubscribeDeny...)
@@ -76,11 +80,46 @@ func APIPublishSubjects(service string, methods ...string) []string {
 
 // BaselinePublishSubjects returns the subjects every agent or service must
 // still be allowed to publish once a publish allow list exists: request
-// replies and body pulls (_INBOX.>), service discovery ($SRV.>), and its
-// own logs, store metrics, and AI usage (sys.log.>, sys.metrics.>,
-// sys.ai.>; the prefixes of packages logentry, storemetrics, and ai/usage).
+// replies and body pulls (_INBOX.>), service discovery ($SRV.>) and its
+// store metrics (sys.metrics.>, the prefix of package storemetrics). Its
+// logs and AI usage go on subjects that end in its own public key, which
+// every JWT with a publish allow list gets (OwnPublishSubjects).
 func BaselinePublishSubjects() []string {
-	return []string{"_INBOX.>", "$SRV.>", "sys.log.>", "sys.metrics.>", "sys.ai.>"}
+	return []string{"_INBOX.>", "$SRV.>", "sys.metrics.>"}
+}
+
+// OwnPublishSubjects returns the log and AI usage subjects of the identity
+// with the public key: sys.log.{service}.{publicKey},
+// sys.ai.usage.{instance}.{publicKey} and
+// sys.ai.heartbeat.{instance}.{publicKey} (packages logentry and ai/usage
+// write the same strings). Until v0.40.0 it also returns sys.log.agent,
+// the subject of a brian-agent that has renewed but is not upgraded yet.
+func OwnPublishSubjects(publicKey string) []string {
+	return []string{
+		"sys.log.*." + publicKey,
+		"sys.ai.usage.*." + publicKey,
+		"sys.ai.heartbeat.*." + publicKey,
+		"sys.log.agent",
+	}
+}
+
+// OwnPublishAllow binds a publish allow list to the identity with the
+// public key: every subject under sys.log. or sys.ai. goes and
+// OwnPublishSubjects(publicKey) comes in their place. An empty list (no
+// restriction) is returned as it is, and so is any list with an empty key:
+// removing subjects from it could leave it empty, which allows everything.
+func OwnPublishAllow(allow []string, publicKey string) []string {
+	if len(allow) == 0 || publicKey == "" {
+		return allow
+	}
+	out := make([]string, 0, len(allow)+4)
+	for _, s := range allow {
+		if strings.HasPrefix(s, "sys.log.") || strings.HasPrefix(s, "sys.ai.") {
+			continue
+		}
+		out = append(out, s)
+	}
+	return appendMissing(out, OwnPublishSubjects(publicKey)...)
 }
 
 // ReadOnlyAPIPermissions returns permissions that let an identity read
@@ -95,12 +134,21 @@ func ReadOnlyAPIPermissions(services ...string) *NATSPermissions {
 }
 
 // Subjects an agent session needs beyond its own permissions: rotation
-// notices and replies to subscribe to, the admin API to call, and the
-// baseline every agent publishes on (its logs, request replies and body
-// pulls; docs/AGENT_PAIRING_AND_SECRETS.md).
+// notices and replies to subscribe to, and the baseline every agent
+// publishes on (its logs, request replies and body pulls) with the three
+// admin API subjects an agent's own routes need
+// (docs/AGENT_PAIRING_AND_SECRETS.md): GET agents (agents/me/secrets,
+// agents/me/config), POST agents (agents/renew) and GET secrets
+// (secrets/{name}/value). A natsapi subject carries only the first path
+// segment, so these also reach GET and POST /api/v1/agents, which the
+// admin's wrappers close to agents.
 var (
 	AgentSessionSubscribeSubjects = []string{"secrets.rotated.>", "_INBOX.>"}
-	AgentSessionPublishSubjects   = append(BaselinePublishSubjects(), "api.admin_service.>")
+	AgentSessionPublishSubjects   = append(BaselinePublishSubjects(),
+		"api.admin_service.GET.agents",
+		"api.admin_service.POST.agents",
+		"api.admin_service.GET.secrets",
+	)
 )
 
 // AgentConfigSubjectPrefix prefixes the notice that a managed agent's
@@ -121,7 +169,8 @@ func AgentSessionPermissions(p *NATSPermissions) *NATSPermissions {
 // AgentSessionPermissionsFor returns the permissions written into the JWT
 // that pairing, sign-in or renewal issues to the agent with the public
 // key: the agent's own, with AgentSessionPublishSubjects added to a
-// publish allow list that exists, and AgentSessionSubscribeSubjects and
+// publish allow list that exists and its log and usage subjects bound to
+// the key (OwnPublishAllow), and AgentSessionSubscribeSubjects and
 // AgentConfigSubject(publicKey) (when publicKey is set) to a subscribe
 // allow list that exists. An unrestricted agent (nil or empty) stays
 // unrestricted, since it may use those subjects already. Deny lists are
@@ -137,7 +186,7 @@ func AgentSessionPermissionsFor(p *NATSPermissions, publicKey string) *NATSPermi
 		SubscribeDeny:  append([]string(nil), p.SubscribeDeny...),
 	}
 	if len(out.PublishAllow) > 0 {
-		out.PublishAllow = appendMissing(out.PublishAllow, AgentSessionPublishSubjects...)
+		out.PublishAllow = OwnPublishAllow(appendMissing(out.PublishAllow, AgentSessionPublishSubjects...), publicKey)
 	}
 	if len(out.SubscribeAllow) > 0 {
 		if publicKey == "" {

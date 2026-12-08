@@ -28,6 +28,9 @@ func NewService(serviceConfig *UserConfig, signingKeyPair nkeys.KeyPair) (*Servi
 	return &service, nil
 }
 
+// Credentials returns the service's seed and trusted account. It carries
+// no JWT: no service keeps one, and the admin mints one with an expiry for
+// whoever needs it (AdminServer.ServiceCredentials).
 func (service *Service) Credentials() (*Credentials, error) {
 	var credentials Credentials
 	credentials.JWT = service.Token

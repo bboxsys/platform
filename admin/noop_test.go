@@ -32,5 +32,5 @@ func TestNoopWithBearer(t *testing.T) {
 	// identity fallback.
 	agent, err := adminServer.Store().NewAgent(&user.UserConfig{AccountID: tenant, HostID: "host-1", Hostname: "host-1"})
 	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, call(agent.Token))
+	require.Equal(t, http.StatusOK, call(mintBearer(t, adminServer, tenant, &agent.UserBase)))
 }

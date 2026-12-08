@@ -127,8 +127,10 @@ func (i *Instance) TestCredential(w http.ResponseWriter, r *http.Request) {
 
 // ModelsInput is the body of POST {prefix}/credentials/models: the
 // provider and endpoint a form holds, with either the key typed into it
-// (Token) or the name of a saved credential whose stored key, and endpoint
-// when Endpoint is empty, are used instead. Nothing typed is stored.
+// (Token) or the name of a saved credential whose stored key and endpoint
+// are used instead. A saved key is used only with the credential's own
+// provider and endpoint (Endpoint empty or the saved one); for another the
+// key must be typed. Nothing typed is stored.
 type ModelsInput struct {
 	Provider string `json:"provider"`
 	Endpoint string `json:"endpoint"`
@@ -183,10 +185,15 @@ func (i *Instance) ListModels(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "resolving the credential failed")
 			return
 		default:
-			cred.Bearer = saved.Bearer
-			if cred.Endpoint == "" {
-				cred.Endpoint = saved.Endpoint
+			// The saved key goes only where the credential sends it: its
+			// own endpoint and provider. Another needs the key typed.
+			if !sameDestination(cred, saved) {
+				i.log.InfoE().Str("credential", in.Name).Msg("ai: models: a saved key for another endpoint refused")
+				writeError(w, http.StatusBadRequest, "send the key to list the models of another endpoint")
+				return
 			}
+			cred.Bearer = saved.Bearer
+			cred.Endpoint = saved.Endpoint
 		}
 	}
 	out := ModelsResult{Provider: in.Provider, Models: []ai.ModelInfo{}}
@@ -223,6 +230,22 @@ func (i *Instance) ListModels(w http.ResponseWriter, r *http.Request) {
 		out.Models = models
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// sameDestination reports whether the form's provider and endpoint are the
+// saved credential's: the endpoint empty or equal after trimming spaces and
+// a trailing "/", and the provider the saved one (anthropic when the
+// credential names none).
+func sameDestination(form, saved ai.Credential) bool {
+	provider := saved.Provider
+	if provider == "" {
+		provider = ai.ProviderAnthropic
+	}
+	if form.Provider != provider {
+		return false
+	}
+	trim := func(s string) string { return strings.TrimRight(strings.TrimSpace(s), "/") }
+	return form.Endpoint == "" || trim(form.Endpoint) == trim(saved.Endpoint)
 }
 
 // mcpCredential finds an MCP server credential by name among those the

@@ -1,14 +1,19 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/bboxsys/platform/logger"
 	"github.com/bboxsys/platform/user"
+	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,6 +25,8 @@ type fakeStore struct {
 	activities    map[string]user.Activity // accountID|userID -> activity
 	usersByPubKey map[string]*user.User    // accountID|publicKey -> user
 	validateErr   error                    // forced error from ValidateUserPassword
+	usersByEmail  map[string]*user.User    // email -> user (its AccountID is the account)
+	reads         int                      // GetActivity and ValidateUserPassword calls
 }
 
 func newFakeStore() *fakeStore {
@@ -27,13 +34,17 @@ func newFakeStore() *fakeStore {
 		passwords:     map[string]string{},
 		activities:    map[string]user.Activity{},
 		usersByPubKey: map[string]*user.User{},
+		usersByEmail:  map[string]*user.User{},
 	}
 }
 
 func key(a, b string) string { return a + "|" + b }
 
 func (f *fakeStore) GetUserByEmail(email string) (*user.User, string, error) {
-	return nil, "", assertErr("GetUserByEmail not implemented")
+	if u, ok := f.usersByEmail[email]; ok {
+		return u, u.AccountID, nil
+	}
+	return nil, "", assertErr("user not found")
 }
 
 func (f *fakeStore) GetUserByPublicKey(accountID, publicKey string) (*user.User, error) {
@@ -44,6 +55,7 @@ func (f *fakeStore) GetUserByPublicKey(accountID, publicKey string) (*user.User,
 }
 
 func (f *fakeStore) GetActivity(accountID, activityID string) (user.Activity, error) {
+	f.reads++
 	if a, ok := f.activities[key(accountID, activityID)]; ok {
 		return a, nil
 	}
@@ -64,6 +76,7 @@ func (f *fakeStore) PutActivity(accountID string, activity user.Activity) error 
 }
 
 func (f *fakeStore) ValidateUserPassword(accountID, userID, password string) (bool, error) {
+	f.reads++
 	if f.validateErr != nil {
 		return false, f.validateErr
 	}
@@ -142,7 +155,7 @@ func TestBasicAuth(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newFakeStore()
 			store.passwords[key(accountID, userID)] = "secret"
-			store.activities[key(accountID, userID)] = user.Activity{ID: userID, Locked: tc.locked}
+			store.activities[key(accountID, userID)] = user.Activity{ID: userID, Locked: tc.locked, LockedAt: time.Now()}
 			auth := NewAuth(AuthConfig{BasicAuth: true, Store: store, Logger: testLogger()})
 
 			called := false
@@ -185,7 +198,7 @@ func TestBasicOrBearer_Basic(t *testing.T) {
 	})
 
 	t.Run("locked", func(t *testing.T) {
-		store.activities[key(accountID, userID)] = user.Activity{ID: userID, Locked: true}
+		store.activities[key(accountID, userID)] = user.Activity{ID: userID, Locked: true, LockedAt: time.Now()}
 		called := false
 		r := ctxReq(accountID, accountID, userID)
 		r.Header.Set("authorization", basicHeader("auth-user@test.local", "secret"))
@@ -223,10 +236,12 @@ func TestBearerTrust(t *testing.T) {
 }
 
 func TestRequireSuperAdmin(t *testing.T) {
-	accountPK, _, _, token := makeAccountUserToken(t, nil, 60)
-	auth := NewAuth(AuthConfig{Logger: testLogger(), TrustedAccounts: []string{accountPK}})
+	accountPK, userPK, u, token := makeAccountUserToken(t, nil, 60)
+	store := newFakeStore()
+	store.usersByPubKey[key(accountPK, userPK)] = u
+	auth := NewAuth(AuthConfig{Logger: testLogger(), Store: store, TrustedAccounts: []string{accountPK}})
 
-	t.Run("admin account allowed", func(t *testing.T) {
+	t.Run("user of the admin account allowed", func(t *testing.T) {
 		called := false
 		r := ctxReq(accountPK, accountPK, "")
 		r.Header.Set("authorization", "Bearer "+token)
@@ -246,19 +261,31 @@ func TestRequireSuperAdmin(t *testing.T) {
 		assert.Equal(t, http.StatusForbidden, rr.Code)
 		assert.False(t, called)
 	})
+
+	t.Run("without a store every caller forbidden", func(t *testing.T) {
+		bare := NewAuth(AuthConfig{Logger: testLogger(), TrustedAccounts: []string{accountPK}})
+		called := false
+		r := ctxReq(accountPK, accountPK, "")
+		r.Header.Set("authorization", "Bearer "+token)
+		rr := httptest.NewRecorder()
+		bare.RequireSuperAdmin(accountPK, okHandler(&called)).ServeHTTP(rr, r)
+		assert.Equal(t, http.StatusForbidden, rr.Code)
+		assert.False(t, called)
+	})
 }
 
 func TestRequireRole(t *testing.T) {
 	const adminAccountID = "ADMIN-ACCT"
 
-	t.Run("super admin allowed without store lookup", func(t *testing.T) {
-		accountPK, _, _, token := makeAccountUserToken(t, nil, 60)
-		// Caller is in the ADMIN account (accountID == adminAccountID). We model
-		// that by using the ADMIN account's own keypair as the account.
-		auth := NewAuth(AuthConfig{Logger: testLogger(), TrustedAccounts: []string{accountPK}})
+	t.Run("user of the admin account allowed whatever its role", func(t *testing.T) {
+		accountPK, userPK, u, token := makeAccountUserToken(t, nil, 60)
+		// Caller is in the ADMIN account (accountID == adminAccountID); the
+		// token is validated against the account public key.
+		store := newFakeStore()
+		store.usersByPubKey[key(adminAccountID, userPK)] = u
+		auth := NewAuth(AuthConfig{Logger: testLogger(), Store: store, TrustedAccounts: []string{accountPK}})
 		called := false
 		r := ctxReq(adminAccountID, accountPK, "")
-		// The token's issuer must match the account public key used to validate.
 		r.Header.Set("authorization", "Bearer "+token)
 		rr := httptest.NewRecorder()
 		auth.RequireRole(adminAccountID, user.RoleAdministrator, okHandler(&called)).ServeHTTP(rr, r)
@@ -295,4 +322,188 @@ func TestRequireRole(t *testing.T) {
 		assert.Equal(t, http.StatusForbidden, rr.Code)
 		assert.False(t, called)
 	})
+}
+
+// TestWrappersRefuseAgentsAndServices: an identity on record without an
+// e-mail address (an agent or a service, as the admin store's fallback
+// returns them) never passes a wrapper, whatever its roles or account, and
+// neither does a key that no record holds.
+func TestWrappersRefuseAgentsAndServices(t *testing.T) {
+	kp, err := nkeys.CreateAccount()
+	require.NoError(t, err)
+	accountPK, err := kp.PublicKey()
+	require.NoError(t, err)
+	machine := func(roles []string) (*user.User, string) {
+		ukp, err := nkeys.CreateUser()
+		require.NoError(t, err)
+		pk, err := ukp.PublicKey()
+		require.NoError(t, err)
+		u := &user.User{UserBase: user.UserBase{PublicKey: pk, Roles: roles, AccountID: accountPK}}
+		u.Claims = jwt.NewUserClaims(pk)
+		tok, err := user.NewUserToken(u, 60, kp)
+		require.NoError(t, err)
+		return u, tok.String()
+	}
+	store := newFakeStore()
+	adminAgent, adminAgentToken := machine([]string{user.RoleAdministrator})
+	store.usersByPubKey[key(accountPK, adminAgent.PublicKey)] = adminAgent
+	plain, plainToken := machine(nil)
+	store.usersByPubKey[key(accountPK, plain.PublicKey)] = plain
+	_, unknownToken := machine([]string{user.RoleAdministrator})
+	auth := NewAuth(AuthConfig{Logger: testLogger(), Store: store, TrustedAccounts: []string{accountPK}})
+
+	wrappers := map[string]func(http.HandlerFunc) http.HandlerFunc{
+		"RequireSuperAdmin": func(h http.HandlerFunc) http.HandlerFunc { return auth.RequireSuperAdmin(accountPK, h) },
+		"RequireAdmin tenant": func(h http.HandlerFunc) http.HandlerFunc {
+			return auth.RequireAdmin("ADMIN-ACCT", h)
+		},
+		"RequireAdmin admin account": func(h http.HandlerFunc) http.HandlerFunc { return auth.RequireAdmin(accountPK, h) },
+		"RequireRole": func(h http.HandlerFunc) http.HandlerFunc {
+			return auth.RequireRole("ADMIN-ACCT", user.RoleAdministrator, h)
+		},
+	}
+	for name, wrap := range wrappers {
+		for caller, token := range map[string]string{"administrator machine": adminAgentToken, "machine": plainToken, "not on record": unknownToken} {
+			t.Run(name+"/"+caller, func(t *testing.T) {
+				called := false
+				r := ctxReq(accountPK, accountPK, "")
+				r.Header.Set("authorization", "Bearer "+token)
+				rr := httptest.NewRecorder()
+				wrap(okHandler(&called)).ServeHTTP(rr, r)
+				// A key no record holds fails the bearer check itself.
+				want := http.StatusForbidden
+				if caller == "not on record" {
+					want = http.StatusUnauthorized
+				}
+				assert.Equal(t, want, rr.Code)
+				assert.False(t, called)
+			})
+		}
+	}
+}
+
+// lookupOnly is an IdentityLookup and nothing more, as a service that is
+// handed the admin's identities but no sign-in store has.
+type lookupOnly struct{ ids map[string]*user.User }
+
+func (l lookupOnly) GetUserByPublicKey(accountID, publicKey string) (*user.User, error) {
+	if u, ok := l.ids[key(accountID, publicKey)]; ok {
+		return u, nil
+	}
+	return &user.User{}, nil
+}
+
+// TestBearerAsksIdentities: with Identities a bearer is refused (401, the
+// usual body) without an expiry, for a subject no record holds, and when
+// issued before the identity's TokensValidAfter; one issued in that very
+// second passes. Bearer and BasicOrBearer check alike. Without Identities
+// the check is as before.
+func TestBearerAsksIdentities(t *testing.T) {
+	kp, err := nkeys.CreateAccount()
+	require.NoError(t, err)
+	accountPK, err := kp.PublicKey()
+	require.NoError(t, err)
+	u, _, err := user.NewUser(&user.UserConfig{Email: "bearer@example.com", AccountID: accountPK}, kp)
+	require.NoError(t, err)
+	gone, _, err := user.NewUser(&user.UserConfig{Email: "gone@example.com", AccountID: accountPK}, kp)
+	require.NoError(t, err)
+	at := func(b *user.UserBase, iat time.Time, exp time.Time) string {
+		c := jwt.NewUserClaims(b.PublicKey)
+		c.IssuedAt = iat.Unix()
+		if !exp.IsZero() {
+			c.Expires = exp.Unix()
+		}
+		// Encode overwrites IssuedAt with now; a token of an earlier
+		// second is made by hand from the claims' own encoding.
+		tok, err := encodeAt(c, kp, iat)
+		require.NoError(t, err)
+		return tok
+	}
+	now := time.Now().Truncate(time.Second)
+	hour := now.Add(time.Hour)
+	ids := lookupOnly{ids: map[string]*user.User{key(accountPK, u.PublicKey): u}}
+
+	call := func(auth *Auth, wrap func(*Auth, http.HandlerFunc) http.HandlerFunc, token string) (int, string) {
+		called := false
+		r := ctxReq(accountPK, accountPK, "")
+		r.Header.Set("authorization", "Bearer "+token)
+		rr := httptest.NewRecorder()
+		wrap(auth, okHandler(&called))(rr, r)
+		assert.Equal(t, rr.Code == http.StatusOK, called)
+		return rr.Code, rr.Body.String()
+	}
+	wrappers := map[string]func(*Auth, http.HandlerFunc) http.HandlerFunc{
+		"Bearer":        (*Auth).Bearer,
+		"BasicOrBearer": (*Auth).BasicOrBearer,
+	}
+	for name, wrap := range wrappers {
+		t.Run(name, func(t *testing.T) {
+			u.TokensValidAfter = 0
+			auth := NewAuth(AuthConfig{Logger: testLogger(), Identities: ids, TrustedAccounts: []string{accountPK}})
+			code, _ := call(auth, wrap, at(&u.UserBase, now, hour))
+			assert.Equal(t, http.StatusOK, code, "on record, with an expiry")
+
+			code, body := call(auth, wrap, at(&u.UserBase, now, time.Time{}))
+			assert.Equal(t, http.StatusUnauthorized, code, "no expiry")
+			assert.Equal(t, unauthorized+"\n", body)
+
+			code, _ = call(auth, wrap, at(&gone.UserBase, now, hour))
+			assert.Equal(t, http.StatusUnauthorized, code, "not on record")
+
+			u.TokensValidAfter = now.Unix()
+			code, _ = call(auth, wrap, at(&u.UserBase, now.Add(-time.Second), hour))
+			assert.Equal(t, http.StatusUnauthorized, code, "issued before the not-before")
+			code, _ = call(auth, wrap, at(&u.UserBase, now, hour))
+			assert.Equal(t, http.StatusOK, code, "issued in the not-before's second")
+			u.TokensValidAfter = 0
+
+			plain := NewAuth(AuthConfig{Logger: testLogger(), TrustedAccounts: []string{accountPK}})
+			code, _ = call(plain, wrap, at(&gone.UserBase, now, time.Time{}))
+			assert.Equal(t, http.StatusOK, code, "without Identities: as before")
+		})
+	}
+
+	// A Store serves as Identities, through AuthConfig and SetStore alike.
+	store := newFakeStore()
+	byStore := NewAuth(AuthConfig{Logger: testLogger(), Store: store, TrustedAccounts: []string{accountPK}})
+	code, _ := call(byStore, (*Auth).Bearer, at(&u.UserBase, now, hour))
+	assert.Equal(t, http.StatusUnauthorized, code, "the store has no record of it")
+	store.usersByPubKey[key(accountPK, u.PublicKey)] = u
+	code, _ = call(byStore, (*Auth).Bearer, at(&u.UserBase, now, hour))
+	assert.Equal(t, http.StatusOK, code)
+	later := NewAuth(AuthConfig{Logger: testLogger(), TrustedAccounts: []string{accountPK}})
+	later.SetStore(newFakeStore())
+	code, _ = call(later, (*Auth).Bearer, at(&u.UserBase, now, hour))
+	assert.Equal(t, http.StatusUnauthorized, code, "SetStore sets Identities")
+}
+
+// encodeAt signs the claims as Encode does, with the issue time iat in
+// place of now.
+func encodeAt(c *jwt.UserClaims, kp nkeys.KeyPair, iat time.Time) (string, error) {
+	tok, err := c.Encode(kp)
+	if err != nil {
+		return "", err
+	}
+	parts := strings.Split(tok, ".")
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var payload map[string]any
+	if err := dec.Decode(&payload); err != nil {
+		return "", err
+	}
+	payload["iat"] = iat.Unix()
+	raw, err = json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	signing := parts[0] + "." + base64.RawURLEncoding.EncodeToString(raw)
+	sig, err := kp.Sign([]byte(signing))
+	if err != nil {
+		return "", err
+	}
+	return signing + "." + base64.RawURLEncoding.EncodeToString(sig), nil
 }

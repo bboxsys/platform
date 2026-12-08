@@ -40,7 +40,8 @@ const (
 // segment prefixes ("*" matches any one segment, a template segment
 // included). They cover the assistant itself, credential minting (a GET
 // that creates a NATS user and returns its seed), sign-in and sign-out,
-// OAuth and OIDC redirects, invitation tokens, the account JWT routes,
+// OAuth and OIDC redirects, invitations (the list and the create answer
+// their tokens, and every route below holds one), the account JWT routes,
 // and the unauthenticated bootstrap. Every operation tagged
 // aiDeniedTag in the OpenAPI document is denied as well.
 var aiDeniedRoutes = []string{
@@ -51,10 +52,11 @@ var aiDeniedRoutes = []string{
 	"/api/v1/logout",
 	"/api/v1/register",
 	"/api/v1/users/*/token",
+	"/api/v1/users/*/revoke-sessions",
 	"/api/v1/oauth",
 	"/api/v1/oidc/*/authorize",
 	"/api/v1/oidc/*/callback",
-	"/api/v1/invitations/*",
+	"/api/v1/invitations",
 	"/jwt",
 	"/serviceendpoints",
 	// Telegram link codes and TOTP (docs/TELEGRAM.md).
@@ -151,7 +153,7 @@ func (adminServer *AdminServer) StartAI(opts AIOptions) error {
 	if opts.ModelGateway != nil {
 		mg := *opts.ModelGateway
 		if mg.Token == nil {
-			mg.Token = newAIGatewayTokens(adminServer.mintAIGatewayToken).Token
+			mg.Token = adminServer.aiGatewayToken
 		}
 		opts.ModelGateway = &mg
 	}
@@ -273,6 +275,7 @@ func (adminServer *AdminServer) closeAI() {
 			adminServer.Logger.ErrorE().Err(err).Msg("error closing ai instance")
 		}
 	}
+	adminServer.closeAISession()
 }
 
 // aiRecordPrefixes are the scoped prefixes ({accountID}:{prefix}:...) of

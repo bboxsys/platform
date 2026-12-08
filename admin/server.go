@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,14 +36,21 @@ import (
 type AdminServer struct {
 	uiFS fs.FS
 	*server.Server
-	st                        *Store
-	auth                      *Auth
-	operatorID                string
-	adminAccountID            string
-	intermediateCA            *pki.Intermediate
-	tokenMinutes              int
-	mu                        sync.Mutex
-	serviceCredentialsMu      sync.Mutex
+	st                   *Store
+	auth                 *Auth
+	operatorID           string
+	adminAccountID       string
+	intermediateCA       *pki.Intermediate
+	tokenMinutes         int
+	mu                   sync.Mutex
+	serviceCredentialsMu sync.Mutex
+	// accountClaimsMu orders the read, change and signing of an account's
+	// JWT by revokeIdentity.
+	accountClaimsMu sync.Mutex
+	// aiSession keeps the assistant's gateway identity's credentials
+	// (ai_gateway.go); nil until first used.
+	aiSession                 *ServiceSession
+	aiSessionMu               sync.Mutex
 	ready                     bool
 	googleOAuth               *GoogleOAuth
 	oauthConfig               *OAuthConfig
@@ -57,6 +65,7 @@ type AdminServer struct {
 	aiUsageStore              *AIUsageStore
 	aiUsageStopChan           chan struct{}
 	monitoringPort            int
+	monitoringHost            string
 	configPersist             func(key string, value interface{})
 	branding                  Branding
 	collectors                *Collectors
@@ -94,6 +103,8 @@ func (adminServer *AdminServer) Ready() bool {
 }
 
 func (adminServer *AdminServer) Close() {
+	// No renewal of the assistant's identity runs while the store closes.
+	adminServer.closeAISession()
 	// Before the collectors: the gateway's default connections are theirs.
 	adminServer.closeAssistantGateway()
 	adminServer.closeNATSAPI()
@@ -181,11 +192,13 @@ func (adminServer *AdminServer) GetOperatorJWT() (string, error) {
 	return operator.Token, nil
 }
 
-// This is for bootstrapping services - e.g. queue server
-// Account -> User
-// the user is created and stored in datastore but credentials are not stored.
-// returns JWT, seed, error
-// This should potentially include other data such as certs, trustedAccounts, etc.
+// ServiceCredentials is for bootstrapping services (the queue server, a
+// product's own services): the service identity serviceName of the
+// account accountName, both made on first use, with its seed and a JWT
+// minted now that expires after ServiceJWTLifetime (Credentials.Expires);
+// its nkey and permissions are kept. Every account is a trusted account of
+// the answer. A process that keeps a connection or a bearer for longer
+// uses NewServiceSession, which renews it.
 func (adminServer *AdminServer) ServiceCredentials(accountName string, serviceName string) (*user.Credentials, error) {
 	// Serialize get-or-create so concurrent callers (e.g. two
 	// services' bootstrap goroutines both calling with the same
@@ -228,13 +241,15 @@ func (adminServer *AdminServer) ServiceCredentials(accountName string, serviceNa
 	credentials.AddTrustedAccount(sc.AccountID)
 	credentials.JWT = sc.JWT
 	credentials.Seed = sc.Seed
+	credentials.Expires = sc.Expires
 	return &credentials, nil
 }
 
 // serviceCredentialsForAccount returns the NATS credentials of the named
-// service user in an existing account, creating the user on first use. It
-// does not fill TrustedAccounts; ServiceCredentials does that for services
-// that also authenticate HTTP requests.
+// service user in an existing account, creating the user on first use,
+// with a JWT minted now (mintServiceToken). It does not fill
+// TrustedAccounts; ServiceCredentials does that for services that also
+// authenticate HTTP requests.
 func (adminServer *AdminServer) serviceCredentialsForAccount(accountID string, serviceName string) (*user.Credentials, error) {
 	credentials := &user.Credentials{AccountID: accountID}
 	var service *user.Service
@@ -257,7 +272,12 @@ func (adminServer *AdminServer) serviceCredentialsForAccount(accountID string, s
 			return credentials, err
 		}
 	}
-	credentials.JWT = service.Token
+	token, expires, err := adminServer.mintServiceToken(accountID, service)
+	if err != nil {
+		return credentials, err
+	}
+	credentials.JWT = token
+	credentials.Expires = expires
 	credentials.Seed = service.Seed
 	return credentials, nil
 }
@@ -375,9 +395,14 @@ func (adminServer *AdminServer) AgentConfiguration(aco *user.AgentConfigurationO
 	ac.Name = agent.Name
 	ac.Kind = agent.Kind
 	ac.Transports, ac.AdminURL = agentTransports(serviceEndpoints, agent.Kind)
-	// Registration hands out the stored token, which does not expire;
-	// pairing, sign-in and renewal issue expiring ones.
-	ac.JWT = agent.Token
+	// Registration, like pairing, sign-in and renewal, hands out a JWT
+	// minted now that expires after the agent kind's lifetime.
+	token, expires, err := adminServer.issueAgentJWT(account.ID, agent)
+	if err != nil {
+		return &ac, err
+	}
+	ac.JWT = token
+	ac.JWTExpiresAt = expires
 	ac.Seed = agent.Seed
 	if err := adminServer.addAgentTLS(&ac, aco.Hostname); err != nil {
 		return &ac, err
@@ -630,6 +655,8 @@ func NewAdminServer(options *server.ServerOptions) (*AdminServer, error) {
 	// now; the controller fetches the new JWTs, or hears of them through
 	// PushAccountClaims when it is already running.
 	adminServer.migrateAccountsJetStream()
+	// No record keeps a signed JWT: stored tokens of earlier versions go.
+	adminServer.clearStoredTokens()
 	return adminServer, nil
 }
 
@@ -715,6 +742,11 @@ func (adminServer *AdminServer) AddHandlers() {
 	/////////////////////////////////////////////////////////////////////////////////////////
 	adminServer.Router.HandleFunc("/api/v1/users", adminServer.auth.RequireAdmin(adminAccountID, adminServer.GetUsers)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/users", adminServer.auth.RequireAdmin(adminAccountID, adminServer.NewUser)).Methods("POST")
+	// The caller's own credentials file (registered before {userID}).
+	adminServer.Router.HandleFunc("/api/v1/users/me/credentials", adminServer.auth.Bearer(adminServer.MyCredentials)).Methods("POST")
+	// Revoking sessions (tag Auth): the caller's own before {userID}.
+	adminServer.Router.HandleFunc("/api/v1/users/me/revoke-sessions", adminServer.auth.Bearer(adminServer.RevokeMySessions)).Methods("POST")
+	adminServer.Router.HandleFunc("/api/v1/users/{userID}/revoke-sessions", adminServer.auth.RequireAdmin(adminAccountID, adminServer.RevokeUserSessions)).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/users/{userID}", adminServer.auth.RequireAdmin(adminAccountID, adminServer.DeleteUser)).Methods("DELETE")
 
 	adminServer.Router.HandleFunc("/api/v1/users/{userID}", adminServer.auth.RequireAdmin(adminAccountID, adminServer.GetUser)).Methods("GET")
@@ -753,6 +785,7 @@ func (adminServer *AdminServer) AddHandlers() {
 	adminServer.Router.HandleFunc("/api/v1/services", adminServer.auth.RequireAdmin(adminAccountID, adminServer.GetServices)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/services", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.NewService)).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/services/{id}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.DeleteService)).Methods("DELETE")
+	adminServer.Router.HandleFunc("/api/v1/services/{id}/credentials", adminServer.auth.RequireAdmin(adminAccountID, adminServer.ServiceCredentialsFile)).Methods("POST")
 
 	/////////////////////////////////////////////////////////////////////////////////////////
 	// Agent pairing, sign-in and renewal (pairing.go). Pair and sign-in
@@ -889,9 +922,14 @@ func (adminServer *AdminServer) AddHandlers() {
 	/////////////////////////////////////////////////////////////////////////////////////////
 	adminServer.Router.HandleFunc("/api/v1/invitations", adminServer.auth.RequireAdmin(adminAccountID, adminServer.CreateInvitation)).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/invitations", adminServer.auth.RequireAdmin(adminAccountID, adminServer.GetInvitations)).Methods("GET")
-	adminServer.Router.HandleFunc("/api/v1/invitations/{token}", adminServer.GetInvitationByToken).Methods("GET")
-	adminServer.Router.HandleFunc("/api/v1/invitations/{token}/accept", adminServer.AcceptInvitation).Methods("POST")
-	adminServer.Router.HandleFunc("/api/v1/invitations/{token}", adminServer.auth.RequireAdmin(adminAccountID, adminServer.RevokeInvitation)).Methods("DELETE")
+	// The token in the body; fixed paths before the templated ones.
+	adminServer.Router.HandleFunc("/api/v1/invitations/lookup", adminServer.LookupInvitation).Methods("POST")
+	adminServer.Router.HandleFunc("/api/v1/invitations/redeem", adminServer.RedeemInvitation).Methods("POST")
+	// Deprecated: the token in the path.
+	adminServer.Router.HandleFunc("/api/v1/invitations/{invitation}", adminServer.GetInvitationByToken).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/invitations/{invitation}/accept", adminServer.AcceptInvitation).Methods("POST")
+	// {invitation} is the invitation's id.
+	adminServer.Router.HandleFunc("/api/v1/invitations/{invitation}", adminServer.auth.RequireAdmin(adminAccountID, adminServer.RevokeInvitation)).Methods("DELETE")
 
 	/////////////////////////////////////////////////////////////////////////////////////////
 	// Log Management (super admin only)
@@ -1031,6 +1069,8 @@ func (adminServer *AdminServer) InitLogStore(location string, maxEntries int) er
 // SetMonitoringPort sets the NATS monitoring port for the admin server to proxy.
 func (adminServer *AdminServer) SetMonitoringPort(port int) {
 	adminServer.Logger.InfoE().Int("port", port).Msg("setting monitoring port")
+	adminServer.mu.Lock()
+	defer adminServer.mu.Unlock()
 	adminServer.monitoringPort = port
 }
 
@@ -1087,10 +1127,17 @@ func (adminServer *AdminServer) GetBaseStore() *store.Store {
 // Operators
 // //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 func (adminServer *AdminServer) GetOperators(w http.ResponseWriter, r *http.Request) {
-	var wg sync.WaitGroup
-	w.Header().Set("Content-Type", "application/json")
-	adminServer.st.GetOperatorsStream(w, &wg)
-	wg.Wait()
+	operators, err := adminServer.st.GetOperators()
+	if err != nil {
+		adminServer.Logger.ErrorE().Err(err).Msg("getOperators: error getting operators")
+		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
+		return
+	}
+	out := make([]OperatorView, 0, len(*operators))
+	for _, o := range *operators {
+		out = append(out, operatorView(o))
+	}
+	writeJSONBody(w, http.StatusOK, out)
 }
 
 // //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1270,6 +1317,116 @@ func accountView(a user.Account) AccountView {
 	}
 }
 
+// OperatorView is a user.Operator as the routes answer it: no seed and no
+// token.
+type OperatorView struct {
+	ID        string              `json:"id"`
+	CreatedAt time.Time           `json:"created_at"`
+	Name      string              `json:"name"`
+	PublicKey string              `json:"public_key"`
+	Claims    *jwt.OperatorClaims `json:"claims"`
+}
+
+func operatorView(o user.Operator) OperatorView {
+	return OperatorView{ID: o.ID, CreatedAt: o.CreatedAt, Name: o.Name, PublicKey: o.PublicKey, Claims: o.Claims}
+}
+
+// IdentityView is a user.UserBase as the routes answer it: no seed and no
+// stored token. Only the credentials routes, pairing and sign-in answer
+// those.
+type IdentityView struct {
+	ID          string                `json:"id"`
+	CreatedAt   time.Time             `json:"created_at"`
+	Roles       []string              `json:"roles"`
+	PublicKey   string                `json:"publicKey"`
+	Claims      *jwt.UserClaims       `json:"claims"`
+	AccountID   string                `json:"account_id"`
+	Permissions *user.NATSPermissions `json:"permissions,omitempty"`
+}
+
+func identityView(b user.UserBase) IdentityView {
+	return IdentityView{
+		ID:          b.ID,
+		CreatedAt:   b.CreatedAt,
+		Roles:       b.Roles,
+		PublicKey:   b.PublicKey,
+		Claims:      b.Claims,
+		AccountID:   b.AccountID,
+		Permissions: b.Permissions,
+	}
+}
+
+// UserView is a user.User without its seed and stored token.
+type UserView struct {
+	IdentityView
+	Email           string            `json:"email"`
+	FirstName       string            `json:"firstname"`
+	LastName        string            `json:"lastname"`
+	OAuthProvider   string            `json:"oauth_provider,omitempty"`
+	OAuthSubject    string            `json:"oauth_subject,omitempty"`
+	Picture         string            `json:"picture,omitempty"`
+	ProfilePhoto    string            `json:"profile_photo,omitempty"`
+	ThemePreference string            `json:"theme_preference,omitempty"`
+	Preferences     map[string]string `json:"preferences,omitempty"`
+}
+
+func userView(u *user.User) *UserView {
+	if u == nil {
+		return nil
+	}
+	return &UserView{
+		IdentityView:    identityView(u.UserBase),
+		Email:           u.Email,
+		FirstName:       u.FirstName,
+		LastName:        u.LastName,
+		OAuthProvider:   u.OAuthProvider,
+		OAuthSubject:    u.OAuthSubject,
+		Picture:         u.Picture,
+		ProfilePhoto:    u.ProfilePhoto,
+		ThemePreference: u.ThemePreference,
+		Preferences:     u.Preferences,
+	}
+}
+
+// ServiceView is a user.Service without its seed and stored token.
+type ServiceView struct {
+	IdentityView
+	Name string `json:"name"`
+}
+
+func serviceView(s *user.Service) ServiceView {
+	return ServiceView{IdentityView: identityView(s.UserBase), Name: s.Name}
+}
+
+// AgentView is a user.Agent without its seed and stored token.
+type AgentView struct {
+	IdentityView
+	HostID         string          `json:"host_id"`
+	Hostname       string          `json:"hostname"`
+	Name           string          `json:"name,omitempty"`
+	Kind           string          `json:"kind,omitempty"`
+	ManagedBy      string          `json:"managed_by,omitempty"`
+	ManagedSecrets []string        `json:"managed_secrets,omitempty"`
+	ManagedConfig  json.RawMessage `json:"managed_config,omitempty"`
+	PairedAt       time.Time       `json:"paired_at,omitzero"`
+	LastSeen       time.Time       `json:"last_seen,omitzero"`
+}
+
+func agentView(a *user.Agent) AgentView {
+	return AgentView{
+		IdentityView:   identityView(a.UserBase),
+		HostID:         a.HostID,
+		Hostname:       a.Hostname,
+		Name:           a.Name,
+		Kind:           a.Kind,
+		ManagedBy:      a.ManagedBy,
+		ManagedSecrets: a.ManagedSecrets,
+		ManagedConfig:  a.ManagedConfig,
+		PairedAt:       a.PairedAt,
+		LastSeen:       a.LastSeen,
+	}
+}
+
 // //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // nats-account-server endpoints
 // //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1322,7 +1479,8 @@ func (adminServer *AdminServer) GetUsers(w http.ResponseWriter, r *http.Request)
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		return
 	}
-	writeList(w, r, *users, func(a, b user.User) bool { return nameOrder(a.Email, a.ID, b.Email, b.ID) })
+	writeViews(w, r, *users, func(a, b user.User) bool { return nameOrder(a.Email, a.ID, b.Email, b.ID) },
+		func(u *user.User) UserView { return *userView(u) })
 }
 
 // NewUser godoc
@@ -1367,10 +1525,6 @@ func (adminServer *AdminServer) NewUser(w http.ResponseWriter, r *http.Request) 
 					return
 				}
 			}
-			type userResponse struct {
-				User user.User `json:"user"`
-				Seed string    `json:"seed"`
-			}
 			u, err := adminServer.st.NewUser(&userConfig)
 			if err != nil {
 				http.Error(w, server.InternalServerError, http.StatusInternalServerError)
@@ -1390,7 +1544,7 @@ func (adminServer *AdminServer) NewUser(w http.ResponseWriter, r *http.Request) 
 				adminServer.Logger.InfoE().Err(err).Msg("new user: error creating user activity")
 			}
 			w.WriteHeader(http.StatusCreated)
-			json.NewEncoder(w).Encode(u)
+			json.NewEncoder(w).Encode(userView(u))
 		}
 	}
 
@@ -1423,7 +1577,7 @@ func (adminServer *AdminServer) Register(w http.ResponseWriter, r *http.Request)
 		}
 
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(uu)
+		json.NewEncoder(w).Encode(userView(uu))
 	} else {
 		adminServer.Logger.WarnE().Str("userID", userID).Msg("register: basic auth not valid")
 		http.Error(w, server.Unauthorized, http.StatusUnauthorized)
@@ -1510,7 +1664,7 @@ func (adminServer *AdminServer) Logout(w http.ResponseWriter, r *http.Request) {
 			adminServer.Logger.InfoE().Str("userID", uu.ID).Err(err).Msg("logout: error updating user activity")
 		}
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(uu)
+		json.NewEncoder(w).Encode(userView(uu))
 		return
 	} else {
 		adminServer.Logger.WarnE().Str("userID", userID).Msg("logout: username/password not valid")
@@ -1524,6 +1678,16 @@ func (adminServer *AdminServer) CreateToken(w http.ResponseWriter, r *http.Reque
 	id := vars["userID"]
 	accountID := AccountIDFromContext(r.Context())
 	if ValidBasicAuthFromContext(r.Context()) {
+		// A token only for the user the password was checked for: the ID
+		// middleware takes a Basic request's user from the pair's e-mail
+		// alone, so the path, and the user header when one is sent, must
+		// name that same user.
+		header := r.Header.Get("X-Blackbox-UserID")
+		if id != UserIDFromContext(r.Context()) || (header != "" && header != id) {
+			adminServer.Logger.InfoE().Str("userID", UserIDFromContext(r.Context())).Msg("createtoken: refused for another user")
+			http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
+			return
+		}
 		uu, err := adminServer.st.GetUserByID(accountID, id)
 		if err != nil {
 			adminServer.Logger.ErrorE().Str("userID", id).Err(err).Msg("createtoken: error getting user from database")
@@ -1536,18 +1700,13 @@ func (adminServer *AdminServer) CreateToken(w http.ResponseWriter, r *http.Reque
 			http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 			return
 		}
-		token, err := user.NewUserToken(uu, adminServer.tokenMinutes, kp)
+		minted, err := uu.MintToken(kp, time.Duration(adminServer.tokenMinutes)*time.Minute)
 		if err != nil {
 			adminServer.Logger.ErrorE().Str("userID", id).Err(err).Msg("createtoken: error creating token")
 			http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 			return
 		}
-		err = adminServer.st.PutUser(accountID, uu)
-		if err != nil {
-			adminServer.Logger.ErrorE().Str("userID", id).Err(err).Msg("createtoken: error updating user in database")
-			http.Error(w, server.InternalServerError, http.StatusInternalServerError)
-			return
-		}
+		token := user.Token{Type: jwt.UserClaim, Subject: uu.PublicKey, Token: minted}
 		ip, ipv4 := getClientIPs(r)
 		activity := user.Activity{}
 		activity.ID = uu.ID
@@ -1572,11 +1731,15 @@ func (adminServer *AdminServer) DeleteUser(w http.ResponseWriter, r *http.Reques
 	vars := mux.Vars(r)
 	id := vars["userID"]
 	accountID := AccountIDFromContext(r.Context())
+	deleted, _ := adminServer.st.GetUserByID(accountID, id)
 	err := adminServer.st.DeleteUser(accountID, id)
 	if err != nil {
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		adminServer.Logger.ErrorE().Err(err).Msg("error deleting user")
 		return
+	}
+	if deleted != nil && deleted.ID == id {
+		adminServer.identityDeleted(accountID, IdentityKindUser, deleted.PublicKey)
 	}
 	adminServer.Logger.InfoE().Str("userID", id).Msg("user deleted")
 
@@ -1615,7 +1778,7 @@ func (adminServer *AdminServer) GetUser(w http.ResponseWriter, r *http.Request) 
 	}
 
 	type UserDetailResponse struct {
-		User     *user.User     `json:"user"`
+		User     *UserView      `json:"user"`
 		Activity *user.Activity `json:"activity,omitempty"`
 		// TOTPEnrolled tells an administrator whether there is a
 		// two-factor enrolment to reset (docs/TELEGRAM.md section 3).
@@ -1623,7 +1786,7 @@ func (adminServer *AdminServer) GetUser(w http.ResponseWriter, r *http.Request) 
 	}
 
 	response := UserDetailResponse{
-		User: u,
+		User: userView(u),
 	}
 	response.TOTPEnrolled, _ = adminServer.TOTPEnrolled(accountID, userID)
 	if activity.ID != "" {
@@ -1714,10 +1877,16 @@ func (adminServer *AdminServer) UploadProfilePhoto(w http.ResponseWriter, r *htt
 		return
 	}
 
-	u.ProfilePhoto = "data:image/jpeg;base64," + base64Photo
-	err = adminServer.st.PutUser(accountID, u)
+	u, err = adminServer.st.UpdateUser(accountID, u.ID, func(cur *user.User) error {
+		cur.ProfilePhoto = "data:image/jpeg;base64," + base64Photo
+		return nil
+	})
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("uploadProfilePhoto: error saving user")
+		if errors.Is(err, ErrUserNotFound) {
+			http.Error(w, "user not found", http.StatusNotFound)
+			return
+		}
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		return
 	}
@@ -1743,10 +1912,16 @@ func (adminServer *AdminServer) DeleteProfilePhoto(w http.ResponseWriter, r *htt
 		return
 	}
 
-	u.ProfilePhoto = ""
-	err = adminServer.st.PutUser(accountID, u)
+	_, err = adminServer.st.UpdateUser(accountID, u.ID, func(cur *user.User) error {
+		cur.ProfilePhoto = ""
+		return nil
+	})
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("deleteProfilePhoto: error saving user")
+		if errors.Is(err, ErrUserNotFound) {
+			http.Error(w, "user not found", http.StatusNotFound)
+			return
+		}
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		return
 	}
@@ -1818,6 +1993,10 @@ func (adminServer *AdminServer) ChangeUserPassword(w http.ResponseWriter, r *htt
 		return
 	}
 
+	// A new password ends every session, the caller's included.
+	if _, err := adminServer.revokeUserSessions(accountID, u); err != nil {
+		adminServer.Logger.ErrorE().Err(err).Str("userID", u.ID).Msg("changeUserPassword: ending the sessions failed")
+	}
 	adminServer.Logger.InfoE().Str("userID", userID).Msg("changeUserPassword: password changed")
 
 	w.Header().Set("Content-Type", "application/json")
@@ -1859,9 +2038,16 @@ func (adminServer *AdminServer) UpdateThemePreference(w http.ResponseWriter, r *
 		return
 	}
 
-	u.ThemePreference = req.ThemePreference
-	if err := adminServer.st.PutUser(accountID, u); err != nil {
+	u, err = adminServer.st.UpdateUser(accountID, u.ID, func(cur *user.User) error {
+		cur.ThemePreference = req.ThemePreference
+		return nil
+	})
+	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("updateThemePreference: error saving user")
+		if errors.Is(err, ErrUserNotFound) {
+			http.Error(w, "user not found", http.StatusNotFound)
+			return
+		}
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		return
 	}
@@ -1933,13 +2119,19 @@ func (adminServer *AdminServer) SetPreference(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if u.Preferences == nil {
-		u.Preferences = map[string]string{}
-	}
-	u.Preferences[key] = req.Value
-
-	if err := adminServer.st.PutUser(accountID, u); err != nil {
+	u, err = adminServer.st.UpdateUser(accountID, u.ID, func(cur *user.User) error {
+		if cur.Preferences == nil {
+			cur.Preferences = map[string]string{}
+		}
+		cur.Preferences[key] = req.Value
+		return nil
+	})
+	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("setPreference: error saving user")
+		if errors.Is(err, ErrUserNotFound) {
+			http.Error(w, "user not found", http.StatusNotFound)
+			return
+		}
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		return
 	}
@@ -1962,12 +2154,18 @@ func (adminServer *AdminServer) DeletePreference(w http.ResponseWriter, r *http.
 		return
 	}
 
-	if u.Preferences != nil {
-		delete(u.Preferences, key)
-	}
-
-	if err := adminServer.st.PutUser(accountID, u); err != nil {
+	u, err = adminServer.st.UpdateUser(accountID, u.ID, func(cur *user.User) error {
+		if cur.Preferences != nil {
+			delete(cur.Preferences, key)
+		}
+		return nil
+	})
+	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("deletePreference: error saving user")
+		if errors.Is(err, ErrUserNotFound) {
+			http.Error(w, "user not found", http.StatusNotFound)
+			return
+		}
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		return
 	}
@@ -2024,16 +2222,21 @@ func (adminServer *AdminServer) UnlockUser(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	if _, err := adminServer.st.GetUserByID(accountID, userID); err != nil {
+		http.Error(w, `{"error":"user not found"}`, http.StatusNotFound)
+		return
+	}
+	// A user without an activity record (the first administrator, an
+	// invited user) gets one.
 	activity, err := adminServer.st.GetActivity(accountID, userID)
 	if err != nil {
-		adminServer.Logger.ErrorE().Str("userID", userID).Err(err).Msg("unlockUser: error getting activity")
-		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
-		return
+		activity = user.Activity{ID: userID}
 	}
 
 	activity.Locked = false
 	activity.LockedAt = time.Time{}
 	activity.FailedLoginCount = 0
+	activity.FirstFailedLogin = time.Time{}
 	err = adminServer.st.PutActivity(accountID, activity)
 	if err != nil {
 		adminServer.Logger.ErrorE().Str("userID", userID).Err(err).Msg("unlockUser: error saving activity")
@@ -2136,7 +2339,7 @@ func (adminServer *AdminServer) GetServices(w http.ResponseWriter, r *http.Reque
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		return
 	}
-	writeList(w, r, *services, func(a, b user.Service) bool { return nameOrder(a.Name, a.ID, b.Name, b.ID) })
+	writeViews(w, r, *services, func(a, b user.Service) bool { return nameOrder(a.Name, a.ID, b.Name, b.ID) }, serviceView)
 }
 
 func (adminServer *AdminServer) NewService(w http.ResponseWriter, r *http.Request) {
@@ -2178,7 +2381,7 @@ func (adminServer *AdminServer) NewService(w http.ResponseWriter, r *http.Reques
 				adminServer.Logger.InfoE().Err(err).Msg("new user: error updating service activity")
 			}
 			w.WriteHeader(http.StatusCreated)
-			json.NewEncoder(w).Encode(u)
+			json.NewEncoder(w).Encode(serviceView(u))
 		}
 	}
 
@@ -2364,7 +2567,7 @@ func (adminServer *AdminServer) GetAgents(w http.ResponseWriter, r *http.Request
 		a := &(*agents)[i]
 		a.LastSeen = adminServer.st.agentLastSeen(accountID, a.PublicKey)
 	}
-	writeList(w, r, *agents, func(a, b user.Agent) bool { return nameOrder(a.DisplayName(), a.HostID, b.DisplayName(), b.HostID) })
+	writeViews(w, r, *agents, func(a, b user.Agent) bool { return nameOrder(a.DisplayName(), a.HostID, b.DisplayName(), b.HostID) }, agentView)
 }
 
 func (adminServer *AdminServer) NewAgent(w http.ResponseWriter, r *http.Request) {
@@ -2413,7 +2616,7 @@ func (adminServer *AdminServer) NewAgent(w http.ResponseWriter, r *http.Request)
 				adminServer.Logger.InfoE().Err(err).Msg("new user: error updating agent activity")
 			}
 			w.WriteHeader(http.StatusCreated)
-			json.NewEncoder(w).Encode(u)
+			json.NewEncoder(w).Encode(agentView(u))
 		}
 	}
 
@@ -2424,10 +2627,14 @@ func (adminServer *AdminServer) DeleteService(w http.ResponseWriter, r *http.Req
 	vars := mux.Vars(r)
 	id := vars["id"]
 	accountID := AccountIDFromContext(r.Context())
+	deleted, _ := adminServer.st.GetServiceByID(accountID, id)
 	if err := adminServer.st.DeleteService(accountID, id); err != nil {
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		adminServer.Logger.ErrorE().Err(err).Msg("error deleting service")
 		return
+	}
+	if deleted != nil && deleted.ID == id {
+		adminServer.identityDeleted(accountID, IdentityKindService, deleted.PublicKey)
 	}
 	adminServer.Logger.InfoE().Str("serviceID", id).Msg("service deleted")
 	w.WriteHeader(http.StatusNoContent)
@@ -2719,6 +2926,47 @@ func applyAPITokenUpdate(existing, update *APIToken) {
 	existing.UpdatedAt = time.Now()
 }
 
+// destinationChanges names the fields that say where a credential's secret
+// is sent and differ between the stored record and the updated one: id,
+// metadata.resource_type, metadata.endpoint, metadata.tags.ai_provider and
+// every metadata.tags.oidc_* key added, removed or changed, in that order.
+// Names only, never values.
+func destinationChanges(existing, updated *APIToken) []string {
+	var fields []string
+	if existing.ID != updated.ID {
+		fields = append(fields, "id")
+	}
+	if existing.Metadata.ResourceType != updated.Metadata.ResourceType {
+		fields = append(fields, "metadata.resource_type")
+	}
+	if existing.Metadata.Endpoint != updated.Metadata.Endpoint {
+		fields = append(fields, "metadata.endpoint")
+	}
+	if existing.Metadata.Tags["ai_provider"] != updated.Metadata.Tags["ai_provider"] {
+		fields = append(fields, "metadata.tags.ai_provider")
+	}
+	var oidc []string
+	for k := range existing.Metadata.Tags {
+		if strings.HasPrefix(k, "oidc_") {
+			oidc = append(oidc, k)
+		}
+	}
+	for k := range updated.Metadata.Tags {
+		if _, ok := existing.Metadata.Tags[k]; !ok && strings.HasPrefix(k, "oidc_") {
+			oidc = append(oidc, k)
+		}
+	}
+	slices.Sort(oidc)
+	for _, k := range oidc {
+		a, inA := existing.Metadata.Tags[k]
+		b, inB := updated.Metadata.Tags[k]
+		if inA != inB || a != b {
+			fields = append(fields, "metadata.tags."+k)
+		}
+	}
+	return fields
+}
+
 // createAPIToken validates and stores a new token in the given scope and
 // writes the 201 response. Name conflicts within the scope are rejected.
 func (adminServer *AdminServer) createAPIToken(w http.ResponseWriter, r *http.Request, scope APITokenScope, op string) {
@@ -2765,7 +3013,19 @@ func (adminServer *AdminServer) updateAPIToken(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
-	applyAPITokenUpdate(existing, update)
+	updated := *existing
+	applyAPITokenUpdate(&updated, update)
+	if existing.Token != "" && (update.Token == "" || update.Token == APITokenMaskedSecret) {
+		if fields := destinationChanges(existing, &updated); len(fields) > 0 {
+			adminServer.Logger.InfoE().Str("op", op).Str("name", existing.Name).Strs("fields", fields).Msg("apitoken: a change of destination without the secret refused")
+			writeJSONBody(w, http.StatusBadRequest, map[string]any{
+				"error":  "the secret is required to change where it is sent",
+				"fields": fields,
+			})
+			return
+		}
+	}
+	*existing = updated
 	if err := adminServer.st.PutAPIToken(accountID, existing); err != nil {
 		adminServer.writeAPITokenError(w, err, op)
 		return
@@ -3166,7 +3426,7 @@ func (adminServer *AdminServer) OAuthCreateAccount(w http.ResponseWriter, r *htt
 // login path -- local password and federated (OIDC) -- returns this one shape
 // so the response contract has a single source of truth.
 type SessionResponse struct {
-	User             *user.User                 `json:"user"`
+	User             *UserView                  `json:"user"`
 	Token            string                     `json:"token"`
 	Activity         user.Activity              `json:"activity"`
 	ServiceEndpoints map[string]ServiceEndpoint `json:"service_endpoints"`
@@ -3185,7 +3445,7 @@ func (adminServer *AdminServer) issueSession(u *user.User, r *http.Request, isNe
 	if err != nil {
 		return nil, err
 	}
-	token, err := u.CreateToken(adminServer.tokenMinutes, kp)
+	token, err := u.MintToken(kp, time.Duration(adminServer.tokenMinutes)*time.Minute)
 	if err != nil {
 		return nil, err
 	}
@@ -3218,8 +3478,8 @@ func (adminServer *AdminServer) issueSession(u *user.User, r *http.Request, isNe
 	}
 
 	return &SessionResponse{
-		User:             u,
-		Token:            token.Token,
+		User:             userView(u),
+		Token:            token,
 		Activity:         activity,
 		ServiceEndpoints: serviceEndpoints,
 		IsNewUser:        isNew,
@@ -3351,17 +3611,16 @@ func (adminServer *AdminServer) syncFederatedUser(conn *user.OIDCConnection, cla
 	// issuer from cross-linking on a shared (issuer, subject).
 	identity, foundKey, err := adminServer.st.ResolveFederatedIdentityScoped(provisionAccountID, conn.IssuerURL, claims.Subject)
 	if err == nil && identity != nil && identity.UserID != "" {
-		u, uerr := adminServer.st.GetUserByID(provisionAccountID, identity.UserID)
-		if uerr != nil {
-			return nil, false, uerr
-		}
-		if idpAuthoritative {
-			u.SetRoles(roles)
-		}
-		if claims.Picture != "" {
-			u.Picture = claims.Picture
-		}
-		if err := adminServer.st.PutUser(provisionAccountID, u); err != nil {
+		u, err := adminServer.st.UpdateUser(provisionAccountID, identity.UserID, func(cur *user.User) error {
+			if idpAuthoritative {
+				cur.SetRoles(roles)
+			}
+			if claims.Picture != "" {
+				cur.Picture = claims.Picture
+			}
+			return nil
+		})
+		if err != nil {
 			return nil, false, err
 		}
 		adminServer.linkFederatedIdentity(provisionAccountID, providerKey, foundKey, claims, u.ID)
@@ -3385,15 +3644,18 @@ func (adminServer *AdminServer) syncFederatedUser(conn *user.OIDCConnection, cla
 			if !claims.EmailVerified {
 				return nil, false, fmt.Errorf("identity provider has not verified email %s", claims.Email)
 			}
-			if idpAuthoritative {
-				existing.SetRoles(roles)
-			}
-			existing.OAuthProvider = providerKey
-			existing.OAuthSubject = claims.Subject
-			if claims.Picture != "" {
-				existing.Picture = claims.Picture
-			}
-			if err := adminServer.st.PutUser(existingAccount, existing); err != nil {
+			existing, err := adminServer.st.UpdateUser(existingAccount, existing.ID, func(cur *user.User) error {
+				if idpAuthoritative {
+					cur.SetRoles(roles)
+				}
+				cur.OAuthProvider = providerKey
+				cur.OAuthSubject = claims.Subject
+				if claims.Picture != "" {
+					cur.Picture = claims.Picture
+				}
+				return nil
+			})
+			if err != nil {
 				return nil, false, err
 			}
 			adminServer.linkFederatedIdentity(existingAccount, providerKey, "", claims, existing.ID)
@@ -3757,46 +4019,35 @@ func (adminServer *AdminServer) GetInvitations(w http.ResponseWriter, r *http.Re
 	})
 }
 
-// GET /api/v1/invitations/{token}
-// Get invitation details (public - no auth required)
-func (adminServer *AdminServer) GetInvitationByToken(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
+// Invitation tokens stay out of paths: POST /api/v1/invitations/lookup and
+// /redeem take the token in the body. The routes that hold it in the path,
+// GET /api/v1/invitations/{invitation} and POST .../{invitation}/accept,
+// still answer as the new ones do, with Deprecation: true, and name their
+// template in the access line instead of the path (logPath).
 
-	token := mux.Vars(r)["token"]
-	if token == "" {
-		http.Error(w, "token is required", http.StatusBadRequest)
-		return
-	}
+const (
+	invitationLookupLimit = 1 << 10
+	invitationRedeemLimit = 10 << 10
+	invitationPathLog     = "/api/v1/invitations/{invitation}"
+	invitationAcceptLog   = "/api/v1/invitations/{invitation}/accept"
+)
 
-	inv, err := adminServer.st.GetInvitationByToken(token)
-	if err != nil {
-		http.Error(w, "invitation not found", http.StatusNotFound)
-		return
-	}
-
-	// Check if expired
+// publicInvitation is what anyone holding an invitation's token may read
+// of it: no token.
+func (adminServer *AdminServer) publicInvitation(inv *user.Invitation) map[string]any {
 	if inv.IsPending() && inv.IsExpired() {
 		inv.Status = user.InvitationExpired
 	}
-
-	// Get account name for display
-	account, err := adminServer.st.GetAccountByID(inv.AccountID)
 	accountName := ""
-	if err == nil {
+	if account, err := adminServer.st.GetAccountByID(inv.AccountID); err == nil {
 		accountName = account.Name
 	}
-
-	// Get inviter name
-	inviter, err := adminServer.st.GetUserByID(inv.AccountID, inv.InvitedBy)
 	inviterName := ""
-	if err == nil {
+	if inviter, err := adminServer.st.GetUserByID(inv.AccountID, inv.InvitedBy); err == nil {
 		inviterName = fmt.Sprintf("%s %s", inviter.FirstName, inviter.LastName)
 	}
-
-	// Return public info (not the full invitation)
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	return map[string]any{
 		"id":              inv.ID,
-		"token":           inv.Token,
 		"account_id":      inv.AccountID,
 		"account_name":    accountName,
 		"invited_by_name": inviterName,
@@ -3804,21 +4055,109 @@ func (adminServer *AdminServer) GetInvitationByToken(w http.ResponseWriter, r *h
 		"roles":           inv.Roles,
 		"status":          inv.Status,
 		"expires_at":      inv.ExpiresAt,
-	})
+	}
 }
 
-// POST /api/v1/invitations/{token}/accept
-// Accept an invitation
-func (adminServer *AdminServer) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
+// lookupInvitation answers an invitation's public view by its token.
+func (adminServer *AdminServer) lookupInvitation(w http.ResponseWriter, token string) {
 	w.Header().Set("Content-Type", "application/json")
-
-	token := mux.Vars(r)["token"]
 	if token == "" {
 		http.Error(w, "token is required", http.StatusBadRequest)
 		return
 	}
-
 	inv, err := adminServer.st.GetInvitationByToken(token)
+	if err != nil {
+		http.Error(w, "invitation not found", http.StatusNotFound)
+		return
+	}
+	json.NewEncoder(w).Encode(adminServer.publicInvitation(inv))
+}
+
+// LookupInvitation serves POST /api/v1/invitations/lookup (public):
+// {"token"} in the body.
+func (adminServer *AdminServer) LookupInvitation(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Token string `json:"token"`
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, invitationLookupLimit))
+	if err != nil || json.Unmarshal(body, &req) != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	adminServer.lookupInvitation(w, req.Token)
+}
+
+// GetInvitationByToken serves the deprecated GET
+// /api/v1/invitations/{invitation}: the lookup with the token in the path.
+func (adminServer *AdminServer) GetInvitationByToken(w http.ResponseWriter, r *http.Request) {
+	logPath(r, invitationPathLog)
+	w.Header().Set("Deprecation", "true")
+	adminServer.lookupInvitation(w, mux.Vars(r)["invitation"])
+}
+
+// invitationRedemption is the body of a redemption. The token is read
+// only from the body of POST /api/v1/invitations/redeem.
+type invitationRedemption struct {
+	Token     string `json:"token"`
+	Email     string `json:"email"`
+	Password  string `json:"password"`
+	FirstName string `json:"firstname"`
+	LastName  string `json:"lastname"`
+}
+
+// RedeemInvitation serves POST /api/v1/invitations/redeem (public): the
+// token and the new user's details in the body, at most 10 KiB.
+func (adminServer *AdminServer) RedeemInvitation(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	var req invitationRedemption
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, invitationRedeemLimit))
+	if err != nil || json.Unmarshal(body, &req) != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if req.Token == "" {
+		http.Error(w, "token is required", http.StatusBadRequest)
+		return
+	}
+	adminServer.redeemInvitation(w, r, req)
+}
+
+// AcceptInvitation serves the deprecated POST
+// /api/v1/invitations/{invitation}/accept: the redemption with the token in
+// the path.
+func (adminServer *AdminServer) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
+	logPath(r, invitationAcceptLog)
+	w.Header().Set("Deprecation", "true")
+	w.Header().Set("Content-Type", "application/json")
+	token := mux.Vars(r)["invitation"]
+	if token == "" {
+		http.Error(w, "token is required", http.StatusBadRequest)
+		return
+	}
+	var req invitationRedemption
+	body, err := io.ReadAll(io.LimitReader(r.Body, invitationRedeemLimit))
+	if err != nil {
+		adminServer.Logger.ErrorE().Err(err).Msg("accept invitation: error reading body")
+		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
+		return
+	}
+	if inv, err := adminServer.st.GetInvitationByToken(token); err != nil || !inv.CanBeAccepted() {
+		// Answered by redeemInvitation before the body is read, as before.
+		adminServer.redeemInvitation(w, r, invitationRedemption{Token: token})
+		return
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	req.Token = token
+	adminServer.redeemInvitation(w, r, req)
+}
+
+// redeemInvitation creates the invited user, marks the invitation accepted
+// and answers the new session.
+func (adminServer *AdminServer) redeemInvitation(w http.ResponseWriter, r *http.Request, req invitationRedemption) {
+	inv, err := adminServer.st.GetInvitationByToken(req.Token)
 	if err != nil {
 		http.Error(w, "invitation not found", http.StatusNotFound)
 		return
@@ -3833,50 +4172,28 @@ func (adminServer *AdminServer) AcceptInvitation(w http.ResponseWriter, r *http.
 		return
 	}
 
-	const maxBodySize = 10 * 1024
-	limitedReader := io.LimitReader(r.Body, maxBodySize)
-	body, err := io.ReadAll(limitedReader)
-	if err != nil {
-		adminServer.Logger.ErrorE().Err(err).Msg("accept invitation: error reading body")
-		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
-		return
+	if req.Email == "" {
+		req.Email = inv.Email
 	}
 
-	var request struct {
-		Email     string `json:"email"`
-		Password  string `json:"password"`
-		FirstName string `json:"firstname"`
-		LastName  string `json:"lastname"`
-	}
-	if err := json.Unmarshal(body, &request); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
-		return
-	}
-
-	// Create user with password
-	if request.Email == "" {
-		request.Email = inv.Email
-	}
-
-	if request.Password == "" {
+	if req.Password == "" {
 		http.Error(w, "password is required", http.StatusBadRequest)
 		return
 	}
 
 	// Check if user already exists in this account
-	userID := fmt.Sprintf("%v:%v", inv.AccountID, request.Email)
+	userID := fmt.Sprintf("%v:%v", inv.AccountID, req.Email)
 	existingUser, _ := adminServer.st.GetUserByID(inv.AccountID, userID)
 	if existingUser != nil && existingUser.ID != "" {
 		http.Error(w, "user already exists in this account", http.StatusConflict)
 		return
 	}
 
-	// Create the user
 	u, err := adminServer.st.NewUser(&user.UserConfig{
-		Email:     request.Email,
-		FirstName: request.FirstName,
-		LastName:  request.LastName,
-		Password:  request.Password,
+		Email:     req.Email,
+		FirstName: req.FirstName,
+		LastName:  req.LastName,
+		Password:  req.Password,
 		Roles:     inv.Roles,
 		AccountID: inv.AccountID,
 	})
@@ -3886,14 +4203,12 @@ func (adminServer *AdminServer) AcceptInvitation(w http.ResponseWriter, r *http.
 		return
 	}
 
-	// Mark invitation as accepted
 	inv.Accept(u.ID)
 	if err := adminServer.st.UpdateInvitation(inv); err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("accept invitation: error updating invitation")
 	}
 
-	// Create login response
-	response, err := adminServer.createOAuthLoginResponse(u, r, false, "")
+	response, err := adminServer.issueSession(u, r, false, "")
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("accept invitation: error creating response")
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
@@ -3906,39 +4221,26 @@ func (adminServer *AdminServer) AcceptInvitation(w http.ResponseWriter, r *http.
 	json.NewEncoder(w).Encode(response)
 }
 
-// DELETE /api/v1/invitations/{token}
-// Revoke an invitation (requires admin role)
+// RevokeInvitation serves DELETE /api/v1/invitations/{invitation}: revokes
+// the invitation of the caller's account (for a super administrator the one
+// ?account_id= names, as the list) whose id is {invitation}. A value that is
+// no such id answers 404; it is never tried as a token.
 func (adminServer *AdminServer) RevokeInvitation(w http.ResponseWriter, r *http.Request) {
+	requested := r.URL.Query().Get("account_id")
+	logPath(r, invitationPathLog)
 	w.Header().Set("Content-Type", "application/json")
 
-	accountID := AccountIDFromContext(r.Context())
-	if accountID == "" {
+	if AccountIDFromContext(r.Context()) == "" {
 		http.Error(w, server.Unauthorized, http.StatusUnauthorized)
 		return
 	}
-
-	token := mux.Vars(r)["token"]
-	if token == "" {
-		http.Error(w, "token is required", http.StatusBadRequest)
-		return
-	}
-
-	inv, err := adminServer.st.GetInvitationByToken(token)
+	accountID := adminServer.resolveTargetAccountID(r, requested)
+	inv, err := adminServer.st.GetInvitationByID(accountID, mux.Vars(r)["invitation"])
 	if err != nil {
 		http.Error(w, "invitation not found", http.StatusNotFound)
 		return
 	}
 
-	// Admins from the admin account (super admins) can revoke any
-	// invitation; otherwise the invitation must belong to the caller's
-	// account. RequireAdmin has already ensured the caller has admin
-	// privileges either globally or within their own account.
-	if inv.AccountID != accountID && accountID != adminServer.AdminAccountID() {
-		http.Error(w, server.Unauthorized, http.StatusUnauthorized)
-		return
-	}
-
-	// Revoke the invitation
 	inv.Revoke()
 	if err := adminServer.st.UpdateInvitation(inv); err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("revoke invitation: error updating invitation")

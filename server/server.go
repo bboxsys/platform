@@ -160,10 +160,11 @@ func NewServer(options *ServerOptions) (*Server, error) {
 	errorLog := log.New(&tlsErrorFilter{output: log.Writer()}, "", log.LstdFlags)
 
 	server.Srv = &http.Server{
-		Addr:      server.ServerOptions.GetConnectionString(),
-		Handler:   server.addMiddlewareHandlers(),
-		TLSConfig: tlsConfig,
-		ErrorLog:  errorLog,
+		Addr:           server.ServerOptions.GetConnectionString(),
+		Handler:        server.addMiddlewareHandlers(),
+		TLSConfig:      tlsConfig,
+		ErrorLog:       errorLog,
+		MaxHeaderBytes: MaxHeaderBytes,
 	}
 	return &server, nil
 }
@@ -276,8 +277,7 @@ func (server *Server) addMiddlewareHandlers() http.Handler {
 	// it: a method missing here fails the browser's preflight with 405 and
 	// the request never reaches a handler or a log.
 	methodsOk := handlers.AllowedMethods([]string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
-	return handlers.CORS(originsOk, headersOk, methodsOk)(server.Router)
-	// Other Middleware
+	return APIHeaders(handlers.CORS(originsOk, headersOk, methodsOk)(server.Router))
 }
 
 var EndpointNotImplemented = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

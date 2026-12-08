@@ -40,13 +40,15 @@ func startGateway(c *config.Config, l *logger.Logger, adminServer *admin.AdminSe
 		HTTPPort:           c.V.GetInt("gateway_server.port"),
 		NATSAPIDescription: "model gateway API over NATS",
 	}
+	var session *admin.ServiceSession
 	if haveController && boolOr(c, "gateway_server.nats_api", true) {
 		acct, err := adminServer.Store().GetAccountByID(adminID)
 		if err != nil || acct.Name == "" {
 			l.ErrorE().Msg("gateway: the admin account was not found; serving HTTPS only")
-		} else if sc, err := adminServer.ServiceCredentials(acct.Name, gateway.ServiceName); err != nil {
+		} else if session, err = openSession(adminServer, acct.Name, gateway.ServiceName); err != nil {
 			l.ErrorE().Err(err).Msg("gateway: service credentials failed; serving HTTPS only")
 		} else {
+			sc := session.Credentials()
 			so.Messenger = true
 			so.MessengerServerURL = controllerURL(c)
 			so.MessengerAccountID = sc.AccountID
@@ -73,6 +75,9 @@ func startGateway(c *config.Config, l *logger.Logger, adminServer *admin.AdminSe
 	gw, err := gateway.NewServer(opts)
 	if err != nil {
 		l.Fatal(fmt.Sprintf("gateway: %v", err))
+	}
+	if session != nil {
+		session.Attach(gw.MessengerClient)
 	}
 	go gw.Start()
 	deadline := time.Now().Add(10 * time.Second)
