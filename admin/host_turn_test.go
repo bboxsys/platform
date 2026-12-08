@@ -39,7 +39,7 @@ func TestUserToken(t *testing.T) {
 		claims, err := user.ValidateUserToken(token, accountKey)
 		require.NoError(t, err, "signed and issued by the account")
 		assert.Equal(t, before.PublicKey, claims.Subject)
-		assert.Equal(t, accountKey, claims.IssuerAccount)
+		assert.Equal(t, accountKey, claims.Issuer)
 		for _, role := range []string{user.RoleUser, user.RoleAdministrator} {
 			assert.True(t, claims.Tags.Contains(role), "role %s", role)
 		}
