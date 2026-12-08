@@ -105,22 +105,57 @@ func OwnPublishSubjects(publicKey string) []string {
 
 // OwnPublishAllow binds a publish allow list to the identity with the
 // public key: every subject under sys.log. or sys.ai. goes and
-// OwnPublishSubjects(publicKey) comes in their place. An empty list (no
-// restriction) is returned as it is, and so is any list with an empty key:
-// removing subjects from it could leave it empty, which allows everything.
+// OwnPublishSubjects(publicKey) comes in their place. A log subject of the
+// key's own under one service name (sys.log.{service}.{publicKey}, no
+// wildcard) is kept, and then the wildcard log subject is not added: the
+// identity logs under that name alone (an agent's, AgentLogSubject). An
+// empty list (no restriction) is returned as it is, and so is any list
+// with an empty key: removing subjects from it could leave it empty, which
+// allows everything.
 func OwnPublishAllow(allow []string, publicKey string) []string {
 	if len(allow) == 0 || publicKey == "" {
 		return allow
 	}
 	out := make([]string, 0, len(allow)+4)
+	narrowed := false
 	for _, s := range allow {
+		if ownNamedLogSubject(s, publicKey) {
+			narrowed = true
+			out = appendMissing(out, s)
+			continue
+		}
 		if strings.HasPrefix(s, "sys.log.") || strings.HasPrefix(s, "sys.ai.") {
 			continue
 		}
 		out = append(out, s)
 	}
-	return appendMissing(out, OwnPublishSubjects(publicKey)...)
+	for _, s := range OwnPublishSubjects(publicKey) {
+		if narrowed && s == "sys.log.*."+publicKey {
+			continue
+		}
+		out = appendMissing(out, s)
+	}
+	return out
 }
+
+// ownNamedLogSubject reports whether s is sys.log.{service}.{publicKey}
+// with a service name and no wildcard.
+func ownNamedLogSubject(s, publicKey string) bool {
+	rest, ok := strings.CutPrefix(s, "sys.log.")
+	if !ok {
+		return false
+	}
+	name, key, ok := strings.Cut(rest, ".")
+	return ok && key == publicKey && name != "" && name != "*" && name != ">" && !strings.ContainsAny(name, "*> \t")
+}
+
+// AgentLogService is the service name an agent logs under (package host's
+// LogService), and AgentLogSubject the one log subject a restricted
+// agent's session JWT allows: it cannot log under a service's name.
+const AgentLogService = "agent"
+
+// AgentLogSubject is sys.log.agent.{publicKey}.
+func AgentLogSubject(publicKey string) string { return "sys.log." + AgentLogService + "." + publicKey }
 
 // UserPublishDeny are the subjects a user's JWT is denied when it has no
 // publish allow list: the log and AI usage subjects, whose last token names
@@ -196,7 +231,7 @@ func AgentSessionPermissions(p *NATSPermissions) *NATSPermissions {
 // that pairing, sign-in or renewal issues to the agent with the public
 // key: the agent's own, with AgentSessionPublishSubjects added to a
 // publish allow list that exists and its log and usage subjects bound to
-// the key (OwnPublishAllow), and AgentSessionSubscribeSubjects and
+// the key, its logs to AgentLogSubject alone (OwnPublishAllow), and AgentSessionSubscribeSubjects and
 // AgentConfigSubject(publicKey) (when publicKey is set) to a subscribe
 // allow list that exists. An unrestricted agent (nil or empty) stays
 // unrestricted, since it may use those subjects already. Deny lists are
@@ -212,7 +247,11 @@ func AgentSessionPermissionsFor(p *NATSPermissions, publicKey string) *NATSPermi
 		SubscribeDeny:  append([]string(nil), p.SubscribeDeny...),
 	}
 	if len(out.PublishAllow) > 0 {
-		out.PublishAllow = OwnPublishAllow(appendMissing(out.PublishAllow, AgentSessionPublishSubjects...), publicKey)
+		allow := appendMissing(out.PublishAllow, AgentSessionPublishSubjects...)
+		if publicKey != "" {
+			allow = appendMissing(allow, AgentLogSubject(publicKey))
+		}
+		out.PublishAllow = OwnPublishAllow(allow, publicKey)
 	}
 	if len(out.SubscribeAllow) > 0 {
 		if publicKey == "" {

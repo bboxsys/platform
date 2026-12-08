@@ -431,7 +431,10 @@ session's subjects to each allow list that exists: to publishing the
 admin API subjects of its own routes (`user.AgentSessionPublishSubjects`:
 GET agents, POST agents, GET secrets), the baseline every agent uses
 (`user.BaselinePublishSubjects`: replies, discovery and metrics) and its
-own log and usage subjects (`user.OwnPublishSubjects`); to subscribing the rotation notices, its own inbox
+own log and usage subjects (`user.OwnPublishSubjects`, with its logs
+under its own name alone: `user.AgentLogSubject`, `sys.log.agent.{key}`,
+so it never logs under a service's name); to subscribing the rotation
+notices, its own inbox
 `_INBOX.{key}.>` and its own `agents.config.{key}`. A subscribe allow
 list never keeps `_INBOX.>`: with every inbox an agent could read the
 replies sent to every other client of its account. The agent asks for

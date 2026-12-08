@@ -316,10 +316,33 @@ func TestOwnPublishSubjects(t *testing.T) {
 			t.Fatalf("an agent session publishes %s", s)
 		}
 	}
-	for _, s := range want {
+	// An agent logs under its own name alone: sys.log.agent.{key}, never a
+	// service's name.
+	agentWant := []string{AgentLogSubject(pk), "sys.ai.usage.*." + pk, "sys.ai.heartbeat.*." + pk, "sys.log.agent"}
+	for _, s := range agentWant {
 		if !slices.Contains(out.PublishAllow, s) {
 			t.Fatalf("an agent session lacks %s: %v", s, out.PublishAllow)
 		}
+	}
+	if slices.Contains(out.PublishAllow, "sys.log.*."+pk) {
+		t.Fatalf("an agent session logs under any name: %v", out.PublishAllow)
+	}
+	// Issued, the list stays as narrow (apply binds it again).
+	a, err := NewAgent(&UserConfig{HostID: "narrow", AccountID: accountID}, kp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := a.IssueToken(kp, AgentSessionPermissionsFor(&NATSPermissions{PublishAllow: []string{"api.y.>"}}, a.PublicKey), time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := []string(decode(t, tok).Permissions.Pub.Allow)
+	if !slices.Contains(pub, AgentLogSubject(a.PublicKey)) || slices.Contains(pub, "sys.log.*."+a.PublicKey) {
+		t.Fatalf("an agent's JWT publishes %v", pub)
+	}
+	// A named log subject of another key is dropped like any other.
+	if got := OwnPublishAllow([]string{"api.x.>", "sys.log.agent.UOTHER"}, pk); slices.Contains(got, "sys.log.agent.UOTHER") || !slices.Contains(got, "sys.log.*."+pk) {
+		t.Fatalf("OwnPublishAllow = %v", got)
 	}
 }
 

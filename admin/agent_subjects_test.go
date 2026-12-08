@@ -67,7 +67,10 @@ func TestAgentSessionSubjectsOnNATS(t *testing.T) {
 	for _, s := range []string{"api.admin_service.GET.agents", "api.admin_service.POST.agents", "api.admin_service.GET.secrets"} {
 		require.Empty(t, publish(s), s)
 	}
-	for _, s := range []string{"api.admin_service.GET.accounts", "api.admin_service.GET.logs", "api.admin_service.PUT.config", "api.admin_service.POST.users"} {
+	// Its logs go under its own name and key alone.
+	require.Empty(t, publish("sys.log.agent."+agent.PublicKey))
+	for _, s := range []string{"api.admin_service.GET.accounts", "api.admin_service.GET.logs", "api.admin_service.PUT.config", "api.admin_service.POST.users",
+		"sys.log.admin_server." + agent.PublicKey, "sys.log.knowledge_server." + agent.PublicKey, "sys.log.agent.UOTHERKEY"} {
 		v := publish(s)
 		require.True(t, strings.Contains(strings.ToLower(v), "permissions violation"), "%s: %q", s, v)
 	}

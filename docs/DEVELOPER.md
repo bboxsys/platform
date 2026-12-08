@@ -760,7 +760,9 @@ with JWT claims.
   with a publish allow list has its `sys.log.*` and `sys.ai.*` subjects
   replaced by `user.OwnPublishSubjects(publicKey)`: `sys.log.*.{pk}`,
   `sys.ai.usage.*.{pk}`, `sys.ai.heartbeat.*.{pk}`, and in v0.39.0 also
-  `sys.log.agent` (`user.OwnPublishAllow`). A user's JWT
+  `sys.log.agent` (`user.OwnPublishAllow`); an agent's session JWT
+  logs under `sys.log.agent.{pk}` alone (`user.AgentLogSubject`), never a
+  service's name. A user's JWT
   (`User.MintToken`, `UserBase.MintUserToken`: sign-in, `UserToken`, the
   user's credentials file) without a publish allow list is denied
   `sys.log.>` and `sys.ai.>` (`user.UserSessionPermissions`): a user
