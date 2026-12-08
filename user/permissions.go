@@ -95,12 +95,21 @@ func ReadOnlyAPIPermissions(services ...string) *NATSPermissions {
 }
 
 // Subjects an agent session needs beyond its own permissions: rotation
-// notices and replies to subscribe to, the admin API to call, and the
-// baseline every agent publishes on (its logs, request replies and body
-// pulls; docs/AGENT_PAIRING_AND_SECRETS.md).
+// notices and replies to subscribe to, and the baseline every agent
+// publishes on (its logs, request replies and body pulls) with the three
+// admin API subjects an agent's own routes need
+// (docs/AGENT_PAIRING_AND_SECRETS.md): GET agents (agents/me/secrets,
+// agents/me/config), POST agents (agents/renew) and GET secrets
+// (secrets/{name}/value). A natsapi subject carries only the first path
+// segment, so these also reach GET and POST /api/v1/agents, which the
+// admin's wrappers close to agents.
 var (
 	AgentSessionSubscribeSubjects = []string{"secrets.rotated.>", "_INBOX.>"}
-	AgentSessionPublishSubjects   = append(BaselinePublishSubjects(), "api.admin_service.>")
+	AgentSessionPublishSubjects   = append(BaselinePublishSubjects(),
+		"api.admin_service.GET.agents",
+		"api.admin_service.POST.agents",
+		"api.admin_service.GET.secrets",
+	)
 )
 
 // AgentConfigSubjectPrefix prefixes the notice that a managed agent's

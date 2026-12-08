@@ -162,7 +162,7 @@ func TestAgentSessionPermissions(t *testing.T) {
 		}
 		t.Fatalf("%v lacks %s", list, s)
 	}
-	want(out.PublishAllow, "api.admin_service.>")
+	want(out.PublishAllow, "api.admin_service.GET.agents")
 	want(out.PublishAllow, "api.x.GET.>")
 	want(out.SubscribeAllow, "secrets.rotated.>")
 	if len(out.SubscribeAllow) != 2 {
@@ -214,7 +214,7 @@ func TestAgentSessionPermissionsFor(t *testing.T) {
 		t.Fatal("an unrestricted agent stays unrestricted")
 	}
 	out := AgentSessionPermissionsFor(&NATSPermissions{PublishAllow: []string{"api.brian.>"}, SubscribeAllow: []string{"jobs.>", "_INBOX.>"}}, pk)
-	for _, s := range append(BaselinePublishSubjects(), "api.admin_service.>", "api.brian.>") {
+	for _, s := range append(BaselinePublishSubjects(), "api.admin_service.GET.agents", "api.brian.>") {
 		if !slices.Contains(out.PublishAllow, s) {
 			t.Fatalf("publish allow %v lacks %s", out.PublishAllow, s)
 		}
@@ -244,5 +244,22 @@ func TestAgentSessionPermissionsFor(t *testing.T) {
 	out = AgentSessionPermissions(&NATSPermissions{SubscribeAllow: []string{"jobs.>"}})
 	if slices.ContainsFunc(out.SubscribeAllow, func(s string) bool { return strings.HasPrefix(s, AgentConfigSubjectPrefix) }) {
 		t.Fatalf("a config subject without a key: %v", out.SubscribeAllow)
+	}
+}
+
+// TestAgentSessionPublishSubjects: an agent's session reaches the admin API
+// on exactly the subjects of its own routes, never api.admin_service.>.
+func TestAgentSessionPublishSubjects(t *testing.T) {
+	want := append(BaselinePublishSubjects(),
+		"api.admin_service.GET.agents",
+		"api.admin_service.POST.agents",
+		"api.admin_service.GET.secrets",
+	)
+	if !slices.Equal(AgentSessionPublishSubjects, want) {
+		t.Fatalf("AgentSessionPublishSubjects = %v, want %v", AgentSessionPublishSubjects, want)
+	}
+	out := AgentSessionPermissionsFor(&NATSPermissions{PublishAllow: []string{"api.brian.>"}}, "UAGENTKEY")
+	if slices.Contains(out.PublishAllow, "api.admin_service.>") {
+		t.Fatalf("publish allow %v has the whole admin API", out.PublishAllow)
 	}
 }
