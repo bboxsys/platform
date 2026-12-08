@@ -534,6 +534,40 @@ func BenchmarkSearch100k(b *testing.B) {
 	}
 }
 
+// BenchmarkSearchGroups100k is BenchmarkSearch100k's index with its
+// records in three groups of 60, 30 and 10 percent, searched as every
+// group (nil) and as each group alone.
+func BenchmarkSearchGroups100k(b *testing.B) {
+	recs := benchCorpus(100000)
+	ix := New(Options{})
+	for i, r := range recs {
+		switch {
+		case i%10 < 6:
+			r.Group = "a"
+		case i%10 < 9:
+			r.Group = "b"
+		default:
+			r.Group = "c"
+		}
+		ix.Add(r)
+	}
+	toks := Tokenize(recs[123].Fields[2].Text)
+	queries := map[string]Query{
+		"terms":    Terms(toks[0].Term, toks[1].Term, toks[2].Term),
+		"phrase":   Query{Clauses: []Clause{{Any: []Phrase{{{Term: toks[3].Term}, {Term: toks[4].Term, Pos: 1}}}}}},
+		"misspelt": Terms("qwertyuiopz"),
+	}
+	for name, q := range queries {
+		for _, groups := range [][]string{nil, {"a"}, {"c"}} {
+			b.Run(fmt.Sprintf("%s/%v", name, groups), func(b *testing.B) {
+				for range b.N {
+					ix.Search(q, SearchOptions{Limit: 10, ExpandBelow: 10, Groups: groups})
+				}
+			})
+		}
+	}
+}
+
 func BenchmarkVariants(b *testing.B) {
 	ix := New(Options{})
 	rng := rand.New(rand.NewSource(3))
