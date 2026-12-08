@@ -6030,9 +6030,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "maximum": 1000
             },
-            "description": "Page size; default 200"
+            "description": "Page size; default 200, at most 1000 (a larger limit is a 400)"
           },
           {
             "name": "offset",
@@ -6144,6 +6145,9 @@
           },
           "500": {
             "description": "Internal server error (JSON-shaped body served as text/plain)"
+          },
+          "400": {
+            "description": "A limit over 1000, or a since or until that does not parse"
           },
           "503": {
             "description": "Log store not initialized (JSON-shaped body served as text/plain)"

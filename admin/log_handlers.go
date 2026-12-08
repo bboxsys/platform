@@ -18,6 +18,10 @@ import (
 // bare call (the assistant's tool, a curl) from returning the whole store.
 const DefaultLogLimit = 200
 
+// MaxLogLimit is the largest page GET /api/v1/logs answers; a larger limit
+// is a 400, so one read holds at most this many entries.
+const MaxLogLimit = 1000
+
 // parseLogTime reads a since or until value: an RFC 3339 timestamp, Unix
 // seconds or milliseconds, or a duration such as "15m" meaning that long
 // before now (the assistant has no clock of its own, so "the last 15
@@ -74,6 +78,10 @@ func (adminServer *AdminServer) GetLogs(w http.ResponseWriter, r *http.Request) 
 
 	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
 		if l, err := strconv.Atoi(limitStr); err == nil && l > 0 {
+			if l > MaxLogLimit {
+				writeJSONBody(w, http.StatusBadRequest, map[string]string{"error": "limit is at most " + strconv.Itoa(MaxLogLimit)})
+				return
+			}
 			query.Limit = l
 		}
 	}

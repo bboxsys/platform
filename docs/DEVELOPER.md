@@ -925,8 +925,9 @@ controller loggers and starts a periodic metrics publisher for `admin.db`,
 `search` (substring on the message), and a
 time window: `since` and `until` take RFC 3339, Unix seconds or
 milliseconds, or a duration such as `15m` meaning that long before now.
-The list route pages with `limit` (default `DefaultLogLimit`, 200) and
-`offset`, newest first. `GET /api/v1/logs/summary?by=message|service|level|
+The list route pages with `limit` (default `DefaultLogLimit`, 200; at
+most `MaxLogLimit`, 1,000, and a 400 above it) and `offset`, newest
+first. `GET /api/v1/logs/summary?by=message|service|level|
 host|component|account&limit=10` returns the largest groups under the same
 filters, the one-call answer to "which messages are most common". These
 routes are the assistant's `admin_list_logs`, `admin_count_logs`, and

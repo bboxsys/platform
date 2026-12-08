@@ -137,6 +137,17 @@ func TestGetLogsDefaultLimitAndWindow(t *testing.T) {
 		require.GreaterOrEqual(t, e.Timestamp, end.Add(-5*time.Second).UnixMilli())
 	}
 
+	// One page holds at most MaxLogLimit entries.
+	rec = get("?limit=" + strconv.Itoa(MaxLogLimit))
+	require.Equal(t, http.StatusOK, rec.Code)
+	decodeJSON(t, rec, &entries)
+	require.Len(t, entries, DefaultLogLimit+50)
+	for _, q := range []string{"?limit=" + strconv.Itoa(MaxLogLimit+1), "?limit=1000000", "?limit=1000000&offset=5"} {
+		rec = get(q)
+		require.Equal(t, http.StatusBadRequest, rec.Code, q)
+		require.Contains(t, rec.Body.String(), "limit is at most")
+	}
+
 	rec = get("?since=tomorrow")
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Contains(t, rec.Body.String(), "since:")
