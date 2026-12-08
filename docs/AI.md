@@ -353,7 +353,8 @@ The admin server offers its own API this way with the prefix `admin_`:
 (`aiDeniedRoutes` in `admin/ai.go`, matched by path segment, `*` for any
 one segment) plus every operation tagged `Auth` in the OpenAPI document.
 The list: `/api/v1/servicecredentials` (a GET that mints a NATS user and
-returns its seed), `/api/v1/login`, `/api/v1/logout`, `/api/v1/register`,
+returns its seed), `/api/v1/agents/configuration` (a new agent's seed and
+private key), `/api/v1/login`, `/api/v1/logout`, `/api/v1/register`,
 `/api/v1/users/*/token`, `/api/v1/users/*/revoke-sessions`,
 `/api/v1/oauth`, `/api/v1/oidc/*/authorize`, `/api/v1/oidc/*/callback`,
 `/api/v1/invitations` (the list and the create answer tokens; every route

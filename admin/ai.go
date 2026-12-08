@@ -40,7 +40,8 @@ const (
 // segment prefixes ("*" matches any one segment, a template segment
 // included). They cover the assistant itself, credential minting (a GET
 // that creates a NATS user and returns its seed), sign-in and sign-out,
-// OAuth and OIDC redirects, invitations (the list and the create answer
+// OAuth and OIDC redirects, an agent's configuration (its answer carries
+// the new agent's seed and private key), invitations (the list and the create answer
 // their tokens, and every route below holds one), the account JWT routes,
 // and the unauthenticated bootstrap. Every operation tagged
 // aiDeniedTag in the OpenAPI document is denied as well.
@@ -48,6 +49,7 @@ var aiDeniedRoutes = []string{
 	AIMountPrefix,
 	MCPPath,
 	"/api/v1/servicecredentials",
+	"/api/v1/agents/configuration",
 	"/api/v1/login",
 	"/api/v1/logout",
 	"/api/v1/register",

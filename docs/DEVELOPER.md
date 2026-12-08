@@ -1769,7 +1769,8 @@ Effort, System, MaxTurns, AllowWrites, Version})` builds the instance
 from the embedded OpenAPI document over `Srv.Handler`, and mounts it under
 `/api/v1/ai` and `/mcp`. Its usage goes into the AI usage store in-process
 (`Local`), so call `InitAIUsageStore` first. The tools exclude a deny list
-(`aiDeniedRoutes`: service credentials, login, logout, register,
+(`aiDeniedRoutes`: service credentials, an agent's configuration, login,
+logout, register,
 `users/*/token`, `users/*/revoke-sessions`, OAuth, OIDC authorize and
 callback, invitations (list, create and by token: their answers hold the
 token),

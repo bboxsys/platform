@@ -462,7 +462,7 @@ func TestAIToolSetExcludesSensitiveRoutes(t *testing.T) {
 	denied := []string{
 		"/api/v1/servicecredentials/", "/api/v1/login", "/api/v1/logout", "/api/v1/register",
 		"/api/v1/oauth/", "/api/v1/oidc/", "/api/v1/invitations", "/jwt/",
-		"/serviceendpoints/", "/api/v1/ai/", "/mcp",
+		"/serviceendpoints/", "/api/v1/ai/", "/mcp", "/api/v1/agents/configuration",
 	}
 	names := map[string]bool{}
 	for _, op := range ops {
@@ -478,6 +478,9 @@ func TestAIToolSetExcludesSensitiveRoutes(t *testing.T) {
 	for _, name := range []string{"admin_get_service_credentials", "admin_login", "admin_logout", "admin_create_user_token",
 		"admin_oauth_authorize", "admin_oauth_callback", "admin_get_invitation", "admin_accept_invitation", "admin_noop",
 		"admin_bootstrap_service_endpoints", "admin_mcp", "admin_send_ai_message",
+		// Every route that answers an identity's seed (0019).
+		"admin_generate_agent_configuration", "admin_pair_agent", "admin_sign_in_agent", "admin_renew_agent",
+		"admin_pair_node", "admin_create_my_credentials", "admin_create_service_credentials",
 		// Their answers carry invitation tokens (0053), and no route under
 		// /api/v1/invitations is a tool.
 		"admin_list_invitations", "admin_create_invitation",
@@ -496,6 +499,10 @@ func TestAIToolSetExcludesSensitiveRoutes(t *testing.T) {
 		assert.False(t, include(http.MethodGet, p), p)
 	}
 	assert.False(t, include(http.MethodPost, "/api/v1/invitations"), "the create answers a token")
+	for _, p := range []string{"/api/v1/agents/configuration", "/api/v1/agents/pair", "/api/v1/agents/signin",
+		"/api/v1/agents/renew", "/api/v1/nodes/pair", "/api/v1/users/me/credentials", "/api/v1/services/S1/credentials"} {
+		assert.False(t, include(http.MethodPost, p), "%s answers a seed", p)
+	}
 	for _, c := range []struct{ method, path string }{
 		{http.MethodPost, "/api/v1/invitations/lookup"}, {http.MethodPost, "/api/v1/invitations/redeem"},
 		{http.MethodDelete, "/api/v1/invitations/abc"}, {http.MethodPost, "/api/v1/invitations/abc/accept"},
@@ -515,12 +522,18 @@ func TestAIToolSetExcludesSensitiveRoutes(t *testing.T) {
 	}
 	assert.Contains(t, generated, "admin_list_roles")
 	assert.NotContains(t, generated, "admin_get_service_credentials")
+	assert.NotContains(t, generated, "admin_generate_agent_configuration")
 	ctx := ai.WithCaller(context.Background(), ai.Caller{AccountID: tenant, UserID: tenantAdmin.user.PublicKey, Bearer: tenantAdmin.bearer})
-	res, err := a.RequestTool().Execute(ctx, json.RawMessage(`{"method":"GET","path":"/api/v1/servicecredentials/tenant/svc"}`))
-	require.NoError(t, err)
-	assert.True(t, res.IsError)
-	assert.Contains(t, res.Content, "not available")
-	res, err = a.RequestTool().Execute(ctx, json.RawMessage(`{"method":"GET","path":"/api/v1/roles"}`))
+	for _, req := range []string{
+		`{"method":"GET","path":"/api/v1/servicecredentials/tenant/svc"}`,
+		`{"method":"POST","path":"/api/v1/agents/configuration","body":{"hostname":"h"}}`,
+	} {
+		res, err := a.RequestTool().Execute(ctx, json.RawMessage(req))
+		require.NoError(t, err)
+		assert.True(t, res.IsError, req)
+		assert.Contains(t, res.Content, "not available", req)
+	}
+	res, err := a.RequestTool().Execute(ctx, json.RawMessage(`{"method":"GET","path":"/api/v1/roles"}`))
 	require.NoError(t, err)
 	assert.False(t, res.IsError, res.Content)
 }
