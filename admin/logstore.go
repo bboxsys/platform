@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bboxsys/platform/logentry"
 	"github.com/bboxsys/platform/logger"
@@ -74,6 +76,14 @@ type LogStore struct {
 	pruneMu      sync.Mutex   // guards closed and the start of a prune goroutine
 	pruneWG      sync.WaitGroup
 	closed       bool
+
+	// gate holds the collector's rate buckets and uncounted drops.
+	gate *collectGate
+	// now is the collector's clock: the stamp and the id of an entry.
+	now func() time.Time
+	// idMu guards entropy, which keeps ids of one millisecond in order.
+	idMu    sync.Mutex
+	entropy *ulid.MonotonicEntropy
 }
 
 // LogQuery defines filters for querying log entries.
@@ -83,6 +93,8 @@ type LogQuery struct {
 	Service string `json:"service"`
 	Host    string `json:"host"` // Exact match on the publishing node's hostname
 	Level   string `json:"level"`
+	// Account is an exact match on the account the entry arrived in.
+	Account string `json:"account"`
 	Search  string `json:"search"`   // Substring match on message
 	SortDir string `json:"sort_dir"` // "asc" or "desc" (default desc = newest first)
 	// Since and Until bound the entry timestamp (inclusive); a zero time
@@ -93,7 +105,7 @@ type LogQuery struct {
 
 // filtered reports whether the query narrows the entries at all.
 func (q *LogQuery) filtered() bool {
-	return q != nil && (q.Service != "" || q.Host != "" || q.Level != "" || q.Search != "" || !q.Since.IsZero() || !q.Until.IsZero())
+	return q != nil && (q.Service != "" || q.Host != "" || q.Level != "" || q.Account != "" || q.Search != "" || !q.Since.IsZero() || !q.Until.IsZero())
 }
 
 // NewLogStore creates a new LogStore backed by BadgerDB at the given
@@ -121,7 +133,13 @@ func NewLogStoreWithOptions(location string, o LogStoreOptions, log *logger.Logg
 	if err != nil {
 		return nil, err
 	}
-	ls := &LogStore{Store: st, log: log}
+	ls := &LogStore{
+		Store:   st,
+		log:     log,
+		gate:    newCollectGate(logCollectLimits),
+		now:     time.Now,
+		entropy: ulid.Monotonic(rand.Reader, 0),
+	}
 	ls.maxEntries.Store(int64(o.MaxEntries))
 	ls.maxBytes.Store(o.MaxBytes)
 	if err := ls.open(); err != nil {
@@ -296,6 +314,7 @@ type logEntryHead struct {
 	Message   string `json:"message"`
 	Component string `json:"component"`
 	Hostname  string `json:"hostname"`
+	Account   string `json:"account"`
 }
 
 // logMatcher is a query made ready for a walk.
@@ -399,6 +418,9 @@ func (m *logMatcher) match(e *logEntryHead) bool {
 		return false
 	}
 	if q.Level != "" && e.Level != q.Level {
+		return false
+	}
+	if q.Account != "" && e.Account != q.Account {
 		return false
 	}
 	if q.Search != "" && !strings.Contains(strings.ToLower(e.Message), m.searchLower) {
@@ -519,7 +541,7 @@ type LogBucket struct {
 }
 
 // LogSummaryFields are the fields GetLogSummary groups by.
-var LogSummaryFields = []string{"service", "host", "level", "component", "message"}
+var LogSummaryFields = []string{"service", "host", "level", "component", "message", "account"}
 
 // GetLogSummary counts the entries matching query grouped by one field,
 // largest group first (ties by key), at most limit groups when limit is
@@ -538,6 +560,8 @@ func (ls *LogStore) GetLogSummary(query *LogQuery, by string, limit int) ([]LogB
 			return e.Component
 		case "message":
 			return e.Message
+		case "account":
+			return e.Account
 		}
 		return ""
 	}
@@ -652,4 +676,204 @@ func (ls *LogStore) StartGC(stop <-chan struct{}) {
 			}
 		}
 	}()
+}
+
+const (
+	// maxCollectedLogBytes is the largest message the log collector reads.
+	maxCollectedLogBytes = 1 << 20
+	// logMessageCut and logFieldCut are what a cut entry keeps of its
+	// message and of each of its strings.
+	logMessageCut = 4096
+	logFieldCut   = 1024
+)
+
+// Collect stores one message the log collector received in an account,
+// as the hub decides it, never as the publisher claims it:
+//
+//  1. the subject is sys.log.{service}.{publicKey} or, while legacy
+//     subjects are accepted, sys.log.{service} with sender "", and its
+//     service is the entry's;
+//  2. the message is at most 1 MiB and decodes as a logentry.LogEntry;
+//  3. per sender at most 100 entries a second (a burst of 300), per
+//     account 1,000;
+//  4. id is a new ULID of the store's clock, which is also the key;
+//     timestamp the arrival; account the arrival account and sender the
+//     subject's key; the publisher's own are discarded;
+//  5. control characters in the strings become U+FFFD, and an entry over
+//     logentry.MaxEntryBytes is cut to it and marked truncated.
+//
+// What it drops it counts for the drop report and answers as an error.
+func (ls *LogStore) Collect(accountID, subject string, data []byte) error {
+	service, sender, ok := parseCollectSubject(subject, logentry.NATSSubjectPrefix)
+	if !ok {
+		return ls.gate.drop(accountID, "", collectKindLog, dropSubject)
+	}
+	if len(data) > maxCollectedLogBytes {
+		return ls.gate.drop(accountID, sender, collectKindLog, dropSize)
+	}
+	var entry logentry.LogEntry
+	if err := json.Unmarshal(data, &entry); err != nil {
+		return ls.gate.drop(accountID, sender, collectKindLog, dropDecode)
+	}
+	if entry.Service != service {
+		return ls.gate.drop(accountID, sender, collectKindLog, dropSubject)
+	}
+	bucket := sender
+	if bucket == "" {
+		bucket = legacySender(service)
+	}
+	now := ls.now()
+	if !ls.gate.allow(accountID, bucket, now) {
+		return ls.gate.drop(accountID, sender, collectKindLog, dropRate)
+	}
+	entry.ID = ls.newID(now)
+	entry.Timestamp = now.UnixMilli()
+	entry.Account = accountID
+	entry.Sender = sender
+	entry.Truncated = false
+	boundLogEntry(&entry)
+	return ls.PutLogEntry(&entry)
+}
+
+// newID is a ULID of now, after every id this store made before in the
+// same millisecond.
+func (ls *LogStore) newID(now time.Time) string {
+	ls.idMu.Lock()
+	defer ls.idMu.Unlock()
+	id, err := ulid.New(ulid.Timestamp(now), ls.entropy)
+	if err != nil { // the millisecond's entropy ran out: a fresh one
+		ls.entropy = ulid.Monotonic(rand.Reader, 0)
+		id = ulid.MustNew(ulid.Timestamp(now), ls.entropy)
+	}
+	return id.String()
+}
+
+// boundLogEntry replaces control characters in the entry's strings and
+// cuts an entry whose JSON is over logentry.MaxEntryBytes: the message to
+// logMessageCut bytes and every other string to logFieldCut, at UTF-8
+// boundaries, then drops the largest fields until it fits.
+func boundLogEntry(e *logentry.LogEntry) {
+	e.Message = cleanControl(e.Message)
+	e.Service = cleanControl(e.Service)
+	e.Level = cleanControl(e.Level)
+	e.Component = cleanControl(e.Component)
+	e.Hostname = cleanControl(e.Hostname)
+	if len(e.Fields) > 0 {
+		e.Fields = cleanValue(e.Fields).(map[string]interface{})
+	}
+	size := logEntrySize(e)
+	if size <= logentry.MaxEntryBytes {
+		return
+	}
+	e.Truncated = true
+	e.Message = cutUTF8(e.Message, logMessageCut)
+	e.Service = cutUTF8(e.Service, logFieldCut)
+	e.Level = cutUTF8(e.Level, logFieldCut)
+	e.Component = cutUTF8(e.Component, logFieldCut)
+	e.Hostname = cutUTF8(e.Hostname, logFieldCut)
+	for k, v := range e.Fields {
+		if s, ok := v.(string); ok {
+			e.Fields[k] = cutUTF8(s, logFieldCut)
+		}
+	}
+	for size = logEntrySize(e); size > logentry.MaxEntryBytes && len(e.Fields) > 0; size = logEntrySize(e) {
+		type fieldSize struct {
+			key  string
+			size int
+		}
+		sizes := make([]fieldSize, 0, len(e.Fields))
+		for k, v := range e.Fields {
+			kb, _ := json.Marshal(k)
+			vb, _ := json.Marshal(v)
+			sizes = append(sizes, fieldSize{k, len(kb) + len(vb) + 2}) // the colon and the comma
+		}
+		sort.Slice(sizes, func(i, j int) bool {
+			if sizes[i].size != sizes[j].size {
+				return sizes[i].size > sizes[j].size
+			}
+			return sizes[i].key < sizes[j].key
+		})
+		over := size - logentry.MaxEntryBytes
+		for _, f := range sizes {
+			if over <= 0 {
+				break
+			}
+			delete(e.Fields, f.key)
+			over -= f.size
+		}
+	}
+	if len(e.Fields) == 0 {
+		e.Fields = nil
+	}
+}
+
+func logEntrySize(e *logentry.LogEntry) int {
+	b, err := json.Marshal(e)
+	if err != nil {
+		return 0
+	}
+	return len(b)
+}
+
+// cleanValue replaces control characters in every string of a decoded
+// JSON value, keys included.
+func cleanValue(v interface{}) interface{} {
+	switch t := v.(type) {
+	case string:
+		return cleanControl(t)
+	case map[string]interface{}:
+		for k, x := range t {
+			c := cleanControl(k)
+			if c != k {
+				delete(t, k)
+			}
+			t[c] = cleanValue(x)
+		}
+		return t
+	case []interface{}:
+		for i, x := range t {
+			t[i] = cleanValue(x)
+		}
+		return t
+	}
+	return v
+}
+
+// controlChar reports whether c is a C0 control character other than tab
+// and newline, or DEL.
+func controlChar(c byte) bool {
+	return (c < 0x20 && c != '\t' && c != '\n') || c == 0x7f
+}
+
+// cleanControl replaces each control character of s with U+FFFD.
+func cleanControl(s string) string {
+	i := 0
+	for i < len(s) && !controlChar(s[i]) {
+		i++
+	}
+	if i == len(s) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	b.WriteString(s[:i])
+	for ; i < len(s); i++ {
+		if controlChar(s[i]) {
+			b.WriteRune(utf8.RuneError)
+		} else {
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
+// cutUTF8 cuts s to at most n bytes, at a UTF-8 boundary.
+func cutUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }

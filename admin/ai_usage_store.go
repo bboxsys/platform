@@ -14,6 +14,7 @@ import (
 	"github.com/bboxsys/platform/logger"
 	"github.com/bboxsys/store"
 	"github.com/dgraph-io/badger/v4"
+	"github.com/oklog/ulid/v2"
 )
 
 const (
@@ -51,14 +52,17 @@ const (
 // AIInstanceSummary is one running AI instance ({instance}@{host}) as the
 // collector last saw it.
 type AIInstanceSummary struct {
-	ID              string       `json:"id"`
-	Instance        string       `json:"instance"`
-	Service         string       `json:"service,omitempty"`
-	Host            string       `json:"host"`
-	Version         string       `json:"version,omitempty"`
-	Provider        string       `json:"provider,omitempty"`
-	Model           string       `json:"model,omitempty"`
-	SourceAccount   string       `json:"source_account,omitempty"`
+	ID            string `json:"id"`
+	Instance      string `json:"instance"`
+	Service       string `json:"service,omitempty"`
+	Host          string `json:"host"`
+	Version       string `json:"version,omitempty"`
+	Provider      string `json:"provider,omitempty"`
+	Model         string `json:"model,omitempty"`
+	SourceAccount string `json:"source_account,omitempty"`
+	// Sender is the public key of the last accepted message's subject;
+	// "" for an instance that reports in process or on a legacy subject.
+	Sender          string       `json:"sender,omitempty"`
 	StartedAt       time.Time    `json:"started_at"`
 	LastSeen        time.Time    `json:"last_seen"`
 	Online          bool         `json:"online"`
@@ -106,12 +110,21 @@ type AIUsageStore struct {
 	retention time.Duration
 	mu        sync.Mutex
 	now       func() time.Time
+
+	// gate holds the collector's rate buckets and uncounted drops.
+	gate *collectGate
+	// reserved are the instances that report in process: the collector
+	// drops what arrives under their names over NATS.
+	reservedMu sync.RWMutex
+	reserved   map[string]bool
 }
 
 var _ usage.Local = (*AIUsageStore)(nil)
 
 // NewAIUsageStore opens the store at location. A zero retention means
-// DefaultAIUsageRetention.
+// DefaultAIUsageRetention. Opening deletes the instance rows dated more
+// than a minute after the open, by last seen or by heartbeat: the
+// instance's next heartbeat writes its row again.
 func NewAIUsageStore(location string, retention time.Duration, l *logger.Logger) (*AIUsageStore, error) {
 	st, err := store.NewStore(&store.Options{
 		Location:    location,
@@ -124,7 +137,71 @@ func NewAIUsageStore(location string, retention time.Duration, l *logger.Logger)
 	if retention <= 0 {
 		retention = DefaultAIUsageRetention
 	}
-	return &AIUsageStore{Store: st, log: l, retention: retention, now: time.Now}, nil
+	s := &AIUsageStore{
+		Store:     st,
+		log:       l,
+		retention: retention,
+		now:       time.Now,
+		gate:      newCollectGate(usageCollectLimits),
+		reserved:  map[string]bool{},
+	}
+	removed, err := s.removeRowsAhead()
+	if err != nil {
+		_ = st.Close()
+		return nil, err
+	}
+	if l != nil {
+		l.InfoE().Int("removed", removed).Msg("ai usage store opened")
+	}
+	return s, nil
+}
+
+// removeRowsAhead deletes the instance rows whose last seen or heartbeat
+// time is more than collectAhead after now.
+func (s *AIUsageStore) removeRowsAhead() (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.instanceRows()
+	if err != nil {
+		return 0, err
+	}
+	limit := s.now().Add(collectAhead)
+	var keys [][]byte
+	for _, row := range rows {
+		if row.LastSeen.After(limit) || row.HeartbeatAt.After(limit) {
+			keys = append(keys, []byte(aiUsageInstancePrefix+row.ID))
+		}
+	}
+	if len(keys) == 0 {
+		return 0, nil
+	}
+	return len(keys), s.Store.DeleteKeys(keys)
+}
+
+// ReserveInstance names an instance that reports in process (usage.Local):
+// a record or heartbeat under its name that arrives over NATS is dropped.
+// A usage.Recorder with this store as its Local calls it.
+func (s *AIUsageStore) ReserveInstance(name string) {
+	s.reservedMu.Lock()
+	defer s.reservedMu.Unlock()
+	s.reserved[name] = true
+}
+
+func (s *AIUsageStore) isReserved(name string) bool {
+	s.reservedMu.RLock()
+	defer s.reservedMu.RUnlock()
+	return s.reserved[name]
+}
+
+// online reports whether an instance last seen then is online at now:
+// within usage.OfflineAfter of its heartbeat intervals.
+func online(sum AIInstanceSummary, now time.Time) bool {
+	interval := sum.IntervalSeconds
+	if interval <= 0 {
+		interval = int(usage.DefaultHeartbeatInterval / time.Second)
+	}
+	return !sum.LastSeen.IsZero() &&
+		now.Sub(sum.LastSeen) <= time.Duration(usage.OfflineAfter*interval)*time.Second
 }
 
 // aiInstanceID is the key of one running instance.
@@ -195,6 +272,11 @@ func (s *AIUsageStore) PutRecord(r usage.Record) error {
 	if r.SourceAccount != "" {
 		row.SourceAccount = r.SourceAccount
 	}
+	// A record names the row's sender only when the row has none or is
+	// offline: one from another sender does not take over an online row.
+	if r.Sender != row.Sender && (row.Sender == "" || !online(row.AIInstanceSummary, s.now())) {
+		row.Sender = r.Sender
+	}
 	if r.At.After(row.LastRunAt) {
 		row.LastRunAt = r.At
 	}
@@ -207,8 +289,14 @@ func (s *AIUsageStore) PutRecord(r usage.Record) error {
 	return s.Store.PutOne(aiUsageInstancePrefix+id, row)
 }
 
+// errAIHeartbeatSender is PutHeartbeat's answer to a heartbeat from
+// another sender than the online row's.
+var errAIHeartbeatSender = errors.New("ai usage: heartbeat from another sender than the instance's")
+
 // PutHeartbeat creates or updates the instance the heartbeat describes.
 // LastSeen only moves forward (a late heartbeat never hides a newer run).
+// While the row is online and has a sender, a heartbeat of another sender
+// is refused with errAIHeartbeatSender.
 func (s *AIUsageStore) PutHeartbeat(h usage.Heartbeat) error {
 	if h.Instance == "" {
 		return errors.New("ai usage: heartbeat needs instance")
@@ -229,6 +317,10 @@ func (s *AIUsageStore) PutHeartbeat(h usage.Heartbeat) error {
 			FirstSeen:         h.At,
 		}
 	}
+	if row.Sender != "" && h.Sender != row.Sender && online(row.AIInstanceSummary, s.now()) {
+		return errAIHeartbeatSender
+	}
+	row.Sender = h.Sender
 	if h.Service != "" {
 		row.Service = h.Service
 	}
@@ -304,12 +396,7 @@ func (s *AIUsageStore) Instances() ([]AIInstanceSummary, error) {
 	out := make([]AIInstanceSummary, 0, len(rows))
 	for _, row := range rows {
 		sum := row.AIInstanceSummary
-		interval := sum.IntervalSeconds
-		if interval <= 0 {
-			interval = int(usage.DefaultHeartbeatInterval / time.Second)
-		}
-		sum.Online = !sum.LastSeen.IsZero() &&
-			now.Sub(sum.LastSeen) <= time.Duration(usage.OfflineAfter*interval)*time.Second
+		sum.Online = online(sum, now)
 		if !row.HasHeartbeat {
 			sum.Totals = usage.Totals{}
 			if t := fromRecords[sum.ID]; t != nil {
@@ -375,8 +462,8 @@ func (s *AIUsageStore) Runs(q AIRunQuery) ([]usage.Record, int, error) {
 }
 
 // Summary totals the records at or after since by group: instance
-// ({instance}@{host}), model, account (the run's account, else the account
-// it arrived from), day (UTC date, YYYY-MM-DD), identity (the run's
+// ({instance}@{host}), model, account (the account a record arrived from
+// over NATS, else the run's account), day (UTC date, YYYY-MM-DD), identity (the run's
 // user_id) or alias (the model gateway alias). Days sort ascending; the
 // other groups by runs, most first. The totals carry the cost of the runs
 // that reported one (usage.cost_micros).
@@ -538,11 +625,13 @@ func aiUsageGroupKey(group string) (func(usage.Record) string, error) {
 	case AIUsageGroupModel:
 		return func(r usage.Record) string { return r.Model }, nil
 	case AIUsageGroupAccount:
+		// A record that arrived over NATS counts under the account it came
+		// from, whatever account it names.
 		return func(r usage.Record) string {
-			if r.AccountID != "" {
-				return r.AccountID
+			if r.SourceAccount != "" {
+				return r.SourceAccount
 			}
-			return r.SourceAccount
+			return r.AccountID
 		}, nil
 	case AIUsageGroupDay:
 		return func(r usage.Record) string { return r.At.UTC().Format("2006-01-02") }, nil
@@ -602,25 +691,93 @@ func (s *AIUsageStore) StartGC(stop <-chan struct{}) {
 	}()
 }
 
+// maxCollectedUsageBytes is the largest usage message the collector
+// takes; a larger one is dropped, never cut.
+const maxCollectedUsageBytes = 8192
+
 // handleAIUsageMessage stores one message from usage.SubjectWildcard that
-// arrived in the given account: a Record on a usage subject, a Heartbeat
-// on a heartbeat subject. SourceAccount is always the arrival account.
+// arrived in the given account, as the hub decides it:
+//
+//   - the subject is sys.ai.{usage|heartbeat}.{instance}.{publicKey} or,
+//     while legacy subjects are accepted, without the key (sender ""),
+//     and its instance is the message's;
+//   - the message is at most 8,192 bytes and decodes;
+//   - per sender at most 50 messages a second (a burst of 1,000), per
+//     account 500;
+//   - an instance reserved by an in-process Recorder is not taken;
+//   - a record's id is a ULID, and neither it nor its time is more than a
+//     minute ahead of the arrival, nor its time older than the retention;
+//     a heartbeat is not dated more than a minute ahead;
+//   - source_account is the arrival account and sender the subject's key.
+//
+// What it drops it counts for the drop report and answers as an error.
 func (s *AIUsageStore) handleAIUsageMessage(accountID, subject string, data []byte) error {
-	switch {
-	case strings.HasPrefix(subject, usage.SubjectPrefix+".usage."):
-		var r usage.Record
-		if err := json.Unmarshal(data, &r); err != nil {
-			return err
+	kind := collectKindUsage
+	instance, sender, ok := parseCollectSubject(subject, usage.SubjectPrefix+".usage")
+	if !ok {
+		kind = collectKindHeartbeat
+		instance, sender, ok = parseCollectSubject(subject, usage.SubjectPrefix+".heartbeat")
+	}
+	if !ok {
+		if !strings.HasPrefix(subject, usage.SubjectPrefix+".heartbeat.") {
+			kind = collectKindUsage
 		}
-		r.SourceAccount = accountID
-		return s.PutRecord(r)
-	case strings.HasPrefix(subject, usage.SubjectPrefix+".heartbeat."):
-		var h usage.Heartbeat
-		if err := json.Unmarshal(data, &h); err != nil {
-			return err
+		return s.gate.drop(accountID, "", kind, dropSubject)
+	}
+	if len(data) > maxCollectedUsageBytes {
+		return s.gate.drop(accountID, sender, kind, dropSize)
+	}
+	var r usage.Record
+	var h usage.Heartbeat
+	var err error
+	if kind == collectKindUsage {
+		err = json.Unmarshal(data, &r)
+	} else {
+		err = json.Unmarshal(data, &h)
+	}
+	if err != nil {
+		return s.gate.drop(accountID, sender, kind, dropDecode)
+	}
+	if (kind == collectKindUsage && r.Instance != instance) || (kind == collectKindHeartbeat && h.Instance != instance) {
+		return s.gate.drop(accountID, sender, kind, dropSubject)
+	}
+	bucket := sender
+	if bucket == "" {
+		bucket = legacySender(instance)
+	}
+	now := s.now()
+	if !s.gate.allow(accountID, bucket, now) {
+		return s.gate.drop(accountID, sender, kind, dropRate)
+	}
+	if s.isReserved(instance) {
+		return s.gate.drop(accountID, sender, kind, dropReserved)
+	}
+	ahead := now.Add(collectAhead)
+	if kind == collectKindHeartbeat {
+		if h.At.After(ahead) {
+			return s.gate.drop(accountID, sender, kind, dropAhead)
 		}
 		h.SourceAccount = accountID
-		return s.PutHeartbeat(h)
+		h.Sender = sender
+		if err := s.PutHeartbeat(h); err != nil {
+			if errors.Is(err, errAIHeartbeatSender) {
+				return s.gate.drop(accountID, sender, kind, dropSender)
+			}
+			return err
+		}
+		return nil
 	}
-	return errors.New("ai usage: unknown subject " + subject)
+	id, err := ulid.ParseStrict(r.ID)
+	if err != nil || id.String() != r.ID {
+		return s.gate.drop(accountID, sender, kind, dropDecode)
+	}
+	if ulid.Time(id.Time()).After(ahead) || r.At.After(ahead) {
+		return s.gate.drop(accountID, sender, kind, dropAhead)
+	}
+	if r.At.Before(now.Add(-s.retention)) {
+		return s.gate.drop(accountID, sender, kind, dropOld)
+	}
+	r.SourceAccount = accountID
+	r.Sender = sender
+	return s.PutRecord(r)
 }
