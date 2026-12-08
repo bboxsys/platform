@@ -1090,10 +1090,17 @@ func (adminServer *AdminServer) GetBaseStore() *store.Store {
 // Operators
 // //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 func (adminServer *AdminServer) GetOperators(w http.ResponseWriter, r *http.Request) {
-	var wg sync.WaitGroup
-	w.Header().Set("Content-Type", "application/json")
-	adminServer.st.GetOperatorsStream(w, &wg)
-	wg.Wait()
+	operators, err := adminServer.st.GetOperators()
+	if err != nil {
+		adminServer.Logger.ErrorE().Err(err).Msg("getOperators: error getting operators")
+		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
+		return
+	}
+	out := make([]OperatorView, 0, len(*operators))
+	for _, o := range *operators {
+		out = append(out, operatorView(o))
+	}
+	writeJSONBody(w, http.StatusOK, out)
 }
 
 // //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1273,6 +1280,116 @@ func accountView(a user.Account) AccountView {
 	}
 }
 
+// OperatorView is a user.Operator as the routes answer it: no seed and no
+// token.
+type OperatorView struct {
+	ID        string              `json:"id"`
+	CreatedAt time.Time           `json:"created_at"`
+	Name      string              `json:"name"`
+	PublicKey string              `json:"public_key"`
+	Claims    *jwt.OperatorClaims `json:"claims"`
+}
+
+func operatorView(o user.Operator) OperatorView {
+	return OperatorView{ID: o.ID, CreatedAt: o.CreatedAt, Name: o.Name, PublicKey: o.PublicKey, Claims: o.Claims}
+}
+
+// IdentityView is a user.UserBase as the routes answer it: no seed and no
+// stored token. Only the credentials routes, pairing and sign-in answer
+// those.
+type IdentityView struct {
+	ID          string                `json:"id"`
+	CreatedAt   time.Time             `json:"created_at"`
+	Roles       []string              `json:"roles"`
+	PublicKey   string                `json:"publicKey"`
+	Claims      *jwt.UserClaims       `json:"claims"`
+	AccountID   string                `json:"account_id"`
+	Permissions *user.NATSPermissions `json:"permissions,omitempty"`
+}
+
+func identityView(b user.UserBase) IdentityView {
+	return IdentityView{
+		ID:          b.ID,
+		CreatedAt:   b.CreatedAt,
+		Roles:       b.Roles,
+		PublicKey:   b.PublicKey,
+		Claims:      b.Claims,
+		AccountID:   b.AccountID,
+		Permissions: b.Permissions,
+	}
+}
+
+// UserView is a user.User without its seed and stored token.
+type UserView struct {
+	IdentityView
+	Email           string            `json:"email"`
+	FirstName       string            `json:"firstname"`
+	LastName        string            `json:"lastname"`
+	OAuthProvider   string            `json:"oauth_provider,omitempty"`
+	OAuthSubject    string            `json:"oauth_subject,omitempty"`
+	Picture         string            `json:"picture,omitempty"`
+	ProfilePhoto    string            `json:"profile_photo,omitempty"`
+	ThemePreference string            `json:"theme_preference,omitempty"`
+	Preferences     map[string]string `json:"preferences,omitempty"`
+}
+
+func userView(u *user.User) *UserView {
+	if u == nil {
+		return nil
+	}
+	return &UserView{
+		IdentityView:    identityView(u.UserBase),
+		Email:           u.Email,
+		FirstName:       u.FirstName,
+		LastName:        u.LastName,
+		OAuthProvider:   u.OAuthProvider,
+		OAuthSubject:    u.OAuthSubject,
+		Picture:         u.Picture,
+		ProfilePhoto:    u.ProfilePhoto,
+		ThemePreference: u.ThemePreference,
+		Preferences:     u.Preferences,
+	}
+}
+
+// ServiceView is a user.Service without its seed and stored token.
+type ServiceView struct {
+	IdentityView
+	Name string `json:"name"`
+}
+
+func serviceView(s *user.Service) ServiceView {
+	return ServiceView{IdentityView: identityView(s.UserBase), Name: s.Name}
+}
+
+// AgentView is a user.Agent without its seed and stored token.
+type AgentView struct {
+	IdentityView
+	HostID         string          `json:"host_id"`
+	Hostname       string          `json:"hostname"`
+	Name           string          `json:"name,omitempty"`
+	Kind           string          `json:"kind,omitempty"`
+	ManagedBy      string          `json:"managed_by,omitempty"`
+	ManagedSecrets []string        `json:"managed_secrets,omitempty"`
+	ManagedConfig  json.RawMessage `json:"managed_config,omitempty"`
+	PairedAt       time.Time       `json:"paired_at,omitzero"`
+	LastSeen       time.Time       `json:"last_seen,omitzero"`
+}
+
+func agentView(a *user.Agent) AgentView {
+	return AgentView{
+		IdentityView:   identityView(a.UserBase),
+		HostID:         a.HostID,
+		Hostname:       a.Hostname,
+		Name:           a.Name,
+		Kind:           a.Kind,
+		ManagedBy:      a.ManagedBy,
+		ManagedSecrets: a.ManagedSecrets,
+		ManagedConfig:  a.ManagedConfig,
+		PairedAt:       a.PairedAt,
+		LastSeen:       a.LastSeen,
+	}
+}
+
 // //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // nats-account-server endpoints
 // //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1325,7 +1442,8 @@ func (adminServer *AdminServer) GetUsers(w http.ResponseWriter, r *http.Request)
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		return
 	}
-	writeList(w, r, *users, func(a, b user.User) bool { return nameOrder(a.Email, a.ID, b.Email, b.ID) })
+	writeViews(w, r, *users, func(a, b user.User) bool { return nameOrder(a.Email, a.ID, b.Email, b.ID) },
+		func(u *user.User) UserView { return *userView(u) })
 }
 
 // NewUser godoc
@@ -1370,10 +1488,6 @@ func (adminServer *AdminServer) NewUser(w http.ResponseWriter, r *http.Request) 
 					return
 				}
 			}
-			type userResponse struct {
-				User user.User `json:"user"`
-				Seed string    `json:"seed"`
-			}
 			u, err := adminServer.st.NewUser(&userConfig)
 			if err != nil {
 				http.Error(w, server.InternalServerError, http.StatusInternalServerError)
@@ -1393,7 +1507,7 @@ func (adminServer *AdminServer) NewUser(w http.ResponseWriter, r *http.Request) 
 				adminServer.Logger.InfoE().Err(err).Msg("new user: error creating user activity")
 			}
 			w.WriteHeader(http.StatusCreated)
-			json.NewEncoder(w).Encode(u)
+			json.NewEncoder(w).Encode(userView(u))
 		}
 	}
 
@@ -1426,7 +1540,7 @@ func (adminServer *AdminServer) Register(w http.ResponseWriter, r *http.Request)
 		}
 
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(uu)
+		json.NewEncoder(w).Encode(userView(uu))
 	} else {
 		adminServer.Logger.WarnE().Str("userID", userID).Msg("register: basic auth not valid")
 		http.Error(w, server.Unauthorized, http.StatusUnauthorized)
@@ -1513,7 +1627,7 @@ func (adminServer *AdminServer) Logout(w http.ResponseWriter, r *http.Request) {
 			adminServer.Logger.InfoE().Str("userID", uu.ID).Err(err).Msg("logout: error updating user activity")
 		}
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(uu)
+		json.NewEncoder(w).Encode(userView(uu))
 		return
 	} else {
 		adminServer.Logger.WarnE().Str("userID", userID).Msg("logout: username/password not valid")
@@ -1628,7 +1742,7 @@ func (adminServer *AdminServer) GetUser(w http.ResponseWriter, r *http.Request) 
 	}
 
 	type UserDetailResponse struct {
-		User     *user.User     `json:"user"`
+		User     *UserView      `json:"user"`
 		Activity *user.Activity `json:"activity,omitempty"`
 		// TOTPEnrolled tells an administrator whether there is a
 		// two-factor enrolment to reset (docs/TELEGRAM.md section 3).
@@ -1636,7 +1750,7 @@ func (adminServer *AdminServer) GetUser(w http.ResponseWriter, r *http.Request) 
 	}
 
 	response := UserDetailResponse{
-		User: u,
+		User: userView(u),
 	}
 	response.TOTPEnrolled, _ = adminServer.TOTPEnrolled(accountID, userID)
 	if activity.ID != "" {
@@ -2154,7 +2268,7 @@ func (adminServer *AdminServer) GetServices(w http.ResponseWriter, r *http.Reque
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		return
 	}
-	writeList(w, r, *services, func(a, b user.Service) bool { return nameOrder(a.Name, a.ID, b.Name, b.ID) })
+	writeViews(w, r, *services, func(a, b user.Service) bool { return nameOrder(a.Name, a.ID, b.Name, b.ID) }, serviceView)
 }
 
 func (adminServer *AdminServer) NewService(w http.ResponseWriter, r *http.Request) {
@@ -2196,7 +2310,7 @@ func (adminServer *AdminServer) NewService(w http.ResponseWriter, r *http.Reques
 				adminServer.Logger.InfoE().Err(err).Msg("new user: error updating service activity")
 			}
 			w.WriteHeader(http.StatusCreated)
-			json.NewEncoder(w).Encode(u)
+			json.NewEncoder(w).Encode(serviceView(u))
 		}
 	}
 
@@ -2382,7 +2496,7 @@ func (adminServer *AdminServer) GetAgents(w http.ResponseWriter, r *http.Request
 		a := &(*agents)[i]
 		a.LastSeen = adminServer.st.agentLastSeen(accountID, a.PublicKey)
 	}
-	writeList(w, r, *agents, func(a, b user.Agent) bool { return nameOrder(a.DisplayName(), a.HostID, b.DisplayName(), b.HostID) })
+	writeViews(w, r, *agents, func(a, b user.Agent) bool { return nameOrder(a.DisplayName(), a.HostID, b.DisplayName(), b.HostID) }, agentView)
 }
 
 func (adminServer *AdminServer) NewAgent(w http.ResponseWriter, r *http.Request) {
@@ -2431,7 +2545,7 @@ func (adminServer *AdminServer) NewAgent(w http.ResponseWriter, r *http.Request)
 				adminServer.Logger.InfoE().Err(err).Msg("new user: error updating agent activity")
 			}
 			w.WriteHeader(http.StatusCreated)
-			json.NewEncoder(w).Encode(u)
+			json.NewEncoder(w).Encode(agentView(u))
 		}
 	}
 
@@ -3184,7 +3298,7 @@ func (adminServer *AdminServer) OAuthCreateAccount(w http.ResponseWriter, r *htt
 // login path -- local password and federated (OIDC) -- returns this one shape
 // so the response contract has a single source of truth.
 type SessionResponse struct {
-	User             *user.User                 `json:"user"`
+	User             *UserView                  `json:"user"`
 	Token            string                     `json:"token"`
 	Activity         user.Activity              `json:"activity"`
 	ServiceEndpoints map[string]ServiceEndpoint `json:"service_endpoints"`
@@ -3236,7 +3350,7 @@ func (adminServer *AdminServer) issueSession(u *user.User, r *http.Request, isNe
 	}
 
 	return &SessionResponse{
-		User:             u,
+		User:             userView(u),
 		Token:            token.Token,
 		Activity:         activity,
 		ServiceEndpoints: serviceEndpoints,

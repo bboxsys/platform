@@ -74,6 +74,17 @@ func writeList[T any](w http.ResponseWriter, r *http.Request, items []T, less fu
 	json.NewEncoder(w).Encode(ListPage[T]{Page: page, Items: items[start:end]})
 }
 
+// writeViews sorts items with less and writes their views as writeList
+// does.
+func writeViews[T, V any](w http.ResponseWriter, r *http.Request, items []T, less func(a, b T) bool, view func(*T) V) {
+	sort.SliceStable(items, func(i, j int) bool { return less(items[i], items[j]) })
+	out := make([]V, len(items))
+	for i := range items {
+		out[i] = view(&items[i])
+	}
+	writeList(w, r, out, nil)
+}
+
 // nameOrder compares two (name, id) pairs case-insensitively by name,
 // then by id.
 func nameOrder(aName, aID, bName, bID string) bool {
