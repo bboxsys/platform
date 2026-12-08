@@ -4,7 +4,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bboxsys/platform/ai/usage"
+	"github.com/bboxsys/platform/logger"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 )
 
 func TestTLSConfigServerName(t *testing.T) {
@@ -75,3 +78,41 @@ func TestLivenessOptions(t *testing.T) {
 		t.Fatalf("set: ping %v/%d, reconnect %v x %d", o.PingInterval, o.MaxPingsOut, o.ReconnectWait, o.MaxReconnect)
 	}
 }
+
+// The per-key log and usage subjects take the client's identity from
+// PublicKey: the key of its seed, or none.
+func TestPublicKeyIsTheSeeds(t *testing.T) {
+	kp, err := nkeys.CreateUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, err := kp.Seed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := kp.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := newClient(&ClientOptions{Application: "test", Component: "pk", Seed: string(seed)}).PublicKey(); got != want {
+		t.Errorf("PublicKey() = %q, want the seed's key", got)
+	}
+	if got := newClient(&ClientOptions{Application: "test", Component: "pk"}).PublicKey(); got != "" {
+		t.Errorf("PublicKey() without a seed = %q, want empty", got)
+	}
+	if got := newClient(&ClientOptions{Application: "test", Component: "pk", Seed: "not a seed"}).PublicKey(); got != "" {
+		t.Errorf("PublicKey() of a broken seed = %q, want empty", got)
+	}
+	var nilClient *Client
+	if got := nilClient.PublicKey(); got != "" {
+		t.Errorf("PublicKey() of nil = %q, want empty", got)
+	}
+}
+
+// The platform's log and usage publishers hand in a *Client; it must stay
+// a keyed publisher for both, or they fall back to the legacy subjects.
+var (
+	_ logger.NATSPublisher            = (*Client)(nil)
+	_ usage.Publisher                 = (*Client)(nil)
+	_ interface{ PublicKey() string } = (*Client)(nil)
+)

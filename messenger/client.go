@@ -84,6 +84,25 @@ func newClient(options *ClientOptions) *Client {
 	}
 }
 
+// PublicKey answers the public key of the client's seed, the identity its
+// JWT names, or "" when the client has no seed or the seed does not parse.
+// Log and usage publishers use it for their per-key subjects.
+func (mc *Client) PublicKey() string {
+	if mc == nil || mc.o == nil || mc.o.Seed == "" {
+		return ""
+	}
+	kp, err := nkeys.FromSeed([]byte(mc.o.Seed))
+	if err != nil {
+		return ""
+	}
+	defer kp.Wipe()
+	pk, err := kp.PublicKey()
+	if err != nil {
+		return ""
+	}
+	return pk
+}
+
 // Dial connects once and answers the error instead of retrying: it is for
 // a caller that chooses among several ways to the controller. Once
 // connected the client reconnects as NewClient's does.
