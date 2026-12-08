@@ -10,6 +10,9 @@ export * from './composables/usePolling'
 export * from './composables/usePagedList'
 export * from './lib/objectTable'
 export * from './lib/apitokenAuth'
+// The fields of a stored credential's destination an edit would move,
+// which the admin refuses to change without the secret.
+export * from './lib/apitokenDestination'
 export * from './lib/aiCredential'
 // The assistant conversation API client (sessions, streamed runs, the
 // selectable assistants); the components below render it.
