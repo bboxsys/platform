@@ -24,6 +24,7 @@ import (
 
 	"github.com/bboxsys/platform/admin/email"
 	"github.com/bboxsys/platform/ai/instance"
+	"github.com/bboxsys/platform/logger"
 	"github.com/bboxsys/platform/pki"
 	"github.com/bboxsys/platform/server"
 	"github.com/bboxsys/platform/user"
@@ -4090,7 +4091,7 @@ func (adminServer *AdminServer) LookupInvitation(w http.ResponseWriter, r *http.
 // GetInvitationByToken serves the deprecated GET
 // /api/v1/invitations/{invitation}: the lookup with the token in the path.
 func (adminServer *AdminServer) GetInvitationByToken(w http.ResponseWriter, r *http.Request) {
-	logPath(r, invitationPathLog)
+	logger.LogPath(r, invitationPathLog)
 	w.Header().Set("Deprecation", "true")
 	adminServer.lookupInvitation(w, mux.Vars(r)["invitation"])
 }
@@ -4126,7 +4127,7 @@ func (adminServer *AdminServer) RedeemInvitation(w http.ResponseWriter, r *http.
 // /api/v1/invitations/{invitation}/accept: the redemption with the token in
 // the path.
 func (adminServer *AdminServer) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
-	logPath(r, invitationAcceptLog)
+	logger.LogPath(r, invitationAcceptLog)
 	w.Header().Set("Deprecation", "true")
 	w.Header().Set("Content-Type", "application/json")
 	token := mux.Vars(r)["invitation"]
@@ -4227,7 +4228,7 @@ func (adminServer *AdminServer) redeemInvitation(w http.ResponseWriter, r *http.
 // no such id answers 404; it is never tried as a token.
 func (adminServer *AdminServer) RevokeInvitation(w http.ResponseWriter, r *http.Request) {
 	requested := r.URL.Query().Get("account_id")
-	logPath(r, invitationPathLog)
+	logger.LogPath(r, invitationPathLog)
 	w.Header().Set("Content-Type", "application/json")
 
 	if AccountIDFromContext(r.Context()) == "" {
