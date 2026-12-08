@@ -172,6 +172,16 @@ func (userBase *UserBase) IssueToken(signingKeyPair nkeys.KeyPair, permissions *
 	return claims.Encode(signingKeyPair)
 }
 
+// MintToken signs a new token for the identity's nkey, as Reissue writes
+// one (its roles as tags, its permissions), that expires ttl from now. The
+// stored Token and Claims are left as they are.
+func (userBase *UserBase) MintToken(signingKeyPair nkeys.KeyPair, ttl time.Duration) (string, error) {
+	if ttl <= 0 {
+		return "", errors.New("user: a minted token needs a lifetime")
+	}
+	return userBase.IssueToken(signingKeyPair, userBase.Permissions, time.Now().Add(ttl))
+}
+
 // ////////////////////////////////////////////////////////////////////////////////////////
 // User
 // ////////////////////////////////////////////////////////////////////////////////////////
