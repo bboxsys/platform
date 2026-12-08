@@ -100,7 +100,12 @@ func (auth *Auth) IsPublicKeyTrusted(publicKey string) bool
 - `RequireSuperAdmin`/`RequireRole`/`RequireAdmin`: a user on record only
   (`GetUserByPublicKey`, Email set). The ADMIN account's users pass all
   three; otherwise `user.HasRole` in the user's own account decides.
-  Agents and services: 403. No store: 403 for everyone.
+  Agents and services: 403. No store: 403 for everyone. So every user of
+  the ADMIN account is a super administrator whatever its roles: a
+  `viewer` there mints service credentials, generates agent
+  configurations and creates administrators like anyone else of that
+  account. Put only administrators in the ADMIN account; a read-only
+  user belongs in a tenant account.
 - Basic paths: a per-address bucket (10, 10 a minute, 429 with
   Retry-After) before any password check; 5 failures within 15 min lock
   password sign-in for 15 min (403 `{"error":"account locked"}` with
