@@ -373,3 +373,15 @@ func TestCollectLogsOverNATS(t *testing.T) {
 	assert.Equal(t, key, got[0].Sender)
 	assert.NotEqual(t, "zzzz-1", got[0].ID)
 }
+
+func TestCollectGateMakesNoBucketOverTheAccountRate(t *testing.T) {
+	g := newCollectGate(logCollectLimits)
+	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	for i := 0; i < 5000; i++ {
+		g.allow("ACCT", legacySender(fmt.Sprintf("svc%d", i)), now)
+	}
+	assert.Equal(t, 1000, len(g.senders), "a sender bucket only while the account has a token")
+	g.report(nil, now.Add(time.Minute))
+	assert.Empty(t, g.senders, "full buckets are forgotten at the report")
+	assert.Empty(t, g.accounts)
+}

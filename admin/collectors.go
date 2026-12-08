@@ -368,7 +368,9 @@ type tokenBucket struct {
 	last   time.Time
 }
 
-func (b *tokenBucket) take(now time.Time, rate, burst float64) bool {
+// refill adds what the time since the last call earned, up to burst, and
+// reports whether a token is there.
+func (b *tokenBucket) refill(now time.Time, rate, burst float64) bool {
 	if b.last.IsZero() {
 		b.tokens = burst
 	} else if el := now.Sub(b.last).Seconds(); el > 0 {
@@ -377,7 +379,12 @@ func (b *tokenBucket) take(now time.Time, rate, burst float64) bool {
 	if now.After(b.last) {
 		b.last = now
 	}
-	if b.tokens < 1 {
+	return b.tokens >= 1
+}
+
+// take refills the bucket and takes a token if one is there.
+func (b *tokenBucket) take(now time.Time, rate, burst float64) bool {
+	if !b.refill(now, rate, burst) {
 		return false
 	}
 	b.tokens--
@@ -420,10 +427,19 @@ func newCollectGate(limits collectLimits) *collectGate {
 }
 
 // allow takes a token of the sender's bucket, then of the account's. A
-// sender over its own rate takes nothing of the account's.
+// sender over its own rate takes nothing of the account's, and an account
+// over its rate makes no bucket for a new sender.
 func (g *collectGate) allow(account, sender string, now time.Time) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	a := g.accounts[account]
+	if a == nil {
+		a = &tokenBucket{}
+		g.accounts[account] = a
+	}
+	if !a.refill(now, g.limits.accountRate, g.limits.accountBurst) {
+		return false
+	}
 	k := gateSender{account, sender}
 	b := g.senders[k]
 	if b == nil {
@@ -432,11 +448,6 @@ func (g *collectGate) allow(account, sender string, now time.Time) bool {
 	}
 	if !b.take(now, g.limits.senderRate, g.limits.senderBurst) {
 		return false
-	}
-	a := g.accounts[account]
-	if a == nil {
-		a = &tokenBucket{}
-		g.accounts[account] = a
 	}
 	return a.take(now, g.limits.accountRate, g.limits.accountBurst)
 }
