@@ -332,21 +332,28 @@ func TestPasswordChangeCountsTowardTheLock(t *testing.T) {
 	f := newVaultFixture(t)
 	st := f.as.Store()
 	bearer := bearerIssuedAt(t, f.as, f.tenant, &f.member.user.UserBase, time.Now())
-	change := func(current string) vaultReply {
-		return f.do(t, bearer, f.tenant, "PUT", "/api/v1/users/me/password", map[string]string{"current_password": current, "new_password": "a-new-password"})
+	change := func(current string) *httptest.ResponseRecorder {
+		raw, err := json.Marshal(map[string]string{"current_password": current, "new_password": "a-new-password"})
+		require.NoError(t, err)
+		r := httptest.NewRequest("PUT", "/api/v1/users/me/password", bytes.NewReader(raw))
+		r.Header.Set("X-Blackbox-AccountID", f.tenant)
+		r.Header.Set("Authorization", "Bearer "+bearer)
+		rr := httptest.NewRecorder()
+		f.as.Srv.Handler.ServeHTTP(rr, r)
+		return rr
 	}
 	for i := 0; i < client.LoginFailureLimit; i++ {
 		r := change("wrong-password")
-		require.Equal(t, http.StatusUnauthorized, r.status, "try %d: %s", i+1, r.body)
+		require.Equal(t, http.StatusUnauthorized, r.Code, "try %d: %s", i+1, r.Body.String())
 	}
 	a, err := st.GetActivity(f.tenant, f.member.user.ID)
 	require.NoError(t, err)
 	require.True(t, a.Locked, "the failed changes set the sign-in lock")
 
 	r := change("pw")
-	require.Equal(t, http.StatusForbidden, r.status, string(r.body))
-	assert.JSONEq(t, `{"error":"account locked"}`, string(r.body))
-	assert.NotEmpty(t, r.header.Get("Retry-After"))
+	require.Equal(t, http.StatusForbidden, r.Code, r.Body.String())
+	assert.JSONEq(t, `{"error":"account locked"}`, r.Body.String())
+	assert.NotEmpty(t, r.Header().Get("Retry-After"))
 	valid, err := st.ValidateUserPassword(f.tenant, f.member.user.ID, "pw")
 	require.NoError(t, err)
 	assert.True(t, valid, "no change while locked")
@@ -355,7 +362,7 @@ func TestPasswordChangeCountsTowardTheLock(t *testing.T) {
 	a.LockedAt = a.LockedAt.Add(-client.LoginLockDuration - time.Minute)
 	require.NoError(t, st.PutActivity(f.tenant, a))
 	r = change("pw")
-	require.Equal(t, http.StatusOK, r.status, string(r.body))
+	require.Equal(t, http.StatusOK, r.Code, r.Body.String())
 	a, err = st.GetActivity(f.tenant, f.member.user.ID)
 	require.NoError(t, err)
 	assert.False(t, a.Locked)
