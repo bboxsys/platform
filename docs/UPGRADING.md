@@ -75,10 +75,13 @@ service's entries; open an invitation link.
 - **The admin store is sealed at rest.** Every seed, stored token and
   secret is re-sealed once, bound to its record (enc2), and the store gets
   a `seal_version` marker; one line, `admin store: sealed at rest`, gives
-  the counts. Take a backup first. The re-sealing cannot be undone: a
-  platform before v0.40.0 cannot read the store, so going back means
-  restoring that backup into an empty directory, never running an older
-  build on the same data. A store that holds sealed values no longer
+  the counts. Take a backup first. The re-sealing cannot be undone. A
+  platform before v0.40.0 on the sealed store starts and reports ready
+  but signs nothing (sign-in, new users, NATS credentials), still accepts
+  bearers issued before, and writes values v0.40.0 then refuses as
+  legacy. So going back means restoring that backup into an empty
+  directory, never running an older build on the same data, and never
+  rolling an image tag back. A store that holds sealed values no longer
   starts without its key file (`secrets.key`, or
   `admin_server.secrets_key_file`), and it no longer makes a new one.
 - **The gateway seeds its upstream month counters** from the month's

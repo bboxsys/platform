@@ -562,8 +562,13 @@ not open fails `NewStore` with counts per kind, and nothing is written.
 With the marker, a version above 2 is refused and every operator seed must
 open. The key file is created only for a store with no marker and no
 sealed value; otherwise a missing key file fails `NewStore`. The
-re-sealing cannot be undone: a platform before v0.40.0 cannot read a
-sealed store.
+re-sealing cannot be undone. A platform before v0.40.0 on a sealed store
+still starts and reports ready, but it opens no seed: it signs nothing
+(sign-in, new users, NATS credentials), it still accepts bearers issued
+before, and it writes enc1 values that v0.40.0 then refuses as legacy
+(`VerifySealed`'s `Clear()`). Never run one on the data of a sealed
+store; the way back is a backup from before the upgrade, restored into
+an empty directory.
 
 The Get*Stream methods of users, agents, services, operators and accounts
 leave seed and token out. A product that reads admin records with the
