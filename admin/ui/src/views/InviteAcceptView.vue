@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { invitationsApi, oauthApi } from '@/api/admin'
-import { beginSignIn, errorMessage } from '@bboxsys/ui'
+import { beginSignIn, errorMessage, newSignInNonce, signInReturnTo } from '@bboxsys/ui'
 import { useSessionStore } from '@/stores/session'
 import type { PublicInvitation } from '@bboxsys/ui'
 import { fmtRelative } from '@bboxsys/ui'
@@ -78,7 +78,8 @@ async function accept() {
 // Both buttons send the invitation token in a POST body and navigate to the
 // provider's address the admin answers. Google comes back to the OAuth
 // callback page with code and state; an OIDC connection to return_to, the
-// same page, with the session in the fragment.
+// same page, with the session in the fragment and the nonce that binds it
+// to this tab in the query.
 async function google() {
   error.value = ''
   try {
@@ -91,7 +92,9 @@ async function google() {
 async function oidc() {
   error.value = ''
   try {
-    window.location.href = beginSignIn(await oauthApi.oidc(oidcSlug.value, { invite_token: token.value, return_to: '/oauth/callback' }))
+    const nonce = newSignInNonce()
+    const res = await oauthApi.oidc(oidcSlug.value, { invite_token: token.value, return_to: signInReturnTo('/oauth/callback', nonce) })
+    window.location.href = beginSignIn(res, nonce)
   } catch (e) {
     error.value = errorMessage(e)
   }

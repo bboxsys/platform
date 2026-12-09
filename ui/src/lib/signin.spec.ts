@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { SIGN_IN_STATE_KEY, beginSignIn, endSignIn, googleAuthorize, oidcAuthorize, pendingSignIn, readSignInFragment } from './signin'
+import { SIGN_IN_STATE_KEY, SIGN_IN_TTL_MS, beginSignIn, endSignIn, googleAuthorize, oidcAuthorize, pendingSignIn, readSignInFragment } from './signin'
 
 const TOKEN = 'made-up-invitation-token'
 
@@ -56,15 +56,27 @@ describe('beginSignIn', () => {
 
   it('records the address state and answers the address', () => {
     expect(beginSignIn({ url: 'https://idp.example.com/auth?client_id=c&state=abc' })).toBe('https://idp.example.com/auth?client_id=c&state=abc')
-    expect(pendingSignIn()).toBe('abc')
+    expect(pendingSignIn()).toEqual({ state: 'abc', nonce: '' })
     endSignIn()
     expect(pendingSignIn()).toBeNull()
   })
 
-  it('records a sign-in without a state as the empty state', () => {
-    beginSignIn({ url: 'https://idp.example.com/auth' })
-    expect(sessionStorage.getItem(SIGN_IN_STATE_KEY)).toBe('')
-    expect(pendingSignIn()).toBe('')
+  it('records a sign-in without a state as the empty state, with its nonce', () => {
+    beginSignIn({ url: 'https://idp.example.com/auth' }, 'n1')
+    expect(pendingSignIn()).toEqual({ state: '', nonce: 'n1' })
+  })
+
+  it('forgets a sign-in older than its lifetime', () => {
+    beginSignIn({ url: 'https://idp.example.com/auth?state=abc' })
+    expect(pendingSignIn(Date.now() + SIGN_IN_TTL_MS - 1000)).toEqual({ state: 'abc', nonce: '' })
+    expect(pendingSignIn(Date.now() + SIGN_IN_TTL_MS + 1000)).toBeNull()
+  })
+
+  it('treats a record it did not write as no sign-in', () => {
+    sessionStorage.setItem(SIGN_IN_STATE_KEY, 'abc')
+    expect(pendingSignIn()).toBeNull()
+    sessionStorage.setItem(SIGN_IN_STATE_KEY, JSON.stringify({ state: 'abc' }))
+    expect(pendingSignIn()).toBeNull()
   })
 
   it.each([

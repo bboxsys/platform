@@ -54,9 +54,11 @@ lib functions, consumer contract). Read it before changing exports.
   `lib/signin.ts`: `googleAuthorize` and `oidcAuthorize` POST the
   authorize routes with the invitation token in the body (never in a URL),
   `beginSignIn` checks the provider's address and records the tab's
-  pending sign-in, and `readSignInFragment` reads the OIDC callback's
-  `#session=` or `#oidc_error=`. A fragment session is taken only by a tab
-  that started a sign-in, and an error's text is never shown.
+  pending sign-in (15 minutes at most), and `takeSignInFragment` reads the
+  OIDC callback's `#session=` or `#oidc_error=`. An OIDC sign-in puts
+  `newSignInNonce` into its `return_to` (`signInReturnTo`) and the pending
+  record; a fragment session is taken only when the callback's nonce is
+  the pending one, and an error's text is never shown.
 - `lib/usage.ts` folds a usage summary read grouped by several fields into
   the rows of each (`foldUsageGroups`, `sumUsageGroups`); a page reads the
   summary once instead of once per field.

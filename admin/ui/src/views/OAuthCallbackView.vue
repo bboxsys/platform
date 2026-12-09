@@ -2,7 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { oauthApi } from '@/api/admin'
-import { endSignIn, errorMessage, pendingSignIn, readSignInFragment } from '@bboxsys/ui'
+import { endSignIn, errorMessage, pendingSignIn, takeSignInFragment } from '@bboxsys/ui'
 import { useSessionStore } from '@/stores/session'
 import type { LoginResponse, OAuthNewUserResponse } from '@bboxsys/ui'
 import { Button } from '@/components/ui/button'
@@ -22,20 +22,18 @@ const busy = ref(false)
 
 onMounted(async () => {
   // An OIDC connection comes back with the session (or an error) in the
-  // fragment. The fragment leaves the address bar and the history at once,
-  // and a session is taken only when this tab started a sign-in: a link
-  // can carry any fragment.
-  const fragment = readSignInFragment(window.location.hash)
-  if (fragment) {
+  // fragment. The fragment and the nonce leave the address bar and the
+  // history at once, and a session is taken only when this tab started the
+  // sign-in that return_to's nonce names: a link can carry any fragment.
+  const callback = takeSignInFragment(window.location.hash, window.location.search)
+  if (callback) {
     window.history.replaceState(window.history.state, '', window.location.pathname)
-    const started = pendingSignIn() !== null
-    endSignIn()
-    if ('error' in fragment) {
-      error.value = 'Single sign-on did not complete. Start the sign-in again.'
-    } else if (!started) {
+    if ('session' in callback) {
+      finish(callback.session)
+    } else if (callback.error === 'not-started') {
       error.value = 'This sign-in was not started here. Start the sign-in again.'
     } else {
-      finish(fragment.session)
+      error.value = 'Single sign-on did not complete. Start the sign-in again.'
     }
     return
   }
@@ -46,7 +44,7 @@ onMounted(async () => {
     error.value = 'Missing code or state in the callback URL.'
     return
   }
-  const expected = pendingSignIn()
+  const expected = pendingSignIn()?.state
   if (expected && expected !== state) {
     error.value = 'OAuth state mismatch. Start the sign-in again.'
     return
