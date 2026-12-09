@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -54,4 +55,43 @@ func TestManagedGrants(t *testing.T) {
 	assert.Error(t, f.gw.PutManagedGrant(Grant{Identity: f.nobody.identity, Aliases: []string{"nope"}, ManagedBy: managedBy}))
 	assert.Error(t, f.gw.PutManagedGrant(Grant{Identity: f.nobody.identity, Aliases: []string{"embed"}}))
 	assert.Error(t, f.gw.PutManagedGrant(Grant{Identity: "a/b", Aliases: []string{"embed"}, ManagedBy: managedBy}))
+}
+
+func TestPutManagedGrantUnchangedKeepsUpdatedAt(t *testing.T) {
+	f := newFixture(t)
+	managedBy := "BrianAgent brian/reader"
+	id := f.nobody.identity
+	budget := &Budget{DailyUSD: "2.50"}
+	require.NoError(t, f.gw.PutManagedGrant(Grant{Identity: id, Aliases: []string{"rerank", "embed"}, Budget: budget, ManagedBy: managedBy}))
+	first, err := f.gw.getGrant(id)
+	require.NoError(t, err)
+
+	// The stored grant is aged, so a rewrite would show in UpdatedAt.
+	first.UpdatedAt = "2026-01-02T03:04:05Z"
+	require.NoError(t, f.gw.putGrant(first))
+	lines := strings.Count(f.logs.all(), "managed grant set")
+
+	// The same grant, written in another order and form, writes nothing.
+	require.NoError(t, f.gw.PutManagedGrant(Grant{Identity: id, Aliases: []string{" embed", "rerank", "rerank"}, Budget: &Budget{DailyUSD: "2.5"}, ManagedBy: managedBy}))
+	g, err := f.gw.getGrant(id)
+	require.NoError(t, err)
+	assert.Equal(t, "2026-01-02T03:04:05Z", g.UpdatedAt)
+	assert.Equal(t, lines, strings.Count(f.logs.all(), "managed grant set"), "no line for an unchanged grant")
+
+	// Each difference writes, once.
+	for _, change := range []Grant{
+		{Identity: id, Aliases: []string{"embed"}, Budget: budget, ManagedBy: managedBy},
+		{Identity: id, Aliases: []string{"embed"}, ManagedBy: managedBy},
+		{Identity: id, Aliases: []string{"embed"}, Budget: &Budget{MonthlyUSD: "3"}, ManagedBy: managedBy},
+		{Identity: id, Aliases: []string{"embed"}, Budget: &Budget{MonthlyUSD: "3"}, ManagedBy: "BrianAgent brian/other"},
+	} {
+		require.NoError(t, f.gw.putGrant(Grant{Identity: id, Aliases: g.Aliases, Budget: g.Budget, ManagedBy: g.ManagedBy, UpdatedAt: "2026-01-02T03:04:05Z"}))
+		require.NoError(t, f.gw.PutManagedGrant(change))
+		g, err = f.gw.getGrant(id)
+		require.NoError(t, err)
+		assert.NotEqual(t, "2026-01-02T03:04:05Z", g.UpdatedAt, "a change is written")
+		assert.Equal(t, change.ManagedBy, g.ManagedBy)
+		lines++
+		assert.Equal(t, lines, strings.Count(f.logs.all(), "managed grant set"), "one line per change")
+	}
 }
