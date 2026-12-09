@@ -152,4 +152,12 @@ describe('the admin console sends no invitation token in a URL', () => {
     }
     expect(offending).toEqual([])
   })
+
+  // The GET authorize forms answer 410 from platform v0.41.0: the console
+  // starts a sign-in through googleAuthorize and oidcAuthorize alone, and
+  // shows or links no authorize address of its own.
+  it.skipIf(!existsSync(root))('names no authorize route of its own', () => {
+    const offending = sources(root).filter(f => /\/authorize\b/.test(readFileSync(f, 'utf8')))
+    expect(offending).toEqual([])
+  })
 })
