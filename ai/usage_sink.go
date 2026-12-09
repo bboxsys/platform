@@ -40,6 +40,10 @@ type RunRecord struct {
 	Turns     int   `json:"turns"`
 	ToolCalls int   `json:"tool_calls"`
 	Usage     Usage `json:"usage"`
+	// Estimated is set when Usage, or part of it, was estimated rather
+	// than reported by the provider (a stream that ended without its
+	// usage, for example).
+	Estimated bool `json:"estimated,omitempty"`
 	// StopReason is the final stop reason (end_turn, max_turns, refusal,
 	// ...); Error is set when the run failed instead, with no secret in it.
 	StopReason string        `json:"stop_reason,omitempty"`
