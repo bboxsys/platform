@@ -2,9 +2,11 @@ package usage
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"sync"
@@ -79,10 +81,19 @@ type Recorder struct {
 	usageSubject     string
 	heartbeatSubject string
 
-	// mu guards totals and orders store writes against the heartbeat's
-	// recount, so a record is never counted twice or missed.
-	mu     sync.Mutex
-	totals Totals
+	// mu guards the buckets and the record ids, and orders a record's
+	// store write against the bound Start's scan takes, so a record is
+	// never counted twice or missed.
+	mu sync.Mutex
+	// buckets are the totals of the records the instance holds, per UTC
+	// hour of their At (Unix seconds / 3600). RecordRun adds to them;
+	// a bucket goes once every record in it is older than Retention.
+	buckets map[int64]*Totals
+	// entropy and lastMs make record ids that increase in the order
+	// RecordRun takes mu, whatever the clock does.
+	entropy io.Reader
+	lastMs  uint64
+	now     func() time.Time
 
 	// pubMu guards closing pub against concurrent sends.
 	pubMu   sync.RWMutex
@@ -125,6 +136,13 @@ func NewRecorder(o RecorderOptions) (*Recorder, error) {
 	key := ""
 	if o.Publisher != nil {
 		key = publisherKey(o.Publisher)
+		if key == "" {
+			// No key, no subject the collector takes.
+			o.Publisher = nil
+			if o.Logger != nil {
+				o.Logger.WarnE().Str("instance", o.Instance).Msg("usage: the publisher has no public key; records are kept and not published")
+			}
+		}
 	}
 	r := &Recorder{
 		opts:             o,
@@ -133,6 +151,9 @@ func NewRecorder(o RecorderOptions) (*Recorder, error) {
 		pub:              make(chan Record, publishQueue),
 		pubDone:          make(chan struct{}),
 		stop:             make(chan struct{}),
+		buckets:          map[int64]*Totals{},
+		entropy:          ulid.Monotonic(rand.Reader, 0),
+		now:              time.Now,
 	}
 	if l, ok := o.Local.(interface{ ReserveInstance(name string) }); ok {
 		l.ReserveInstance(o.Instance)
@@ -147,23 +168,30 @@ func (r *Recorder) Options() RecorderOptions { return r.opts }
 // RecordRun stores a run, adds it to the totals, hands it to Local, and
 // queues it for publishing. It never waits on the network: a record that
 // cannot be queued goes to the outbox and is retried on the next heartbeat.
+// A Local that is a QueuedLocal takes the record without waiting for its
+// write.
+// It never waits on a scan either: under mu it writes one record and adds
+// it to its hour's bucket.
 func (r *Recorder) RecordRun(_ context.Context, run ai.RunRecord) {
 	rec := Record{
-		ID:        ulid.Make().String(),
 		Instance:  r.opts.Instance,
 		Service:   r.opts.Service,
 		Host:      r.opts.Host,
 		RunRecord: run,
-		At:        time.Now().UTC(),
 	}
 	r.mu.Lock()
+	rec.At = r.now().UTC()
+	rec.ID = r.newIDLocked(rec.At)
 	if err := r.opts.Store.PutOneWithTTL(RecordPrefix+rec.ID, rec, r.opts.Retention); err != nil {
 		r.logErr(err, "usage: store record")
+	} else {
+		addToBucket(r.buckets, rec.At, func(t *Totals) { t.Add(rec) })
 	}
-	r.totals.Add(rec)
 	r.mu.Unlock()
 
-	if r.opts.Local != nil {
+	if q, ok := r.opts.Local.(QueuedLocal); ok {
+		q.QueueRecord(rec)
+	} else if r.opts.Local != nil {
 		if err := r.opts.Local.PutRecord(rec); err != nil {
 			r.logErr(err, "usage: local record")
 		}
@@ -222,9 +250,10 @@ func (r *Recorder) toOutbox(rec Record) {
 	}
 }
 
-// Start loads the totals from the stored records, sends a heartbeat, and
-// then every HeartbeatInterval retries the outbox and sends a heartbeat.
-// It returns at once; a second call does nothing.
+// Start loads the totals from the stored records with one scan, sends a
+// heartbeat, and then every HeartbeatInterval retries the outbox and sends
+// a heartbeat. RecordRun does not wait on the scan. A second call does
+// nothing.
 func (r *Recorder) Start() {
 	r.lifeMu.Lock()
 	defer r.lifeMu.Unlock()
@@ -234,7 +263,7 @@ func (r *Recorder) Start() {
 	r.started = true
 	r.startedAt = time.Now().UTC()
 	r.loopDone = make(chan struct{})
-	r.recount()
+	r.load()
 	r.heartbeat()
 	go r.loop()
 }
@@ -249,7 +278,6 @@ func (r *Recorder) loop() {
 			return
 		case <-t.C:
 			r.flushOutbox()
-			r.recount()
 			r.heartbeat()
 		}
 	}
@@ -279,37 +307,128 @@ func (r *Recorder) Close() error {
 	<-r.pubDone
 
 	if started {
-		r.recount()
 		r.heartbeat()
 	}
 	return nil
 }
 
-// Totals returns the counters of the records the instance holds.
+// Totals returns the counters of the records the instance holds: the sum
+// of the hourly buckets, once those whose records are all older than
+// Retention are dropped. It reads no record.
 func (r *Recorder) Totals() Totals {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.totals
+	cutoff := r.now().Add(-r.opts.Retention).Unix()
+	var t Totals
+	for h, b := range r.buckets {
+		// The bucket's records are all older than Retention once its hour
+		// has ended before the cutoff; they have expired from the store.
+		if (h+1)*3600 <= cutoff {
+			delete(r.buckets, h)
+			continue
+		}
+		t.merge(*b)
+	}
+	return t
 }
 
-// recount rebuilds the totals from the stored records. Records expire by
-// TTL after Retention, and only a scan sees that, so the totals are
-// recomputed on every heartbeat instead of only incremented. One instance
-// holds at most a retention window of runs, so a scan per heartbeat is
-// cheap. It holds mu so a RecordRun is counted exactly once.
-func (r *Recorder) recount() {
+// newIDLocked is the id of a record made at, after every id it made
+// before; the caller holds mu.
+func (r *Recorder) newIDLocked(at time.Time) string {
+	ms := ulid.Timestamp(at)
+	if ms < r.lastMs {
+		ms = r.lastMs
+	}
+	id, err := ulid.New(ms, r.entropy)
+	if err != nil { // the millisecond's entropy ran out: the next one
+		ms++
+		r.entropy = ulid.Monotonic(rand.Reader, 0)
+		id = ulid.MustNew(ms, r.entropy)
+	}
+	r.lastMs = ms
+	return id.String()
+}
+
+// addToBucket applies add to the bucket of the hour of at.
+func addToBucket(buckets map[int64]*Totals, at time.Time, add func(*Totals)) {
+	h := at.Unix() / 3600
+	if at.Unix() < 0 && at.Unix()%3600 != 0 {
+		h--
+	}
+	b := buckets[h]
+	if b == nil {
+		b = &Totals{}
+		buckets[h] = b
+	}
+	add(b)
+}
+
+// recordCounts is what the totals take of a stored Record.
+type recordCounts struct {
+	At        time.Time `json:"at"`
+	Turns     int       `json:"turns"`
+	ToolCalls int       `json:"tool_calls"`
+	Error     string    `json:"error"`
+	Usage     ai.Usage  `json:"usage"`
+}
+
+// load builds the buckets from the stored records with one scan, without
+// holding mu. Under mu it takes a bound: the last id of the current
+// millisecond, after every record already stored, and moves the ids
+// RecordRun makes to the next millisecond, so that every record stored
+// later is after it (RecordRun makes its id and writes its record under
+// mu). It then empties the buckets (what they hold is in the store, below
+// the bound), scans the records below the bound, and adds what it found
+// to what RecordRun added meanwhile.
+func (r *Recorder) load() {
+	r.mu.Lock()
+	ms := max(ulid.Timestamp(r.now()), r.lastMs)
+	var last ulid.ULID
+	_ = last.SetTime(ms)
+	_ = last.SetEntropy([]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff})
+	bound := RecordPrefix + last.String()
+	r.lastMs = ms + 1
+	before := r.buckets
+	r.buckets = map[int64]*Totals{}
+	r.mu.Unlock()
+
+	scanned := map[int64]*Totals{}
+	err := r.opts.Store.DB.View(func(txn *badger.Txn) error {
+		opts := badger.DefaultIteratorOptions
+		opts.Prefix = []byte(RecordPrefix)
+		// Each value is read once, in place: no copies made ahead.
+		opts.PrefetchValues = false
+		it := txn.NewIterator(opts)
+		defer it.Close()
+		for it.Seek([]byte(RecordPrefix)); it.Valid(); it.Next() {
+			item := it.Item()
+			if string(item.Key()) > bound {
+				break
+			}
+			var c recordCounts
+			if err := item.Value(func(v []byte) error { return json.Unmarshal(v, &c) }); err != nil {
+				continue // a record that does not decode counts for nothing
+			}
+			rec := Record{At: c.At, RunRecord: ai.RunRecord{Turns: c.Turns, ToolCalls: c.ToolCalls, Error: c.Error, Usage: c.Usage}}
+			addToBucket(scanned, c.At, func(t *Totals) { t.Add(rec) })
+		}
+		return nil
+	})
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var recs []Record
-	if err := r.opts.Store.Get(RecordPrefix, &recs); err != nil {
+	if err != nil {
+		// Keep what was counted before rather than lose it.
 		r.logErr(err, "usage: load records")
-		return
+		scanned = before
 	}
-	var t Totals
-	for _, rec := range recs {
-		t.Add(rec)
+	for h, t := range scanned {
+		if b := r.buckets[h]; b != nil {
+			b.merge(*t)
+		} else {
+			r.buckets[h] = t
+		}
 	}
-	r.totals = t
 }
 
 // flushOutbox publishes up to OutboxFlushLimit outbox records, oldest

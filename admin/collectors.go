@@ -502,23 +502,17 @@ func (g *collectGate) report(l *logger.Logger, now time.Time) {
 }
 
 // parseCollectSubject splits a subject of the form
-// {prefix}.{name}.{sender} into the name and the sender, the sender ""
-// for the legacy form {prefix}.{name}. It reports false for anything else.
+// {prefix}.{name}.{sender} into the name and the sender. It reports false
+// for anything else, the legacy form {prefix}.{name} without the sender
+// included.
 func parseCollectSubject(subject, prefix string) (name, sender string, ok bool) {
 	rest, found := strings.CutPrefix(subject, prefix+".")
 	if !found {
 		return "", "", false
 	}
 	name, sender, keyed := strings.Cut(rest, ".")
-	if !collectNamePattern.MatchString(name) {
-		return "", "", false
-	}
-	if keyed && !collectSender(sender) {
+	if !keyed || !collectNamePattern.MatchString(name) || !collectSender(sender) {
 		return "", "", false
 	}
 	return name, sender, true
 }
-
-// legacySender is the rate bucket of a message on a legacy subject, which
-// names no sender: one per account and name.
-func legacySender(name string) string { return "legacy:" + name }

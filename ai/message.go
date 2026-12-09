@@ -103,12 +103,17 @@ type Usage struct {
 	// when the provider says (OpenRouter's usage.cost through the model
 	// gateway). Zero means unknown, not free.
 	CostMicros int64 `json:"cost_micros,omitempty"`
+	// ThinkingTokens is the part of OutputTokens the model spent thinking,
+	// when the provider says; it is included in OutputTokens, never added
+	// to it. Zero means none reported.
+	ThinkingTokens int64 `json:"thinking_tokens,omitempty"`
 }
 
 // Add accumulates u into the receiver.
 func (u *Usage) Add(o Usage) {
 	u.InputTokens += o.InputTokens
 	u.OutputTokens += o.OutputTokens
+	u.ThinkingTokens += o.ThinkingTokens
 	u.CacheReadTokens += o.CacheReadTokens
 	u.CacheWriteTokens += o.CacheWriteTokens
 	u.CostMicros += o.CostMicros

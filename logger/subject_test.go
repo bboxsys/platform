@@ -50,11 +50,28 @@ func TestAttachPublisherUsesTheSendersSubject(t *testing.T) {
 	sp := &subjectPublisher{key: key}
 	assert.Equal(t, "sys.log.svc."+key, publishedSubject(t, keyedSubjectPublisher{sp}, sp))
 
-	empty := &subjectPublisher{}
-	assert.Equal(t, "sys.log.svc", publishedSubject(t, keyedSubjectPublisher{empty}, empty), "an empty key keeps the legacy subject")
+}
 
+// A publisher without a key publishes nothing: the collector refuses the
+// legacy subject, so the lines stay on the console.
+func TestAPublisherWithoutAKeyPublishesNothing(t *testing.T) {
+	empty := &subjectPublisher{}
 	plain := &subjectPublisher{}
-	assert.Equal(t, "sys.log.svc", publishedSubject(t, plain, plain), "a publisher without a key keeps the legacy subject")
+	for _, c := range []struct {
+		name string
+		pub  NATSPublisher
+		sp   *subjectPublisher
+	}{{"an empty key", keyedSubjectPublisher{empty}, empty}, {"no key", plain, plain}} {
+		l := NewLogger("acme", "svc")
+		l.AttachPublisher(c.pub, "svc", 100)
+		l.Info("hello")
+		h := NewNATSHook(&NATSHookOptions{Publisher: c.pub, Service: "svc"})
+		l2 := NewLogger("acme", "svc")
+		l2.AttachHook(h)
+		l2.Info("hello")
+		time.Sleep(50 * time.Millisecond)
+		assert.Empty(t, c.sp.got(), c.name)
+	}
 }
 
 func TestNATSHookUsesTheSendersSubject(t *testing.T) {

@@ -34,6 +34,9 @@ func (f *fakePublisher) PublishRaw(subject string, data []byte) error {
 
 func (f *fakePublisher) IsConnected() bool { return f.connected }
 
+// PublicKey is a made-up key: a publisher without one publishes nothing.
+func (f *fakePublisher) PublicKey() string { return "UAFAKEPUBLISHERKEYFORTHECAPTURETESTS" }
+
 func (f *fakePublisher) entries() []logentry.LogEntry {
 	f.mu.Lock()
 	defer f.mu.Unlock()

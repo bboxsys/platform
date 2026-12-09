@@ -729,9 +729,8 @@ const (
 // Collect stores one message the log collector received in an account,
 // as the hub decides it, never as the publisher claims it:
 //
-//  1. the subject is sys.log.{service}.{publicKey} or, while legacy
-//     subjects are accepted, sys.log.{service} with sender "", and its
-//     service is the entry's;
+//  1. the subject is sys.log.{service}.{publicKey}, and its service is
+//     the entry's;
 //  2. the message is at most 1 MiB and decodes as a logentry.LogEntry;
 //  3. per sender at most 100 entries a second (a burst of 300), per
 //     account 1,000;
@@ -752,12 +751,8 @@ func (ls *LogStore) Collect(accountID, subject string, data []byte) error {
 	}
 	// The rate before the decode: the subject names the sender, and a
 	// message over its sender's rate costs nothing more.
-	bucket := sender
-	if bucket == "" {
-		bucket = legacySender(service)
-	}
 	now := ls.now()
-	if !ls.gate.allow(accountID, bucket, now) {
+	if !ls.gate.allow(accountID, sender, now) {
 		return ls.gate.drop(accountID, sender, collectKindLog, dropRate)
 	}
 	var entry logentry.LogEntry

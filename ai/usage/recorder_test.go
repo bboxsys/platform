@@ -47,6 +47,9 @@ func (f *fakePublisher) PublishRaw(subject string, data []byte) error {
 	return nil
 }
 
+// PublicKey is a made-up key: a Publisher without one is not used.
+func (f *fakePublisher) PublicKey() string { return "UAFAKEUSAGEPUBLISHERKEYFORTHETESTS" }
+
 func (f *fakePublisher) setFail(v bool) {
 	f.mu.Lock()
 	f.fail = v

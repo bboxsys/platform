@@ -12,9 +12,11 @@ import (
 
 const aiUsageNotInitialized = `{"error":"ai usage store not initialized"}`
 
-// aiUsageRunsResponse is the body of GET /api/v1/ai/usage/runs.
+// aiUsageRunsResponse is the body of GET /api/v1/ai/usage/runs: one page,
+// whether another match follows it, and how many match in all.
 type aiUsageRunsResponse struct {
 	Records []usage.Record `json:"records"`
+	More    bool           `json:"more"`
 	Total   int            `json:"total"`
 }
 
@@ -63,19 +65,24 @@ func (adminServer *AdminServer) GetAIUsageRuns(w http.ResponseWriter, r *http.Re
 	if n, err := strconv.Atoi(v.Get("offset")); err == nil && n >= 0 {
 		q.Offset = n
 	}
-	records, total, err := us.Runs(q)
+	records, more, err := us.RunsPage(q)
+	var total int
+	if err == nil {
+		total, err = us.CountRuns(q)
+	}
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("get ai usage runs: error")
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		return
 	}
-	writeAIUsageJSON(w, aiUsageRunsResponse{Records: records, Total: total})
+	writeAIUsageJSON(w, aiUsageRunsResponse{Records: records, More: more, Total: total})
 }
 
 // GetAIUsageSummary totals the records since a time by a grouping.
 // GET /api/v1/ai/usage/summary
-// Query params: since (RFC 3339, default 30 days ago), group (instance,
-// model, account, day, identity, alias; default instance)
+// Query params: since (RFC 3339, default 30 days ago), group (one field or
+// up to 8 comma-separated, each once, of instance, model, account, day,
+// identity, alias, operation, provider and sender; default instance)
 func (adminServer *AdminServer) GetAIUsageSummary(w http.ResponseWriter, r *http.Request) {
 	us := adminServer.aiUsageStore
 	if us == nil {
@@ -96,7 +103,7 @@ func (adminServer *AdminServer) GetAIUsageSummary(w http.ResponseWriter, r *http
 	if group == "" {
 		group = AIUsageGroupInstance
 	}
-	if _, err := aiUsageGroupKey(group); err != nil {
+	if _, err := ParseAIUsageGroups(group); err != nil {
 		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadRequest)
 		return
 	}

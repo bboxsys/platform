@@ -1,6 +1,8 @@
 package admin
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"sort"
@@ -32,6 +34,10 @@ const (
 
 	// aiUsageMaxSessions caps the answer of AIUsageStore.Sessions.
 	aiUsageMaxSessions = 200
+
+	// aiUsageBlockCacheSize is the store's block cache (Badger's default
+	// is 256 MiB).
+	aiUsageBlockCacheSize = 16 << 20
 )
 
 // AI usage summary groupings.
@@ -47,6 +53,15 @@ const (
 	// AIUsageGroupAlias groups by the model gateway alias; assistant runs
 	// have none and fall in the "" group.
 	AIUsageGroupAlias = "alias"
+	// AIUsageGroupOperation groups by what a gateway call did
+	// (RunRecord.Operation); assistant runs have none.
+	AIUsageGroupOperation = "operation"
+	// AIUsageGroupProvider groups by the provider or the gateway's
+	// upstream (RunRecord.Provider).
+	AIUsageGroupProvider = "provider"
+	// AIUsageGroupSender groups by the public key a record arrived under
+	// over NATS; "" for a record that came in process.
+	AIUsageGroupSender = "sender"
 )
 
 // AIInstanceSummary is one running AI instance ({instance}@{host}) as the
@@ -61,7 +76,8 @@ type AIInstanceSummary struct {
 	Model         string `json:"model,omitempty"`
 	SourceAccount string `json:"source_account,omitempty"`
 	// Sender is the public key of the last accepted message's subject;
-	// "" for an instance that reports in process or on a legacy subject.
+	// "" for an instance that reports in process (or, before v0.40.0, on a
+	// subject without the key).
 	Sender          string       `json:"sender,omitempty"`
 	StartedAt       time.Time    `json:"started_at"`
 	LastSeen        time.Time    `json:"last_seen"`
@@ -73,8 +89,16 @@ type AIInstanceSummary struct {
 
 // AIUsageGroup is the totals of the records sharing one grouping key.
 type AIUsageGroup struct {
-	Key    string       `json:"key"`
-	Totals usage.Totals `json:"totals"`
+	// Key is the group's values joined with "|" in the order the fields
+	// were asked; for one field, the value.
+	Key string `json:"key"`
+	// Values maps each field asked to the group's value.
+	Values map[string]string `json:"values"`
+	Totals usage.Totals      `json:"totals"`
+	// FirstAt and LastAt are the earliest and the latest time of the
+	// group's records.
+	FirstAt time.Time `json:"first_at"`
+	LastAt  time.Time `json:"last_at"`
 }
 
 // AIRunQuery filters and pages AIUsageStore.Runs. Empty fields match all.
@@ -97,6 +121,11 @@ type aiInstanceRow struct {
 	// arrives, so the page is current between heartbeats; an older one is
 	// already counted in them.
 	HeartbeatAt time.Time `json:"heartbeat_at"`
+	// RecordTotals is set on a row whose Totals, until its first
+	// heartbeat, are those of its records, added as they arrive. A row
+	// without a heartbeat written before v0.40.0 lacks it, and is given
+	// its records' totals once at the store's open.
+	RecordTotals bool `json:"record_totals,omitempty"`
 }
 
 // AIUsageStore is the admin's aggregate of the AI usage every instance
@@ -117,19 +146,58 @@ type AIUsageStore struct {
 	// drops what arrives under their names over NATS.
 	reservedMu sync.RWMutex
 	reserved   map[string]bool
+
+	// index is the run counts and the summary's hourly totals
+	// (ai_usage_index.go), under mu; a fill started at the open adds the
+	// records already stored.
+	index      usageIndex
+	cancelFill context.CancelFunc
+	fillDone   chan struct{}
+	// indexLimit is the most memory, as estimated, the indexes may hold
+	// (usageIndexMaxBytes); past it they are dropped and the reads walk.
+	indexLimit int64
+
+	// queue holds the records of in-process Recorders that QueueRecord
+	// took and no write has stored yet, under qmu. queueWriting is set
+	// while a goroutine stores them; pending counts the records taken and
+	// not yet stored, the queue's and those of a write under way. A write
+	// takes its batch under mu, so a read that stores the queue under mu
+	// first sees every record queued before it.
+	qmu          sync.Mutex
+	queue        []usage.Record
+	queueWriting bool
+	queueClosed  bool
+	pending      int
+	queueDone    sync.WaitGroup
 }
 
-var _ usage.Local = (*AIUsageStore)(nil)
+var _ usage.QueuedLocal = (*AIUsageStore)(nil)
+
+// maxQueuedRecords bounds the queue of QueueRecord: past it a record is
+// stored before QueueRecord returns.
+const maxQueuedRecords = 4096
 
 // NewAIUsageStore opens the store at location. A zero retention means
 // DefaultAIUsageRetention. Opening deletes the instance rows dated more
 // than a minute after the open, by last seen or by heartbeat: the
-// instance's next heartbeat writes its row again.
+// instance's next heartbeat writes its row again. It gives a row without
+// a heartbeat that an older version wrote the totals of its records, once.
 func NewAIUsageStore(location string, retention time.Duration, l *logger.Logger) (*AIUsageStore, error) {
+	return newAIUsageStore(location, retention, l, usageIndexMaxBytes)
+}
+
+// newAIUsageStore is NewAIUsageStore with the limit of its indexes.
+func newAIUsageStore(location string, retention time.Duration, l *logger.Logger, indexLimit int64) (*AIUsageStore, error) {
 	st, err := store.NewStore(&store.Options{
 		Location:    location,
 		Application: "blackbox",
 		Component:   "ai_usage_store",
+		// What a backup holds is synced at each commit.
+		SyncWrites: true,
+		// The reads walk the records in key order and read few twice: a
+		// small block cache keeps a walk of a large store from filling
+		// the heap.
+		BlockCacheSize: aiUsageBlockCacheSize,
 	})
 	if err != nil {
 		return nil, err
@@ -138,22 +206,51 @@ func NewAIUsageStore(location string, retention time.Duration, l *logger.Logger)
 		retention = DefaultAIUsageRetention
 	}
 	s := &AIUsageStore{
-		Store:     st,
-		log:       l,
-		retention: retention,
-		now:       time.Now,
-		gate:      newCollectGate(usageCollectLimits),
-		reserved:  map[string]bool{},
+		Store:      st,
+		log:        l,
+		retention:  retention,
+		now:        time.Now,
+		gate:       newCollectGate(usageCollectLimits),
+		reserved:   map[string]bool{},
+		index:      newUsageIndex(),
+		indexLimit: indexLimit,
 	}
 	removed, err := s.removeRowsAhead()
 	if err != nil {
 		_ = st.Close()
 		return nil, err
 	}
-	if l != nil {
-		l.InfoE().Int("removed", removed).Msg("ai usage store opened")
+	counted, err := s.countOldRowsFromRecords()
+	if err != nil {
+		_ = st.Close()
+		return nil, err
 	}
+	if l != nil {
+		l.InfoE().Int("removed", removed).Int("counted", counted).Msg("ai usage store opened")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancelFill, s.fillDone = cancel, make(chan struct{})
+	go func() {
+		defer close(s.fillDone)
+		s.fillIndex(ctx)
+	}()
 	return s, nil
+}
+
+// Close stops the fill of the index, stores the records queued, and
+// closes the store. A record queued after Close is stored at once, and
+// fails on the closed store.
+func (s *AIUsageStore) Close() error {
+	if s.cancelFill != nil {
+		s.cancelFill()
+		<-s.fillDone
+	}
+	s.qmu.Lock()
+	s.queueClosed = true
+	s.qmu.Unlock()
+	s.queueDone.Wait()
+	s.flushQueue()
+	return s.Store.Close()
 }
 
 // removeRowsAhead deletes the instance rows whose last seen or heartbeat
@@ -233,7 +330,7 @@ func (s *AIUsageStore) getInstance(id string) (aiInstanceRow, bool, error) {
 
 // PutRecord stores a record by ID. A record whose ID is already stored is
 // ignored, so retries never count twice. The instance it came from is
-// created or updated.
+// created or updated in the same transaction.
 func (s *AIUsageStore) PutRecord(r usage.Record) error {
 	if r.ID == "" || r.Instance == "" {
 		return errors.New("ai usage: record needs id and instance")
@@ -243,32 +340,176 @@ func (s *AIUsageStore) PutRecord(r usage.Record) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := aiUsageRecordPrefix + r.ID
-	found, err := s.exists(key)
-	if err != nil {
-		return err
+	return s.storeRecords([]usage.Record{r})[0]
+}
+
+// QueueRecord takes a record of an in-process Recorder (usage.QueuedLocal)
+// without waiting for its write: a goroutine stores what is queued, in
+// order, as PutRecord does, in one transaction for as many as it holds.
+// Every read stores what is queued before it reads. Past maxQueuedRecords,
+// or once Close has begun, the record is stored before QueueRecord
+// returns. A record that cannot be stored is logged by instance and
+// outcome.
+func (s *AIUsageStore) QueueRecord(r usage.Record) {
+	if r.ID == "" || r.Instance == "" {
+		s.logQueued(r, errors.New("ai usage: record needs id and instance"))
+		return
 	}
-	if found {
-		return nil
+	if r.At.IsZero() {
+		r.At = s.now()
+	}
+	s.qmu.Lock()
+	if s.queueClosed || len(s.queue) >= maxQueuedRecords {
+		s.qmu.Unlock()
+		if err := s.PutRecord(r); err != nil {
+			s.logQueued(r, err)
+		}
+		return
+	}
+	s.queue = append(s.queue, r)
+	s.pending++
+	if !s.queueWriting {
+		s.queueWriting = true
+		s.queueDone.Add(1)
+		go s.writeQueue()
+	}
+	s.qmu.Unlock()
+}
+
+// writeQueue stores the queue's records until it finds it empty.
+func (s *AIUsageStore) writeQueue() {
+	defer s.queueDone.Done()
+	for {
+		s.mu.Lock()
+		s.qmu.Lock()
+		batch := s.queue
+		s.queue = nil
+		if len(batch) == 0 {
+			s.queueWriting = false
+		}
+		s.qmu.Unlock()
+		s.storeQueued(batch)
+		s.mu.Unlock()
+		if len(batch) == 0 {
+			return
+		}
+	}
+}
+
+// flushQueue stores what is queued, and waits for a write under way, so
+// that a read after it sees every record queued before it.
+func (s *AIUsageStore) flushQueue() {
+	s.qmu.Lock()
+	idle := s.pending == 0
+	s.qmu.Unlock()
+	if idle {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.qmu.Lock()
+	batch := s.queue
+	s.queue = nil
+	s.qmu.Unlock()
+	s.storeQueued(batch)
+}
+
+// storeQueued stores a batch the queue gave; the caller holds s.mu.
+func (s *AIUsageStore) storeQueued(batch []usage.Record) {
+	if len(batch) == 0 {
+		return
+	}
+	for i, err := range s.storeRecords(batch) {
+		if err != nil {
+			s.logQueued(batch[i], err)
+		}
+	}
+	s.qmu.Lock()
+	s.pending -= len(batch)
+	s.qmu.Unlock()
+}
+
+func (s *AIUsageStore) logQueued(r usage.Record, err error) {
+	if s.log != nil {
+		s.log.ErrorE().Err(err).Str("instance", r.Instance).Msg("ai usage store: queued record not stored")
+	}
+}
+
+// storeRecords stores recs as PutRecord does, in as few transactions as
+// hold them, and answers the outcome of each; the caller holds s.mu. A
+// transaction that fails fails every record in it.
+func (s *AIUsageStore) storeRecords(recs []usage.Record) []error {
+	errs := make([]error, len(recs))
+	for start := 0; start < len(recs); {
+		var stored []int
+		end := start
+		err := s.Store.Update(func(tx *store.Tx) error {
+			stored, end = stored[:0], start
+			for end < len(recs) {
+				ok, fits, err := s.putRecordTx(tx, recs[end], end == start)
+				if !fits {
+					return nil
+				}
+				if errors.Is(err, errAIRecordSender) {
+					errs[end] = err
+				} else if err != nil {
+					end++
+					return err
+				} else if ok {
+					stored = append(stored, end)
+				}
+				end++
+			}
+			return nil
+		})
+		if err != nil {
+			for i := start; i < end; i++ {
+				errs[i] = err
+			}
+			start = end
+			continue
+		}
+		expiresAt := s.now().Add(s.retention).Unix()
+		for _, i := range stored {
+			s.indexStored(recs[i], expiresAt)
+		}
+		start = end
+	}
+	return errs
+}
+
+// putRecordTx writes r and its instance's row in tx, unless r is already
+// stored (ok false) or its row refuses its sender (errAIRecordSender).
+// Unless force, it writes nothing and answers fits false when the two
+// writes would not fit in tx.
+func (s *AIUsageStore) putRecordTx(tx *store.Tx, r usage.Record, force bool) (ok, fits bool, err error) {
+	key := aiUsageRecordPrefix + r.ID
+	found, err := tx.Has(key)
+	if err != nil || found {
+		return false, true, err
 	}
 	id := aiInstanceID(r.Instance, r.Host)
-	row, ok, err := s.getInstance(id)
+	rowKey := aiUsageInstancePrefix + id
+	var row aiInstanceRow
+	err = tx.GetJSON(rowKey, &row)
+	exists := err == nil
+	if errors.Is(err, badger.ErrKeyNotFound) {
+		row, err = aiInstanceRow{}, nil
+	}
 	if err != nil {
-		return err
+		return false, true, err
 	}
 	// While the row is online and has a sender, a record of another sender
 	// is refused, as a heartbeat is: it would name the row's account under
 	// another identity's key.
-	if ok && row.Sender != "" && r.Sender != row.Sender && online(row.AIInstanceSummary, s.now()) {
-		return errAIRecordSender
+	if exists && row.Sender != "" && r.Sender != row.Sender && online(row.AIInstanceSummary, s.now()) {
+		return false, true, errAIRecordSender
 	}
-	if err := s.Store.PutOneWithTTL(key, r, s.retention); err != nil {
-		return err
-	}
-	if !ok {
+	if !exists {
 		row = aiInstanceRow{
 			AIInstanceSummary: AIInstanceSummary{ID: id, Instance: r.Instance, Host: r.Host},
 			FirstSeen:         r.At,
+			RecordTotals:      true,
 		}
 	}
 	if r.Service != "" {
@@ -286,10 +527,27 @@ func (s *AIUsageStore) PutRecord(r usage.Record) error {
 	if r.At.After(row.LastSeen) {
 		row.LastSeen = r.At
 	}
-	if row.HasHeartbeat && r.At.After(row.HeartbeatAt) {
+	// A record newer than the last heartbeat is added to its totals; a
+	// row without a heartbeat (HeartbeatAt zero) keeps the totals of its
+	// records, so Instances reads the rows alone.
+	if r.At.After(row.HeartbeatAt) {
 		row.Totals.Add(r)
 	}
-	return s.Store.PutOne(aiUsageInstancePrefix+id, row)
+	value, err := json.Marshal(r)
+	if err != nil {
+		return false, true, err
+	}
+	rowValue, err := json.Marshal(row)
+	if err != nil {
+		return false, true, err
+	}
+	if !force && !tx.Fits(2, s.Store.EntrySize(key, len(value))+s.Store.EntrySize(rowKey, len(rowValue))) {
+		return false, false, nil
+	}
+	if err := tx.PutWithTTL(key, value, s.retention); err != nil {
+		return false, true, err
+	}
+	return true, true, tx.Put(rowKey, rowValue)
 }
 
 // errAIHeartbeatSender is PutHeartbeat's answer to a heartbeat from
@@ -360,56 +618,109 @@ func (s *AIUsageStore) instanceRows() ([]aiInstanceRow, error) {
 	return rows, nil
 }
 
-func (s *AIUsageStore) records() ([]usage.Record, error) {
-	var recs []usage.Record
-	if err := s.Store.Get(aiUsageRecordPrefix, &recs); err != nil {
-		return nil, err
+// sinceBound is the lowest record key a read of the records at or after
+// since needs. Record ids are ULIDs, so key order is time order; a
+// record's id may be dated up to collectAhead before its time, so the
+// bound is that much earlier, and each record's time is checked again.
+func sinceBound(since time.Time) string {
+	if since.IsZero() {
+		return aiUsageRecordPrefix
 	}
-	return recs, nil
+	t := since.Add(-collectAhead)
+	if t.Before(time.UnixMilli(0)) {
+		return aiUsageRecordPrefix
+	}
+	var id ulid.ULID
+	if err := id.SetTime(ulid.Timestamp(t)); err != nil {
+		return aiUsageRecordPrefix
+	}
+	return aiUsageRecordPrefix + id.String()
+}
+
+// walkRecords calls fn with the stored form of every record whose key is
+// at or after from and, unless until is "", before until, oldest first,
+// until fn answers stop or an error. Each value is valid only during the
+// call.
+func (s *AIUsageStore) walkRecords(from, until string, fn func(val []byte) (stop bool, err error)) error {
+	return s.walk(from, until, false, fn)
+}
+
+// walkNewest is walkRecords newest first, down to from.
+func (s *AIUsageStore) walkNewest(from string, fn func(val []byte) (stop bool, err error)) error {
+	return s.walk(from, "", true, fn)
+}
+
+func (s *AIUsageStore) walk(from, until string, reverse bool, fn func(val []byte) (stop bool, err error)) error {
+	return s.Store.DB.View(func(txn *badger.Txn) error {
+		opts := badger.DefaultIteratorOptions
+		opts.Prefix = []byte(aiUsageRecordPrefix)
+		opts.Reverse = reverse
+		// Each value is read once, in place: no copies made ahead.
+		opts.PrefetchValues = false
+		it := txn.NewIterator(opts)
+		defer it.Close()
+		start := []byte(from)
+		if reverse {
+			// "~" sorts after every ULID character.
+			start = []byte(aiUsageRecordPrefix + "~")
+		}
+		for it.Seek(start); it.Valid(); it.Next() {
+			item := it.Item()
+			if reverse && string(item.Key()) < from {
+				return nil
+			}
+			if !reverse && until != "" && string(item.Key()) >= until {
+				return nil
+			}
+			var stop bool
+			if err := item.Value(func(v []byte) error {
+				var err error
+				stop, err = fn(v)
+				return err
+			}); err != nil {
+				return err
+			}
+			if stop {
+				return nil
+			}
+		}
+		return nil
+	})
+}
+
+// countRecordKeys counts the record keys, reading no value.
+func (s *AIUsageStore) countRecordKeys() (int, error) {
+	n := 0
+	err := s.Store.DB.View(func(txn *badger.Txn) error {
+		opts := badger.DefaultIteratorOptions
+		opts.Prefix = []byte(aiUsageRecordPrefix)
+		opts.PrefetchValues = false
+		it := txn.NewIterator(opts)
+		defer it.Close()
+		for it.Rewind(); it.Valid(); it.Next() {
+			n++
+		}
+		return nil
+	})
+	return n, err
 }
 
 // Instances returns every known instance sorted by instance then host.
-// An instance is online when its last sign of life is within
-// usage.OfflineAfter heartbeat intervals. An instance that has not sent a
-// heartbeat yet has its totals computed from the records stored here.
+// It reads the instance rows alone. An instance is online when its last
+// sign of life is within usage.OfflineAfter heartbeat intervals. An
+// instance that has not sent a heartbeat has the totals of the records it
+// sent, added as they arrived.
 func (s *AIUsageStore) Instances() ([]AIInstanceSummary, error) {
+	s.flushQueue()
 	rows, err := s.instanceRows()
 	if err != nil {
 		return nil, err
-	}
-	var fromRecords map[string]*usage.Totals
-	for _, row := range rows {
-		if !row.HasHeartbeat {
-			fromRecords = map[string]*usage.Totals{}
-			break
-		}
-	}
-	if fromRecords != nil {
-		recs, err := s.records()
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range recs {
-			id := aiInstanceID(r.Instance, r.Host)
-			t := fromRecords[id]
-			if t == nil {
-				t = &usage.Totals{}
-				fromRecords[id] = t
-			}
-			t.Add(r)
-		}
 	}
 	now := s.now()
 	out := make([]AIInstanceSummary, 0, len(rows))
 	for _, row := range rows {
 		sum := row.AIInstanceSummary
 		sum.Online = online(sum, now)
-		if !row.HasHeartbeat {
-			sum.Totals = usage.Totals{}
-			if t := fromRecords[sum.ID]; t != nil {
-				sum.Totals = *t
-			}
-		}
 		out = append(out, sum)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -421,32 +732,85 @@ func (s *AIUsageStore) Instances() ([]AIInstanceSummary, error) {
 	return out, nil
 }
 
-// Runs returns the records matching q, newest first, and how many match
-// in all. Limit defaults to 100 and is capped at 500.
-func (s *AIUsageStore) Runs(q AIRunQuery) ([]usage.Record, int, error) {
-	recs, err := s.records()
+// countOldRowsFromRecords gives the instance rows without a heartbeat
+// that a version before v0.40.0 wrote (their totals were computed at each
+// read, not kept) the totals of their records, once, with one walk.
+func (s *AIUsageStore) countOldRowsFromRecords() (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.instanceRows()
 	if err != nil {
-		return nil, 0, err
+		return 0, err
 	}
-	// Record IDs are ULIDs, so key order is time order; walk it backwards.
-	matched := make([]usage.Record, 0)
-	for i := len(recs) - 1; i >= 0; i-- {
-		r := recs[i]
-		if q.Instance != "" && r.Instance != q.Instance {
-			continue
+	old := map[string]*aiInstanceRow{}
+	for i := range rows {
+		if !rows[i].HasHeartbeat && !rows[i].RecordTotals {
+			rows[i].Totals = usage.Totals{}
+			old[rows[i].ID] = &rows[i]
 		}
-		if q.Host != "" && r.Host != q.Host {
-			continue
-		}
-		if q.AccountID != "" && r.AccountID != q.AccountID {
-			continue
-		}
-		if q.Model != "" && r.Model != q.Model {
-			continue
-		}
-		matched = append(matched, r)
 	}
-	total := len(matched)
+	if len(old) == 0 {
+		return 0, nil
+	}
+	err = s.walkRecords(aiUsageRecordPrefix, "", func(v []byte) (bool, error) {
+		var r usage.Record
+		if json.Unmarshal(v, &r) != nil {
+			return false, nil
+		}
+		if row := old[aiInstanceID(r.Instance, r.Host)]; row != nil {
+			row.Totals.Add(r)
+		}
+		return false, nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	for _, row := range old {
+		row.RecordTotals = true
+		if err := s.Store.PutOne(aiUsageInstancePrefix+row.ID, *row); err != nil {
+			return 0, err
+		}
+	}
+	return len(old), nil
+}
+
+// runFilter is an AIRunQuery's filters as they appear in a stored record:
+// "field":value, as json.Marshal writes both. A stored record is the
+// json.Marshal of a usage.Record, whose instance, host, account_id and
+// model are top-level strings, and inside a JSON string a quote is always
+// escaped; so a stored record has the field with that value exactly when
+// its bytes contain the pattern.
+type runFilter [][]byte
+
+func newRunFilter(q AIRunQuery) runFilter {
+	var f runFilter
+	for _, c := range []struct{ field, value string }{
+		{"instance", q.Instance}, {"host", q.Host}, {"account_id", q.AccountID}, {"model", q.Model},
+	} {
+		if c.value == "" {
+			continue
+		}
+		v, _ := json.Marshal(c.value)
+		f = append(f, append([]byte(`"`+c.field+`":`), v...))
+	}
+	return f
+}
+
+func (f runFilter) matches(stored []byte) bool {
+	for _, p := range f {
+		if !bytes.Contains(stored, p) {
+			return false
+		}
+	}
+	return true
+}
+
+// RunsPage returns one page of the records matching q, newest first, and
+// whether another match follows it. It walks the records from the newest
+// and stops after offset + limit + 1 matches, decoding only the matches of
+// the page. Limit defaults to 100 and is capped at 500.
+func (s *AIUsageStore) RunsPage(q AIRunQuery) ([]usage.Record, bool, error) {
+	s.flushQueue()
 	limit := q.Limit
 	if limit <= 0 {
 		limit = aiUsageDefaultRunsLimit
@@ -454,59 +818,167 @@ func (s *AIUsageStore) Runs(q AIRunQuery) ([]usage.Record, int, error) {
 	if limit > aiUsageMaxRunsLimit {
 		limit = aiUsageMaxRunsLimit
 	}
-	offset := q.Offset
-	if offset < 0 {
-		offset = 0
+	offset := max(q.Offset, 0)
+	filter := newRunFilter(q)
+	out := make([]usage.Record, 0, min(limit, 64))
+	matched, more := 0, false
+	err := s.walkNewest(aiUsageRecordPrefix, func(v []byte) (bool, error) {
+		if !filter.matches(v) {
+			return false, nil
+		}
+		matched++
+		if matched <= offset {
+			return false, nil
+		}
+		if len(out) == limit {
+			more = true
+			return true, nil
+		}
+		var r usage.Record
+		if err := json.Unmarshal(v, &r); err != nil {
+			return false, err
+		}
+		out = append(out, r)
+		return false, nil
+	})
+	if err != nil {
+		return nil, false, err
 	}
-	if offset >= total {
-		return []usage.Record{}, total, nil
-	}
-	matched = matched[offset:]
-	if len(matched) > limit {
-		matched = matched[:limit]
-	}
-	return matched, total, nil
+	return out, more, nil
 }
 
-// Summary totals the records at or after since by group: instance
-// ({instance}@{host}), model, account (the account a record arrived from
-// over NATS, else the run's account), day (UTC date, YYYY-MM-DD), identity (the run's
-// user_id) or alias (the model gateway alias). Days sort ascending; the
-// other groups by runs, most first. The totals carry the cost of the runs
-// that reported one (usage.cost_micros).
+// CountRuns counts the records matching q. It answers from the counts the
+// store keeps (ai_usage_index.go), and until their fill at the open has
+// ended, by a walk: without a filter by the keys alone, with one by the
+// filter's bytes in each stored record, decoding none.
+func (s *AIUsageStore) CountRuns(q AIRunQuery) (int, error) {
+	s.flushQueue()
+	if n, ok := s.countedRuns(q); ok {
+		return n, nil
+	}
+	return s.walkCountRuns(q)
+}
+
+// walkCountRuns counts the records matching q by a walk.
+func (s *AIUsageStore) walkCountRuns(q AIRunQuery) (int, error) {
+	filter := newRunFilter(q)
+	if len(filter) == 0 {
+		return s.countRecordKeys()
+	}
+	n := 0
+	err := s.walkRecords(aiUsageRecordPrefix, "", func(v []byte) (bool, error) {
+		if filter.matches(v) {
+			n++
+		}
+		return false, nil
+	})
+	return n, err
+}
+
+// Runs returns the records matching q, newest first, and how many match
+// in all: RunsPage and CountRuns.
+func (s *AIUsageStore) Runs(q AIRunQuery) ([]usage.Record, int, error) {
+	recs, _, err := s.RunsPage(q)
+	if err != nil {
+		return nil, 0, err
+	}
+	total, err := s.CountRuns(q)
+	if err != nil {
+		return nil, 0, err
+	}
+	return recs, total, nil
+}
+
+// Summary totals the records at or after since by group: one field or up
+// to AIUsageMaxGroupFields of them, comma-separated, each at most once
+// (ParseAIUsageGroups). A group's key is its values joined with "|" in the
+// order asked; values maps each field to its value. Groups sort by day
+// ascending when day is the only field, otherwise by runs, most first,
+// then by key. The totals carry the cost of the runs that reported one
+// (usage.cost_micros).
+//
+// The whole hours after since whose records the store still holds come
+// from the index (ai_usage_index.go); the rest, the part of an hour after
+// since and the hours whose records may have begun to expire, from a walk
+// of the records from since on. Until the index is filled, all of it.
 func (s *AIUsageStore) Summary(since time.Time, group string) ([]AIUsageGroup, error) {
-	keyOf, err := aiUsageGroupKey(group)
+	fields, err := ParseAIUsageGroups(group)
 	if err != nil {
 		return nil, err
 	}
-	recs, err := s.records()
-	if err != nil {
-		return nil, err
+	s.flushQueue()
+	groups := map[string]*AIUsageGroup{}
+	fromHour := hourOf(since)
+	if !since.Equal(time.Unix(fromHour*3600, 0)) {
+		fromHour++
 	}
-	groups := map[string]*usage.Totals{}
-	for _, r := range recs {
-		if r.At.Before(since) {
-			continue
+	fromHour = max(fromHour, s.exactFrom(s.now()))
+	var until time.Time // the walk's end: none without the index
+	untilKey := ""
+	if s.indexedSummary(fromHour, fields, groups) {
+		until = time.Unix(fromHour*3600, 0)
+		var id ulid.ULID
+		if err := id.SetTime(ulid.Timestamp(until.Add(collectAhead))); err == nil {
+			untilKey = aiUsageRecordPrefix + id.String()
 		}
-		k := keyOf(r)
-		t := groups[k]
-		if t == nil {
-			t = &usage.Totals{}
-			groups[k] = t
+	}
+	keyOf := make([]func(usage.Record) string, len(fields))
+	for i, f := range fields {
+		keyOf[i] = aiUsageGroupValue[f]
+	}
+	values := make([]string, len(fields))
+	err = s.walkRecords(sinceBound(since), untilKey, func(v []byte) (bool, error) {
+		var r usage.Record
+		if err := json.Unmarshal(v, &r); err != nil {
+			return false, err
 		}
+		if r.At.Before(since) || (!until.IsZero() && !r.At.Before(until)) {
+			return false, nil
+		}
+		for i, f := range keyOf {
+			values[i] = f(r)
+		}
+		var t usage.Totals
 		t.Add(r)
+		addGroup(groups, fields, values, t, r.At, r.At)
+		return false, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	out := make([]AIUsageGroup, 0, len(groups))
-	for k, t := range groups {
-		out = append(out, AIUsageGroup{Key: k, Totals: *t})
+	for _, g := range groups {
+		out = append(out, *g)
 	}
+	byDay := len(fields) == 1 && fields[0] == AIUsageGroupDay
 	sort.Slice(out, func(i, j int) bool {
-		if group != AIUsageGroupDay && out[i].Totals.Runs != out[j].Totals.Runs {
+		if !byDay && out[i].Totals.Runs != out[j].Totals.Runs {
 			return out[i].Totals.Runs > out[j].Totals.Runs
 		}
 		return out[i].Key < out[j].Key
 	})
 	return out, nil
+}
+
+// addGroup adds totals of records from first to last to the group of the
+// given values of fields.
+func addGroup(groups map[string]*AIUsageGroup, fields, values []string, t usage.Totals, first, last time.Time) {
+	k := strings.Join(values, "|")
+	g := groups[k]
+	if g == nil {
+		g = &AIUsageGroup{Key: k, Values: make(map[string]string, len(fields)), FirstAt: first, LastAt: last}
+		for i, f := range fields {
+			g.Values[f] = values[i]
+		}
+		groups[k] = g
+	}
+	mergeTotals(&g.Totals, t)
+	if first.Before(g.FirstAt) {
+		g.FirstAt = first
+	}
+	if last.After(g.LastAt) {
+		g.LastAt = last
+	}
 }
 
 // AISessionSpend is what one client session spent through the model
@@ -545,11 +1017,8 @@ type AISessionQuery struct {
 // identity and session, newest last call first, at most q.Limit of them.
 // Records of other instances and gateway calls without a session id are
 // not counted.
+
 func (s *AIUsageStore) Sessions(q AISessionQuery) ([]AISessionSpend, error) {
-	recs, err := s.records()
-	if err != nil {
-		return nil, err
-	}
 	type key struct{ identity, session string }
 	type acc struct {
 		AISessionSpend
@@ -557,12 +1026,17 @@ func (s *AIUsageStore) Sessions(q AISessionQuery) ([]AISessionSpend, error) {
 		agents  map[string]bool
 	}
 	sessions := map[key]*acc{}
-	for _, r := range recs {
+	s.flushQueue()
+	err := s.walkRecords(sinceBound(q.Since), "", func(v []byte) (bool, error) {
+		var r usage.Record
+		if err := json.Unmarshal(v, &r); err != nil {
+			return false, err
+		}
 		if r.Instance != gateway.UsageInstance || r.SessionID == "" || r.At.Before(q.Since) {
-			continue
+			return false, nil
 		}
 		if q.Identity != "" && r.UserID != q.Identity {
-			continue
+			return false, nil
 		}
 		k := key{r.UserID, r.SessionID}
 		a := sessions[k]
@@ -591,6 +1065,10 @@ func (s *AIUsageStore) Sessions(q AISessionQuery) ([]AISessionSpend, error) {
 		if r.At.After(a.LastSeen) {
 			a.LastSeen = r.At
 		}
+		return false, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	out := make([]AISessionSpend, 0, len(sessions))
 	for _, a := range sessions {
@@ -622,40 +1100,64 @@ func (s *AIUsageStore) Sessions(q AISessionQuery) ([]AISessionSpend, error) {
 	return out, nil
 }
 
-// errAIUsageGroup reports an unknown summary grouping.
-var errAIUsageGroup = errors.New("group must be instance, model, account, day, identity, or alias")
+// AIUsageMaxGroupFields is how many fields a summary may group by.
+const AIUsageMaxGroupFields = 8
 
-func aiUsageGroupKey(group string) (func(usage.Record) string, error) {
-	switch group {
-	case AIUsageGroupInstance:
-		return func(r usage.Record) string { return aiInstanceID(r.Instance, r.Host) }, nil
-	case AIUsageGroupModel:
-		return func(r usage.Record) string { return r.Model }, nil
-	case AIUsageGroupAccount:
-		// A record that arrived over NATS counts under the account it came
-		// from, whatever account it names.
-		return func(r usage.Record) string {
-			if r.SourceAccount != "" {
-				return r.SourceAccount
-			}
-			return r.AccountID
-		}, nil
-	case AIUsageGroupDay:
-		return func(r usage.Record) string { return r.At.UTC().Format("2006-01-02") }, nil
-	case AIUsageGroupIdentity:
-		// The identity a record that arrived over NATS names is its
-		// publisher's word: it is counted apart, under the account and
-		// the key it came from ({source_account}/{sender}/{user_id}).
-		return func(r usage.Record) string {
-			if r.Sender != "" {
-				return r.SourceAccount + "/" + r.Sender + "/" + r.UserID
-			}
-			return r.UserID
-		}, nil
-	case AIUsageGroupAlias:
-		return func(r usage.Record) string { return r.Alias }, nil
+// aiUsageGroupFields are the fields a summary groups by, in the order the
+// error names them.
+var aiUsageGroupFields = []string{
+	AIUsageGroupInstance, AIUsageGroupModel, AIUsageGroupAccount, AIUsageGroupDay, AIUsageGroupIdentity,
+	AIUsageGroupAlias, AIUsageGroupOperation, AIUsageGroupProvider, AIUsageGroupSender,
+}
+
+// errAIUsageGroup reports a grouping that is not one to eight known
+// fields, each named once.
+var errAIUsageGroup = errors.New("group must be one to 8 of instance, model, account, day, identity, alias, operation, provider and sender, comma-separated, each at most once")
+
+// ParseAIUsageGroups splits a summary's group, one field or a
+// comma-separated list of up to AIUsageMaxGroupFields, each named at most
+// once, into its fields.
+func ParseAIUsageGroups(group string) ([]string, error) {
+	fields := strings.Split(group, ",")
+	if len(fields) > AIUsageMaxGroupFields {
+		return nil, errAIUsageGroup
 	}
-	return nil, errAIUsageGroup
+	seen := map[string]bool{}
+	for _, f := range fields {
+		if _, ok := aiUsageGroupValue[f]; !ok || seen[f] {
+			return nil, errAIUsageGroup
+		}
+		seen[f] = true
+	}
+	return fields, nil
+}
+
+// aiUsageGroupValue is each group field's value of a record.
+var aiUsageGroupValue = map[string]func(usage.Record) string{
+	AIUsageGroupInstance: func(r usage.Record) string { return aiInstanceID(r.Instance, r.Host) },
+	AIUsageGroupModel:    func(r usage.Record) string { return r.Model },
+	// A record that arrived over NATS counts under the account it came
+	// from, whatever account it names.
+	AIUsageGroupAccount: func(r usage.Record) string {
+		if r.SourceAccount != "" {
+			return r.SourceAccount
+		}
+		return r.AccountID
+	},
+	AIUsageGroupDay: func(r usage.Record) string { return r.At.UTC().Format("2006-01-02") },
+	// The identity a record that arrived over NATS names is its
+	// publisher's word: it is counted apart, under the account and the
+	// key it came from ({source_account}/{sender}/{user_id}).
+	AIUsageGroupIdentity: func(r usage.Record) string {
+		if r.Sender != "" {
+			return r.SourceAccount + "/" + r.Sender + "/" + r.UserID
+		}
+		return r.UserID
+	},
+	AIUsageGroupAlias:     func(r usage.Record) string { return r.Alias },
+	AIUsageGroupOperation: func(r usage.Record) string { return r.Operation },
+	AIUsageGroupProvider:  func(r usage.Record) string { return r.Provider },
+	AIUsageGroupSender:    func(r usage.Record) string { return r.Sender },
 }
 
 // PruneInstances removes instances not seen for AIInstancePruneAfter and
@@ -713,8 +1215,7 @@ const maxCollectedUsageBytes = 8192
 // handleAIUsageMessage stores one message from usage.SubjectWildcard that
 // arrived in the given account, as the hub decides it:
 //
-//   - the subject is sys.ai.{usage|heartbeat}.{instance}.{publicKey} or,
-//     while legacy subjects are accepted, without the key (sender ""),
+//   - the subject is sys.ai.{usage|heartbeat}.{instance}.{publicKey},
 //     and its instance is the message's;
 //   - the message is at most 8,192 bytes and decodes;
 //   - per sender at most 50 messages a second (a burst of 1,000), per
@@ -722,6 +1223,7 @@ const maxCollectedUsageBytes = 8192
 //   - an instance reserved by an in-process Recorder is not taken;
 //   - a record's id is a ULID, and neither it nor its time is more than a
 //     minute ahead of the arrival, nor its time older than the retention;
+//     the id's time is within a minute of the record's time (decode);
 //     a heartbeat is not dated more than a minute ahead;
 //   - source_account is the arrival account and sender the subject's key.
 //
@@ -743,12 +1245,8 @@ func (s *AIUsageStore) handleAIUsageMessage(accountID, subject string, data []by
 		return s.gate.drop(accountID, sender, kind, dropSize)
 	}
 	// The rate before the decode, as the log collector does.
-	bucket := sender
-	if bucket == "" {
-		bucket = legacySender(instance)
-	}
 	now := s.now()
-	if !s.gate.allow(accountID, bucket, now) {
+	if !s.gate.allow(accountID, sender, now) {
 		return s.gate.drop(accountID, sender, kind, dropRate)
 	}
 	var r usage.Record
@@ -792,6 +1290,11 @@ func (s *AIUsageStore) handleAIUsageMessage(accountID, subject string, data []by
 	}
 	if r.At.Before(now.Add(-s.retention)) {
 		return s.gate.drop(accountID, sender, kind, dropOld)
+	}
+	// The reads find a record by its id and count it by its time: the two
+	// must agree.
+	if d := ulid.Time(id.Time()).Sub(r.At); d > collectAhead || d < -collectAhead {
+		return s.gate.drop(accountID, sender, kind, dropDecode)
 	}
 	r.SourceAccount = accountID
 	r.Sender = sender
