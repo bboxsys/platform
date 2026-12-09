@@ -316,8 +316,8 @@ func TestRunReportsUsage(t *testing.T) {
 	require.Eventually(t, func() bool { return len(h.pub.usageRecords()) == 1 }, 5*time.Second, 10*time.Millisecond)
 	assert.Equal(t, rec.ID, h.pub.usageRecords()[0].ID)
 	h.pub.mu.Lock()
-	assert.Contains(t, h.pub.subjects, usage.UsageSubject("things_service"))
-	assert.Contains(t, h.pub.subjects, usage.HeartbeatSubject("things_service"))
+	assert.Contains(t, h.pub.subjects, usage.UsageSubjectFor("things_service", testCaptureKey))
+	assert.Contains(t, h.pub.subjects, usage.HeartbeatSubjectFor("things_service", testCaptureKey))
 	h.pub.mu.Unlock()
 
 	own, err := h.inst.Usage().Records(context.Background(), time.Time{}, 10)
