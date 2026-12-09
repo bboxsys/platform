@@ -170,7 +170,18 @@ func (s *Server) budgetCheckAt(c Caller, now time.Time) (over bool, period strin
 func (s *Server) spendIdentities(now time.Time) ([]string, error) {
 	seen := map[string]bool{}
 	suffix := ":m:" + now.Format(monthLayout)
+	// The pending values of the month are taken before the scan, which
+	// runs without s.spend.mu so that the calls' budget checks and charges
+	// do not wait on it: a value committed after the copy is in the scan,
+	// and one still pending at it is in the copy.
+	pending := map[string]pendingSpend{}
 	s.spend.mu.Lock()
+	for key, p := range s.spend.pending {
+		if strings.HasPrefix(key, spendPrefix) && strings.HasSuffix(key, suffix) {
+			pending[key] = p
+		}
+	}
+	s.spend.mu.Unlock()
 	err := s.st.View(func(tx *store.Tx) error {
 		return tx.Scan(store.ScanOptions{Prefix: spendPrefix}, func(key string, value []byte) error {
 			rest := strings.TrimPrefix(key, spendPrefix)
@@ -184,18 +195,14 @@ func (s *Server) spendIdentities(now time.Time) ([]string, error) {
 			return nil
 		})
 	})
-	for key, p := range s.spend.pending {
-		rest, ok := strings.CutPrefix(key, spendPrefix)
-		identity, month := strings.CutSuffix(rest, suffix)
-		switch {
-		case !ok || !month:
-		case !p.deleted && p.value > 0:
+	for key, p := range pending {
+		identity := strings.TrimSuffix(strings.TrimPrefix(key, spendPrefix), suffix)
+		if !p.deleted && p.value > 0 {
 			seen[identity] = true
-		default:
+		} else {
 			delete(seen, identity)
 		}
 	}
-	s.spend.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
