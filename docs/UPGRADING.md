@@ -218,8 +218,8 @@ New routes end sessions:
 
 Deleting a user, an agent or a service revokes its key on NATS.
 
-Code that checks a token itself with `user.ValidateUserToken` (a
-WebSocket that takes `?token=`, for example) gets none of these checks.
+Code that checks a token itself with `user.ValidateUserToken`, outside
+`Auth.Bearer`, gets none of these checks.
 Put the request through `Auth.Bearer` instead, so a revoked session is
 refused there too.
 
@@ -350,10 +350,9 @@ arrival account and the subject's key become the entry's `account` and
 (16 KiB) is cut and marked `truncated`. Drops are counted in one
 `collectors: dropped` warn line per account and kind each minute.
 
-A host that collects logs itself, subscribing to
-`logentry.NATSSubjectWildcard` (`sys.log.>`) and calling
-`LogStore().PutLogEntry`, still receives both subject forms, but stores
-what the publisher claims. Hand each message to
+Code that subscribes to `logentry.NATSSubjectWildcard` (`sys.log.>`)
+and stores what arrives with `LogStore().PutLogEntry` still receives both
+subject forms, but stores what the publisher claims. Hand each message to
 `LogStore().Collect(accountID, subject, data)` instead to get the checks
 and stamps above, or use `AdminServer.StartCollectors`.
 
@@ -675,9 +674,12 @@ another origin shows it blocked in the browser's console.
 
 ### Other kit changes since 0.22
 
-- `ApiExplorer` calls an operation's own server, takes `readOnly` (`GET`
-  and `HEAD` only), and clears its last answer when another operation is
-  selected (0.38.0, 0.39.0).
+- `ApiExplorer` calls an operation's own server, taken from the
+  document's `servers` (an operation's, a path's, then the document's),
+  not from `baseUrl`: a document whose `servers` names another origin
+  sends its calls there. It also takes `readOnly` (`GET` and `HEAD`
+  only), and clears its last answer when another operation is selected
+  (0.38.0, 0.39.0).
 - The Gateway and Usage pages name identities through
   `GET /api/v1/identity-names` (`IdentityName`, 0.31.0).
 - Types for agents, pairing tokens, secrets and their access records (0.32.0 on).
