@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/bboxsys/platform/logger"
@@ -72,6 +73,15 @@ type Agent struct {
 	// otherwise. Callers attach their own loggers to it with
 	// Logger.AttachPublisher(agent.Messenger, LogService, LogPublishMaxPerSec).
 	Messenger *messenger.Client
+
+	// The renewal of the JWT (renew.go): Start runs it when the
+	// configuration carries jwt_expires_at.
+	renewMu    sync.Mutex
+	stopRenew  func()
+	renewDone  chan struct{}
+	renewRetry time.Duration
+	// proofWithin replaces proofAloneWithin in tests.
+	proofWithin time.Duration
 }
 
 // AgentConfigFromFile loads an AgentConfig from a JSON file.
@@ -125,17 +135,24 @@ func (a *Agent) ApplyPfConfigs() {
 }
 
 // Start begins the agent's main routines: it connects to the controller
-// and starts publishing the agent's log events there.
+// and starts publishing the agent's log events there. When the
+// configuration carries jwt_expires_at, Start also keeps the JWT current:
+// at half of its remaining lifetime the agent renews it at the admin
+// server (POST /api/v1/agents/renew, with its bearer and a proof of its
+// seed), moves the connection to the new one and, after a failure, tries
+// again every minute. Read the current JWT with JWT.
 func (a *Agent) Start() {
 	agentLogger.InfoE().Str("hostID", a.Config.HostID).Msg("starting agent for host")
 	a.connectController()
+	a.startRenewal()
 	a.Supervisor.Ready = true
 }
 
 // StartWith starts the agent on a connection its caller opened, as the
 // agent command does after choosing a transport. mc may be nil: the agent
 // then runs without NATS and its logs stay local. The agent closes mc in
-// SignalAndWaitAllClosed.
+// SignalAndWaitAllClosed. The caller keeps the JWT current: StartWith
+// does not renew it.
 func (a *Agent) StartWith(mc *messenger.Client) {
 	agentLogger.InfoE().Str("hostID", a.Config.HostID).Msg("starting agent for host")
 	if mc != nil {
@@ -180,6 +197,7 @@ func (a *Agent) connectController() {
 // then closes the controller connection.
 func (a *Agent) SignalAndWaitAllClosed() {
 	agentLogger.Info("signaling all agent routines to close")
+	a.stopRenewal()
 	a.Supervisor.SignalAllClose()
 	a.Supervisor.WaitAllClose()
 	if a.Messenger != nil {
