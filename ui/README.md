@@ -35,7 +35,8 @@ Runtime dependencies are peers, so your app owns the versions:
 
 ```sh
 npm install vue pinia @vueuse/core @lucide/vue reka-ui clsx \
-  class-variance-authority tailwind-merge marked dompurify echarts
+  class-variance-authority tailwind-merge marked dompurify echarts \
+  @fontsource-variable/geist
 ```
 
 `@astrojs/starlight` is an optional peer, needed only for a documentation

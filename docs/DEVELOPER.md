@@ -55,7 +55,8 @@ s.auth = admin.NewAuth(admin.AuthConfig{
     Logger:          s.Logger,
     BasicAuth:       false,
     TrustedAccounts: s.TrustedAccounts,           // account public keys from admin
-})
+    Identities:      s.IdentityStore,             // the admin's Store, or a lookup of it:
+})                                                // without one the Require* wrappers answer 403
 
 // routes
 s.Router.HandleFunc("/api/v1/things", s.auth.Bearer(s.GetThings)).Methods("GET")
