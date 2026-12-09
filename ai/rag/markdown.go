@@ -377,19 +377,37 @@ func mdSplitCode(b mdBlock, target int) []string {
 }
 
 // mdSplitProse cuts text into pieces of at most limit runes, preferring
-// line breaks, then sentence ends, then spaces.
+// line breaks, then sentence ends, then spaces. The text is read as runes
+// once; each cut moves an index into them, so the work follows the text.
 func mdSplitProse(text string, limit int) []string {
 	var out []string
-	rest := []rune(strings.TrimSpace(text))
-	for len(rest) > limit {
+	runes := []rune(strings.TrimSpace(text))
+	start := 0
+	for len(runes)-start > limit {
+		rest := runes[start:]
 		cut := mdBreakBefore(rest, limit)
-		out = append(out, strings.TrimSpace(string(rest[:cut])))
-		rest = []rune(strings.TrimLeftFunc(string(rest[cut:]), unicode.IsSpace))
+		out = append(out, string(mdTrimRunes(rest[:cut])))
+		start += cut
+		for start < len(runes) && unicode.IsSpace(runes[start]) {
+			start++
+		}
 	}
-	if len(rest) > 0 {
-		out = append(out, string(rest))
+	if start < len(runes) {
+		out = append(out, string(runes[start:]))
 	}
 	return out
+}
+
+// mdTrimRunes drops the white space at both ends of r, as strings.TrimSpace
+// does for its text.
+func mdTrimRunes(r []rune) []rune {
+	for len(r) > 0 && unicode.IsSpace(r[0]) {
+		r = r[1:]
+	}
+	for len(r) > 0 && unicode.IsSpace(r[len(r)-1]) {
+		r = r[:len(r)-1]
+	}
+	return r
 }
 
 // mdBreakBefore picks where to cut rest so the piece is at most limit

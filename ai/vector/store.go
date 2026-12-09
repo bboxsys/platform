@@ -1,7 +1,9 @@
 package vector
 
 import (
+	"maps"
 	"math"
+	"slices"
 )
 
 // Vectors live in chunks of chunkSize slots, so growing the index never
@@ -29,6 +31,28 @@ type store struct {
 
 func newStore(dim int, quant bool) *store {
 	return &store{dim: dim, q8: quant, slots: map[string]uint32{}}
+}
+
+// newStoreCap returns an empty store with room for n slots, so filling it
+// grows nothing.
+func newStoreCap(dim int, quant bool, n int) *store {
+	if n <= 0 {
+		return newStore(dim, quant)
+	}
+	s := &store{
+		dim: dim, q8: quant,
+		ids:   make([]string, 0, n),
+		slots: make(map[string]uint32, n),
+		dead:  make([]bool, 0, n),
+	}
+	chunks := (n + chunkSize - 1) / chunkSize
+	if quant {
+		s.i8 = make([][]int8, 0, chunks)
+		s.scale = make([]float32, 0, n)
+	} else {
+		s.f32 = make([][]float32, 0, chunks)
+	}
+	return s
 }
 
 func (s *store) n() int    { return len(s.ids) }
@@ -71,6 +95,30 @@ func (s *store) f32At(slot uint32) []float32 {
 func (s *store) i8At(slot uint32) []int8 {
 	off := int(slot&chunkMask) * s.dim
 	return s.i8[slot>>chunkBits][off : off+s.dim : off+s.dim]
+}
+
+// same reports whether the slot holds what set(slot, v) would write. For
+// int8 v is quantized into buf, which has the store's dimension.
+func (s *store) same(slot uint32, v []float32, buf []int8) bool {
+	if !s.q8 {
+		cur := s.f32At(slot)
+		for i, x := range v {
+			if cur[i] != x {
+				return false
+			}
+		}
+		return true
+	}
+	if quantize(buf, v) != s.scale[slot] {
+		return false
+	}
+	cur := s.i8At(slot)
+	for i, x := range buf {
+		if cur[i] != x {
+			return false
+		}
+	}
+	return true
 }
 
 // vector returns the slot's vector as float32 (dequantized for int8).
@@ -162,6 +210,24 @@ func (s *store) compact() *store {
 		} else {
 			copy(c.f32At(ns), s.f32At(u))
 		}
+	}
+	return c
+}
+
+// clone returns a copy of the store that shares no memory with it.
+func (s *store) clone() *store {
+	c := &store{
+		dim: s.dim, q8: s.q8, ndead: s.ndead,
+		ids:   slices.Clone(s.ids),
+		dead:  slices.Clone(s.dead),
+		slots: maps.Clone(s.slots),
+		scale: slices.Clone(s.scale),
+	}
+	for _, ch := range s.f32 {
+		c.f32 = append(c.f32, slices.Clone(ch))
+	}
+	for _, ch := range s.i8 {
+		c.i8 = append(c.i8, slices.Clone(ch))
 	}
 	return c
 }

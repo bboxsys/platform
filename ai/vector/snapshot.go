@@ -54,7 +54,27 @@ func (hw *hashWriter) Write(p []byte) (int, error) {
 	return hw.w.Write(p)
 }
 
-func save(w io.Writer, kind uint8, o Options, seq uint64, s *store, g *graph) error {
+// saveView is what save writes: the slots below n of a store whose ids
+// and vectors there no longer change, their tombstones as they were, and
+// the graph's entry point. The graph's links may still change: they are
+// read in pieces under lock, when lock is set, and links to a slot at n
+// or above are left out.
+type saveView struct {
+	s            store // a copy of the header; dead is the view's own
+	n            int
+	ndead        int
+	g            *graph
+	entry        uint32
+	top          int
+	lock, unlock func()
+}
+
+// linkPiece is how many slots' links save reads under one hold of the
+// lock.
+const linkPiece = 1024
+
+func save(w io.Writer, kind uint8, o Options, seq uint64, v saveView) error {
+	s, g := &v.s, v.g
 	hw := &hashWriter{w: bufio.NewWriterSize(w, 1<<16), h: crc32.New(castagnoli)}
 	hdr := make([]byte, headerLen)
 	copy(hdr, snapshotMagic[:])
@@ -73,19 +93,19 @@ func save(w io.Writer, kind uint8, o Options, seq uint64, s *store, g *graph) er
 		le.PutUint32(hdr[20:], uint32(o.EfConstruction))
 	}
 	le.PutUint64(hdr[24:], seq)
-	le.PutUint32(hdr[32:], uint32(s.n()))
-	le.PutUint32(hdr[36:], uint32(s.ndead))
+	le.PutUint32(hdr[32:], uint32(v.n))
+	le.PutUint32(hdr[36:], uint32(v.ndead))
 	top := int32(-1)
 	if g != nil {
-		le.PutUint32(hdr[40:], g.entry)
-		top = int32(g.top)
+		le.PutUint32(hdr[40:], v.entry)
+		top = int32(v.top)
 	}
 	le.PutUint32(hdr[44:], uint32(top))
 	if _, err := hw.Write(hdr); err != nil {
 		return err
 	}
 	vb := make([]byte, 4*s.dim+binary.MaxVarintLen64+1)
-	for slot := range s.n() {
+	for slot := range v.n {
 		u := uint32(slot)
 		id := s.ids[slot]
 		b := binary.AppendUvarint(vb[:0], uint64(len(id)))
@@ -116,18 +136,17 @@ func save(w io.Writer, kind uint8, o Options, seq uint64, s *store, g *graph) er
 		}
 	}
 	if g != nil {
-		for slot := range s.n() {
-			u := uint32(slot)
-			lvl := int(g.levels[slot])
-			b := append(vb[:0], byte(lvl))
-			for l := 0; l <= lvl; l++ {
-				ns := g.links(u, l)
-				b = append(b, byte(len(ns)))
-				for _, x := range ns {
-					b = le.AppendUint32(b, x)
-				}
+		var lb []byte
+		for from := 0; from < v.n; from += linkPiece {
+			to := min(from+linkPiece, v.n)
+			if v.lock != nil {
+				v.lock()
 			}
-			if _, err := hw.Write(b); err != nil {
+			lb = appendLinks(lb[:0], g, from, to, uint32(v.n))
+			if v.unlock != nil {
+				v.unlock()
+			}
+			if _, err := hw.Write(lb); err != nil {
 				return err
 			}
 		}
@@ -137,6 +156,31 @@ func save(w io.Writer, kind uint8, o Options, seq uint64, s *store, g *graph) er
 		return err
 	}
 	return hw.w.Flush()
+}
+
+// appendLinks encodes the levels and links of slots from..to-1, leaving
+// out links to slots at n or above.
+func appendLinks(b []byte, g *graph, from, to int, n uint32) []byte {
+	le := binary.LittleEndian
+	for slot := from; slot < to; slot++ {
+		u := uint32(slot)
+		lvl := int(g.levels[slot])
+		b = append(b, byte(lvl))
+		for l := 0; l <= lvl; l++ {
+			ns := g.links(u, l)
+			at := len(b)
+			b = append(b, 0)
+			c := 0
+			for _, x := range ns {
+				if x < n {
+					b = le.AppendUint32(b, x)
+					c++
+				}
+			}
+			b[at] = byte(c)
+		}
+	}
+	return b
 }
 
 // hashReader reads through a buffer and hashes what it hands out, so

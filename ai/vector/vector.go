@@ -166,22 +166,31 @@ func (o Options) withDefaults() (Options, error) {
 
 // normalized returns a unit-length copy of v.
 func normalized(v []float32, dim int) ([]float32, error) {
+	out := make([]float32, dim)
+	if err := normalizeInto(out, v, dim); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// normalizeInto writes v at unit length into dst, which may be v itself.
+// On an error dst is left as it was.
+func normalizeInto(dst, v []float32, dim int) error {
 	if len(v) != dim {
-		return nil, fmt.Errorf("%w: %d, index has %d", ErrDim, len(v), dim)
+		return fmt.Errorf("%w: %d, index has %d", ErrDim, len(v), dim)
 	}
 	var sum float64
 	for _, x := range v {
 		sum += float64(x) * float64(x)
 	}
 	if sum == 0 || math.IsNaN(sum) || math.IsInf(sum, 0) {
-		return nil, ErrVector
+		return ErrVector
 	}
 	inv := 1 / math.Sqrt(sum)
-	out := make([]float32, dim)
 	for i, x := range v {
-		out[i] = float32(float64(x) * inv)
+		dst[i] = float32(float64(x) * inv)
 	}
-	return out, nil
+	return nil
 }
 
 func normalizeBatch(ids []string, vecs [][]float32, dim int) ([][]float32, error) {

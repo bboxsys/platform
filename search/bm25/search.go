@@ -83,9 +83,11 @@ type evalAlt struct {
 
 type evalClause []evalAlt
 
+// candidate is 16 bytes: the score first, so the slot and the flag share
+// a word.
 type candidate struct {
-	slot  int32
 	score float64
+	slot  int32
 	all   bool
 }
 
@@ -105,6 +107,7 @@ type scratch struct {
 	exclSet []int32
 	filtSet []int32
 	pairs   []slotTF
+	cands   []candidate
 	pos     [][]uint32
 	vis     []bool // by group id, the visible groups
 	visSet  []uint16
@@ -117,10 +120,13 @@ var scratchPool = sync.Pool{New: func() any { return &scratch{} }}
 func getScratch(n int) *scratch {
 	s := scratchPool.Get().(*scratch)
 	if cap(s.score) < n {
-		s.score = make([]float64, n)
-		s.mask = make([]uint64, n)
-		s.excl = make([]bool, n)
-		s.filt = make([]int8, n)
+		// Room for a quarter more: every record added takes a new slot,
+		// and a set sized exactly would be made again after each write.
+		c := n + n/4
+		s.score = make([]float64, c)
+		s.mask = make([]uint64, c)
+		s.excl = make([]bool, c)
+		s.filt = make([]int8, c)
 	}
 	s.score, s.mask, s.excl, s.filt = s.score[:n], s.mask[:n], s.excl[:n], s.filt[:n]
 	return s
@@ -280,7 +286,7 @@ func (ix *Index) evaluate(clauses []evalClause, o SearchOptions, s *scratch, v *
 	if len(clauses) == 64 {
 		full = math.MaxUint64
 	}
-	cands := make([]candidate, 0, len(s.touched))
+	cands := s.cands[:0]
 	for _, slot := range s.touched {
 		all := s.mask[slot] == full
 		if o.Match == All && !all {
@@ -300,6 +306,8 @@ func (ix *Index) evaluate(clauses []evalClause, o SearchOptions, s *scratch, v *
 		}
 		cands = append(cands, candidate{slot: slot, score: s.score[slot], all: all})
 	}
+	// Kept for the next search; what is returned is read before release.
+	s.cands = cands
 	return cands
 }
 
@@ -314,6 +322,13 @@ func (ix *Index) match(p Phrase, out []slotTF, s *scratch, v *view) []slotTF {
 		}
 		s.lists = v.lists(&ix.terms[tid], s.lists[:0])
 		for _, l := range s.lists {
+			if l.dead == 0 {
+				// Every entry is live: no record to look up.
+				for i, slot := range l.slots {
+					out = append(out, slotTF{slot: slot, tf: l.tf[i]})
+				}
+				continue
+			}
 			for i, slot := range l.slots {
 				if ix.docs[slot].live {
 					out = append(out, slotTF{slot: slot, tf: l.tf[i]})

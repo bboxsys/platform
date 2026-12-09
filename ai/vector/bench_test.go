@@ -243,3 +243,60 @@ func BenchmarkInsert(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkSaveWhileAdding saves a graph of 100,000 to a file while a
+// writer adds a vector every 10 ms, and reports the save's time and the
+// longest Add during it: a write waits for a piece of the copy, never for
+// the disk.
+func BenchmarkSaveWhileAdding(b *testing.B) {
+	for _, dim := range []int{1024} {
+		b.Run(fmt.Sprintf("n=100000/dim=%d", dim), func(b *testing.B) {
+			s := getSet(b, 100_000, dim)
+			h := s.index(b, "hnsw")
+			extra, _ := dataset(23, 1000, 0, dim, true)
+			path := b.TempDir() + "/snapshot"
+			var saveMs, worstMs float64
+			adds, k := 0, 0
+			for b.Loop() {
+				f, err := os.Create(path)
+				if err != nil {
+					b.Fatal(err)
+				}
+				stop := make(chan struct{})
+				worst := make(chan time.Duration)
+				go func() {
+					var w time.Duration
+					t := time.NewTicker(10 * time.Millisecond)
+					defer t.Stop()
+					for {
+						select {
+						case <-stop:
+							worst <- w
+							return
+						case <-t.C:
+						}
+						start := time.Now()
+						h.Add(fmt.Sprint("save-extra", k), extra[k%len(extra)])
+						w = max(w, time.Since(start))
+						k++
+						adds++
+					}
+				}()
+				start := time.Now()
+				if err := h.Save(f, 1); err != nil {
+					b.Fatal(err)
+				}
+				if err := f.Sync(); err != nil {
+					b.Fatal(err)
+				}
+				saveMs = float64(time.Since(start).Microseconds()) / 1000
+				close(stop)
+				worstMs = float64((<-worst).Microseconds()) / 1000
+				f.Close()
+			}
+			b.ReportMetric(saveMs, "save-ms")
+			b.ReportMetric(worstMs, "longest-add-ms")
+			b.ReportMetric(float64(adds)/float64(b.N), "adds/save")
+		})
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"io"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"sync/atomic"
 )
@@ -38,7 +39,9 @@ type HNSW struct {
 	g        *graph // nil while searching by scan
 	rng      *rand.Rand
 	rebuilds int
+	writes   uint64        // writes made, under wmu: BeginBulk's Finish checks it
 	rate     atomic.Uint64 // float64 bits: vectors a walk compares per ef/share
+	qbuf     []int8        // the writer's: a vector quantized to compare
 }
 
 var _ Index = (*HNSW)(nil)
@@ -77,6 +80,7 @@ func (h *HNSW) Add(id string, vec []float32) error {
 	}
 	h.wmu.Lock()
 	defer h.wmu.Unlock()
+	h.writes++
 	h.add(id, v)
 	if h.g == nil {
 		h.growGraph()
@@ -98,6 +102,13 @@ func (h *HNSW) AddBatch(ids []string, vecs [][]float32) error {
 	}
 	h.wmu.Lock()
 	defer h.wmu.Unlock()
+	h.writes++
+	if h.g != nil {
+		ids, vs = h.changed(ids, vs)
+	}
+	if len(vs) == 0 {
+		return nil
+	}
 	if h.g != nil && len(vs) >= h.s.live()/4 {
 		c := h.s.compact()
 		for i, v := range vs {
@@ -125,8 +136,52 @@ func (h *HNSW) AddBatch(ids []string, vecs [][]float32) error {
 	return nil
 }
 
-// add stores one normalized vector. The caller holds wmu.
+// changed drops from a batch the vectors that would change nothing: an
+// id the batch names once, which holds the same vector already. An id
+// named more than once is applied in order, as before. The caller holds
+// wmu.
+func (h *HNSW) changed(ids []string, vs [][]float32) ([]string, [][]float32) {
+	times := make(map[string]int, len(ids))
+	for _, id := range ids {
+		times[id]++
+	}
+	var keepIDs []string
+	var keepVs [][]float32
+	for i, id := range ids {
+		skip := times[id] == 1 && h.unchanged(id, vs[i])
+		if skip && keepIDs == nil {
+			keepIDs = append(make([]string, 0, len(ids)), ids[:i]...)
+			keepVs = append(make([][]float32, 0, len(ids)), vs[:i]...)
+		}
+		if !skip && keepIDs != nil {
+			keepIDs = append(keepIDs, id)
+			keepVs = append(keepVs, vs[i])
+		}
+	}
+	if keepIDs == nil {
+		return ids, vs
+	}
+	return keepIDs, keepVs
+}
+
+// unchanged reports whether id holds v already. The caller holds wmu.
+func (h *HNSW) unchanged(id string, v []float32) bool {
+	slot, ok := h.s.slots[id]
+	if !ok {
+		return false
+	}
+	if h.o.Int8 && h.qbuf == nil {
+		h.qbuf = make([]int8, h.o.Dim)
+	}
+	return h.s.same(slot, v, h.qbuf)
+}
+
+// add stores one normalized vector. A vector the id holds already
+// changes nothing, so it leaves no tombstone. The caller holds wmu.
 func (h *HNSW) add(id string, v []float32) {
+	if h.unchanged(id, v) {
+		return
+	}
 	old, replacing := h.s.slots[id]
 	if h.g == nil {
 		h.mu.Lock()
@@ -174,6 +229,7 @@ func (h *HNSW) Remove(id string) bool {
 	if !ok {
 		return false
 	}
+	h.writes++
 	h.mu.Lock()
 	if h.g == nil {
 		h.s.swapRemove(slot)
@@ -212,6 +268,7 @@ func (h *HNSW) Rebuild() {
 	h.wmu.Lock()
 	defer h.wmu.Unlock()
 	if h.g != nil {
+		h.writes++
 		h.rebuild()
 	}
 }
@@ -353,10 +410,42 @@ func (h *HNSW) Stats() Stats {
 	return st
 }
 
+// saveCopyMax bounds the copy Save makes of a store without a graph:
+// a larger one is written under the writer's lock instead.
+const saveCopyMax = 64 << 20
+
 // Save writes a snapshot of the index, graph included, so Load needs no
-// rebuild. Searches go on meanwhile; writes wait.
+// rebuild. Searches go on meanwhile, and writes wait only while a piece
+// is copied, never for the disk: the ids, vectors and tombstones are
+// those of the moment Save began, and the links of a later piece may show
+// a write made since, less any link to a vector added after that moment.
+//
+// Without a graph a write changes vectors in place, so Save copies the
+// store, up to 64 MiB of it (5,000 vectors of 1,024 dimensions are
+// 20 MiB), and writes the copy; writes wait for the copy alone. A larger
+// store (an ExactBelow set high) is written under the writer's lock, so
+// that a snapshot never doubles it in memory: writes then wait for the
+// disk.
 func (h *HNSW) Save(w io.Writer, seq uint64) error {
 	h.wmu.Lock()
-	defer h.wmu.Unlock()
-	return save(w, kindHNSW, h.o, seq, h.s, h.g)
+	s, g := h.s, h.g
+	if g == nil {
+		if s.bytes() > saveCopyMax {
+			defer h.wmu.Unlock()
+			return save(w, kindHNSW, h.o, seq, saveView{s: *s, n: s.n(), ndead: s.ndead})
+		}
+		c := s.clone()
+		h.wmu.Unlock()
+		return save(w, kindHNSW, h.o, seq, saveView{s: *c, n: c.n(), ndead: c.ndead})
+	}
+	// With a graph a write appends a slot or marks one dead and never
+	// changes the vector of a slot, so the slots below n can be read
+	// without the lock once their tombstones are copied.
+	v := saveView{
+		s: *s, n: s.n(), ndead: s.ndead, g: g, entry: g.entry, top: g.top,
+		lock: h.wmu.Lock, unlock: h.wmu.Unlock,
+	}
+	v.s.dead = slices.Clone(s.dead)
+	h.wmu.Unlock()
+	return save(w, kindHNSW, h.o, seq, v)
 }
