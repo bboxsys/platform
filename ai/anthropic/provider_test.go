@@ -457,3 +457,46 @@ func TestTurnEmptyContentRefusal(t *testing.T) {
 		t.Errorf("an empty message must be stored as one text block naming the stop reason: %s", turn.Message.Content)
 	}
 }
+
+func TestParamsCacheTheConversation(t *testing.T) {
+	cred := ai.Credential{Bearer: "key-1", Endpoint: "http://127.0.0.1:1", Model: "claude-sonnet-5-5"}
+	in := ai.TurnInput{System: "be brief", Messages: []ai.Message{{Role: ai.RoleUser, Content: json.RawMessage(`[{"type":"text","text":"hi"}]`)}}}
+	encode := func(o Options) map[string]any {
+		t.Helper()
+		p, err := New(cred, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		params, err := p.params(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+
+	// Off by default: the system prompt's breakpoint alone.
+	body := encode(Options{})
+	if _, ok := body["cache_control"]; ok {
+		t.Errorf("cache_control sent without CacheConversation: %v", body["cache_control"])
+	}
+	if dig(t, body["system"].([]any)[0], "cache_control", "type") != "ephemeral" {
+		t.Errorf("system breakpoint: %v", body["system"])
+	}
+
+	// On: a top-level breakpoint beside the system's.
+	body = encode(Options{CacheConversation: true})
+	if dig(t, body, "cache_control", "type") != "ephemeral" {
+		t.Errorf("top-level cache_control: %v", body["cache_control"])
+	}
+	if dig(t, body["system"].([]any)[0], "cache_control", "type") != "ephemeral" {
+		t.Errorf("system breakpoint kept: %v", body["system"])
+	}
+}
