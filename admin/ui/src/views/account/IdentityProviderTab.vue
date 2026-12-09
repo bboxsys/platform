@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
-import { PlusIcon, Trash2Icon } from '@lucide/vue'
+import { CopyIcon, PlusIcon, Trash2Icon } from '@lucide/vue'
+import { useRouter } from 'vue-router'
 import { oidcApi, usersApi } from '@/api/admin'
 import { useAsync, errorMessage, HttpError } from '@bboxsys/ui'
 import { ConfirmDialog } from '@bboxsys/ui'
@@ -44,6 +45,12 @@ const confirmDelete = ref(false)
 const roles = useAsync(() => usersApi.roles(), ROLES as string[])
 const roleList = computed(() => (roles.data.value?.length ? roles.data.value : (ROLES as string[])))
 
+// The console's sign-in page for this connection: it offers the
+// connection's single sign-on (LoginView, ?sso=).
+const router = useRouter()
+const loginUrl = computed(() =>
+  exists.value && form.slug.trim() ? new URL(router.resolve({ path: '/login', query: { sso: form.slug.trim() } }).href, window.location.origin).href : '',
+)
 const suggestedRedirect = computed(() => (form.slug.trim() ? `${adminBase()}/api/v1/oidc/${form.slug.trim()}/callback` : ''))
 
 function resetForm() {
@@ -104,6 +111,15 @@ function addMapping() {
 }
 function removeMapping(i: number) {
   mappings.value.splice(i, 1)
+}
+
+async function copy(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    toast.success('Copied to clipboard')
+  } catch {
+    toast.error('Could not copy')
+  }
 }
 
 async function save() {
@@ -255,6 +271,15 @@ async function doDelete() {
             </Select>
             <Button type="button" variant="ghost" size="icon-sm" aria-label="Remove" @click="removeMapping(i)"><Trash2Icon /></Button>
           </div>
+        </CardContent>
+      </Card>
+
+      <!-- Login URL: the console's sign-in page with this connection -->
+      <Card v-if="loginUrl">
+        <CardHeader><CardTitle class="text-base">Login URL</CardTitle></CardHeader>
+        <CardContent class="flex items-center gap-2">
+          <code class="flex-1 overflow-x-auto rounded bg-muted px-2 py-1 text-xs">{{ loginUrl }}</code>
+          <Button type="button" variant="ghost" size="icon-sm" aria-label="Copy" @click="copy(loginUrl)"><CopyIcon /></Button>
         </CardContent>
       </Card>
 
