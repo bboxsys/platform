@@ -170,3 +170,15 @@ type Local interface {
 	PutRecord(r Record) error
 	PutHeartbeat(h Heartbeat) error
 }
+
+// QueuedLocal is a Local that takes a record without waiting for its
+// write. A Recorder whose Local implements it hands each record to
+// QueueRecord instead of PutRecord, so that RecordRun, on the caller's
+// request path, does not wait on the Local's disk. The Local stores the
+// records in the order it took them, and answers a read only once the
+// records queued before it are stored. The admin's AIUsageStore
+// implements it.
+type QueuedLocal interface {
+	Local
+	QueueRecord(r Record)
+}

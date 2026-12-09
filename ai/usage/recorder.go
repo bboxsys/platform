@@ -168,6 +168,8 @@ func (r *Recorder) Options() RecorderOptions { return r.opts }
 // RecordRun stores a run, adds it to the totals, hands it to Local, and
 // queues it for publishing. It never waits on the network: a record that
 // cannot be queued goes to the outbox and is retried on the next heartbeat.
+// A Local that is a QueuedLocal takes the record without waiting for its
+// write.
 // It never waits on a scan either: under mu it writes one record and adds
 // it to its hour's bucket.
 func (r *Recorder) RecordRun(_ context.Context, run ai.RunRecord) {
@@ -187,7 +189,9 @@ func (r *Recorder) RecordRun(_ context.Context, run ai.RunRecord) {
 	}
 	r.mu.Unlock()
 
-	if r.opts.Local != nil {
+	if q, ok := r.opts.Local.(QueuedLocal); ok {
+		q.QueueRecord(rec)
+	} else if r.opts.Local != nil {
 		if err := r.opts.Local.PutRecord(rec); err != nil {
 			r.logErr(err, "usage: local record")
 		}
