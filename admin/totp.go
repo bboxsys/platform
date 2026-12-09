@@ -149,6 +149,14 @@ func normalTOTPCode(code string) (string, bool) {
 
 var totpBase32 = base32.StdEncoding.WithPadding(base32.NoPadding)
 
+// errTOTPRecordMoved is a TOTP record whose user_id is not the user it was
+// read for: its secrets are sealed for the record's own key, and the
+// record is never another user's.
+var errTOTPRecordMoved = errors.New("totp: the record is not the user's")
+
+// getTOTP reads the user's record, nil without one. A record whose user_id
+// differs from userID is an error, so that its secrets are opened and
+// written back only under the key it was read at.
 func (s *Store) getTOTP(accountID, userID string) (*totpRecord, error) {
 	var rec totpRecord
 	if err := s.GetScoped(accountID, totpPrefix, userID, &rec); err != nil {
@@ -156,6 +164,10 @@ func (s *Store) getTOTP(accountID, userID string) (*totpRecord, error) {
 			return nil, nil
 		}
 		return nil, err
+	}
+	if rec.UserID != userID {
+		s.logSealFailure(store.ScopedKey(accountID, totpPrefix, userID), 1)
+		return nil, errTOTPRecordMoved
 	}
 	return &rec, nil
 }
