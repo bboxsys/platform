@@ -83,9 +83,11 @@ type evalAlt struct {
 
 type evalClause []evalAlt
 
+// candidate is 16 bytes: the score first, so the slot and the flag share
+// a word.
 type candidate struct {
-	slot  int32
 	score float64
+	slot  int32
 	all   bool
 }
 
@@ -105,6 +107,7 @@ type scratch struct {
 	exclSet []int32
 	filtSet []int32
 	pairs   []slotTF
+	cands   []candidate
 	pos     [][]uint32
 	vis     []bool // by group id, the visible groups
 	visSet  []uint16
@@ -283,7 +286,7 @@ func (ix *Index) evaluate(clauses []evalClause, o SearchOptions, s *scratch, v *
 	if len(clauses) == 64 {
 		full = math.MaxUint64
 	}
-	cands := make([]candidate, 0, len(s.touched))
+	cands := s.cands[:0]
 	for _, slot := range s.touched {
 		all := s.mask[slot] == full
 		if o.Match == All && !all {
@@ -303,6 +306,8 @@ func (ix *Index) evaluate(clauses []evalClause, o SearchOptions, s *scratch, v *
 		}
 		cands = append(cands, candidate{slot: slot, score: s.score[slot], all: all})
 	}
+	// Kept for the next search; what is returned is read before release.
+	s.cands = cands
 	return cands
 }
 
@@ -317,6 +322,13 @@ func (ix *Index) match(p Phrase, out []slotTF, s *scratch, v *view) []slotTF {
 		}
 		s.lists = v.lists(&ix.terms[tid], s.lists[:0])
 		for _, l := range s.lists {
+			if l.dead == 0 {
+				// Every entry is live: no record to look up.
+				for i, slot := range l.slots {
+					out = append(out, slotTF{slot: slot, tf: l.tf[i]})
+				}
+				continue
+			}
 			for i, slot := range l.slots {
 				if ix.docs[slot].live {
 					out = append(out, slotTF{slot: slot, tf: l.tf[i]})
