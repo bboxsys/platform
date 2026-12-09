@@ -39,6 +39,7 @@ type HNSW struct {
 	g        *graph // nil while searching by scan
 	rng      *rand.Rand
 	rebuilds int
+	writes   uint64        // writes made, under wmu: BeginBulk's Finish checks it
 	rate     atomic.Uint64 // float64 bits: vectors a walk compares per ef/share
 	qbuf     []int8        // the writer's: a vector quantized to compare
 }
@@ -79,6 +80,7 @@ func (h *HNSW) Add(id string, vec []float32) error {
 	}
 	h.wmu.Lock()
 	defer h.wmu.Unlock()
+	h.writes++
 	h.add(id, v)
 	if h.g == nil {
 		h.growGraph()
@@ -100,6 +102,7 @@ func (h *HNSW) AddBatch(ids []string, vecs [][]float32) error {
 	}
 	h.wmu.Lock()
 	defer h.wmu.Unlock()
+	h.writes++
 	if h.g != nil {
 		ids, vs = h.changed(ids, vs)
 	}
@@ -226,6 +229,7 @@ func (h *HNSW) Remove(id string) bool {
 	if !ok {
 		return false
 	}
+	h.writes++
 	h.mu.Lock()
 	if h.g == nil {
 		h.s.swapRemove(slot)
@@ -264,6 +268,7 @@ func (h *HNSW) Rebuild() {
 	h.wmu.Lock()
 	defer h.wmu.Unlock()
 	if h.g != nil {
+		h.writes++
 		h.rebuild()
 	}
 }

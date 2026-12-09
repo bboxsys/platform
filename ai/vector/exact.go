@@ -8,9 +8,10 @@ import (
 // Exact is an index searched by comparing the query with every vector.
 // Its results are exact; its cost grows with the number of vectors.
 type Exact struct {
-	mu sync.RWMutex
-	o  Options
-	s  *store
+	mu     sync.RWMutex
+	o      Options
+	s      *store
+	writes uint64 // writes made, under mu: BeginBulk's Finish checks it
 }
 
 var _ Index = (*Exact)(nil)
@@ -33,6 +34,7 @@ func (e *Exact) Add(id string, vec []float32) error {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.writes++
 	if slot, ok := e.s.slots[id]; ok {
 		e.s.set(slot, v)
 		return nil
@@ -49,6 +51,7 @@ func (e *Exact) AddBatch(ids []string, vecs [][]float32) error {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.writes++
 	for i, v := range vs {
 		if slot, ok := e.s.slots[ids[i]]; ok {
 			e.s.set(slot, v)
@@ -65,6 +68,7 @@ func (e *Exact) Remove(id string) bool {
 	defer e.mu.Unlock()
 	slot, ok := e.s.slots[id]
 	if ok {
+		e.writes++
 		e.s.swapRemove(slot)
 	}
 	return ok

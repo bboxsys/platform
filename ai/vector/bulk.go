@@ -23,8 +23,10 @@ type Bulk interface {
 	Append(id string, vec []float32) error
 	// Finish builds the graph, when the index keeps one at this size, and
 	// puts the vectors in the index. It fails when the index was written
-	// since BeginBulk, and leaves it as it is then. The Bulk is done
-	// after it.
+	// since BeginBulk (an Add, AddBatch, a Remove that found its id, a
+	// Rebuild or another Bulk's Finish), even by writes that left it
+	// empty again, and leaves it as it is then. The Bulk is done after
+	// it.
 	Finish() error
 }
 
@@ -44,24 +46,25 @@ func BeginBulk(idx Index, n int) (Bulk, error) {
 		if ix.s.n() != 0 {
 			return nil, ErrBulk
 		}
-		return &bulk{dim: ix.o.Dim, s: newStoreCap(ix.o.Dim, ix.o.Int8, n), h: ix}, nil
+		return &bulk{dim: ix.o.Dim, s: newStoreCap(ix.o.Dim, ix.o.Int8, n), h: ix, writes: ix.writes}, nil
 	case *Exact:
 		ix.mu.RLock()
 		defer ix.mu.RUnlock()
 		if ix.s.n() != 0 {
 			return nil, ErrBulk
 		}
-		return &bulk{dim: ix.o.Dim, s: newStoreCap(ix.o.Dim, ix.o.Int8, n), e: ix}, nil
+		return &bulk{dim: ix.o.Dim, s: newStoreCap(ix.o.Dim, ix.o.Int8, n), e: ix, writes: ix.writes}, nil
 	}
 	return nil, ErrBulk
 }
 
 type bulk struct {
-	dim  int
-	s    *store // nil after Finish
-	h    *HNSW
-	e    *Exact
-	done bool
+	dim    int
+	s      *store // nil after Finish
+	h      *HNSW
+	e      *Exact
+	writes uint64 // the index's write count at BeginBulk
+	done   bool
 }
 
 func (b *bulk) Append(id string, vec []float32) error {
@@ -89,9 +92,10 @@ func (b *bulk) Finish() error {
 	if b.e != nil {
 		b.e.mu.Lock()
 		defer b.e.mu.Unlock()
-		if b.e.s.n() != 0 {
+		if b.e.writes != b.writes {
 			return ErrBulk
 		}
+		b.e.writes++
 		b.e.s = s
 		return nil
 	}
@@ -100,9 +104,10 @@ func (b *bulk) Finish() error {
 	// writer's lock alone, so searches of the empty index go on meanwhile.
 	h.wmu.Lock()
 	defer h.wmu.Unlock()
-	if h.s.n() != 0 {
+	if h.writes != b.writes {
 		return ErrBulk
 	}
+	h.writes++
 	if h.o.ExactBelow > 0 && s.live() < h.o.ExactBelow {
 		h.swap(s, nil, false)
 		return nil
