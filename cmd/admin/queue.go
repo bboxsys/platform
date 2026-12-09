@@ -42,7 +42,7 @@ func startQueue(c *config.Config, l *logger.Logger, adminServer *admin.AdminServ
 		Metadata: map[string]interface{}{
 			"storeLocation": fmt.Sprintf("%s/%s", c.V.GetString("app.root_path"), "queue.db"),
 		},
-	})
+	}, queue.WithIdentities(adminServer.Store()))
 	if err != nil {
 		l.Fatal(fmt.Sprintf("queue: error creating queue server: %v", err))
 	}
