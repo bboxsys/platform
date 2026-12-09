@@ -438,3 +438,54 @@ func TestUsageWritesDuringTheCountOfAnOlderStore(t *testing.T) {
 	assert.Equal(t, 0, hook.count(countedLine))
 	assertIndexMatchesTheWalk(t, us, now, 6600)
 }
+
+// RunsPage filtered by an instance reads the instance's keys whatever its
+// share of the records: page 1 of an instance whose records are old (a
+// batch a week ago, a fifth of the store) costs about what its keys cost,
+// not a read of every newer record.
+func TestRunsPageOfAnOldInstanceReadsItsKeys(t *testing.T) {
+	us := newTestAIUsageStore(t)
+	waitForRunCounts(t, us)
+	now := time.Now().UTC()
+	const oldN, newN = 15000, 60000
+	var recs []usage.Record
+	for i := 0; i < oldN; i++ {
+		recs = append(recs, aiTestRecord(now.Add(-7*24*time.Hour+time.Duration(i)*time.Second), "batch", "h", "acct", "m", 1, ""))
+	}
+	for i := 0; i < newN; i++ {
+		recs = append(recs, aiTestRecord(now.Add(-time.Duration(newN-i)*time.Second), "gateway", "h", "acct", "m", 1, ""))
+	}
+	us.mu.Lock()
+	for _, err := range us.storeRecords(recs) {
+		if err != nil {
+			us.mu.Unlock()
+			t.Fatal(err)
+		}
+	}
+	us.mu.Unlock()
+	require.True(t, us.byInstance.Load())
+
+	q := AIRunQuery{Instance: "batch", Limit: 10}
+	best := time.Duration(1 << 62)
+	for i := 0; i < 3; i++ {
+		start := time.Now()
+		page, _, err := us.RunsPage(q)
+		require.NoError(t, err)
+		require.Len(t, page, 10)
+		best = min(best, time.Since(start))
+	}
+	// The same page by the instance's keys.
+	byKeys := time.Duration(1 << 62)
+	for i := 0; i < 3; i++ {
+		start := time.Now()
+		got := 0
+		require.NoError(t, us.runsByInstance("batch", nil, func([]byte) (bool, error) {
+			got++
+			return got == 11, nil
+		}))
+		byKeys = min(byKeys, time.Since(start))
+	}
+	t.Logf("RunsPage(batch, 10): %v by the walk, %v by the instance's keys", best, byKeys)
+	assert.Less(t, best, 4*byKeys+2*time.Millisecond,
+		"page 1 of an instance should not cost a walk of every newer record")
+}

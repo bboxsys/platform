@@ -597,20 +597,6 @@ func (s *AIUsageStore) indexCurrent() (current bool, since uint64, err error) {
 	return current, since, err
 }
 
-// fewRuns reports whether an instance holds at most an eighth of the
-// records, by the counts, or the counts are not filled yet: its keys are
-// then the shorter way to its records. A walk of every record reads the
-// records of an instance that holds most of them in order, which costs
-// less than a lookup each.
-func (s *AIUsageStore) fewRuns(instance string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.index.ready {
-		return true
-	}
-	return 8*s.index.counts.count(AIRunQuery{Instance: instance}) <= s.index.counts.count(AIRunQuery{})
-}
-
 // storedRecord is a record the count of an older store read, with its
 // expiry (Unix seconds, 0 for none).
 type storedRecord struct {

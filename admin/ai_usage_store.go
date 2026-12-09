@@ -833,9 +833,9 @@ func (f runFilter) matches(stored []byte) bool {
 // RunsPage returns one page of the records matching q, newest first, and
 // whether another match follows it. It walks the records from the newest
 // and stops after offset + limit + 1 matches, decoding only the matches of
-// the page; filtered by an instance that holds few of the records, it
-// walks that instance's keys alone (runsByInstance, fewRuns). Limit
-// defaults to 100 and is capped at 500.
+// the page; filtered by an instance, it walks that instance's keys alone
+// (runsByInstance), wherever in time its records are. Limit defaults to
+// 100 and is capped at 500.
 func (s *AIUsageStore) RunsPage(q AIRunQuery) ([]usage.Record, bool, error) {
 	s.flushQueue()
 	limit := q.Limit
@@ -869,7 +869,7 @@ func (s *AIUsageStore) RunsPage(q AIRunQuery) ([]usage.Record, bool, error) {
 		return false, nil
 	}
 	var err error
-	if q.Instance != "" && s.byInstance.Load() && s.fewRuns(q.Instance) {
+	if q.Instance != "" && s.byInstance.Load() {
 		// With no other filter, a key of the instance is a match: the
 		// matches before the page are counted by their keys.
 		onlyInstance := q.Host == "" && q.AccountID == "" && q.Model == ""
