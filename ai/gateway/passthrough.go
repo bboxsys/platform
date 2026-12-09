@@ -410,29 +410,8 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, c *call, re
 	}
 	flush()
 
-	var left, past atomic.Bool
-	var drainMu sync.Mutex
-	var drain *time.Timer
-	leave := sync.OnceFunc(func() {
-		left.Store(true)
-		if !past.Load() {
-			st.cancel()
-			return
-		}
-		drainMu.Lock()
-		drain = time.AfterFunc(drainLimit, st.cancel)
-		drainMu.Unlock()
-	})
-	st.detach()
-	stopWatch := context.AfterFunc(r.Context(), leave)
-	defer stopWatch()
-	defer func() {
-		drainMu.Lock()
-		if drain != nil {
-			drain.Stop()
-		}
-		drainMu.Unlock()
-	}()
+	lw := watchLeave(r.Context(), st)
+	defer lw.close()
 
 	br := bufio.NewReaderSize(resp.Body, 64<<10)
 	var buf []byte
@@ -451,26 +430,19 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, c *call, re
 			break
 		}
 		if len(line) > 0 {
-			if !left.Load() {
+			if !lw.left.Load() {
 				if _, werr := w.Write(line); werr != nil {
-					leave()
+					lw.leave()
 				} else if len(bytes.TrimSpace(line)) == 0 {
 					flush()
 				}
 			}
 			if data, ok := bytes.CutPrefix(line, []byte("data:")); ok {
 				m.line(bytes.TrimSpace(data))
-				past.Store(m.pastContent())
+				lw.past.Store(m.pastContent())
 			}
-			if left.Load() {
-				if !past.Load() {
-					// Content after the caller left: stop the upstream.
-					st.cancel()
-					break
-				}
-				if m.complete() {
-					break
-				}
+			if lw.done(m) {
+				break
 			}
 		}
 		if err != nil {
@@ -480,14 +452,14 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, c *call, re
 			break
 		}
 	}
-	if !left.Load() {
+	if !lw.left.Load() {
 		flush()
 	}
 	switch {
 	case tooLong:
 		c.outcome = OutcomeMalformed
 		up.noteResult(OutcomeMalformed)
-	case left.Load() || r.Context().Err() != nil:
+	case lw.left.Load() || r.Context().Err() != nil:
 		c.outcome = OutcomeCanceled
 		if m.complete() {
 			up.noteResult("")
@@ -501,6 +473,65 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, c *call, re
 	default:
 		up.noteResult("")
 	}
+}
+
+// leaveWatch follows a caller that may leave a streamed answer. Once the
+// answer's headers are in, the upstream request no longer ends with the
+// caller's context (detach): when the caller leaves after the answer's
+// last content (past), the gateway reads on to the upstream's usage for
+// at most drainLimit; when it leaves at any other point, the upstream
+// request is canceled at once.
+type leaveWatch struct {
+	st         *sendState
+	left, past atomic.Bool
+	leave      func()
+	stop       func() bool
+	mu         sync.Mutex
+	drain      *time.Timer
+}
+
+// watchLeave detaches the upstream request from ctx and watches ctx.
+func watchLeave(ctx context.Context, st *sendState) *leaveWatch {
+	lw := &leaveWatch{st: st}
+	lw.leave = sync.OnceFunc(func() {
+		lw.left.Store(true)
+		if !lw.past.Load() {
+			st.cancel()
+			return
+		}
+		lw.mu.Lock()
+		lw.drain = time.AfterFunc(drainLimit, st.cancel)
+		lw.mu.Unlock()
+	})
+	st.detach()
+	lw.stop = context.AfterFunc(ctx, lw.leave)
+	return lw
+}
+
+// done reports, after an event was metered, whether the relay stops
+// reading: the caller left and content started again (the upstream
+// request is canceled), or the caller left and the stream reached its
+// end marker.
+func (lw *leaveWatch) done(m meter) bool {
+	if !lw.left.Load() {
+		return false
+	}
+	if !lw.past.Load() {
+		// Content after the caller left: stop the upstream.
+		lw.st.cancel()
+		return true
+	}
+	return m.complete()
+}
+
+// close stops the watch and the drain's timer.
+func (lw *leaveWatch) close() {
+	lw.stop()
+	lw.mu.Lock()
+	if lw.drain != nil {
+		lw.drain.Stop()
+	}
+	lw.mu.Unlock()
 }
 
 // Outcomes of a stream that did not end as it should.

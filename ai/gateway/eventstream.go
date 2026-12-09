@@ -16,7 +16,10 @@ import (
 // Anthropic server-sent events: every chunk's bytes are one Anthropic
 // event, written as "event: {type}" and its data line and flushed. An
 // exception frame ends the stream with an Anthropic error event that names
-// the exception's type, never its message.
+// the exception's type, never its message. A caller that leaves is
+// followed as in relayStream (leaveWatch): after the answer's last
+// content the frames are read on, written nowhere, to the upstream's
+// usage.
 func (s *Server) relayFrames(w http.ResponseWriter, r *http.Request, c *call, resp *http.Response, st *sendState, m meter) {
 	up := c.upstream
 	st.waitDone()
@@ -31,10 +34,12 @@ func (s *Server) relayFrames(w http.ResponseWriter, r *http.Request, c *call, re
 		}
 	}
 	flush()
+	lw := watchLeave(r.Context(), st)
+	defer lw.close()
 	dec := eventstream.NewDecoder()
 	var payload []byte
 	var failed error
-	exception := ""
+	exception, stop := "", false
 	for {
 		msg, err := dec.Decode(resp.Body, payload)
 		if err != nil {
@@ -54,27 +59,28 @@ func (s *Server) relayFrames(w http.ResponseWriter, r *http.Request, c *call, re
 				failed = errors.New("malformed chunk")
 				break
 			}
-			if _, err := io.WriteString(w, "event: "+typ+"\ndata: "); err != nil {
-				failed = err
-				break
-			}
-			_, _ = w.Write(event)
-			if _, err := io.WriteString(w, "\n\n"); err != nil {
-				failed = err
-				break
+			if !lw.left.Load() {
+				if !writeEvent(w, typ, event) {
+					lw.leave()
+				} else {
+					flush()
+				}
 			}
 			m.line(event)
-			flush()
+			lw.past.Store(m.pastContent())
+			if lw.done(m) {
+				stop = true
+			}
 		case "exception":
 			exception = headerString(msg.Headers, ":exception-type")
 		case "error":
 			exception = headerString(msg.Headers, ":error-code")
 		}
-		if failed != nil || exception != "" {
+		if stop || failed != nil || exception != "" {
 			break
 		}
 	}
-	if exception != "" {
+	if exception != "" && !lw.left.Load() {
 		ev, _ := json.Marshal(AnthropicErrorBody{Type: "error", Error: ErrorDetail{
 			Type:    streamErrorType(exception),
 			Message: "the upstream ended the stream (" + clipHeader(exception) + ")",
@@ -83,10 +89,15 @@ func (s *Server) relayFrames(w http.ResponseWriter, r *http.Request, c *call, re
 		_, _ = w.Write(ev)
 		_, _ = io.WriteString(w, "\n\n")
 	}
-	flush()
+	if !lw.left.Load() {
+		flush()
+	}
 	switch {
-	case r.Context().Err() != nil:
+	case lw.left.Load() || r.Context().Err() != nil:
 		c.outcome = OutcomeCanceled
+		if m.complete() {
+			up.noteResult("")
+		}
 	case failed != nil, exception != "":
 		c.outcome = OutcomeStreamBroken
 		up.noteResult(OutcomeStreamBroken)
@@ -96,6 +107,18 @@ func (s *Server) relayFrames(w http.ResponseWriter, r *http.Request, c *call, re
 	default:
 		up.noteResult("")
 	}
+}
+
+// writeEvent writes one Anthropic event; false when the caller is gone.
+func writeEvent(w io.Writer, typ string, event []byte) bool {
+	if _, err := io.WriteString(w, "event: "+typ+"\ndata: "); err != nil {
+		return false
+	}
+	if _, err := w.Write(event); err != nil {
+		return false
+	}
+	_, err := io.WriteString(w, "\n\n")
+	return err == nil
 }
 
 // chunkEvent reads a chunk frame's payload, {"bytes": base64}: the
