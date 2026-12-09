@@ -970,7 +970,9 @@ func TestAdminViews(t *testing.T) {
 	r := f.do(t, f.admin, "GET", "/api/v1/gateway/upstreams", nil, true)
 	r.decode(t, &ups)
 	require.Len(t, ups, 2)
-	assert.Equal(t, UpstreamStatus{Name: "local", Kind: KindOpenAICompatible, BaseURL: f.up.URL + "/v1", TimeoutSeconds: 60, Aliases: []string{"embed-local"}}, ups[0])
+	// "local" sends no provider policy, so it reports no cost: its alias
+	// without prices is unpriced.
+	assert.Equal(t, UpstreamStatus{Name: "local", Kind: KindOpenAICompatible, BaseURL: f.up.URL + "/v1", TimeoutSeconds: 60, Aliases: []string{"embed-local"}, UnpricedAliases: []string{"embed-local"}}, ups[0])
 	assert.True(t, ups[1].KeyPresent)
 	assert.True(t, ups[1].ProviderPolicy)
 	assert.Equal(t, []string{"embed", "embed-free", "rerank"}, ups[1].Aliases)
