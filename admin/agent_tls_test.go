@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/bboxsys/platform/user"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -34,6 +35,16 @@ func TestAgentCertificateCarriesItsIntermediate(t *testing.T) {
 		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	})
 	require.NoError(t, err)
+
+	// It is a client's certificate alone: it does not verify as a server
+	// for its name, and it signs no certificate.
+	assert.Equal(t, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, leaf.ExtKeyUsage)
+	assert.Zero(t, leaf.KeyUsage&x509.KeyUsageCertSign)
+	_, err = leaf.Verify(x509.VerifyOptions{
+		Roots: roots, Intermediates: intermediates, DNSName: "host.example.com",
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	})
+	assert.Error(t, err)
 
 	cri := &tls.CertificateRequestInfo{AcceptableCAs: [][]byte{as.intermediateCA.CA.RawSubject}, Version: tls.VersionTLS13,
 		SignatureSchemes: []tls.SignatureScheme{tls.ECDSAWithP256AndSHA256, tls.ECDSAWithP384AndSHA384, tls.PSSWithSHA256, tls.Ed25519}}

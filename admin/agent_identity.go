@@ -355,13 +355,14 @@ func agentTransports(endpoints map[string]ServiceEndpoint, kind string) ([]user.
 }
 
 // addAgentTLS issues the agent's client certificate for hostname from the
-// intermediate CA and sets the CA bundle it trusts: the intermediate's
+// intermediate CA (extended key usage clientAuth alone: it does not serve
+// TLS for the name) and sets the CA bundle it trusts: the intermediate's
 // chain plus the CA the services trust.
 func (adminServer *AdminServer) addAgentTLS(ac *user.AgentConfiguration, hostname string) error {
 	if adminServer.intermediateCA == nil {
 		return errNoIntermediateCA
 	}
-	cert, key, err := adminServer.intermediateCA.NewCertificate(hostname, []string{hostname}, []string{})
+	cert, key, err := adminServer.intermediateCA.NewClientCertificate(hostname, []string{hostname})
 	if err != nil {
 		return err
 	}
