@@ -175,6 +175,9 @@ type txIndex struct {
 	bytes      int64
 	cost       int64
 	senderCost map[string]int64
+	// runs are the run combinations this transaction charged: the counts
+	// in memory hold a combination once, whatever its expiry hours.
+	runs map[runCombo]bool
 }
 
 type hourSlot struct {
@@ -203,7 +206,7 @@ func (s *AIUsageStore) newTxIndex(tx *store.Tx) *txIndex {
 	now := s.now()
 	s.dropExpired(now)
 	return &txIndex{s: s, tx: tx, now: now, hours: map[hourSlot]*pendingHour{}, counts: map[countSlot]*pendingCount{},
-		senderCost: map[string]int64{}}
+		senderCost: map[string]int64{}, runs: map[runCombo]bool{}}
 }
 
 // The room an aggregate's value is given before it is written: the
@@ -275,6 +278,7 @@ func (x *txIndex) add(r usage.Record, minute int64, recordTTL time.Duration, ext
 	cs := countSlot{minute / 60, runCombo{r.Instance, r.Host, r.AccountID, r.Model}}
 	sender := r.Sender
 	var newCount *pendingCount
+	newRun := false
 	countTTL := time.Duration(0)
 	if minute != neverExpires {
 		// Kept a second past the hour's end; the ledger drops each minute
@@ -287,7 +291,7 @@ func (x *txIndex) add(r usage.Record, minute int64, recordTTL time.Duration, ext
 			return ix, false, err
 		}
 		if newCount == nil {
-			if _, held := s.index.counts.ids[cs.c]; !held {
+			if _, held := s.index.counts.ids[cs.c]; !held && !x.runs[cs.c] {
 				ccost := runComboCost + cs.c.bytes()
 				if full || (share > 0 && s.index.counts.senderBytes[sender]+x.senderCost["c"+sender]+ccost > share) {
 					cs.c, sender = runOverflow, ""
@@ -299,6 +303,7 @@ func (x *txIndex) add(r usage.Record, minute int64, recordTTL time.Duration, ext
 				} else {
 					costs["c"+sender] += ccost
 					cost += ccost
+					newRun = true
 				}
 			}
 		}
@@ -325,6 +330,9 @@ func (x *txIndex) add(r usage.Record, minute int64, recordTTL time.Duration, ext
 	x.cost += cost
 	for k, v := range costs {
 		x.senderCost[k] += v
+	}
+	if newRun {
+		x.runs[cs.c] = true
 	}
 	if ix.inHours {
 		h := x.hours[hs]

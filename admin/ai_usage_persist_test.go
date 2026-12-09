@@ -315,3 +315,50 @@ func TestPersistedCountsExpireWithTheRecords(t *testing.T) {
 	clock.mu.Unlock()
 	assert.Equal(t, 1, count())
 }
+
+// The count of an older store charges a sender's new run combination once,
+// as the counts in memory hold it, however many expiry hours its records
+// fall in: the same records counted from an older store and stored one at a
+// time fit the same share.
+func TestUsageCountChargesACombinationOnce(t *testing.T) {
+	dir := t.TempDir() + "/ai_usage.db"
+	now := time.Now().UTC()
+	const combos, hours = 10, 6
+	for h := 0; h < hours; h++ {
+		var recs []usage.Record
+		for c := 0; c < combos; c++ {
+			r := aiTestRecord(now.Add(-time.Duration(h*combos+c+1)*time.Second), fmt.Sprintf("agent%d", c), "h", "acct", "m", 1, "")
+			r.Sender = "UAGENTKEY"
+			recs = append(recs, r)
+		}
+		writeOldRecords(t, dir, recs, DefaultAIUsageRetention-time.Duration(h)*time.Hour)
+	}
+	// A share holds the ten combinations of the runs (about 2.2 kB) and of
+	// the hours (about 3.6 kB), not sixty.
+	const limit = 8 * 8000
+	us, err := newAIUsageStore(dir, 0, nil, limit)
+	require.NoError(t, err)
+	defer us.Close()
+	waitForRunCounts(t, us)
+	us.mu.Lock()
+	overflowing := us.index.counts.overflowing()
+	us.mu.Unlock()
+
+	// The same records stored by this version, one at a time.
+	ref, err := newAIUsageStore(t.TempDir()+"/ai_usage.db", 0, nil, limit)
+	require.NoError(t, err)
+	defer ref.Close()
+	waitForRunCounts(t, ref)
+	for h := 0; h < hours; h++ {
+		for c := 0; c < combos; c++ {
+			r := aiTestRecord(now.Add(-time.Duration(h*combos+c+1)*time.Second), fmt.Sprintf("agent%d", c), "h", "acct", "m", 1, "")
+			r.Sender = "UAGENTKEY"
+			require.NoError(t, ref.PutRecord(r))
+		}
+	}
+	ref.mu.Lock()
+	refOverflowing := ref.index.counts.overflowing()
+	ref.mu.Unlock()
+	require.False(t, refOverflowing, "stored one at a time, the ten combinations fit the share")
+	assert.False(t, overflowing, "counted from an older store, the same records go under the overflow")
+}
