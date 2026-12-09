@@ -6,19 +6,36 @@ on:
   pull_request:
 
 jobs:
+  # Three shards in parallel, each with the race detector: the admin
+  # package, the model gateway, and every other package of the module.
   go:
+    name: go (${{ matrix.shard }})
     runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [admin, ai/gateway, rest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Packages
+        id: packages
+        run: |
+          case "${{ matrix.shard }}" in
+            admin) list=./admin ;;
+            ai/gateway) list=./ai/gateway ;;
+            *) list=$(go list ./... | grep -v -x -e github.com/bboxsys/platform/admin -e github.com/bboxsys/platform/ai/gateway | tr '\n' ' ') ;;
+          esac
+          echo "list=$list" >> "$GITHUB_OUTPUT"
       - name: Build
         run: go build ./...
       - name: Vet
-        run: go vet ./...
+        run: go vet ${{ steps.packages.outputs.list }}
       - name: Test
-        run: go test -race -timeout 60m ./...
+        run: go test -race -timeout 30m ${{ steps.packages.outputs.list }}
 
   # The shared Vue kit (published as @bboxsys/ui) and the admin SPA that
   # consumes it from ../../ui. Neither needs the package registry: the SPA
