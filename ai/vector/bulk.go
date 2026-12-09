@@ -132,8 +132,13 @@ func (b *bulk) FinishContext(ctx context.Context) error {
 		h.swap(s, nil, false)
 		return nil
 	}
+	// The build draws a level for every slot before it inserts any; a
+	// stop puts the draws back, so that with Seed set a later load gives
+	// the graph a fresh index gives.
+	drawn := *h.pcg
 	g, err := buildGraphContext(ctx, s, h.o.M, h.o.EfConstruction, h.rng, h.o.Seed == 0)
 	if err != nil {
+		*h.pcg = drawn
 		return err
 	}
 	h.writes++

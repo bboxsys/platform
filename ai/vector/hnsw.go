@@ -38,6 +38,7 @@ type HNSW struct {
 	s        *store
 	g        *graph // nil while searching by scan
 	rng      *rand.Rand
+	pcg      *rand.PCG // rng's source: a stopped build restores its state
 	rebuilds int
 	writes   uint64        // writes made, under wmu: BeginBulk's Finish checks it
 	rate     atomic.Uint64 // float64 bits: vectors a walk compares per ef/share
@@ -58,18 +59,20 @@ func NewHNSW(o Options) (*HNSW, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &HNSW{o: o, s: newStore(o.Dim, o.Int8), rng: newRand(o.Seed)}
+	h := &HNSW{o: o, s: newStore(o.Dim, o.Int8)}
+	h.pcg, h.rng = newRand(o.Seed)
 	if o.ExactBelow < 0 {
 		h.g = newGraph(o.M, o.EfConstruction)
 	}
 	return h, nil
 }
 
-func newRand(seed uint64) *rand.Rand {
+func newRand(seed uint64) (*rand.PCG, *rand.Rand) {
 	if seed == 0 {
 		seed = rand.Uint64()
 	}
-	return rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
+	pcg := rand.NewPCG(seed, seed^0x9e3779b97f4a7c15)
+	return pcg, rand.New(pcg)
 }
 
 // Add stores vec under id, replacing what id had.

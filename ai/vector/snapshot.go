@@ -400,7 +400,8 @@ func Load(r io.Reader, o Options) (Index, uint64, error) {
 	if kind == kindExact {
 		return &Exact{o: o, s: s}, seq, nil
 	}
-	h := &HNSW{o: o, s: s, g: g, rng: newRand(o.Seed)}
+	h := &HNSW{o: o, s: s, g: g}
+	h.pcg, h.rng = newRand(o.Seed)
 	if g == nil && o.ExactBelow < 0 {
 		// Saved without a graph, loaded to always keep one.
 		h.g = buildGraph(s, o.M, o.EfConstruction, h.rng, o.Seed == 0)
