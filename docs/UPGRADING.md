@@ -675,9 +675,10 @@ another origin shows it blocked in the browser's console.
 ### Other kit changes since 0.22
 
 - `ApiExplorer` calls an operation's own server, taken from the
-  document's `servers` (an operation's, a path's, then the document's),
-  not from `baseUrl`: a document whose `servers` names another origin
-  sends its calls there. It also takes `readOnly` (`GET` and `HEAD`
+  document's `servers` (an operation's, a path's, then the document's; a
+  relative URL resolved against where the document was loaded from), and
+  from `baseUrl` only when the document names none: a document whose
+  `servers` names another origin sends its calls there. It also takes `readOnly` (`GET` and `HEAD`
   only), and clears its last answer when another operation is selected
   (0.38.0, 0.39.0).
 - The Gateway and Usage pages name identities through
