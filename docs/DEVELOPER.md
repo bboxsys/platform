@@ -1861,7 +1861,7 @@ memory.NewRecall(index, embed) *Recall; Remember, Recall, Forget, Preamble
 memory.RememberTool(r) ai.Tool; memory.RecallTool(r) ai.Tool                      // "remember", "recall"
 
 // ai/instance: how every host runs an assistant
-instance.New(instance.Options{Name, Service, Dir, Credentials, ModelGateway, Providers, Effort, System, MaxTurns,
+instance.New(instance.Options{Name, Service, Dir, Credentials, ModelGateway, Providers, Effort, CacheConversation, System, MaxTurns,
     SetupTimeout, AllowWrites, OpenAPI, Handler, ToolPrefix, ToolFilter,
     Publisher, Local, UsageRetention, HeartbeatInterval, Version, Logger}) (*Instance, error)
     // own store {Dir}/ai.db and index {Dir}/index; usage recorder started
@@ -1942,7 +1942,7 @@ every account into `ai_usage.db`; super admins read it on AI > Usage.
 See `docs/AI.md` section 11.
 
 **Admin hosting.** `adminServer.StartAI(admin.AIOptions{Dir, Providers,
-Effort, System, MaxTurns, AllowWrites, Version})` builds the instance
+Effort, CacheConversation, System, MaxTurns, AllowWrites, Version})` builds the instance
 `admin_service` in `{Dir}/ai` over the vault resolver, with `admin_*` tools
 from the embedded OpenAPI document over `Srv.Handler`, and mounts it under
 `/api/v1/ai` and `/mcp`. Its usage goes into the AI usage store in-process

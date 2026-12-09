@@ -99,13 +99,14 @@ func (g *ModelGateway) validate() error {
 // instance gives its own anthropic factory. It builds from the gateway's
 // own credential for the alias it is handed (the default for any alias
 // not offered), so the token goes to the configured URL and nowhere else.
-func (g *ModelGateway) factory(effort string, l *logger.Logger) ai.ProviderFactory {
+func (g *ModelGateway) factory(effort string, cacheConversation bool, l *logger.Logger) ai.ProviderFactory {
 	opts := anthropic.Options{
-		Effort:       effort,
-		Fallbacks:    true,
-		HTTPClient:   g.HTTPClient,
-		GatewayToken: g.Token,
-		Logger:       l,
+		Effort:            effort,
+		Fallbacks:         true,
+		CacheConversation: cacheConversation,
+		HTTPClient:        g.HTTPClient,
+		GatewayToken:      g.Token,
+		Logger:            l,
 	}
 	return func(c ai.Credential) (ai.Provider, error) {
 		return anthropic.New(g.credential(c.Model), opts)

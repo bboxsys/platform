@@ -51,7 +51,7 @@ func TestModelGateway(t *testing.T) {
 	_, ok := inst.providers[ai.ProviderGateway]
 	assert.False(t, ok, "the gateway factory is the service's alone")
 	// And it builds from the gateway's own credential, whatever it is handed.
-	p, err := gw.factory("", nil)(ai.Credential{Endpoint: "https://elsewhere.example.com/v1", Model: "other"})
+	p, err := gw.factory("", false, nil)(ai.Credential{Endpoint: "https://elsewhere.example.com/v1", Model: "other"})
 	require.NoError(t, err)
 	assert.Equal(t, gw.Alias, p.Model())
 
@@ -93,7 +93,7 @@ func TestModelGatewayChoices(t *testing.T) {
 
 	// The factory builds for the alias it is handed, and the default for
 	// one it does not offer; never another endpoint.
-	f := gw.factory("", nil)
+	f := gw.factory("", false, nil)
 	p, err := f(ai.Credential{Model: "claude-haiku-5-5", Endpoint: "https://elsewhere.example.com/v1"})
 	require.NoError(t, err)
 	assert.Equal(t, "claude-haiku-5-5", p.Model())

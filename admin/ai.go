@@ -120,6 +120,10 @@ type AIOptions struct {
 	// Instructions are appended to the system prompt: the host's standing
 	// guidance, for example what its tools cover. Optional.
 	Instructions []string
+	// CacheConversation caches the conversation of each assistant turn
+	// beside the system prompt and tools (instance.Options.CacheConversation),
+	// with the default factories or the model gateway. Off by default.
+	CacheConversation bool
 }
 
 // StartAI hosts the assistant as an ai/instance named AdminNATSService:
@@ -175,12 +179,14 @@ func (adminServer *AdminServer) StartAI(opts AIOptions) error {
 		Providers:   opts.Providers,
 		Effort:      opts.Effort,
 		System:      opts.System,
-		Charts:      opts.Charts,
-		MaxTurns:    opts.MaxTurns,
-		AllowWrites: opts.AllowWrites,
-		OpenAPI:     openapiSpec,
-		Handler:     adminServer.Srv.Handler,
-		ToolPrefix:  AIToolPrefix,
+		// The assistant's provider caches the conversation when asked.
+		CacheConversation: opts.CacheConversation,
+		Charts:            opts.Charts,
+		MaxTurns:          opts.MaxTurns,
+		AllowWrites:       opts.AllowWrites,
+		OpenAPI:           openapiSpec,
+		Handler:           adminServer.Srv.Handler,
+		ToolPrefix:        AIToolPrefix,
 		// Credential minting, sign-in flows, the assistant's own routes,
 		// and the MCP endpoint are never offered to the model, as tools or
 		// through api_request.

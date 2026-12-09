@@ -724,6 +724,7 @@ exactly the same surface as the generated tools.
 | `Credentials` | required | `ai.CredentialResolver` |
 | `Providers` | `anthropic` (with `Effort` and fallbacks), `ollama`, `openai_compat` | factory per `Credential.Provider` |
 | `Effort` | `""` | default factories only; `""` lets `ai_effort` apply |
+| `CacheConversation` | false | the Anthropic providers the instance builds (its default factory's and the model gateway's) cache the conversation too (`anthropic.Options.CacheConversation`); `admin.AIOptions.CacheConversation` passes it |
 | `System`, `Charts`, `MaxTurns`, `SetupTimeout`, `AllowWrites` | as `ai.ServiceOptions` | |
 | `OpenAPI`, `Handler`, `ToolPrefix`, `ToolFilter` | none | API tools and `{prefix}api_request`; the instance's own routes are always filtered out |
 | `MaxToolResponseBytes`, `ToolGuidance` | 32 KiB, `apitool.DefaultGuidance` | the API tool response budget and the advice in a problem document (`apitool.Bounded`) |

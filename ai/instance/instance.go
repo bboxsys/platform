@@ -132,6 +132,12 @@ type Options struct {
 	// Effort is passed to the default factories only; "" lets each
 	// credential's ai_effort tag apply.
 	Effort string
+	// CacheConversation is passed to the Anthropic providers the instance
+	// builds, its default factory's and the model gateway's
+	// (anthropic.Options.CacheConversation): each call of a turn reads the
+	// conversation so far from the cache. Ignored by factories in
+	// Providers, which carry their own options.
+	CacheConversation bool
 	// System overrides the default system prompt when set.
 	System string
 	// Instructions are appended to the system prompt (the default or
@@ -281,7 +287,7 @@ func New(o Options) (*Instance, error) {
 	providers := o.Providers
 	if len(providers) == 0 {
 		providers = map[string]ai.ProviderFactory{
-			ai.ProviderAnthropic:    anthropic.Factory(anthropic.Options{Effort: o.Effort, Fallbacks: true, Logger: o.Logger}),
+			ai.ProviderAnthropic:    anthropic.Factory(anthropic.Options{Effort: o.Effort, Fallbacks: true, CacheConversation: o.CacheConversation, Logger: o.Logger}),
 			ai.ProviderOllama:       openai.OllamaFactory(openai.Options{Effort: o.Effort, Logger: o.Logger}),
 			ai.ProviderOpenAICompat: openai.Factory(openai.Options{Effort: o.Effort, Logger: o.Logger}),
 		}
@@ -298,7 +304,7 @@ func New(o Options) (*Instance, error) {
 			serviceProviders[k] = v
 		}
 		if serviceProviders[ai.ProviderGateway] == nil {
-			serviceProviders[ai.ProviderGateway] = g.factory(o.Effort, o.Logger)
+			serviceProviders[ai.ProviderGateway] = g.factory(o.Effort, o.CacheConversation, o.Logger)
 		}
 		cred := g.credential(g.Alias)
 		// Build one provider now, so a URL that is not a /v1 base fails
