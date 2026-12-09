@@ -2,7 +2,9 @@ package gateway
 
 import (
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -54,4 +56,51 @@ func TestManagedGrants(t *testing.T) {
 	assert.Error(t, f.gw.PutManagedGrant(Grant{Identity: f.nobody.identity, Aliases: []string{"nope"}, ManagedBy: managedBy}))
 	assert.Error(t, f.gw.PutManagedGrant(Grant{Identity: f.nobody.identity, Aliases: []string{"embed"}}))
 	assert.Error(t, f.gw.PutManagedGrant(Grant{Identity: "a/b", Aliases: []string{"embed"}, ManagedBy: managedBy}))
+}
+
+func TestPutManagedGrantUnchangedKeepsUpdatedAt(t *testing.T) {
+	f := newFixture(t)
+	managedBy := "BrianAgent brian/reader"
+	id := f.nobody.identity
+	// Log lines are published in order, after the write.
+	lines := func() int { return strings.Count(f.logs.all(), "managed grant set") }
+	waitLines := func(n int) {
+		t.Helper()
+		require.Eventually(t, func() bool { return lines() >= n }, 2*time.Second, 5*time.Millisecond)
+		assert.Equal(t, n, lines(), "one line per change")
+	}
+	budget := &Budget{DailyUSD: "2.50"}
+	require.NoError(t, f.gw.PutManagedGrant(Grant{Identity: id, Aliases: []string{"rerank", "embed"}, Budget: budget, ManagedBy: managedBy}))
+	waitLines(1)
+	first, err := f.gw.getGrant(id)
+	require.NoError(t, err)
+
+	// The stored grant is aged, so a rewrite would show in UpdatedAt.
+	first.UpdatedAt = "2026-01-02T03:04:05Z"
+	require.NoError(t, f.gw.putGrant(first))
+
+	// The same grant, written in another order and form, writes nothing.
+	require.NoError(t, f.gw.PutManagedGrant(Grant{Identity: id, Aliases: []string{" embed", "rerank", "rerank"}, Budget: &Budget{DailyUSD: "2.5"}, ManagedBy: managedBy}))
+	g, err := f.gw.getGrant(id)
+	require.NoError(t, err)
+	assert.Equal(t, "2026-01-02T03:04:05Z", g.UpdatedAt)
+
+	// Each difference writes and logs, once; the first change's line is
+	// the second line, so the unchanged write logged none.
+	n := 1
+	for _, change := range []Grant{
+		{Identity: id, Aliases: []string{"embed"}, Budget: budget, ManagedBy: managedBy},
+		{Identity: id, Aliases: []string{"embed"}, ManagedBy: managedBy},
+		{Identity: id, Aliases: []string{"embed"}, Budget: &Budget{MonthlyUSD: "3"}, ManagedBy: managedBy},
+		{Identity: id, Aliases: []string{"embed"}, Budget: &Budget{MonthlyUSD: "3"}, ManagedBy: "BrianAgent brian/other"},
+	} {
+		require.NoError(t, f.gw.putGrant(Grant{Identity: id, Aliases: g.Aliases, Budget: g.Budget, ManagedBy: g.ManagedBy, UpdatedAt: "2026-01-02T03:04:05Z"}))
+		require.NoError(t, f.gw.PutManagedGrant(change))
+		g, err = f.gw.getGrant(id)
+		require.NoError(t, err)
+		assert.NotEqual(t, "2026-01-02T03:04:05Z", g.UpdatedAt, "a change is written")
+		assert.Equal(t, change.ManagedBy, g.ManagedBy)
+		n++
+		waitLines(n)
+	}
 }

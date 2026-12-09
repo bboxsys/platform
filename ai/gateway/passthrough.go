@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -32,15 +33,25 @@ type sendState struct {
 	cancel   context.CancelFunc
 	timedOut *atomic.Bool
 	parent   context.Context
+	// unlink stops the caller's context from canceling the upstream
+	// request (detach).
+	unlink func() bool
 }
 
 // waitDone stops the timeout: for a stream, once the headers are in, the
 // call runs as long as the upstream keeps sending and the caller stays.
 func (st *sendState) waitDone() { st.timer.Stop() }
 
+// detach makes the upstream request outlive the caller's context: from
+// then on only the gateway ends it (relayStream), so that a stream whose
+// caller left can be read to its usage or canceled at once, as the
+// gateway decides.
+func (st *sendState) detach() { st.unlink() }
+
 // end releases the call.
 func (st *sendState) end() {
 	st.timer.Stop()
+	st.unlink()
 	st.cancel()
 }
 
@@ -80,8 +91,10 @@ func (s *Server) send(ctx context.Context, up *upstream, ob *outbound) (*http.Re
 		up.noteResult(reason)
 		return nil, nil, &callError{status: http.StatusServiceUnavailable, kind: reason}
 	}
-	cctx, cancel := context.WithCancel(ctx)
+	// The upstream request ends with the caller's context until detach.
+	cctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	st := &sendState{cancel: cancel, timedOut: &atomic.Bool{}, parent: ctx}
+	st.unlink = context.AfterFunc(ctx, cancel)
 	st.timer = time.AfterFunc(up.timeout, func() {
 		st.timedOut.Store(true)
 		cancel()
@@ -167,11 +180,17 @@ func retryable(status int, kind string) bool {
 
 // meter reads the usage of an answer as it passes: a whole JSON body, or
 // the data lines of a stream. complete reports whether the stream reached
-// its end marker.
+// its end marker; final whether the answer's last usage was seen;
+// pastContent whether the content seen so far has ended with none
+// started after it; contentBytes how many bytes of generated content
+// (text, thinking, tool arguments) passed, for an estimate.
 type meter interface {
 	body(raw []byte)
 	line(data []byte)
 	complete() bool
+	final() bool
+	pastContent() bool
+	contentBytes() int64
 	counts() (TokenCounts, int64, bool)
 }
 
@@ -182,9 +201,10 @@ type buildFunc func(name string, a Alias, up *upstream) (*outbound, *callError)
 // passThrough sends a chat or messages call to the alias's upstream, then
 // once to its fallback when the first fails in a way another upstream may
 // not, before anything has reached the caller. An upstream answer other
-// than 200 that is not about the gateway's key, from the last alias tried,
-// goes to the caller as it came, status, body and retry headers: clients
-// such as Claude Code recover by its wording. It is never logged.
+// than 200 that is not about the gateway's key or a redirect, from the
+// last alias tried, goes to the caller as it came, status, body and retry
+// headers: clients such as Claude Code recover by its wording. It is never
+// logged. A redirect (3xx) is a 502.
 func (s *Server) passThrough(w http.ResponseWriter, r *http.Request, c *call, tries []try, build buildFunc, newMeter func() meter) {
 	for i, t := range tries {
 		last := i == len(tries)-1
@@ -210,6 +230,15 @@ func (s *Server) passThrough(w http.ResponseWriter, r *http.Request, c *call, tr
 				kind = OutcomeUpstreamAuth
 			}
 			up.noteResult(kind)
+			if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+				// A redirect is not followed and not relayed: its body and
+				// its Location are dropped, and no fallback is tried.
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+				resp.Body.Close()
+				st.end()
+				s.failCall(w, c, &callError{status: http.StatusBadGateway, kind: kind})
+				return
+			}
 			if !last && retryable(resp.StatusCode, kind) {
 				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 				resp.Body.Close()
@@ -262,14 +291,23 @@ func copyAnswerHeaders(dst, src http.Header) {
 }
 
 // relay passes a 200 answer to the caller and meters it. A stream
-// (text/event-stream) goes line by line, flushed at the end of each
-// event, so the caller reads every event as it arrives, pings included.
+// (text/event-stream) goes line by line (relayStream). A call that ends
+// without its usage is charged an estimate (estimate.go).
 func (s *Server) relay(w http.ResponseWriter, r *http.Request, c *call, a Alias, resp *http.Response, st *sendState, m meter) {
 	defer resp.Body.Close()
 	defer st.end()
 	up := c.upstream
 	defer func() {
 		t, cost, reported := m.counts()
+		switch {
+		case m.final() && reported:
+			// The upstream's own cost: its rate prices an estimate of
+			// this alias later.
+			s.rates.note(c.served, cost, t.total())
+		case c.outcome != "" && !m.final():
+			t, cost = s.estimate(c, a, t, m.contentBytes())
+			reported, c.estimated = true, true
+		}
 		c.counts = t
 		c.tokens = t.Input + t.CacheRead + t.CacheWrite5m + t.CacheWrite1h
 		if reported {
@@ -306,6 +344,59 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request, c *call, a Alias,
 		_, _ = w.Write(raw)
 		return
 	}
+	s.relayStream(w, r, c, resp, st, m)
+}
+
+// maxStreamLineBytes bounds one line of a streamed answer. A longer line
+// ends the call as malformed.
+const maxStreamLineBytes = 8 << 20
+
+// drainLimit bounds how long a stream whose caller left after its last
+// content is read on for its usage. Tests shorten it.
+var drainLimit = 60 * time.Second
+
+var errLineTooLong = errors.New("gateway: a stream line is longer than the gateway accepts")
+
+// readLine reads one line, through its newline or to the end of the
+// answer, of at most limit bytes; past it the error is errLineTooLong. The
+// line is valid until the next read; buf is reused for lines longer than
+// the reader's buffer, and grows by doubling so that what it leaves
+// behind is never more than it holds.
+func readLine(br *bufio.Reader, buf []byte, limit int) (line, kept []byte, err error) {
+	buf = buf[:0]
+	for {
+		frag, err := br.ReadSlice('\n')
+		if len(buf)+len(frag) > limit {
+			return nil, buf, errLineTooLong
+		}
+		if len(buf) == 0 && !errors.Is(err, bufio.ErrBufferFull) {
+			return frag, buf, err
+		}
+		if need := len(buf) + len(frag); need > cap(buf) {
+			grown := make([]byte, len(buf), min(max(2*cap(buf), need, 256<<10), limit))
+			copy(grown, buf)
+			buf = grown
+		}
+		buf = append(buf, frag...)
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return buf, buf, err
+		}
+	}
+}
+
+// relayStream passes a streamed answer to the caller line by line,
+// flushed at the end of each event, pings included, and meters it.
+//
+// Once the headers are in, the upstream request no longer ends with the
+// caller's context. When the caller leaves after the answer's last
+// content (pastContent), the stream is read on, written nowhere, to its
+// end marker, the upstream's end or drainLimit, so that the upstream's own
+// usage is recorded; when it leaves at any other point, or content starts
+// again while draining, the upstream request is canceled at once and the
+// call is estimated. A line longer than maxStreamLineBytes ends the call
+// as malformed; the caller's stream ends where it stands.
+func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, c *call, resp *http.Response, st *sendState, m meter) {
+	up := c.upstream
 	st.waitDone()
 	copyAnswerHeaders(w.Header(), resp.Header)
 	w.Header().Set("Cache-Control", "no-cache")
@@ -318,20 +409,40 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request, c *call, a Alias,
 		}
 	}
 	flush()
+
+	lw := watchLeave(r.Context(), st)
+	defer lw.close()
+
 	br := bufio.NewReaderSize(resp.Body, 64<<10)
+	var buf []byte
 	var readErr error
+	tooLong := false
 	for {
-		line, err := br.ReadBytes('\n')
+		line, kept, err := readLine(br, buf, maxStreamLineBytes)
+		if buf = kept; cap(buf) > 1<<20 {
+			// The line is used before the next read; a long line's
+			// buffer is not kept for the rest of the stream.
+			buf = nil
+		}
+		if errors.Is(err, errLineTooLong) {
+			tooLong = true
+			st.cancel()
+			break
+		}
 		if len(line) > 0 {
-			if _, werr := w.Write(line); werr != nil {
-				readErr = werr
-				break
+			if !lw.left.Load() {
+				if _, werr := w.Write(line); werr != nil {
+					lw.leave()
+				} else if len(bytes.TrimSpace(line)) == 0 {
+					flush()
+				}
 			}
 			if data, ok := bytes.CutPrefix(line, []byte("data:")); ok {
 				m.line(bytes.TrimSpace(data))
+				lw.past.Store(m.pastContent())
 			}
-			if len(bytes.TrimSpace(line)) == 0 {
-				flush()
+			if lw.done(m) {
+				break
 			}
 		}
 		if err != nil {
@@ -341,10 +452,18 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request, c *call, a Alias,
 			break
 		}
 	}
-	flush()
+	if !lw.left.Load() {
+		flush()
+	}
 	switch {
-	case r.Context().Err() != nil:
+	case tooLong:
+		c.outcome = OutcomeMalformed
+		up.noteResult(OutcomeMalformed)
+	case lw.left.Load() || r.Context().Err() != nil:
 		c.outcome = OutcomeCanceled
+		if m.complete() {
+			up.noteResult("")
+		}
 	case readErr != nil:
 		c.outcome = OutcomeStreamBroken
 		up.noteResult(OutcomeStreamBroken)
@@ -354,6 +473,65 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request, c *call, a Alias,
 	default:
 		up.noteResult("")
 	}
+}
+
+// leaveWatch follows a caller that may leave a streamed answer. Once the
+// answer's headers are in, the upstream request no longer ends with the
+// caller's context (detach): when the caller leaves after the answer's
+// last content (past), the gateway reads on to the upstream's usage for
+// at most drainLimit; when it leaves at any other point, the upstream
+// request is canceled at once.
+type leaveWatch struct {
+	st         *sendState
+	left, past atomic.Bool
+	leave      func()
+	stop       func() bool
+	mu         sync.Mutex
+	drain      *time.Timer
+}
+
+// watchLeave detaches the upstream request from ctx and watches ctx.
+func watchLeave(ctx context.Context, st *sendState) *leaveWatch {
+	lw := &leaveWatch{st: st}
+	lw.leave = sync.OnceFunc(func() {
+		lw.left.Store(true)
+		if !lw.past.Load() {
+			st.cancel()
+			return
+		}
+		lw.mu.Lock()
+		lw.drain = time.AfterFunc(drainLimit, st.cancel)
+		lw.mu.Unlock()
+	})
+	st.detach()
+	lw.stop = context.AfterFunc(ctx, lw.leave)
+	return lw
+}
+
+// done reports, after an event was metered, whether the relay stops
+// reading: the caller left and content started again (the upstream
+// request is canceled), or the caller left and the stream reached its
+// end marker.
+func (lw *leaveWatch) done(m meter) bool {
+	if !lw.left.Load() {
+		return false
+	}
+	if !lw.past.Load() {
+		// Content after the caller left: stop the upstream.
+		lw.st.cancel()
+		return true
+	}
+	return m.complete()
+}
+
+// close stops the watch and the drain's timer.
+func (lw *leaveWatch) close() {
+	lw.stop()
+	lw.mu.Lock()
+	if lw.drain != nil {
+		lw.drain.Stop()
+	}
+	lw.mu.Unlock()
 }
 
 // Outcomes of a stream that did not end as it should.
@@ -366,12 +544,17 @@ const (
 	OutcomeStreamIncomplete = "stream_incomplete"
 )
 
-// readPassThroughBody reads a chat or messages body. It answers 413 or 400
-// itself in the call's dialect.
+// readPassThroughBody reads a chat or messages body under the idle
+// deadline. It answers 408, 413 or 400 itself in the call's dialect.
 func (s *Server) readPassThroughBody(w http.ResponseWriter, r *http.Request, c *call) ([]byte, bool) {
+	clear := withIdleDeadline(w, r)
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxPassThroughBytes))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
+		if bodyTimedOut(err) {
+			s.bodyStalled(w, c)
+			return nil, false
+		}
 		if errors.As(err, &tooLarge) {
 			c.status, c.outcome = http.StatusRequestEntityTooLarge, "too_large"
 			s.writeCallError(w, c, c.status, errTooLarge, "the request body is larger than the gateway accepts")
@@ -381,6 +564,7 @@ func (s *Server) readPassThroughBody(w http.ResponseWriter, r *http.Request, c *
 		s.writeCallError(w, c, c.status, errInvalid, "the request body could not be read")
 		return nil, false
 	}
+	clear()
 	return raw, true
 }
 
@@ -418,22 +602,31 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request, op, rou
 	defer s.finish(r, c)
 	c.sessionID = clipHeader(r.Header.Get("X-Claude-Code-Session-Id"))
 	c.agentID = clipHeader(r.Header.Get("X-Claude-Code-Agent-Id"))
+	acc, ok := s.authorize(w, r, c)
+	if !ok || !s.admit(w, c) {
+		return
+	}
 	raw, ok := s.readPassThroughBody(w, r, c)
 	if !ok {
-		c.caller, _ = resolveCaller(r.Context(), s.opts.IdentityStore)
 		return
 	}
 	var head struct {
 		Model  string `json:"model"`
 		Stream bool   `json:"stream"`
+		// InferenceGeo "us" asks for US-only inference, which some models
+		// charge more for (Prices.USFactor).
+		InferenceGeo string `json:"inference_geo"`
 	}
 	if err := json.Unmarshal(raw, &head); err != nil {
-		c.caller, _ = resolveCaller(r.Context(), s.opts.IdentityStore)
 		c.status, c.outcome = http.StatusBadRequest, "bad_request"
 		s.writeCallError(w, c, c.status, errInvalid, "the request body is not a JSON object")
 		return
 	}
-	alias, ok := s.begin(w, r, c, head.Model, TypeMessages)
+	if _, ok := s.checkModelKeys(w, c, raw); !ok {
+		return
+	}
+	c.bodyBytes = promptBytes(raw)
+	alias, ok := s.pick(w, c, acc, head.Model, TypeMessages)
 	if !ok {
 		return
 	}
@@ -468,7 +661,7 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request, op, rou
 	c.recorded = op != ai.OperationCountTokens
 	build := func(name string, a Alias, up *upstream) (*outbound, *callError) {
 		if cloudKind(up.cfg.Kind) {
-			return cloudMessages(up, a, raw, head.Stream)
+			return cloudMessages(up, a, raw, head.Stream, headerBetas(r.Header))
 		}
 		if a.Model == head.Model {
 			return &outbound{url: up.base + route, body: raw, hdr: hdr}, nil
@@ -479,7 +672,8 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request, op, rou
 		}
 		return &outbound{url: up.base + route, body: out, hdr: hdr}, nil
 	}
-	s.passThrough(w, r, c, tries, build, func() meter { return &anthropicMeter{} })
+	usGeo := head.InferenceGeo == "us"
+	s.passThrough(w, r, c, tries, build, func() meter { return &anthropicMeter{t: TokenCounts{USGeo: usGeo}} })
 }
 
 // replaceTopLevelString sets one top-level string field of a JSON object
@@ -531,12 +725,23 @@ type anthropicUsage struct {
 	} `json:"cache_creation"`
 	// Speed is "fast" for a call run in fast mode.
 	Speed string `json:"speed"`
+	// OutputTokensDetails carries the thinking part of the output.
+	OutputTokensDetails *struct {
+		ThinkingTokens *int64 `json:"thinking_tokens"`
+	} `json:"output_tokens_details"`
+	// ServerToolUse counts the server tools the upstream ran.
+	ServerToolUse *struct {
+		WebSearchRequests *int64 `json:"web_search_requests"`
+	} `json:"server_tool_use"`
 }
 
 // anthropicMeter meters a Messages answer.
 type anthropicMeter struct {
-	t    TokenCounts
-	done bool
+	t       TokenCounts
+	done    bool
+	last    bool
+	past    bool
+	content int64
 }
 
 func (m *anthropicMeter) apply(u *anthropicUsage) {
@@ -554,6 +759,12 @@ func (m *anthropicMeter) apply(u *anthropicUsage) {
 	if u.Speed != "" {
 		m.t.Fast = u.Speed == "fast"
 	}
+	if d := u.OutputTokensDetails; d != nil {
+		set(&m.t.Thinking, d.ThinkingTokens)
+	}
+	if st := u.ServerToolUse; st != nil {
+		set(&m.t.WebSearches, st.WebSearchRequests)
+	}
 	if u.CacheCreation != nil && (u.CacheCreation.Ephemeral5m != nil || u.CacheCreation.Ephemeral1h != nil) {
 		set(&m.t.CacheWrite5m, u.CacheCreation.Ephemeral5m)
 		set(&m.t.CacheWrite1h, u.CacheCreation.Ephemeral1h)
@@ -567,16 +778,17 @@ func (m *anthropicMeter) body(raw []byte) {
 	var ans struct {
 		Usage *anthropicUsage `json:"usage"`
 	}
-	if json.Unmarshal(raw, &ans) == nil {
+	if json.Unmarshal(raw, &ans) == nil && ans.Usage != nil {
 		m.apply(ans.Usage)
+		m.last = true
 	}
 	m.done = true
 }
 
 func (m *anthropicMeter) line(data []byte) {
-	// Only the message events carry usage; content deltas are skipped
-	// without being decoded.
-	if !bytes.Contains(data, []byte(`"message_`)) {
+	// Only the message and content block events matter; pings and errors
+	// are skipped without being decoded.
+	if !bytes.Contains(data, []byte(`"message_`)) && !bytes.Contains(data, []byte(`"content_block_`)) {
 		return
 	}
 	var ev struct {
@@ -585,6 +797,11 @@ func (m *anthropicMeter) line(data []byte) {
 			Usage *anthropicUsage `json:"usage"`
 		} `json:"message"`
 		Usage *anthropicUsage `json:"usage"`
+		Delta *struct {
+			Text        string `json:"text"`
+			Thinking    string `json:"thinking"`
+			PartialJSON string `json:"partial_json"`
+		} `json:"delta"`
 	}
 	if json.Unmarshal(data, &ev) != nil {
 		return
@@ -594,14 +811,32 @@ func (m *anthropicMeter) line(data []byte) {
 		if ev.Message != nil {
 			m.apply(ev.Message.Usage)
 		}
+	case "content_block_start":
+		m.past = false
+	case "content_block_delta":
+		if d := ev.Delta; d != nil {
+			m.content += int64(len(d.Text) + len(d.Thinking) + len(d.PartialJSON))
+		}
+	case "content_block_stop":
+		m.past = true
 	case "message_delta":
-		m.apply(ev.Usage)
+		m.past = true
+		if ev.Usage != nil {
+			m.apply(ev.Usage)
+			m.last = true
+		}
 	case "message_stop":
 		m.done = true
 	}
 }
 
 func (m *anthropicMeter) complete() bool { return m.done }
+
+func (m *anthropicMeter) final() bool { return m.last }
+
+func (m *anthropicMeter) pastContent() bool { return m.past }
+
+func (m *anthropicMeter) contentBytes() int64 { return m.content }
 
 func (m *anthropicMeter) counts() (TokenCounts, int64, bool) { return m.t, 0, false }
 
@@ -612,9 +847,12 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	c := &call{start: time.Now(), operation: ai.OperationChat, status: http.StatusOK}
 	defer s.finish(r, c)
 	c.sessionID = clipHeader(r.Header.Get("X-Claude-Code-Session-Id"))
+	acc, ok := s.authorize(w, r, c)
+	if !ok || !s.admit(w, c) {
+		return
+	}
 	raw, ok := s.readPassThroughBody(w, r, c)
 	if !ok {
-		c.caller, _ = resolveCaller(r.Context(), s.opts.IdentityStore)
 		return
 	}
 	var req map[string]json.RawMessage
@@ -623,18 +861,29 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		Stream bool   `json:"stream"`
 	}
 	if json.Unmarshal(raw, &req) != nil || json.Unmarshal(raw, &head) != nil {
-		c.caller, _ = resolveCaller(r.Context(), s.opts.IdentityStore)
 		c.status, c.outcome = http.StatusBadRequest, "bad_request"
 		s.writeCallError(w, c, c.status, errInvalid, "the request body is not the expected JSON")
 		return
 	}
-	alias, ok := s.begin(w, r, c, head.Model, TypeChat)
+	keys, ok := s.checkModelKeys(w, c, raw)
+	if !ok {
+		return
+	}
+	c.bodyBytes = promptBytes(raw)
+	alias, ok := s.pick(w, c, acc, head.Model, TypeChat)
 	if !ok {
 		return
 	}
 	if p, has := req["provider"]; has && !bytes.Equal(bytes.TrimSpace(p), []byte("null")) {
 		c.status, c.outcome = http.StatusBadRequest, "bad_request"
 		s.writeCallError(w, c, c.status, errInvalid, "provider is set by the gateway from the model's data policy")
+		return
+	}
+	if k := routingKey(keys); k != "" && s.sendsPolicy(alias) {
+		// They would choose another model or provider route than the
+		// alias names.
+		c.status, c.outcome = http.StatusBadRequest, "bad_request"
+		s.writeCallError(w, c, c.status, errInvalid, "models and route are set by the gateway from the model's alias")
 		return
 	}
 	c.recorded = true
@@ -679,6 +928,9 @@ type chatUsage struct {
 		CachedTokens     int64 `json:"cached_tokens"`
 		CacheWriteTokens int64 `json:"cache_write_tokens"`
 	} `json:"prompt_tokens_details"`
+	CompletionTokensDetails *struct {
+		ReasoningTokens int64 `json:"reasoning_tokens"`
+	} `json:"completion_tokens_details"`
 	Cost json.RawMessage `json:"cost"`
 }
 
@@ -689,12 +941,16 @@ type chatMeter struct {
 	cost     int64
 	reported bool
 	done     bool
+	last     bool
+	past     bool
+	content  int64
 }
 
 func (m *chatMeter) apply(u *chatUsage) {
 	if u == nil {
 		return
 	}
+	m.last = true
 	m.t = TokenCounts{Output: u.CompletionTokens}
 	input := u.PromptTokens
 	if d := u.PromptTokensDetails; d != nil {
@@ -703,6 +959,9 @@ func (m *chatMeter) apply(u *chatUsage) {
 		input -= d.CachedTokens + d.CacheWriteTokens
 	}
 	m.t.Input = max(input, 0)
+	if d := u.CompletionTokensDetails; d != nil {
+		m.t.Thinking = max(d.ReasoningTokens, 0)
+	}
 	if len(u.Cost) > 0 && !bytes.Equal(bytes.TrimSpace(u.Cost), []byte("null")) {
 		raw := strings.Trim(strings.TrimSpace(string(u.Cost)), `"`)
 		if v, err := strconv.ParseFloat(raw, 64); err == nil && v >= 0 && !math.IsInf(v, 0) {
@@ -722,22 +981,71 @@ func (m *chatMeter) body(raw []byte) {
 	m.done = true
 }
 
+// chatChunk is what a stream's chunk tells the meter: the generated
+// content of each choice, whether one finished, and the usage.
+type chatChunk struct {
+	Choices []struct {
+		Delta *struct {
+			Content   *string `json:"content"`
+			Reasoning *string `json:"reasoning"`
+			ToolCalls []struct {
+				Function *struct {
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
+		} `json:"delta"`
+		FinishReason *string `json:"finish_reason"`
+	} `json:"choices"`
+	Usage *chatUsage `json:"usage"`
+}
+
 func (m *chatMeter) line(data []byte) {
 	if bytes.Equal(data, []byte("[DONE]")) {
 		m.done = true
 		return
 	}
-	if !bytes.Contains(data, []byte(`"usage"`)) {
-		return
+	var chunk chatChunk
+	if err := json.Unmarshal(data, &chunk); err != nil {
+		// A field of an unexpected type leaves the rest decoded.
+		var te *json.UnmarshalTypeError
+		if !errors.As(err, &te) {
+			return
+		}
 	}
-	var chunk struct {
-		Usage *chatUsage `json:"usage"`
+	for _, ch := range chunk.Choices {
+		if d := ch.Delta; d != nil {
+			n := 0
+			if d.Content != nil {
+				n += len(*d.Content)
+			}
+			if d.Reasoning != nil {
+				n += len(*d.Reasoning)
+			}
+			for _, tc := range d.ToolCalls {
+				if tc.Function != nil {
+					n += len(tc.Function.Arguments)
+				}
+			}
+			if n > 0 {
+				m.content += int64(n)
+				m.past = false
+			}
+		}
+		if ch.FinishReason != nil && *ch.FinishReason != "" {
+			m.past = true
+		}
 	}
-	if json.Unmarshal(data, &chunk) == nil {
+	if chunk.Usage != nil {
 		m.apply(chunk.Usage)
 	}
 }
 
 func (m *chatMeter) complete() bool { return m.done }
+
+func (m *chatMeter) final() bool { return m.last }
+
+func (m *chatMeter) pastContent() bool { return m.past }
+
+func (m *chatMeter) contentBytes() int64 { return m.content }
 
 func (m *chatMeter) counts() (TokenCounts, int64, bool) { return m.t, m.cost, m.reported }

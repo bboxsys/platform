@@ -47,9 +47,9 @@ type UpstreamStatus struct {
 	LastOKAt    *time.Time `json:"last_ok_at,omitempty"`
 	// Aliases are the aliases that call this upstream.
 	Aliases []string `json:"aliases"`
-	// UnpricedAliases are the aliases of an upstream that reports no
-	// cost (anthropic, bedrock, vertex) that have no prices: their calls
-	// are recorded at 0, which means the price is unknown.
+	// UnpricedAliases are the aliases of this upstream that set no price
+	// while the upstream reports no cost (Config.UnpricedAliases): their
+	// calls are recorded at 0 and count nothing against a budget.
 	UnpricedAliases []string `json:"unpriced_aliases,omitempty"`
 	// Balance is what is left of the upstream's budget: OpenRouter's
 	// from its API, others from monthly_limit_usd as an estimate. Absent
@@ -71,8 +71,16 @@ type AliasInfo struct {
 	// Prices are the alias's prices in US dollars per million tokens;
 	// absent when it has none.
 	Prices *Prices `json:"prices,omitempty"`
+	// Unpriced is true when the alias sets no price and its upstream
+	// reports no cost: its calls are recorded at 0 and count nothing
+	// against a budget (Config.UnpricedAliases). False for an alias whose
+	// upstream reports the cost.
+	Unpriced bool `json:"unpriced"`
 	// Fallback is the alias tried when this one fails.
 	Fallback string `json:"fallback,omitempty"`
+	// FallbackPolicy is "account" when the alias accepts a fallback whose
+	// data policy is looser than its own.
+	FallbackPolicy string `json:"fallback_policy,omitempty"`
 }
 
 // GrantInfo is one grant as GET /api/v1/gateway/grants shows it. A static
@@ -82,8 +90,9 @@ type GrantInfo struct {
 	Identity string   `json:"identity"`
 	Aliases  []string `json:"aliases"`
 	Static   bool     `json:"static"`
-	// Budget is the stored grant's budget; absent when the identity has
-	// the configuration's default. A static grant has none.
+	// Budget is the grant's budget: a stored grant's own, or the one the
+	// host gave a static grant (Options.GrantBudgets). Absent when the
+	// grant sets none.
 	Budget    *Budget `json:"budget,omitempty"`
 	UpdatedBy string  `json:"updated_by,omitempty"`
 	UpdatedAt string  `json:"updated_at,omitempty"`
@@ -175,11 +184,9 @@ func (s *Server) handleUpstreams(w http.ResponseWriter, r *http.Request) {
 		if st.Aliases == nil {
 			st.Aliases = []string{}
 		}
-		if up.cfg.Kind == KindAnthropic || cloudKind(up.cfg.Kind) {
-			for _, a := range st.Aliases {
-				if !s.cfg.Aliases[a].Prices.set() {
-					st.UnpricedAliases = append(st.UnpricedAliases, a)
-				}
+		for _, a := range st.Aliases {
+			if s.cfg.unpriced(s.cfg.Aliases[a]) {
+				st.UnpricedAliases = append(st.UnpricedAliases, a)
 			}
 		}
 		st.Balance = s.balance(r.Context(), up)
@@ -208,6 +215,7 @@ func (s *Server) handleAliases(w http.ResponseWriter, r *http.Request) {
 			Name: name, Type: a.Type, Upstream: a.Upstream, Model: a.Model, Dimensions: a.Dimensions,
 			InputType: a.InputType, DataCollection: a.DataPolicy(), ZDR: a.ZDR,
 			Providers: append([]string{}, a.Providers...), Fallback: a.Fallback,
+			FallbackPolicy: a.FallbackPolicy, Unpriced: s.cfg.unpriced(a),
 		}
 		if a.Prices.set() {
 			p := a.Prices
@@ -229,7 +237,11 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]GrantInfo, 0, len(stored)+len(s.static))
 	for identity, aliases := range s.static {
-		out = append(out, GrantInfo{Identity: identity, Aliases: aliases, Static: true})
+		info := GrantInfo{Identity: identity, Aliases: aliases, Static: true}
+		if b, ok := s.staticBudgets[identity]; ok {
+			info.Budget = &b
+		}
+		out = append(out, info)
 	}
 	for _, g := range stored {
 		aliases := g.Aliases

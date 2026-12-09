@@ -109,11 +109,27 @@ type Config struct {
 // Budget limits what one identity may spend through the gateway, in US
 // dollars written as decimal strings ("25", "2.50"). A day and a month
 // are UTC. Empty or "0" means no limit. A call is refused once the spend
-// recorded in the period has reached the limit; the call that crosses it
-// is not cut short, so a period can end above its limit by one call.
+// recorded in the period has reached the limit. The calls already in
+// flight are not cut short, and one identity has at most max_in_flight of
+// them, so a period can end above its limit by at most max_in_flight
+// calls of one identity.
 type Budget struct {
 	DailyUSD   string `mapstructure:"daily_usd" json:"daily_usd,omitempty"`
 	MonthlyUSD string `mapstructure:"monthly_usd" json:"monthly_usd,omitempty"`
+	// MaxInFlight is how many calls one identity may have in flight at
+	// once, 1 to MaxInFlightLimit; 0 is DefaultMaxInFlight. A call past it
+	// is a 429 the client retries. It applies to every caller, account
+	// administrators included, and only from the configuration: it is not
+	// part of a grant's budget.
+	MaxInFlight int `mapstructure:"max_in_flight" json:"-"`
+}
+
+// InFlight is the bound on one identity's calls in flight.
+func (b Budget) InFlight() int {
+	if b.MaxInFlight <= 0 {
+		return DefaultMaxInFlight
+	}
+	return b.MaxInFlight
 }
 
 // Limits is the budget in millionths of a US dollar; 0 is no limit. The
@@ -130,7 +146,9 @@ func (b Budget) Limits() (daily, monthly int64) {
 // required once any price is set; cache_read too for a messages alias.
 // cache_write_5m and cache_write_1h default to 1.25 and 2 times input,
 // Anthropic's multipliers. Request is a price per call, for calls that
-// count no tokens (a rerank on a cloud); it may be set alone.
+// count no tokens (a rerank on a cloud), and WebSearch a price per web
+// search; either may be set alone. An alias that is free on purpose sets
+// request = "0": it is then priced, and not listed as unpriced.
 type Prices struct {
 	Input        string `mapstructure:"input" json:"input,omitempty"`
 	Output       string `mapstructure:"output" json:"output,omitempty"`
@@ -152,11 +170,20 @@ type Prices struct {
 	// rerank on bedrock or vertex costs, or an embedding whose upstream
 	// counts no tokens.
 	Request string `mapstructure:"request" json:"request,omitempty"`
+	// WebSearch is US dollars per web search a messages call ran
+	// (Anthropic's usage.server_tool_use.web_search_requests), added to the
+	// token prices: "0.01" for Anthropic's $10 per 1,000 searches.
+	WebSearch string `mapstructure:"web_search" json:"web_search,omitempty"`
+	// USFactor multiplies every rate of a call that asked for US-only
+	// inference (a top-level inference_geo "us" in the request), a decimal
+	// string: "1.1" for Claude models that charge 1.1 times for it. It
+	// needs input and output. Unset prices such calls at the standard rates.
+	USFactor string `mapstructure:"us_factor" json:"us_factor,omitempty"`
 }
 
 // set reports whether any price is given.
 func (p Prices) set() bool {
-	return p.tokenPrices() || p.Request != ""
+	return p.tokenPrices() || p.Request != "" || p.WebSearch != "" || p.USFactor != ""
 }
 
 // tokenPrices reports whether any price per token is given.
@@ -174,8 +201,14 @@ type Rates struct {
 	LongPromptFactor int64
 	// FastFactor, in millionths, multiplies a fast call's cost; 0 is none.
 	FastFactor int64
+	// USFactor, in millionths, multiplies the cost of a call that asked for
+	// US-only inference; 0 is none.
+	USFactor int64
 	// Request is the price of one call in millionths of a US dollar.
 	Request int64
+	// WebSearch is the price of one web search in millionths of a US
+	// dollar.
+	WebSearch int64
 	// Known is false for an alias without prices: its cost is unknown,
 	// recorded as 0.
 	Known bool
@@ -203,7 +236,9 @@ func (p Prices) Rates() Rates {
 		r.LongPromptFactor, _ = ParseUSD(p.LongPromptFactor)
 	}
 	r.FastFactor, _ = ParseUSD(p.FastFactor)
+	r.USFactor, _ = ParseUSD(p.USFactor)
 	r.Request, _ = ParseUSD(p.Request)
+	r.WebSearch, _ = ParseUSD(p.WebSearch)
 	return r
 }
 
@@ -211,13 +246,25 @@ func (p Prices) Rates() Rates {
 // Input excludes the cache reads and writes.
 type TokenCounts struct {
 	Input, Output, CacheRead, CacheWrite5m, CacheWrite1h int64
+	// Thinking is the part of Output the model spent thinking (Anthropic's
+	// usage.output_tokens_details.thinking_tokens, OpenAI's
+	// completion_tokens_details.reasoning_tokens). It is priced as output,
+	// as part of Output: never added to it.
+	Thinking int64
+	// WebSearches is how many web searches the upstream ran for the call
+	// (Anthropic's usage.server_tool_use.web_search_requests).
+	WebSearches int64
 	// Fast is set for a call the upstream ran in fast mode.
 	Fast bool
+	// USGeo is set for a call whose request asked for US-only inference
+	// (a top-level inference_geo "us").
+	USGeo bool
 }
 
 // Cost is the cost of one call with these tokens in millionths of a US
-// dollar, rounded to the nearest: the tokens at their rates plus the
-// price per call. Zero when the rates are not known.
+// dollar, rounded to the nearest: the tokens at their rates, times the
+// long-prompt, fast and US factors that apply, plus the web searches at
+// their price and the price per call. Zero when the rates are not known.
 func (r Rates) Cost(t TokenCounts) int64 {
 	if !r.Known {
 		return 0
@@ -232,7 +279,10 @@ func (r Rates) Cost(t TokenCounts) int64 {
 	if t.Fast && r.FastFactor > 0 {
 		micros = micros * float64(r.FastFactor) / 1e6
 	}
-	return int64(math.Round(micros)) + r.Request
+	if t.USGeo && r.USFactor > 0 {
+		micros = micros * float64(r.USFactor) / 1e6
+	}
+	return int64(math.Round(micros)) + max(t.WebSearches, 0)*r.WebSearch + r.Request
 }
 
 // usdPattern is a non-negative decimal amount of US dollars with at most
@@ -370,9 +420,19 @@ type Alias struct {
 	// Fallback names another alias of the same type, tried once when this
 	// one fails with a 429, a 5xx, a timeout or an unreachable upstream,
 	// before anything has been sent to the caller. The fallback's own
-	// fallback is not followed.
+	// fallback is not followed. Unless FallbackPolicy says otherwise, a
+	// fallback must send at least the data policy this alias sends
+	// (Validate).
 	Fallback string `mapstructure:"fallback"`
+	// FallbackPolicy, set to FallbackPolicyAccount, accepts a fallback that
+	// sends a looser data policy than this alias: one on an upstream whose
+	// policy is the account's (anthropic, bedrock, vertex) or that sends
+	// none. It needs Fallback.
+	FallbackPolicy string `mapstructure:"fallback_policy"`
 }
+
+// FallbackPolicyAccount is the one value of Alias.FallbackPolicy.
+const FallbackPolicyAccount = "account"
 
 // DataPolicy is the data collection policy the alias sends: its
 // DataCollection, or DataCollectionDeny when it names none.
@@ -381,6 +441,64 @@ func (a Alias) DataPolicy() string {
 		return DataCollectionDeny
 	}
 	return a.DataCollection
+}
+
+// UnpricedAliases are the aliases, sorted, whose calls are recorded at no
+// cost: they set no price, and their upstream is not one known to report
+// its cost (an openai_compatible upstream that sends the provider policy,
+// as OpenRouter's does). Their calls count nothing against a budget. An
+// alias that is free on purpose sets prices.request = "0".
+func (c Config) UnpricedAliases() []string {
+	var out []string
+	for _, name := range sortedKeys(c.Aliases) {
+		if c.unpriced(c.Aliases[name]) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// unpriced reports whether an alias's calls are recorded at no cost.
+func (c Config) unpriced(a Alias) bool {
+	if a.Prices.set() {
+		return false
+	}
+	u, ok := c.Upstreams[a.Upstream]
+	return !ok || u.Kind != KindOpenAICompatible || !u.SendsProviderPolicy()
+}
+
+// looserFallback names the keys in which the fallback f sends a looser
+// data policy than the alias a, in a fixed order; none when it sends at
+// least as much. An alias whose upstream sends no provider policy sends
+// none, and no fallback is looser than it.
+func (c Config) looserFallback(a, f Alias) []string {
+	if !c.Upstreams[a.Upstream].SendsProviderPolicy() {
+		return nil
+	}
+	var keys []string
+	if !c.Upstreams[f.Upstream].SendsProviderPolicy() {
+		keys = append(keys, "provider_policy")
+	}
+	if a.DataPolicy() == DataCollectionDeny && f.DataPolicy() != DataCollectionDeny {
+		keys = append(keys, "data_collection")
+	}
+	if a.ZDR && !f.ZDR {
+		keys = append(keys, "zdr")
+	}
+	if len(a.Providers) > 0 {
+		allowed := map[string]bool{}
+		for _, p := range a.Providers {
+			allowed[p] = true
+		}
+		subset := len(f.Providers) > 0
+		for _, p := range f.Providers {
+			subset = subset && allowed[p]
+		}
+		if !subset {
+			keys = append(keys, "providers")
+		}
+	}
+	return keys
 }
 
 // hostKeys are keys of the [gateway_server] section that the host reads
@@ -539,7 +657,17 @@ func (c Config) Validate() error {
 			case a.Type == TypeEmbedding && (f.Model != a.Model || f.Dimensions != a.Dimensions):
 				// Vectors of two models are never comparable.
 				errs = append(errs, fmt.Errorf("%s.fallback of an embedding alias must serve the same model and dimensions", key))
+			case a.FallbackPolicy == "":
+				if keys := c.looserFallback(a, f); len(keys) > 0 {
+					errs = append(errs, fmt.Errorf("%s.fallback sends a looser data policy than the alias (%s); set fallback_policy = %q to accept it", key, strings.Join(keys, ", "), FallbackPolicyAccount))
+				}
 			}
+		}
+		switch {
+		case a.FallbackPolicy != "" && a.FallbackPolicy != FallbackPolicyAccount:
+			errs = append(errs, fmt.Errorf("%s.fallback_policy must be %s", key, FallbackPolicyAccount))
+		case a.FallbackPolicy != "" && a.Fallback == "":
+			errs = append(errs, fmt.Errorf("%s.fallback_policy needs %s.fallback", key, key))
 		}
 		if strings.TrimSpace(a.Model) == "" {
 			errs = append(errs, fmt.Errorf("%s.model is required", key))
@@ -571,6 +699,9 @@ func (c Config) Validate() error {
 	}
 	if _, err := ParseUSD(c.Budget.MonthlyUSD); err != nil {
 		errs = append(errs, fmt.Errorf("gateway_server.budget.monthly_usd %s", err))
+	}
+	if c.Budget.MaxInFlight < 0 || c.Budget.MaxInFlight > MaxInFlightLimit {
+		errs = append(errs, fmt.Errorf("gateway_server.budget.max_in_flight must be a whole number from 1 to %d", MaxInFlightLimit))
 	}
 	return errors.Join(errs...)
 }
@@ -655,6 +786,15 @@ func (p Prices) validate(key string, messages bool) []error {
 	if _, err := ParseUSD(p.Request); err != nil {
 		errs = append(errs, fmt.Errorf("%s.request %s", key, err))
 	}
+	if _, err := ParseUSD(p.WebSearch); err != nil {
+		errs = append(errs, fmt.Errorf("%s.web_search %s", key, err))
+	}
+	if _, err := ParseUSD(p.USFactor); err != nil {
+		errs = append(errs, fmt.Errorf("%s.us_factor %s", key, err))
+	}
+	if p.USFactor != "" && (p.Input == "" || p.Output == "") {
+		errs = append(errs, fmt.Errorf("%s.us_factor needs %s.input and %s.output", key, key, key))
+	}
 	if p.LongPromptTokens < 0 {
 		errs = append(errs, fmt.Errorf("%s.long_prompt_tokens must not be negative", key))
 	}
@@ -662,7 +802,7 @@ func (p Prices) validate(key string, messages bool) []error {
 		errs = append(errs, fmt.Errorf("%s.long_prompt_tokens and %s.long_prompt_factor go together", key, key))
 	}
 	if !p.tokenPrices() {
-		// A price per call alone: no token rates to check.
+		// A price per call or per search alone: no token rates to check.
 		return errs
 	}
 	if p.Input == "" || p.Output == "" {

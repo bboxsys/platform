@@ -50,6 +50,13 @@ type Options struct {
 	// DisableCompaction turns off server-side compaction, which is on by
 	// default. Without it a long session eventually overflows the window.
 	DisableCompaction bool
+	// CacheConversation adds a second cache breakpoint, a top-level
+	// cache_control the API applies to the last cacheable block, so each
+	// call of a turn reads the conversation so far from the cache rather
+	// than only the system prompt and tools. Off by default. Through the
+	// model gateway to Bedrock or Vertex the gateway moves it onto the last
+	// content block.
+	CacheConversation bool
 	// HTTPClient replaces the SDK's default transport, for tests and proxies.
 	HTTPClient *http.Client
 	// GatewayToken, when set, makes the provider a client of the
@@ -317,7 +324,8 @@ func (p *Provider) turn(msg anthropic.BetaMessage) (*ai.Turn, error) {
 }
 
 // params builds the request. The system prompt carries the cache
-// breakpoint so tools and system are cached together across turns.
+// breakpoint so tools and system are cached together across turns; with
+// CacheConversation a top-level breakpoint caches the messages too.
 func (p *Provider) params(in ai.TurnInput) (anthropic.BetaMessageNewParams, error) {
 	model := in.Model
 	if model == "" {
@@ -355,6 +363,9 @@ func (p *Provider) params(in ai.TurnInput) (anthropic.BetaMessageNewParams, erro
 			Text:         in.System,
 			CacheControl: anthropic.NewBetaCacheControlEphemeralParam(),
 		}}
+	}
+	if p.opts.CacheConversation {
+		params.CacheControl = anthropic.NewBetaCacheControlEphemeralParam()
 	}
 	if !p.opts.DisableCompaction {
 		params.Betas = append(params.Betas, anthropic.AnthropicBetaCompact2026_01_12)

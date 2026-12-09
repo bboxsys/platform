@@ -19,5 +19,8 @@
       "content": "the-secret-search-query"
     }
   ],
+  "anthropic_beta": [
+    "some-beta"
+  ],
   "anthropic_version": "bedrock-2023-05-31"
 }

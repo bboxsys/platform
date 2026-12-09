@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"sort"
@@ -107,6 +108,12 @@ type Options struct {
 	// Grants are static grants from the host's configuration: identity
 	// to aliases ("*" for all). They are shown read-only and never stored.
 	Grants map[string][]string
+	// GrantBudgets are the budgets of static grants, by identity. An
+	// identity's stored grant's budget comes first, then this one, then
+	// the configuration's default; one here replaces the default as a
+	// whole (budget_source "static"). Its amounts are checked as Budget's;
+	// MaxInFlight is not read.
+	GrantBudgets map[string]Budget
 	// UsagePublisher sends usage records and heartbeats over NATS,
 	// normally the host's messenger client. Optional; a typed nil is
 	// ignored.
@@ -134,6 +141,13 @@ type Server struct {
 	contract  *apicontract.Contract
 	upstreams map[string]*upstream
 	static    map[string][]string
+	// staticBudgets are Options.GrantBudgets, cleaned.
+	staticBudgets map[string]Budget
+	// inflight bounds each identity's calls in flight (order.go).
+	inflight *inflight
+	// rates are the highest reported costs per token, by alias
+	// (estimate.go).
+	rates aliasRates
 
 	mu      sync.Mutex
 	ready   bool
@@ -165,6 +179,10 @@ func NewServer(o Options) (*Server, error) {
 	if err := o.Config.Validate(); err != nil {
 		return nil, err
 	}
+	staticBudgets, err := cleanStaticBudgets(o.GrantBudgets)
+	if err != nil {
+		return nil, err
+	}
 	if o.Server.Component == "" {
 		o.Server.Component = ServiceName
 	}
@@ -188,6 +206,9 @@ func NewServer(o Options) (*Server, error) {
 		Location:    o.StorePath,
 		Application: o.Server.Application,
 		Component:   "gateway_store",
+		// Grants, keys and spend are the truth: a commit returns once it is
+		// on disk.
+		SyncWrites: true,
 	})
 	if err != nil {
 		return nil, err
@@ -196,7 +217,8 @@ func NewServer(o Options) (*Server, error) {
 		Instance: UsageInstance,
 		Service:  ServiceName,
 		Store:    st,
-		// A month's estimate (balance.go) reads the month's records.
+		// The month counters (balance.go) are seeded once from the month's
+		// records; the records are kept 35 days.
 		Retention: 35 * 24 * time.Hour,
 		Publisher: o.UsagePublisher,
 		Local:     o.UsageLocal,
@@ -207,19 +229,27 @@ func NewServer(o Options) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{
-		Server:    base,
-		opts:      o,
-		cfg:       o.Config,
-		st:        st,
-		rec:       rec,
-		upstreams: map[string]*upstream{},
-		static:    normalizeStatic(o.Grants),
+		Server:        base,
+		opts:          o,
+		cfg:           o.Config,
+		st:            st,
+		rec:           rec,
+		upstreams:     map[string]*upstream{},
+		static:        normalizeStatic(o.Grants),
+		staticBudgets: staticBudgets,
+		inflight:      newInflight(o.Config.Budget.InFlight()),
 	}
 	s.putLastState = s.writeLastState
 	s.now = time.Now
+	if err := s.seedUpstreamSpend(time.Now()); err != nil {
+		// The estimates read the counters written from now on; the seed is
+		// tried again at the next start.
+		s.Logger.ErrorE().Err(err).Msg("gateway: seeding the upstream month counters")
+	}
 	for name, u := range o.Config.Upstreams {
 		s.upstreams[name] = newUpstream(name, u, o.HTTPClient, s.natsConn)
 	}
+	s.warnUnpriced()
 	s.attachLastState()
 	s.addRoutes()
 	for _, name := range sortedKeys(s.upstreams) {
@@ -229,6 +259,14 @@ func NewServer(o Options) (*Server, error) {
 		}
 	}
 	return s, nil
+}
+
+// warnUnpriced logs one warning naming the aliases whose calls count
+// nothing against a budget (Config.UnpricedAliases), if any.
+func (s *Server) warnUnpriced() {
+	if unpriced := s.cfg.UnpricedAliases(); len(unpriced) > 0 {
+		s.Logger.WarnE().Strs("aliases", unpriced).Msg("gateway: aliases without prices whose upstream reports no cost: their calls count nothing against a budget")
+	}
 }
 
 // natsConn is the gateway's own NATS connection, the messenger's, which
@@ -446,6 +484,24 @@ func normalizeStatic(in map[string][]string) map[string][]string {
 		out[identity] = cleanAliases(aliases)
 	}
 	return out
+}
+
+// cleanStaticBudgets checks Options.GrantBudgets and writes their amounts
+// in FormatUSD's form. Its errors name the key, never an identity or an
+// amount.
+func cleanStaticBudgets(in map[string]Budget) (map[string]Budget, error) {
+	out := make(map[string]Budget, len(in))
+	for identity, b := range in {
+		if !validIdentity(identity) {
+			return nil, errors.New("gateway: GrantBudgets names an identity that is not valid")
+		}
+		c, field, err := cleanBudget(&b)
+		if err != nil {
+			return nil, fmt.Errorf("gateway: GrantBudgets: %s %w", field, err)
+		}
+		out[identity] = *c
+	}
+	return out, nil
 }
 
 func cleanAliases(in []string) []string {

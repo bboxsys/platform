@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -183,7 +184,9 @@ var ErrNotManaged = errors.New("gateway: the identity's grant is not managed")
 // PutManagedGrant writes a managed grant: g.ManagedBy names what defines
 // it (a BrianAgent), and the grant routes refuse to change it. Every alias
 // must exist ("*" allows all). A grant an administrator set for the same
-// identity is not replaced (ErrNotManaged).
+// identity is not replaced (ErrNotManaged). A grant equal to the stored one
+// (aliases, budget and ManagedBy) is not written again: its UpdatedAt stays
+// the time of its last change.
 func (s *Server) PutManagedGrant(g Grant) error {
 	if !validIdentity(g.Identity) {
 		return errors.New("gateway: managed grant: the identity is not valid")
@@ -201,9 +204,14 @@ func (s *Server) PutManagedGrant(g Grant) error {
 	if err != nil {
 		return fmt.Errorf("gateway: managed grant: %s %w", field, err)
 	}
-	if old, err := s.getGrant(g.Identity); err == nil && old.ManagedBy == "" {
+	old, err := s.getGrant(g.Identity)
+	switch {
+	case err == nil && old.ManagedBy == "":
 		return ErrNotManaged
-	} else if err != nil && !errors.Is(err, errGrantNotFound) {
+	case err == nil && old.ManagedBy == g.ManagedBy && slices.Equal(cleanAliases(old.Aliases), aliases) && sameBudget(old.Budget, budget):
+		// Unchanged: no write, and UpdatedAt stays the last real change.
+		return nil
+	case err != nil && !errors.Is(err, errGrantNotFound):
 		return err
 	}
 	g.Aliases, g.Budget = aliases, budget
@@ -214,6 +222,14 @@ func (s *Server) PutManagedGrant(g Grant) error {
 	}
 	s.Logger.InfoE().Str("identity", g.Identity).Strs("aliases", aliases).Str("managedBy", g.ManagedBy).Msg("gateway: managed grant set")
 	return nil
+}
+
+// sameBudget reports whether two cleaned budgets set the same limits.
+func sameBudget(a, b *Budget) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.DailyUSD == b.DailyUSD && a.MonthlyUSD == b.MonthlyUSD
 }
 
 // DeleteManagedGrant removes a managed grant. An identity without a stored
