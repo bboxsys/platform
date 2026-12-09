@@ -247,26 +247,89 @@ func (t *Transport) send(ctx context.Context, service, subject string, header na
 // is sent.
 type reconnectWatch struct {
 	nc   *nats.Conn
+	cw   *connWatch
 	ch   chan nats.Status
 	base uint64
 	once sync.Once
 }
 
+// connWatch is the one status listener of a connection, shared by every
+// request in flight on it: a listener of nats.go's own costs each
+// removal a walk of all of them, under the connection's lock.
+type connWatch struct {
+	nc   *nats.Conn
+	ch   chan nats.Status
+	mu   sync.Mutex
+	refs int
+	subs map[chan nats.Status]struct{}
+}
+
+// connWatches are the connections' shared listeners while any request
+// watches them.
+var connWatches = struct {
+	mu sync.Mutex
+	m  map[*nats.Conn]*connWatch
+}{m: make(map[*nats.Conn]*connWatch)}
+
 // watchReconnects starts following nc's reopenings; any after this call
 // counts.
 func watchReconnects(nc *nats.Conn) *reconnectWatch {
-	w := &reconnectWatch{nc: nc, ch: nc.StatusChanged(nats.CONNECTED)}
+	connWatches.mu.Lock()
+	cw := connWatches.m[nc]
+	if cw == nil {
+		cw = &connWatch{nc: nc, ch: nc.StatusChanged(nats.CONNECTED), subs: make(map[chan nats.Status]struct{})}
+		connWatches.m[nc] = cw
+		go cw.fanOut()
+	}
+	cw.refs++
+	connWatches.mu.Unlock()
+
+	w := &reconnectWatch{nc: nc, cw: cw, ch: make(chan nats.Status, 1)}
+	cw.mu.Lock()
+	cw.subs[w.ch] = struct{}{}
+	cw.mu.Unlock()
 	w.base = nc.Stats().Reconnects
 	return w
+}
+
+// fanOut hands each status of the connection to every request watching
+// it, until the listener is removed.
+func (cw *connWatch) fanOut() {
+	for st := range cw.ch {
+		cw.mu.Lock()
+		for ch := range cw.subs {
+			select {
+			case ch <- st:
+			default:
+			}
+		}
+		cw.mu.Unlock()
+	}
 }
 
 // reopened reports whether the connection reopened since the watch began.
 func (w *reconnectWatch) reopened() bool { return w.nc.Stats().Reconnects > w.base }
 
 func (w *reconnectWatch) stop() {
-	if w != nil {
-		w.once.Do(func() { w.nc.RemoveStatusListener(w.ch) })
+	if w == nil {
+		return
 	}
+	w.once.Do(func() {
+		w.cw.mu.Lock()
+		delete(w.cw.subs, w.ch)
+		w.cw.mu.Unlock()
+		connWatches.mu.Lock()
+		w.cw.refs--
+		last := w.cw.refs == 0
+		if last {
+			delete(connWatches.m, w.nc)
+		}
+		connWatches.mu.Unlock()
+		if last {
+			// The connection's listener goes with the last request.
+			w.nc.RemoveStatusListener(w.cw.ch)
+		}
+	})
 }
 
 // readChunk reads up to chunk bytes and reports whether more may follow.
