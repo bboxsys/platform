@@ -75,8 +75,12 @@ The first start of an admin server at v0.39.0 does this once:
 
 What this means for you:
 
-- Every signed-in user signs in again: a browser session from before the
-  upgrade answers 401.
+- Browser sessions from before the upgrade keep working over HTTPS until
+  they expire (`token_valid_minutes`, 30 days by default): a sign-in token
+  carries an expiry, its user is on record, and the first start sets no
+  user's `tokens_valid_after`. To end them at once, revoke each user's
+  sessions (`POST /api/v1/users/{userID}/revoke-sessions`), or have each
+  user sign out everywhere. A token without an expiry answers 401.
 - A credentials file, a stored token or a service JWT that a process got
   before the upgrade no longer connects. Get a new one after the start.
 - It cannot be undone. An earlier version finds no stored JWT to hand out
@@ -204,7 +208,9 @@ one, and `Store` or `SetStore` sets it), every bearer must also:
   `TokensValidAfter` (`tokens_valid_after`).
 
 Otherwise it is 401. There is no cache: a deletion or a revoke acts on
-the next request. An `Auth` without `Identities` checks the signature, the
+the next request. `tokens_valid_after` is in seconds and a token issued
+in the same second as the revoke passes, so a route can revoke and then
+answer a fresh token. An `Auth` without `Identities` checks the signature, the
 issuer, the lifetime and the trusted account, as before, with no call to
 the admin server.
 
@@ -403,8 +409,10 @@ router.PathPrefix("/").Handler(server.ConsoleHeaders(spaHandler, origins))
 `ConsolePolicy` allows the page's own origin for scripts, styles, fonts
 and images, `data:` images, inline styles, and connections to its own
 origin and the origins given. A SPA that loads anything from another
-origin (a font host, a CDN) breaks under it: ship those files with the
-app (see [The kit](#the-kit)).
+origin (a font host, a CDN, map tiles) breaks under it: ship those files
+with the app (see [The kit](#the-kit)), or, for an app that must load
+images from other origins, send a policy of its own built the same way
+with those origins added to `img-src`, rather than `ConsoleHeaders`.
 
 #### 12. The controller's monitoring listener binds 127.0.0.1
 
@@ -689,7 +697,8 @@ another origin shows it blocked in the browser's console.
 
 | What you see | What it means | What to do |
 |---|---|---|
-| Every user is signed out after the upgrade; old tokens answer 401 | The first start revoked every JWT handed out before it | Sign in again. Nothing to fix |
+| Old browser sessions still work after the upgrade | The first start ends no sign-in token over HTTPS; those carry an expiry | Revoke each user's sessions, or wait for their expiry |
+| A process's old credentials no longer connect to NATS | The first start revoked on NATS every JWT handed out before it | Get new credentials after the start (a `ServiceSession` for a service) |
 | A service's NATS connection or bearer fails about a day after start | Its JWT expired: service JWTs last 24 hours | Open a `ServiceSession` and `Attach` the client; use `session.Token()` for a bearer ([item 1](#1-service-credentials-expire-after-24-hours)) |
 | A credentials file or stored token from before the upgrade no longer connects | It was revoked at the first start | Get a new file from `POST /api/v1/users/me/credentials` or `POST /api/v1/services/{id}/credentials` |
 | A registered host agent stops connecting a day after it starts, or a day after the upgrade | Its JWT expired, or its stored JWT from before the upgrade was revoked | Renew before `jwt_expires_at`, or run it with the `agent` package ([item 14](#14-agents)) |
