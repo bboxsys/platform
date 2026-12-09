@@ -296,7 +296,6 @@ func (s *AIUsageStore) fillIndex(ctx context.Context) {
 	defer txn.Discard()
 
 	counts, hours := newRunCounts(), newUsageHours()
-	hours.prunedBefore = s.exactFrom(s.now()) - 1
 	opts := badger.DefaultIteratorOptions
 	opts.Prefix = []byte(aiUsageRecordPrefix)
 	opts.PrefetchValues = false
@@ -338,9 +337,9 @@ func (s *AIUsageStore) fillIndex(ctx context.Context) {
 	if s.indexOver(counts.size() + hours.size()) {
 		return
 	}
+	// What has expired goes at the next write or read.
 	s.index.counts.merge(counts)
 	s.index.hours.merge(hours)
-	s.dropExpired(s.now())
 	s.index.ready = true
 	if s.log != nil {
 		s.log.InfoE().Int("records", n).Msg("ai usage store: index filled")
