@@ -88,10 +88,12 @@ type identity struct {
 }
 
 // mint registers an identity in ids and returns its bearer. A user has an
-// email; an agent (machine) has none on record.
+// email; an agent (machine) has none on record. No password is set: the
+// gateway never reads one, and hashing it at the product's cost made each
+// fixture take a second.
 func mint(t *testing.T, ids *identities, a account, email string, machine bool, roles ...string) identity {
 	t.Helper()
-	u, _, err := user.NewUser(&user.UserConfig{Email: email, Password: "pw", AccountID: a.id, Roles: roles}, a.kp)
+	u, _, err := user.NewUser(&user.UserConfig{Email: email, AccountID: a.id, Roles: roles}, a.kp)
 	require.NoError(t, err)
 	tok, err := user.NewUserToken(u, 5, a.kp)
 	require.NoError(t, err)
