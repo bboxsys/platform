@@ -75,12 +75,13 @@ type OIDCSlugIndex struct {
 // seal_version marker is sealed at rest first (sealAtRest), before anything
 // else can read it; a store with it must open with the key.
 func NewStore(options *AdminStoreOptions) (*Store, error) {
-	// TODO(0059): open admin.db with the store's SyncWrites once store
-	// v0.6.0 has the option.
+	// Each commit is synced to disk: identities, grants and the vault must
+	// survive the machine stopping, not only the process.
 	s, err := store.NewStore(&store.Options{
 		Location:    options.Location,
 		Application: options.Application,
 		Component:   options.Component,
+		SyncWrites:  true,
 	})
 	if err != nil {
 		return &Store{}, err

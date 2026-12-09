@@ -333,6 +333,7 @@ func New(o Options) (*Instance, error) {
 		Location:    filepath.Join(o.Dir, StoreName),
 		Application: "ai",
 		Component:   o.Name,
+		SyncWrites:  true, // sessions and memory survive the machine stopping
 	})
 	if err != nil {
 		return nil, fmt.Errorf("ai/instance: open store: %w", err)
