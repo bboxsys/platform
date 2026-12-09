@@ -58,6 +58,23 @@ func (intermediate *Intermediate) NewCertificate(cn string, sans, ipsans []strin
 	return NewCertificateAndPrivateKeyPEM(&certificateOptions)
 }
 
+// NewClientCertificate issues a PEM pair for a TLS client: extended key
+// usage clientAuth alone, so the certificate does not verify as a server
+// for its names. Agents and nodes get theirs here.
+func (intermediate *Intermediate) NewClientCertificate(cn string, sans []string) (Certificate, PrivateKey, error) {
+	certificateOptions := CertificateOptions{
+		SigningKey:   intermediate.PrivateKey,
+		SigningCert:  intermediate.Certificate,
+		Org:          intermediate.Org,
+		CommonName:   cn,
+		SANS:         sans,
+		IsCA:         false,
+		IsSelfSigned: false,
+		ClientOnly:   true,
+	}
+	return NewCertificateAndPrivateKeyPEM(&certificateOptions)
+}
+
 func (intermediate *Intermediate) NewX509Certificate(cn string, sans, ipsans []string) (*x509.Certificate, crypto.PrivateKey, error) {
 	certificateOptions := CertificateOptions{
 		SigningKey:   intermediate.PrivateKey,

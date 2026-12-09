@@ -53,6 +53,9 @@ type CertificateOptions struct {
 	IsCA         bool
 	IsSelfSigned bool
 	NotAfter     time.Time
+	// ClientOnly gives the certificate the extended key usage clientAuth
+	// alone, so it cannot serve TLS. Leave it false for a server or a CA.
+	ClientOnly bool
 }
 
 func (options *CertificateOptions) ParseIPSANS() []net.IP {
@@ -129,6 +132,15 @@ func NewCertificate(options *CertificateOptions) (Certificate, PrivateKey, error
 	if err != nil {
 		return nil, nil, err
 	}
+	// Only a certificate authority signs certificates.
+	keyUsage := x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment
+	if options.IsCA {
+		keyUsage |= x509.KeyUsageCertSign
+	}
+	extKeyUsage := []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
+	if options.ClientOnly {
+		extKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	}
 	template := x509.Certificate{
 		SerialNumber: serialNumber,
 		Subject: pkix.Name{
@@ -139,8 +151,8 @@ func NewCertificate(options *CertificateOptions) (Certificate, PrivateKey, error
 		NotAfter:  notAfter,
 		IsCA:      options.IsCA,
 		// Key Usage
-		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageCertSign,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		KeyUsage:    keyUsage,
+		ExtKeyUsage: extKeyUsage,
 		// Subject Alternative Names
 		DNSNames:              options.SANS,
 		IPAddresses:           options.ParseIPSANS(),
