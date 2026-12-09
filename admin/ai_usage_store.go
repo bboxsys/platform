@@ -153,9 +153,29 @@ type AIUsageStore struct {
 	index      usageIndex
 	cancelFill context.CancelFunc
 	fillDone   chan struct{}
+	// indexLimit is the most memory, as estimated, the indexes may hold
+	// (usageIndexMaxBytes); past it they are dropped and the reads walk.
+	indexLimit int64
+
+	// queue holds the records of in-process Recorders that QueueRecord
+	// took and no write has stored yet, under qmu. queueWriting is set
+	// while a goroutine stores them; pending counts the records taken and
+	// not yet stored, the queue's and those of a write under way. A write
+	// takes its batch under mu, so a read that stores the queue under mu
+	// first sees every record queued before it.
+	qmu          sync.Mutex
+	queue        []usage.Record
+	queueWriting bool
+	queueClosed  bool
+	pending      int
+	queueDone    sync.WaitGroup
 }
 
-var _ usage.Local = (*AIUsageStore)(nil)
+var _ usage.QueuedLocal = (*AIUsageStore)(nil)
+
+// maxQueuedRecords bounds the queue of QueueRecord: past it a record is
+// stored before QueueRecord returns.
+const maxQueuedRecords = 4096
 
 // NewAIUsageStore opens the store at location. A zero retention means
 // DefaultAIUsageRetention. Opening deletes the instance rows dated more
@@ -163,6 +183,11 @@ var _ usage.Local = (*AIUsageStore)(nil)
 // instance's next heartbeat writes its row again. It gives a row without
 // a heartbeat that an older version wrote the totals of its records, once.
 func NewAIUsageStore(location string, retention time.Duration, l *logger.Logger) (*AIUsageStore, error) {
+	return newAIUsageStore(location, retention, l, usageIndexMaxBytes)
+}
+
+// newAIUsageStore is NewAIUsageStore with the limit of its indexes.
+func newAIUsageStore(location string, retention time.Duration, l *logger.Logger, indexLimit int64) (*AIUsageStore, error) {
 	st, err := store.NewStore(&store.Options{
 		Location:    location,
 		Application: "blackbox",
@@ -181,13 +206,14 @@ func NewAIUsageStore(location string, retention time.Duration, l *logger.Logger)
 		retention = DefaultAIUsageRetention
 	}
 	s := &AIUsageStore{
-		Store:     st,
-		log:       l,
-		retention: retention,
-		now:       time.Now,
-		gate:      newCollectGate(usageCollectLimits),
-		reserved:  map[string]bool{},
-		index:     newUsageIndex(),
+		Store:      st,
+		log:        l,
+		retention:  retention,
+		now:        time.Now,
+		gate:       newCollectGate(usageCollectLimits),
+		reserved:   map[string]bool{},
+		index:      newUsageIndex(),
+		indexLimit: indexLimit,
 	}
 	removed, err := s.removeRowsAhead()
 	if err != nil {
@@ -211,12 +237,19 @@ func NewAIUsageStore(location string, retention time.Duration, l *logger.Logger)
 	return s, nil
 }
 
-// Close stops the fill of the index and closes the store.
+// Close stops the fill of the index, stores the records queued, and
+// closes the store. A record queued after Close is stored at once, and
+// fails on the closed store.
 func (s *AIUsageStore) Close() error {
 	if s.cancelFill != nil {
 		s.cancelFill()
 		<-s.fillDone
 	}
+	s.qmu.Lock()
+	s.queueClosed = true
+	s.qmu.Unlock()
+	s.queueDone.Wait()
+	s.flushQueue()
 	return s.Store.Close()
 }
 
@@ -297,7 +330,7 @@ func (s *AIUsageStore) getInstance(id string) (aiInstanceRow, bool, error) {
 
 // PutRecord stores a record by ID. A record whose ID is already stored is
 // ignored, so retries never count twice. The instance it came from is
-// created or updated.
+// created or updated in the same transaction.
 func (s *AIUsageStore) PutRecord(r usage.Record) error {
 	if r.ID == "" || r.Instance == "" {
 		return errors.New("ai usage: record needs id and instance")
@@ -307,30 +340,172 @@ func (s *AIUsageStore) PutRecord(r usage.Record) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := aiUsageRecordPrefix + r.ID
-	found, err := s.exists(key)
-	if err != nil {
-		return err
+	return s.storeRecords([]usage.Record{r})[0]
+}
+
+// QueueRecord takes a record of an in-process Recorder (usage.QueuedLocal)
+// without waiting for its write: a goroutine stores what is queued, in
+// order, as PutRecord does, in one transaction for as many as it holds.
+// Every read stores what is queued before it reads. Past maxQueuedRecords,
+// or once Close has begun, the record is stored before QueueRecord
+// returns. A record that cannot be stored is logged by instance and
+// outcome.
+func (s *AIUsageStore) QueueRecord(r usage.Record) {
+	if r.ID == "" || r.Instance == "" {
+		s.logQueued(r, errors.New("ai usage: record needs id and instance"))
+		return
 	}
-	if found {
-		return nil
+	if r.At.IsZero() {
+		r.At = s.now()
+	}
+	s.qmu.Lock()
+	if s.queueClosed || len(s.queue) >= maxQueuedRecords {
+		s.qmu.Unlock()
+		if err := s.PutRecord(r); err != nil {
+			s.logQueued(r, err)
+		}
+		return
+	}
+	s.queue = append(s.queue, r)
+	s.pending++
+	if !s.queueWriting {
+		s.queueWriting = true
+		s.queueDone.Add(1)
+		go s.writeQueue()
+	}
+	s.qmu.Unlock()
+}
+
+// writeQueue stores the queue's records until it finds it empty.
+func (s *AIUsageStore) writeQueue() {
+	defer s.queueDone.Done()
+	for {
+		s.mu.Lock()
+		s.qmu.Lock()
+		batch := s.queue
+		s.queue = nil
+		if len(batch) == 0 {
+			s.queueWriting = false
+		}
+		s.qmu.Unlock()
+		s.storeQueued(batch)
+		s.mu.Unlock()
+		if len(batch) == 0 {
+			return
+		}
+	}
+}
+
+// flushQueue stores what is queued, and waits for a write under way, so
+// that a read after it sees every record queued before it.
+func (s *AIUsageStore) flushQueue() {
+	s.qmu.Lock()
+	idle := s.pending == 0
+	s.qmu.Unlock()
+	if idle {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.qmu.Lock()
+	batch := s.queue
+	s.queue = nil
+	s.qmu.Unlock()
+	s.storeQueued(batch)
+}
+
+// storeQueued stores a batch the queue gave; the caller holds s.mu.
+func (s *AIUsageStore) storeQueued(batch []usage.Record) {
+	if len(batch) == 0 {
+		return
+	}
+	for i, err := range s.storeRecords(batch) {
+		if err != nil {
+			s.logQueued(batch[i], err)
+		}
+	}
+	s.qmu.Lock()
+	s.pending -= len(batch)
+	s.qmu.Unlock()
+}
+
+func (s *AIUsageStore) logQueued(r usage.Record, err error) {
+	if s.log != nil {
+		s.log.ErrorE().Err(err).Str("instance", r.Instance).Msg("ai usage store: queued record not stored")
+	}
+}
+
+// storeRecords stores recs as PutRecord does, in as few transactions as
+// hold them, and answers the outcome of each; the caller holds s.mu. A
+// transaction that fails fails every record in it.
+func (s *AIUsageStore) storeRecords(recs []usage.Record) []error {
+	errs := make([]error, len(recs))
+	for start := 0; start < len(recs); {
+		var stored []int
+		end := start
+		err := s.Store.Update(func(tx *store.Tx) error {
+			stored, end = stored[:0], start
+			for end < len(recs) {
+				ok, fits, err := s.putRecordTx(tx, recs[end], end == start)
+				if !fits {
+					return nil
+				}
+				if errors.Is(err, errAIRecordSender) {
+					errs[end] = err
+				} else if err != nil {
+					end++
+					return err
+				} else if ok {
+					stored = append(stored, end)
+				}
+				end++
+			}
+			return nil
+		})
+		if err != nil {
+			for i := start; i < end; i++ {
+				errs[i] = err
+			}
+			start = end
+			continue
+		}
+		expiresAt := s.now().Add(s.retention).Unix()
+		for _, i := range stored {
+			s.indexStored(recs[i], expiresAt)
+		}
+		start = end
+	}
+	return errs
+}
+
+// putRecordTx writes r and its instance's row in tx, unless r is already
+// stored (ok false) or its row refuses its sender (errAIRecordSender).
+// Unless force, it writes nothing and answers fits false when the two
+// writes would not fit in tx.
+func (s *AIUsageStore) putRecordTx(tx *store.Tx, r usage.Record, force bool) (ok, fits bool, err error) {
+	key := aiUsageRecordPrefix + r.ID
+	found, err := tx.Has(key)
+	if err != nil || found {
+		return false, true, err
 	}
 	id := aiInstanceID(r.Instance, r.Host)
-	row, ok, err := s.getInstance(id)
+	rowKey := aiUsageInstancePrefix + id
+	var row aiInstanceRow
+	err = tx.GetJSON(rowKey, &row)
+	exists := err == nil
+	if errors.Is(err, badger.ErrKeyNotFound) {
+		row, err = aiInstanceRow{}, nil
+	}
 	if err != nil {
-		return err
+		return false, true, err
 	}
 	// While the row is online and has a sender, a record of another sender
 	// is refused, as a heartbeat is: it would name the row's account under
 	// another identity's key.
-	if ok && row.Sender != "" && r.Sender != row.Sender && online(row.AIInstanceSummary, s.now()) {
-		return errAIRecordSender
+	if exists && row.Sender != "" && r.Sender != row.Sender && online(row.AIInstanceSummary, s.now()) {
+		return false, true, errAIRecordSender
 	}
-	if err := s.Store.PutOneWithTTL(key, r, s.retention); err != nil {
-		return err
-	}
-	s.indexStored(r, s.now().Add(s.retention).Unix())
-	if !ok {
+	if !exists {
 		row = aiInstanceRow{
 			AIInstanceSummary: AIInstanceSummary{ID: id, Instance: r.Instance, Host: r.Host},
 			FirstSeen:         r.At,
@@ -358,7 +533,21 @@ func (s *AIUsageStore) PutRecord(r usage.Record) error {
 	if r.At.After(row.HeartbeatAt) {
 		row.Totals.Add(r)
 	}
-	return s.Store.PutOne(aiUsageInstancePrefix+id, row)
+	value, err := json.Marshal(r)
+	if err != nil {
+		return false, true, err
+	}
+	rowValue, err := json.Marshal(row)
+	if err != nil {
+		return false, true, err
+	}
+	if !force && !tx.Fits(2, s.Store.EntrySize(key, len(value))+s.Store.EntrySize(rowKey, len(rowValue))) {
+		return false, false, nil
+	}
+	if err := tx.PutWithTTL(key, value, s.retention); err != nil {
+		return false, true, err
+	}
+	return true, true, tx.Put(rowKey, rowValue)
 }
 
 // errAIHeartbeatSender is PutHeartbeat's answer to a heartbeat from
@@ -522,6 +711,7 @@ func (s *AIUsageStore) countRecordKeys() (int, error) {
 // instance that has not sent a heartbeat has the totals of the records it
 // sent, added as they arrived.
 func (s *AIUsageStore) Instances() ([]AIInstanceSummary, error) {
+	s.flushQueue()
 	rows, err := s.instanceRows()
 	if err != nil {
 		return nil, err
@@ -620,6 +810,7 @@ func (f runFilter) matches(stored []byte) bool {
 // and stops after offset + limit + 1 matches, decoding only the matches of
 // the page. Limit defaults to 100 and is capped at 500.
 func (s *AIUsageStore) RunsPage(q AIRunQuery) ([]usage.Record, bool, error) {
+	s.flushQueue()
 	limit := q.Limit
 	if limit <= 0 {
 		limit = aiUsageDefaultRunsLimit
@@ -661,6 +852,7 @@ func (s *AIUsageStore) RunsPage(q AIRunQuery) ([]usage.Record, bool, error) {
 // ended, by a walk: without a filter by the keys alone, with one by the
 // filter's bytes in each stored record, decoding none.
 func (s *AIUsageStore) CountRuns(q AIRunQuery) (int, error) {
+	s.flushQueue()
 	if n, ok := s.countedRuns(q); ok {
 		return n, nil
 	}
@@ -714,6 +906,7 @@ func (s *AIUsageStore) Summary(since time.Time, group string) ([]AIUsageGroup, e
 	if err != nil {
 		return nil, err
 	}
+	s.flushQueue()
 	groups := map[string]*AIUsageGroup{}
 	fromHour := hourOf(since)
 	if !since.Equal(time.Unix(fromHour*3600, 0)) {
@@ -833,6 +1026,7 @@ func (s *AIUsageStore) Sessions(q AISessionQuery) ([]AISessionSpend, error) {
 		agents  map[string]bool
 	}
 	sessions := map[key]*acc{}
+	s.flushQueue()
 	err := s.walkRecords(sinceBound(q.Since), "", func(v []byte) (bool, error) {
 		var r usage.Record
 		if err := json.Unmarshal(v, &r); err != nil {

@@ -40,6 +40,26 @@ type runCounts struct {
 	// ascending; ledger holds each one's shares.
 	minutes []int64
 	ledger  map[int64][]runCountShare
+	// dead counts the combinations whose records have all expired;
+	// strBytes is the bytes of the combinations' strings, shares the
+	// shares in the ledger. They size the counts (size).
+	dead     int
+	strBytes int64
+	shares   int64
+}
+
+// What one combination, one share and one ledger minute cost in memory,
+// as size estimates it: the strings' headers, the map entries and the
+// slices' slots.
+const (
+	runComboCost  = 192
+	runShareCost  = 32
+	runMinuteCost = 64
+)
+
+// size estimates the memory the counts hold, in bytes.
+func (c *runCounts) size() int64 {
+	return int64(len(c.combos))*runComboCost + c.strBytes + c.shares*runShareCost + int64(len(c.minutes))*runMinuteCost
 }
 
 func newRunCounts() *runCounts {
@@ -63,6 +83,9 @@ func (c *runCounts) add(combo runCombo, minute int64, n int) {
 		c.ids[combo] = id
 		c.combos = append(c.combos, combo)
 		c.live = append(c.live, 0)
+		c.strBytes += int64(len(combo.instance) + len(combo.host) + len(combo.account) + len(combo.model))
+	} else if c.live[id] == 0 {
+		c.dead--
 	}
 	c.live[id] += n
 	shares, ok := c.ledger[minute]
@@ -80,6 +103,7 @@ func (c *runCounts) add(combo runCombo, minute int64, n int) {
 		}
 	}
 	c.ledger[minute] = append(shares, runCountShare{combo: id, n: n})
+	c.shares++
 }
 
 // merge adds o's counts to c.
@@ -93,7 +117,8 @@ func (c *runCounts) merge(o *runCounts) {
 
 // expire drops the minutes whose records have all expired at the Unix
 // second now. A minute's records go once the minute has ended, so a count
-// may hold up to a minute of records that have just expired.
+// may hold up to a minute of records that have just expired. Once half
+// the combinations or more have no record left, they go too.
 func (c *runCounts) expire(now int64) {
 	n := 0
 	for _, m := range c.minutes {
@@ -102,11 +127,46 @@ func (c *runCounts) expire(now int64) {
 		}
 		for _, sh := range c.ledger[m] {
 			c.live[sh.combo] -= sh.n
+			if c.live[sh.combo] == 0 {
+				c.dead++
+			}
 		}
+		c.shares -= int64(len(c.ledger[m]))
 		delete(c.ledger, m)
 		n++
 	}
 	c.minutes = c.minutes[n:]
+	if n > 0 && c.dead > 0 && c.dead*2 >= len(c.combos) {
+		c.compact()
+	}
+}
+
+// compact drops the combinations without a record left, with their
+// strings, and renumbers the rest. A combination with none has no share
+// in the ledger.
+func (c *runCounts) compact() {
+	remap := make([]int32, len(c.combos))
+	ids := make(map[runCombo]int32, len(c.combos)-c.dead)
+	combos := make([]runCombo, 0, len(c.combos)-c.dead)
+	live := make([]int, 0, len(c.combos)-c.dead)
+	c.strBytes = 0
+	for id, combo := range c.combos {
+		if c.live[id] == 0 {
+			remap[id] = -1
+			continue
+		}
+		remap[id] = int32(len(combos))
+		ids[combo] = int32(len(combos))
+		combos = append(combos, combo)
+		live = append(live, c.live[id])
+		c.strBytes += int64(len(combo.instance) + len(combo.host) + len(combo.account) + len(combo.model))
+	}
+	for _, shares := range c.ledger {
+		for i := range shares {
+			shares[i].combo = remap[shares[i].combo]
+		}
+	}
+	c.ids, c.combos, c.live, c.dead = ids, combos, live, 0
 }
 
 // count is how many held records match q.

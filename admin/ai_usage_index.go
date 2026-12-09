@@ -3,6 +3,8 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"math"
 	"time"
 
 	"github.com/bboxsys/platform/ai/usage"
@@ -15,6 +17,25 @@ import (
 // of the records' time and per combination of the summary's fields. One
 // walk at the open fills both, off the lock, while PutRecord adds to them;
 // until it ends, the reads walk the records.
+//
+// What they hold grows with the distinct values the records carry, which
+// a publisher chooses, so it is bounded: every write drops what has
+// expired, and past usageIndexMaxBytes, as estimated, the indexes are
+// dropped and the reads walk the records until the store is opened again.
+
+// usageIndexMaxBytes is the most memory the indexes may hold. A million
+// records of a gateway with 8 aliases and 5 identities over 30 days take
+// about a third of it.
+const usageIndexMaxBytes = 64 << 20
+
+// What one combination of an hour, one string and one hour cost in
+// memory, as size estimates it: the combination's key, its totals, and
+// the maps' entries.
+const (
+	usageAggCost    = 320
+	usageInternCost = 64
+	usageHourCost   = 64
+)
 
 // usageCombo is a record's value of every summary field but day, which
 // comes from the hour.
@@ -72,10 +93,16 @@ type usageHours struct {
 	hours map[int64]map[usageCombo]*usageAgg
 	// intern keeps one copy of each string the combinations hold.
 	intern map[string]string
+	// prunedBefore is the first hour kept: prune dropped the ones before,
+	// and add and merge take none of them again.
+	prunedBefore int64
+	// aggs counts the combinations of every hour, strBytes the bytes of
+	// the strings intern holds. They size the index (size).
+	aggs, strBytes int64
 }
 
 func newUsageHours() *usageHours {
-	return &usageHours{hours: map[int64]map[usageCombo]*usageAgg{}, intern: map[string]string{}}
+	return &usageHours{hours: map[int64]map[usageCombo]*usageAgg{}, intern: map[string]string{}, prunedBefore: math.MinInt64}
 }
 
 func (h *usageHours) str(s string) string {
@@ -83,7 +110,13 @@ func (h *usageHours) str(s string) string {
 		return v
 	}
 	h.intern[s] = s
+	h.strBytes += int64(len(s))
 	return s
+}
+
+// size estimates the memory the index holds, in bytes.
+func (h *usageHours) size() int64 {
+	return h.aggs*usageAggCost + int64(len(h.intern))*usageInternCost + h.strBytes + int64(len(h.hours))*usageHourCost
 }
 
 func hourOf(t time.Time) int64 {
@@ -94,12 +127,15 @@ func hourOf(t time.Time) int64 {
 	return u / 3600
 }
 
-// add counts r.
+// add counts r, unless its hour was pruned.
 func (h *usageHours) add(r usage.Record) {
+	hr := hourOf(r.At)
+	if hr < h.prunedBefore {
+		return
+	}
 	c := comboOf(r)
 	c = usageCombo{h.str(c.instance), h.str(c.model), h.str(c.account), h.str(c.identity),
 		h.str(c.alias), h.str(c.operation), h.str(c.provider), h.str(c.sender)}
-	hr := hourOf(r.At)
 	m := h.hours[hr]
 	if m == nil {
 		m = map[usageCombo]*usageAgg{}
@@ -109,6 +145,7 @@ func (h *usageHours) add(r usage.Record) {
 	if a == nil {
 		a = &usageAgg{first: r.At, last: r.At}
 		m[c] = a
+		h.aggs++
 	}
 	a.totals.Add(r)
 	if r.At.Before(a.first) {
@@ -119,9 +156,12 @@ func (h *usageHours) add(r usage.Record) {
 	}
 }
 
-// merge adds o to h.
+// merge adds o to h, but for the hours h pruned.
 func (h *usageHours) merge(o *usageHours) {
 	for hr, m := range o.hours {
+		if hr < h.prunedBefore {
+			continue
+		}
 		for c, a := range m {
 			c = usageCombo{h.str(c.instance), h.str(c.model), h.str(c.account), h.str(c.identity),
 				h.str(c.alias), h.str(c.operation), h.str(c.provider), h.str(c.sender)}
@@ -141,6 +181,7 @@ func (h *usageHours) merge(o *usageHours) {
 			} else {
 				cp := *a
 				hm[c] = &cp
+				h.aggs++
 			}
 		}
 	}
@@ -156,8 +197,13 @@ func mergeTotals(t *usage.Totals, o usage.Totals) {
 }
 
 // prune drops the hours before the given one; the reads walk the records
-// there. The strings only those hours held go with them.
+// there. The strings only those hours held go with them. It looks at the
+// hours once for each new bound, so a write may call it.
 func (h *usageHours) prune(before int64) {
+	if before <= h.prunedBefore {
+		return
+	}
+	h.prunedBefore = before
 	dropped := false
 	for hr := range h.hours {
 		if hr < before {
@@ -169,10 +215,15 @@ func (h *usageHours) prune(before int64) {
 		return
 	}
 	h.intern = map[string]string{}
+	h.aggs, h.strBytes = 0, 0
 	for _, m := range h.hours {
+		h.aggs += int64(len(m))
 		for c := range m {
 			for _, v := range []string{c.instance, c.model, c.account, c.identity, c.alias, c.operation, c.provider, c.sender} {
-				h.intern[v] = v
+				if _, ok := h.intern[v]; !ok {
+					h.intern[v] = v
+					h.strBytes += int64(len(v))
+				}
 			}
 		}
 	}
@@ -185,8 +236,9 @@ type usageIndex struct {
 	hours  *usageHours
 	// filling is set from the start of the fill's transaction: PutRecord
 	// adds to the indexes from then on. ready is set once the fill has
-	// added what it found.
-	filling, ready bool
+	// added what it found. off is set once they have held more than
+	// AIUsageStore.indexLimit: they are dropped and stay empty.
+	filling, ready, off bool
 }
 
 func newUsageIndex() usageIndex {
@@ -194,14 +246,42 @@ func newUsageIndex() usageIndex {
 }
 
 // indexStored adds a record PutRecord just stored, with the expiry its TTL
-// gave it; the caller holds s.mu.
+// gave it, once it has dropped what has expired; the caller holds s.mu.
 func (s *AIUsageStore) indexStored(r usage.Record, expiresAt int64) {
-	if !s.index.filling && !s.index.ready {
+	if s.index.off || (!s.index.filling && !s.index.ready) {
 		return
 	}
+	s.dropExpired(s.now())
 	s.index.counts.add(runCombo{r.Instance, r.Host, r.AccountID, r.Model}, expiryMinute(uint64(max(expiresAt, 1))), 1)
 	s.index.hours.add(r)
+	s.indexOver(0)
 }
+
+// dropExpired drops from the indexes the counts of the records expired at
+// now and the hours the summary no longer reads from them; the caller
+// holds s.mu.
+func (s *AIUsageStore) dropExpired(now time.Time) {
+	s.index.counts.expire(now.Unix())
+	s.index.hours.prune(s.exactFrom(now) - 1)
+}
+
+// indexOver reports whether the indexes, with extra bytes more, hold more
+// than s.indexLimit, and then drops them for good: the reads walk the
+// records. The caller holds s.mu.
+func (s *AIUsageStore) indexOver(extra int64) bool {
+	if s.index.counts.size()+s.index.hours.size()+extra <= s.indexLimit {
+		return false
+	}
+	s.index = newUsageIndex()
+	s.index.off = true
+	if s.log != nil {
+		s.log.WarnE().Int64("limit_bytes", s.indexLimit).Msg("ai usage store: the index outgrew its limit; the reads walk the records")
+	}
+	return true
+}
+
+// errIndexFull ends a fill whose own indexes outgrew the limit.
+var errIndexFull = errors.New("ai usage store: index over its limit")
 
 // fillIndex fills the indexes with one walk of the stored records, without
 // holding s.mu over it: under s.mu it opens the read transaction and marks
@@ -216,6 +296,7 @@ func (s *AIUsageStore) fillIndex(ctx context.Context) {
 	defer txn.Discard()
 
 	counts, hours := newRunCounts(), newUsageHours()
+	hours.prunedBefore = s.exactFrom(s.now()) - 1
 	opts := badger.DefaultIteratorOptions
 	opts.Prefix = []byte(aiUsageRecordPrefix)
 	opts.PrefetchValues = false
@@ -234,17 +315,32 @@ func (s *AIUsageStore) fillIndex(ctx context.Context) {
 		counts.add(runCombo{r.Instance, r.Host, r.AccountID, r.Model}, expiryMinute(item.ExpiresAt()), 1)
 		hours.add(r)
 		n++
+		if n%256 == 0 && counts.size()+hours.size() > s.indexLimit {
+			err = errIndexFull
+			break
+		}
 	}
 	it.Close()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.index.off {
+		return
+	}
+	if errors.Is(err, errIndexFull) {
+		s.indexOver(s.indexLimit + 1)
+		return
+	}
 	if err != nil {
 		s.index = newUsageIndex()
 		return
 	}
+	if s.indexOver(counts.size() + hours.size()) {
+		return
+	}
 	s.index.counts.merge(counts)
 	s.index.hours.merge(hours)
+	s.dropExpired(s.now())
 	s.index.ready = true
 	if s.log != nil {
 		s.log.InfoE().Int("records", n).Msg("ai usage store: index filled")
@@ -259,7 +355,7 @@ func (s *AIUsageStore) countedRuns(q AIRunQuery) (int, bool) {
 	if !s.index.ready {
 		return 0, false
 	}
-	s.index.counts.expire(s.now().Unix())
+	s.dropExpired(s.now())
 	return s.index.counts.count(q), true
 }
 
@@ -279,7 +375,7 @@ func (s *AIUsageStore) indexedSummary(fromHour int64, fields []string, groups ma
 	if !s.index.ready {
 		return false
 	}
-	s.index.hours.prune(s.exactFrom(s.now()) - 1)
+	s.dropExpired(s.now())
 	values := make([]string, len(fields))
 	for hr, m := range s.index.hours.hours {
 		if hr < fromHour {
