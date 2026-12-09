@@ -248,7 +248,7 @@ func (s *Server) vertexToken(up *upstream, value string) (string, vertexCredenti
 		}
 		// The token exchange goes through the upstream's client, bounded
 		// by its timeout; the context lives as long as the source.
-		client := &http.Client{Transport: up.http.Transport, Timeout: up.timeout}
+		client := &http.Client{Transport: up.http.Transport, Timeout: up.timeout, CheckRedirect: noRedirects}
 		ctx := context.WithValue(context.Background(), oauth2.HTTPClient, client)
 		creds, err := google.CredentialsFromJSONWithTypeAndParams(ctx, []byte(value), cred.typ,
 			google.CredentialsParams{Scopes: []string{cloudPlatformScope}})

@@ -182,9 +182,10 @@ type buildFunc func(name string, a Alias, up *upstream) (*outbound, *callError)
 // passThrough sends a chat or messages call to the alias's upstream, then
 // once to its fallback when the first fails in a way another upstream may
 // not, before anything has reached the caller. An upstream answer other
-// than 200 that is not about the gateway's key, from the last alias tried,
-// goes to the caller as it came, status, body and retry headers: clients
-// such as Claude Code recover by its wording. It is never logged.
+// than 200 that is not about the gateway's key or a redirect, from the
+// last alias tried, goes to the caller as it came, status, body and retry
+// headers: clients such as Claude Code recover by its wording. It is never
+// logged. A redirect (3xx) is a 502.
 func (s *Server) passThrough(w http.ResponseWriter, r *http.Request, c *call, tries []try, build buildFunc, newMeter func() meter) {
 	for i, t := range tries {
 		last := i == len(tries)-1
@@ -210,6 +211,15 @@ func (s *Server) passThrough(w http.ResponseWriter, r *http.Request, c *call, tr
 				kind = OutcomeUpstreamAuth
 			}
 			up.noteResult(kind)
+			if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+				// A redirect is not followed and not relayed: its body and
+				// its Location are dropped, and no fallback is tried.
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+				resp.Body.Close()
+				st.end()
+				s.failCall(w, c, &callError{status: http.StatusBadGateway, kind: kind})
+				return
+			}
 			if !last && retryable(resp.StatusCode, kind) {
 				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 				resp.Body.Close()

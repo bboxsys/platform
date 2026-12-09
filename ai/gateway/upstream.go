@@ -94,32 +94,41 @@ type keyFile struct {
 	problem  string
 }
 
-// newUpstream builds an upstream. Over HTTPS its calls go through client
-// (a new one when nil); over NATS through natsapi on the connection conn
-// returns at each call.
+// newUpstream builds an upstream. Over HTTPS its calls go through a copy
+// of client (a new one when nil); over NATS through natsapi on the
+// connection conn returns at each call. No client follows a redirect: a
+// 3xx is the upstream's answer (noRedirects).
 func newUpstream(name string, u Upstream, client *http.Client, conn func() *nats.Conn) *upstream {
 	up := &upstream{
 		name:    name,
 		cfg:     u,
 		base:    strings.TrimRight(strings.TrimSpace(u.BaseURL), "/"),
 		timeout: u.TimeoutOrDefault(),
-		http:    client,
 		nats:    u.OverNATS(),
 	}
-	if up.nats {
+	switch {
+	case up.nats:
 		up.http = &http.Client{Transport: &natsTransport{conn: conn, timeout: up.timeout}}
+	case client != nil:
+		// A copy: the host's own client is left as it is.
+		c := *client
+		up.http = &c
+	default:
+		up.http = &http.Client{}
 	}
+	up.http.CheckRedirect = noRedirects
 	if cloudKind(u.Kind) {
 		up.base, up.rankBase = cloudBases(u)
-	}
-	if up.http == nil {
-		up.http = &http.Client{}
 	}
 	if u.CredentialFile != "" {
 		up.file = &keyFile{path: u.CredentialFile}
 	}
 	return up
 }
+
+// noRedirects keeps an upstream client from following a redirect: the
+// 3xx answer itself comes back, and the call fails with its status.
+func noRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // natsTransport carries an upstream's calls over natsapi on the gateway's
 // own NATS connection, in the gateway's account. The connection is looked
