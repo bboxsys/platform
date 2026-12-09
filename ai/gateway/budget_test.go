@@ -355,3 +355,8 @@ func TestStaticGrantBudget(t *testing.T) {
 	assert.Contains(t, err.Error(), "budget.daily_usd")
 	assert.NotContains(t, err.Error(), "1e3")
 }
+
+func TestTheStoreSyncsEachCommit(t *testing.T) {
+	f := newFixture(t)
+	assert.True(t, f.gw.st.DB.Opts().SyncWrites)
+}

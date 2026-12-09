@@ -205,6 +205,9 @@ func NewServer(o Options) (*Server, error) {
 		Location:    o.StorePath,
 		Application: o.Server.Application,
 		Component:   "gateway_store",
+		// Grants, keys and spend are the truth: a commit returns once it is
+		// on disk.
+		SyncWrites: true,
 	})
 	if err != nil {
 		return nil, err
