@@ -156,11 +156,24 @@ func mergeTotals(t *usage.Totals, o usage.Totals) {
 }
 
 // prune drops the hours before the given one; the reads walk the records
-// there. The interned strings stay.
+// there. The strings only those hours held go with them.
 func (h *usageHours) prune(before int64) {
+	dropped := false
 	for hr := range h.hours {
 		if hr < before {
 			delete(h.hours, hr)
+			dropped = true
+		}
+	}
+	if !dropped {
+		return
+	}
+	h.intern = map[string]string{}
+	for _, m := range h.hours {
+		for c := range m {
+			for _, v := range []string{c.instance, c.model, c.account, c.identity, c.alias, c.operation, c.provider, c.sender} {
+				h.intern[v] = v
+			}
 		}
 	}
 }

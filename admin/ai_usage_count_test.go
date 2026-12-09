@@ -94,18 +94,27 @@ func TestRunCountsExpireWithTheRecords(t *testing.T) {
 	assert.Equal(t, 0, count())
 }
 
-// TestCloseStopsTheRunCountFill: a store closed while its counts fill
-// closes without waiting for the walk's end.
-func TestCloseStopsTheRunCountFill(t *testing.T) {
+// TestAStoppedFillLeavesTheWalk: a fill stopped before its end (the store
+// closing) leaves the indexes unready, and the reads walk.
+func TestAStoppedFillLeavesTheWalk(t *testing.T) {
 	us := newTestAIUsageStore(t)
-	us.cancelFill()
 	<-us.fillDone
+	us.mu.Lock()
+	us.index = newUsageIndex()
+	us.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.NoError(t, us.PutRecord(aiTestRecord(time.Now(), "agent", "h1", "acct", "m", 1, "")))
+	us.fillIndex(ctx)
 	_, ok := us.countedRuns(AIRunQuery{})
-	_ = ok // ready or not, the walk answers
+	assert.False(t, ok)
 	n, err := us.CountRuns(AIRunQuery{})
 	require.NoError(t, err)
-	assert.Zero(t, n)
-	_ = context.Background()
+	assert.Equal(t, 1, n)
+	got, err := us.Summary(time.Time{}, "instance")
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.EqualValues(t, 1, got[0].Totals.Runs)
 }
 
 // walkedSummary is Summary with the index set aside: a walk of every
