@@ -20,7 +20,10 @@ type SealedCount struct {
 	// Legacy is how many values are sealed as enc1, from before v0.40.0;
 	// they are counted in Sealed too.
 	Legacy int `json:"legacy"`
-	// Plain is how many values are stored in clear; they need no key.
+	// Plain is how many values are stored in clear; they need no key. A
+	// value under another spelling of its field's name (the same name
+	// under case folding) is counted here too, whatever it holds: it is
+	// not sealed where the field is, and its record is Unreadable.
 	Plain int `json:"plain"`
 }
 
@@ -166,6 +169,9 @@ func VerifySealed(st *store.Store, secretsKey []byte) (SealedReport, error) {
 		return tx.Scan(store.ScanOptions{}, func(key string, value []byte) error {
 			if sealedFieldsOf(key) == nil {
 				return nil
+			}
+			for _, f := range sealedAliases(key, value) {
+				report.count(f.kind).Plain++
 			}
 			_, err := mapSealedFields(key, value, func(f sealedField, v string) (string, error) {
 				c := report.count(f.kind)

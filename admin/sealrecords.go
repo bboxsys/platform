@@ -82,8 +82,40 @@ func sealedFieldsOf(key string) []sealedField {
 }
 
 // errSealedRecord is a record of a sealed kind that is not a JSON object,
-// or whose sealed field is not a string.
+// whose sealed field is not a string, or that holds a sealed field under
+// another spelling of its name (aliasedFields).
 var errSealedRecord = errors.New("the record does not parse")
+
+// aliasedFields answers the sealed fields that the record m, at a key whose
+// sealed fields are fields, holds under a name that differs from the
+// field's but equals it under case folding. encoding/json fills a struct
+// field from such a key as from its own name, so its value would be read
+// without being opened.
+func aliasedFields(fields []sealedField, m map[string]json.RawMessage) []sealedField {
+	var out []sealedField
+	for name := range m {
+		for _, f := range fields {
+			if name != f.name && strings.EqualFold(name, f.name) {
+				out = append(out, f)
+			}
+		}
+	}
+	return out
+}
+
+// sealedAliases is aliasedFields of the record raw at key; nil for a
+// record of no sealed kind or one that does not parse.
+func sealedAliases(key string, raw []byte) []sealedField {
+	fields := sealedFieldsOf(key)
+	if fields == nil {
+		return nil
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return nil
+	}
+	return aliasedFields(fields, m)
+}
 
 // mapSealedFields calls fn with every non-empty sealed field of the record
 // at key and writes back what fn answers. It answers raw itself when no
@@ -95,6 +127,9 @@ func mapSealedFields(key string, raw []byte, fn func(f sealedField, value string
 	}
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		return nil, errSealedRecord
+	}
+	if len(aliasedFields(fields, m)) > 0 {
 		return nil, errSealedRecord
 	}
 	changed := false
@@ -304,15 +339,21 @@ func (s *Store) logSealFailure(key string, count int) {
 }
 
 // stripFields answers a GetStreamProjected transform that leaves the named
-// fields out of each record.
+// fields out of each record, under any spelling encoding/json would read
+// as the name (the same name under case folding).
 func stripFields(names ...string) func(value []byte) ([]byte, bool) {
 	return func(value []byte) ([]byte, bool) {
 		var m map[string]json.RawMessage
 		if err := json.Unmarshal(value, &m); err != nil {
 			return nil, false
 		}
-		for _, n := range names {
-			delete(m, n)
+		for k := range m {
+			for _, n := range names {
+				if strings.EqualFold(k, n) {
+					delete(m, k)
+					break
+				}
+			}
 		}
 		out, err := json.Marshal(m)
 		if err != nil {
