@@ -155,3 +155,45 @@ func TestServerLinesCapped(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	require.Len(t, got.matching("lines over the rate cap dropped"), 1)
 }
+
+// TestServerLinesCappedPerKind: each kind of line has its own cap, so a
+// flood of failed TLS handshakes, which need no credentials, or of refused
+// connects leaves the permission violations of the same second written,
+// and the dropped lines are reported per kind.
+func TestServerLinesCappedPerKind(t *testing.T) {
+	l := logger.NewLogger("unit_testing", "nats-server")
+	got := &hookLines{}
+	l.AttachHook(got)
+	s := newServerLogger(l)
+	s.report = 100 * time.Millisecond
+	s.limited.Store(true)
+
+	for i := 0; i < 3*serverLogPerSecond; i++ {
+		s.Errorf("%s - %s%s", "127.0.0.1:5000 - cid:1", "TLS handshake error: remote error: tls: bad certificate", "")
+		s.Errorf("%s - %s%s", "127.0.0.1:5001 - cid:2", "authentication error", "")
+	}
+	s.Errorf("%s - %s%s", "127.0.0.1:5002 - cid:3", `Publish Violation - Subject "api.admin_service.DELETE.users"`, "")
+	s.Errorf("%s - %s%s", "127.0.0.1:5002 - cid:3", `Subscription Violation - Subject "_INBOX.UOTHER.x", SID 1`, "")
+	s.Warnf("Slow Consumer Detected: MaxPending of %d Exceeded", 10)
+
+	require.Len(t, got.matching("Publish Violation"), 1)
+	require.Len(t, got.matching("Subscription Violation"), 1)
+	require.Len(t, got.matching("Slow Consumer"), 1)
+	require.Len(t, got.matching("handshake error"), serverLogPerSecond)
+	require.Len(t, got.matching("authentication error"), serverLogPerSecond)
+	require.Eventually(t, func() bool { return len(got.matching("lines over the rate cap dropped")) == 2 },
+		2*time.Second, 10*time.Millisecond)
+
+	for line, kind := range map[string]int{
+		`cid:1 - Publish Violation - Reply "x"`:                kindPermission,
+		`Removed sub "x" (sid "1") for UKEY - not authorized`:  kindPermission,
+		"cid:1 - authentication error - UKEY":                  kindAuthentication,
+		"cid:1 - User Authentication Expired":                  kindAuthentication,
+		"cid:1 - TLS client handshake error: EOF":              kindConnection,
+		"cid:1 - Client parser ERROR, state=0, i=0: proto='x'": kindConnection,
+		"cid:1 - read error: connection reset":                 kindConnection,
+		"Server is ready":                                      kindOther,
+	} {
+		require.Equal(t, kind, serverLineKind(line), line)
+	}
+}

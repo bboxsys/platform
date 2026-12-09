@@ -16,8 +16,9 @@ import (
 // logger: notices at info, warnings at warn, errors and fatals at error.
 // Debug and trace stay off, so no line ever holds a payload.
 const (
-	// serverLogPerSecond caps the server's lines once it is ready; the
-	// excess is counted and reported in one line every serverLogReport.
+	// serverLogPerSecond caps the server's lines of each kind
+	// (serverLineKind) once it is ready; the excess is counted and
+	// reported, per kind, every serverLogReport.
 	serverLogPerSecond = 10
 	serverLogReport    = time.Minute
 	// serverLogMaxLine cuts each line, in bytes.
@@ -28,6 +29,42 @@ const (
 // tokens that follow it.
 var inboxSubject = regexp.MustCompile(`_INBOX(\.[^.\s"'` + "`" + `]+)+`)
 
+// A server line's kind: each has its own cap, so lines one kind of peer
+// can cause at will (a TLS handshake that fails needs no credentials, a
+// refused JWT none that work) never crowd out another's.
+const (
+	// kindPermission is a publish or subscription an authenticated client
+	// was refused.
+	kindPermission = iota
+	// kindAuthentication is a client refused at its connect.
+	kindAuthentication
+	// kindConnection is a connection that failed before its connect:
+	// TLS handshakes, parse and read errors.
+	kindConnection
+	// kindOther is every other line: slow consumers, leaf links, the
+	// server's own state.
+	kindOther
+	serverLineKinds
+)
+
+var serverLineKindNames = [serverLineKinds]string{"permission", "authentication", "connection", "other"}
+
+// serverLineKind classifies a formatted line by the server's own words.
+func serverLineKind(line string) int {
+	lower := strings.ToLower(line)
+	switch {
+	case strings.Contains(lower, "publish violation"), strings.Contains(lower, "subscription violation"),
+		strings.Contains(lower, "permissions violation"), strings.Contains(lower, "- not authorized"):
+		return kindPermission
+	case strings.Contains(lower, "authentication"), strings.Contains(lower, "authorization"):
+		return kindAuthentication
+	case strings.Contains(lower, "handshake"), strings.Contains(lower, "tls "), strings.Contains(lower, "parser error"),
+		strings.Contains(lower, "parse error"), strings.Contains(lower, "read error"):
+		return kindConnection
+	}
+	return kindOther
+}
+
 // serverLogger is the nats-server Logger of a controller.
 type serverLogger struct {
 	l *logger.Logger
@@ -37,15 +74,19 @@ type serverLogger struct {
 	perSecond int
 	report    time.Duration
 
-	mu sync.Mutex
-	// window is the start of the current second, written the lines
-	// written in it.
+	mu    sync.Mutex
+	kinds [serverLineKinds]lineBudget
+	// pending is set while a report is scheduled.
+	pending bool
+}
+
+// lineBudget is one kind's cap: window is the start of the current
+// second, written the lines written in it, dropped the lines over the cap
+// since the last report.
+type lineBudget struct {
 	window  time.Time
 	written int
-	// dropped counts the lines over the cap since the last report;
-	// pending is set while a report is scheduled.
 	dropped int
-	pending bool
 }
 
 func newServerLogger(l *logger.Logger) *serverLogger {
@@ -53,20 +94,20 @@ func newServerLogger(l *logger.Logger) *serverLogger {
 }
 
 func (s *serverLogger) Noticef(format string, v ...any) {
-	if s.allow() {
-		s.l.InfoE().Msg(serverLine(format, v))
+	if line := serverLine(format, v); s.allow(line) {
+		s.l.InfoE().Msg(line)
 	}
 }
 
 func (s *serverLogger) Warnf(format string, v ...any) {
-	if s.allow() {
-		s.l.WarnE().Msg(serverLine(format, v))
+	if line := serverLine(format, v); s.allow(line) {
+		s.l.WarnE().Msg(line)
 	}
 }
 
 func (s *serverLogger) Errorf(format string, v ...any) {
-	if s.allow() {
-		s.l.ErrorE().Msg(serverLine(format, v))
+	if line := serverLine(format, v); s.allow(line) {
+		s.l.ErrorE().Msg(line)
 	}
 }
 
@@ -77,22 +118,24 @@ func (s *serverLogger) Fatalf(format string, v ...any) { s.Errorf(format, v...) 
 func (s *serverLogger) Debugf(string, ...any) {}
 func (s *serverLogger) Tracef(string, ...any) {}
 
-// allow reports whether a line may be written now, and counts it when not.
-func (s *serverLogger) allow() bool {
+// allow reports whether a line may be written now, under its kind's cap,
+// and counts it when not.
+func (s *serverLogger) allow(line string) bool {
 	if !s.limited.Load() {
 		return true
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	b := &s.kinds[serverLineKind(line)]
 	now := time.Now()
-	if now.Sub(s.window) >= time.Second {
-		s.window, s.written = now, 0
+	if now.Sub(b.window) >= time.Second {
+		b.window, b.written = now, 0
 	}
-	if s.written < s.perSecond {
-		s.written++
+	if b.written < s.perSecond {
+		b.written++
 		return true
 	}
-	s.dropped++
+	b.dropped++
 	if !s.pending {
 		s.pending = true
 		time.AfterFunc(s.report, s.reportDropped)
@@ -100,15 +143,21 @@ func (s *serverLogger) allow() bool {
 	return false
 }
 
-// reportDropped writes the count of the lines dropped since the last
-// report.
+// reportDropped writes, for each kind, the count of its lines dropped
+// since the last report.
 func (s *serverLogger) reportDropped() {
 	s.mu.Lock()
-	n := s.dropped
-	s.dropped, s.pending = 0, false
+	var dropped [serverLineKinds]int
+	for k := range s.kinds {
+		dropped[k], s.kinds[k].dropped = s.kinds[k].dropped, 0
+	}
+	s.pending = false
 	s.mu.Unlock()
-	if n > 0 {
-		s.l.WarnE().Int("dropped", n).Int("perSecond", s.perSecond).Msg("nats-server: lines over the rate cap dropped")
+	for k, n := range dropped {
+		if n > 0 {
+			s.l.WarnE().Str("kind", serverLineKindNames[k]).Int("dropped", n).Int("perSecond", s.perSecond).
+				Msg("nats-server: lines over the rate cap dropped")
+		}
 	}
 }
 

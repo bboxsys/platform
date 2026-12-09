@@ -932,8 +932,11 @@ The server's own lines go through the controller's logger (component
 error. Debug and trace are off, so no line holds a payload. An inbox
 subject keeps `_INBOX` and, when more tokens follow, the next one (an
 agent's public key); the rest becomes `*`. Each line is cut to 1,024
-bytes. Once the server is ready, at most 10 lines a second are written,
-and the excess is counted in one warn line a minute (`dropped`). A refused
+bytes. Once the server is ready, at most 10 lines a second of each kind
+are written: permission violations, refused connects (authentication),
+connections that fail before their connect (TLS handshakes, parse and
+read errors), and the rest. A flood of one kind never hides another. The
+excess is counted in one warn line a minute per kind (`kind`, `dropped`). A refused
 client and a publish or subscribe outside a client's permissions each
 leave one error line (`controller/serverlog_test.go`).
 
