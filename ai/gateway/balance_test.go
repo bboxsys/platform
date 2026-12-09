@@ -127,6 +127,8 @@ func TestUpstreamBalanceCounter(t *testing.T) {
 	}
 	f := open()
 	counter := func(name string) int64 {
+		// The recorder's writer commits the counters.
+		f.gw.rec.Flush()
 		var n int64
 		require.NoError(t, f.gw.st.View(func(tx *store.Tx) error {
 			var err error
@@ -173,6 +175,7 @@ func TestUpstreamCountersArePruned(t *testing.T) {
 	f.gw.budgetChargeAt(Caller{}, "openrouter", 1, time.Date(2025, 10, 15, 0, 0, 0, 0, time.UTC)) // 14 months back
 	f.gw.budgetChargeAt(Caller{}, "openrouter", 1, time.Date(2025, 11, 15, 0, 0, 0, 0, time.UTC)) // 13 months back
 	f.gw.budgetChargeAt(Caller{}, "openrouter", 1, now)
+	f.gw.rec.Flush()
 	var keys []string
 	require.NoError(t, f.gw.st.View(func(tx *store.Tx) error {
 		return tx.Scan(store.ScanOptions{Prefix: upstreamSpendPrefix, KeysOnly: true}, func(k string, _ []byte) error {

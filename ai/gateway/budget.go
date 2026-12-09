@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/bboxsys/platform/apicontract"
@@ -107,16 +106,15 @@ func (s *Server) budgetOf(identity string) (Budget, string, error) {
 	return Budget{}, "", nil
 }
 
-// spendOf reads an identity's spend in the day and the month of now.
+// spendOf reads an identity's spend in the day and the month of now,
+// the charges the store has yet to commit included.
 func (s *Server) spendOf(identity string, now time.Time) (day, month int64, err error) {
-	err = s.st.View(func(tx *store.Tx) error {
-		var err error
-		if day, err = readCounter(tx, dayKey(identity, now)); err != nil {
-			return err
-		}
-		month, err = readCounter(tx, monthKey(identity, now))
-		return err
-	})
+	s.spend.mu.Lock()
+	defer s.spend.mu.Unlock()
+	if day, _, err = s.counterLocked(dayKey(identity, now)); err != nil {
+		return 0, 0, err
+	}
+	month, _, err = s.counterLocked(monthKey(identity, now))
 	return day, month, err
 }
 
@@ -167,98 +165,12 @@ func (s *Server) budgetCheckAt(c Caller, now time.Time) (over bool, period strin
 	return false, "", 0
 }
 
-// spendMu serializes the counters' read-add-write; one process writes a
-// gateway's store.
-var spendMu sync.Mutex
-
-// budgetCharge adds a call's cost to the caller's spend in the current
-// day and month, and to the upstream's spend in the current month
-// (balance.go). A cost of 0 or less changes nothing.
-func (s *Server) budgetCharge(c Caller, upstream string, costMicros int64) {
-	s.budgetChargeAt(c, upstream, costMicros, time.Now())
-}
-
-// budgetChargeAt writes the counters in one transaction: the caller's when
-// it has an identity, the upstream's when one is named.
-func (s *Server) budgetChargeAt(c Caller, upstream string, costMicros int64, now time.Time) {
-	if costMicros <= 0 || (c.Identity == "" && upstream == "") {
-		return
-	}
-	now = now.UTC()
-	spendMu.Lock()
-	defer spendMu.Unlock()
-	err := s.st.Update(func(tx *store.Tx) error {
-		if upstream != "" {
-			if err := addUpstreamSpend(tx, upstream, costMicros, now); err != nil {
-				return err
-			}
-		}
-		if c.Identity == "" {
-			return nil
-		}
-		dk, mk := dayKey(c.Identity, now), monthKey(c.Identity, now)
-		day, err := tx.Get(dk)
-		newDay := errors.Is(err, badger.ErrKeyNotFound)
-		if err != nil && !newDay {
-			return err
-		}
-		var d int64
-		if !newDay {
-			if d, err = strconv.ParseInt(string(day), 10, 64); err != nil {
-				return err
-			}
-		}
-		m, err := readCounter(tx, mk)
-		if err != nil {
-			return err
-		}
-		if err := tx.Put(dk, []byte(strconv.FormatInt(d+costMicros, 10))); err != nil {
-			return err
-		}
-		if err := tx.Put(mk, []byte(strconv.FormatInt(m+costMicros, 10))); err != nil {
-			return err
-		}
-		if newDay {
-			return pruneSpend(tx, c.Identity, now)
-		}
-		return nil
-	})
-	if err != nil {
-		s.Logger.ErrorE().Err(err).Str("identity", c.Identity).Str("upstream", upstream).Msg("gateway: recording spend")
-	}
-}
-
-// pruneSpend deletes an identity's daily counters older than keepDays and
-// monthly ones older than keepMonths. The dates in the keys sort as
-// strings.
-func pruneSpend(tx *store.Tx, identity string, now time.Time) error {
-	var old []string
-	collect := func(prefix, cutoff string) error {
-		return tx.Scan(store.ScanOptions{Prefix: prefix, End: prefix + cutoff, KeysOnly: true}, func(key string, _ []byte) error {
-			old = append(old, key)
-			return nil
-		})
-	}
-	if err := collect(spendPrefix+identity+":d:", now.AddDate(0, 0, -keepDays).Format(dayLayout)); err != nil {
-		return err
-	}
-	y, m, _ := now.Date()
-	if err := collect(spendPrefix+identity+":m:", time.Date(y, m-keepMonths, 1, 0, 0, 0, 0, time.UTC).Format(monthLayout)); err != nil {
-		return err
-	}
-	for _, key := range old {
-		if err := tx.Delete(key); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // spendIdentities are the identities with spend in the month of now, a
 // budget on their stored grant, or a budget on their static grant.
 func (s *Server) spendIdentities(now time.Time) ([]string, error) {
 	seen := map[string]bool{}
 	suffix := ":m:" + now.Format(monthLayout)
+	s.spend.mu.Lock()
 	err := s.st.View(func(tx *store.Tx) error {
 		return tx.Scan(store.ScanOptions{Prefix: spendPrefix}, func(key string, value []byte) error {
 			rest := strings.TrimPrefix(key, spendPrefix)
@@ -272,6 +184,18 @@ func (s *Server) spendIdentities(now time.Time) ([]string, error) {
 			return nil
 		})
 	})
+	for key, p := range s.spend.pending {
+		rest, ok := strings.CutPrefix(key, spendPrefix)
+		identity, month := strings.CutSuffix(rest, suffix)
+		switch {
+		case !ok || !month:
+		case !p.deleted && p.value > 0:
+			seen[identity] = true
+		default:
+			delete(seen, identity)
+		}
+	}
+	s.spend.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}

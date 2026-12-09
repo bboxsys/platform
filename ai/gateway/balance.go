@@ -182,12 +182,7 @@ func (s *Server) estimateBalance(up *upstream) *Balance {
 	limit, _ := ParseUSD(up.cfg.MonthlyLimitUSD)
 	now := time.Now().UTC()
 	b := &Balance{Source: BalanceEstimate, Period: "month", CheckedAt: now}
-	var used int64
-	err := s.st.View(func(tx *store.Tx) error {
-		var err error
-		used, err = readCounter(tx, upstreamMonthKey(up.name, now))
-		return err
-	})
+	used, err := s.counter(upstreamMonthKey(up.name, now))
 	if err != nil {
 		b.Error = "usage_read"
 		return b
@@ -212,46 +207,6 @@ const (
 
 func upstreamMonthKey(upstream string, t time.Time) string {
 	return upstreamSpendPrefix + upstream + ":m:" + t.Format(monthLayout)
-}
-
-// addUpstreamSpend adds a cost to the upstream's counter of the month of
-// now. The first charge of a month prunes the upstream's counters older
-// than keepMonths.
-func addUpstreamSpend(tx *store.Tx, upstream string, costMicros int64, now time.Time) error {
-	key := upstreamMonthKey(upstream, now)
-	raw, err := tx.Get(key)
-	newMonth := errors.Is(err, badger.ErrKeyNotFound)
-	if err != nil && !newMonth {
-		return err
-	}
-	var m int64
-	if !newMonth {
-		if m, err = strconv.ParseInt(string(raw), 10, 64); err != nil {
-			return err
-		}
-	}
-	if err := tx.Put(key, []byte(strconv.FormatInt(m+costMicros, 10))); err != nil {
-		return err
-	}
-	if !newMonth {
-		return nil
-	}
-	prefix := upstreamSpendPrefix + upstream + ":m:"
-	y, mo, _ := now.Date()
-	var old []string
-	err = tx.Scan(store.ScanOptions{Prefix: prefix, End: prefix + time.Date(y, mo-keepMonths, 1, 0, 0, 0, 0, time.UTC).Format(monthLayout), KeysOnly: true}, func(key string, _ []byte) error {
-		old = append(old, key)
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	for _, k := range old {
-		if err := tx.Delete(k); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // seedUpstreamSpend writes, once per store, each upstream's counter of the
@@ -305,8 +260,8 @@ func (s *Server) seedUpstreamSpend(now time.Time) error {
 	if err != nil {
 		return err
 	}
-	spendMu.Lock()
-	defer spendMu.Unlock()
+	s.spend.mu.Lock()
+	defer s.spend.mu.Unlock()
 	err = s.st.Update(func(tx *store.Tx) error {
 		for name, micros := range sums {
 			if err := tx.Put(upstreamMonthKey(name, now), []byte(strconv.FormatInt(micros, 10))); err != nil {

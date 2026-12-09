@@ -145,6 +145,9 @@ type Server struct {
 	staticBudgets map[string]Budget
 	// inflight bounds each identity's calls in flight (order.go).
 	inflight *inflight
+	// spend holds the spend counters a charge changed until the
+	// recorder's writer commits them (spend.go).
+	spend spendCounters
 	// rates are the highest reported costs per token, by alias
 	// (estimate.go).
 	rates aliasRates
