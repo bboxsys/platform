@@ -582,6 +582,9 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request, op, rou
 	var head struct {
 		Model  string `json:"model"`
 		Stream bool   `json:"stream"`
+		// InferenceGeo "us" asks for US-only inference, which some models
+		// charge more for (Prices.USFactor).
+		InferenceGeo string `json:"inference_geo"`
 	}
 	if err := json.Unmarshal(raw, &head); err != nil {
 		c.status, c.outcome = http.StatusBadRequest, "bad_request"
@@ -638,7 +641,8 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request, op, rou
 		}
 		return &outbound{url: up.base + route, body: out, hdr: hdr}, nil
 	}
-	s.passThrough(w, r, c, tries, build, func() meter { return &anthropicMeter{} })
+	usGeo := head.InferenceGeo == "us"
+	s.passThrough(w, r, c, tries, build, func() meter { return &anthropicMeter{t: TokenCounts{USGeo: usGeo}} })
 }
 
 // replaceTopLevelString sets one top-level string field of a JSON object
@@ -690,6 +694,14 @@ type anthropicUsage struct {
 	} `json:"cache_creation"`
 	// Speed is "fast" for a call run in fast mode.
 	Speed string `json:"speed"`
+	// OutputTokensDetails carries the thinking part of the output.
+	OutputTokensDetails *struct {
+		ThinkingTokens *int64 `json:"thinking_tokens"`
+	} `json:"output_tokens_details"`
+	// ServerToolUse counts the server tools the upstream ran.
+	ServerToolUse *struct {
+		WebSearchRequests *int64 `json:"web_search_requests"`
+	} `json:"server_tool_use"`
 }
 
 // anthropicMeter meters a Messages answer.
@@ -715,6 +727,12 @@ func (m *anthropicMeter) apply(u *anthropicUsage) {
 	set(&m.t.CacheRead, u.CacheReadInputTokens)
 	if u.Speed != "" {
 		m.t.Fast = u.Speed == "fast"
+	}
+	if d := u.OutputTokensDetails; d != nil {
+		set(&m.t.Thinking, d.ThinkingTokens)
+	}
+	if st := u.ServerToolUse; st != nil {
+		set(&m.t.WebSearches, st.WebSearchRequests)
 	}
 	if u.CacheCreation != nil && (u.CacheCreation.Ephemeral5m != nil || u.CacheCreation.Ephemeral1h != nil) {
 		set(&m.t.CacheWrite5m, u.CacheCreation.Ephemeral5m)
@@ -879,6 +897,9 @@ type chatUsage struct {
 		CachedTokens     int64 `json:"cached_tokens"`
 		CacheWriteTokens int64 `json:"cache_write_tokens"`
 	} `json:"prompt_tokens_details"`
+	CompletionTokensDetails *struct {
+		ReasoningTokens int64 `json:"reasoning_tokens"`
+	} `json:"completion_tokens_details"`
 	Cost json.RawMessage `json:"cost"`
 }
 
@@ -907,6 +928,9 @@ func (m *chatMeter) apply(u *chatUsage) {
 		input -= d.CachedTokens + d.CacheWriteTokens
 	}
 	m.t.Input = max(input, 0)
+	if d := u.CompletionTokensDetails; d != nil {
+		m.t.Thinking = max(d.ReasoningTokens, 0)
+	}
 	if len(u.Cost) > 0 && !bytes.Equal(bytes.TrimSpace(u.Cost), []byte("null")) {
 		raw := strings.Trim(strings.TrimSpace(string(u.Cost)), `"`)
 		if v, err := strconv.ParseFloat(raw, 64); err == nil && v >= 0 && !math.IsInf(v, 0) {

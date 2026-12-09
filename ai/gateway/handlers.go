@@ -256,6 +256,12 @@ func (s *Server) finish(r *http.Request, c *call) {
 	if c.counts.Output > 0 {
 		ev = ev.Int64("outputTokens", c.counts.Output)
 	}
+	if c.counts.Thinking > 0 {
+		ev = ev.Int64("thinkingTokens", c.counts.Thinking)
+	}
+	if c.counts.WebSearches > 0 {
+		ev = ev.Int64("webSearches", c.counts.WebSearches)
+	}
 	if c.estimated {
 		ev = ev.Bool("estimated", true)
 	}
@@ -286,6 +292,7 @@ func (s *Server) finish(r *http.Request, c *call) {
 			OutputTokens:     c.counts.Output,
 			CacheReadTokens:  c.counts.CacheRead,
 			CacheWriteTokens: c.counts.CacheWrite5m + c.counts.CacheWrite1h,
+			ThinkingTokens:   c.counts.Thinking,
 			CostMicros:       c.cost,
 		}
 	}

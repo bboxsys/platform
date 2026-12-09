@@ -239,6 +239,7 @@ func NewServer(o Options) (*Server, error) {
 	for name, u := range o.Config.Upstreams {
 		s.upstreams[name] = newUpstream(name, u, o.HTTPClient, s.natsConn)
 	}
+	s.warnUnpriced()
 	s.attachLastState()
 	s.addRoutes()
 	for _, name := range sortedKeys(s.upstreams) {
@@ -248,6 +249,14 @@ func NewServer(o Options) (*Server, error) {
 		}
 	}
 	return s, nil
+}
+
+// warnUnpriced logs one warning naming the aliases whose calls count
+// nothing against a budget (Config.UnpricedAliases), if any.
+func (s *Server) warnUnpriced() {
+	if unpriced := s.cfg.UnpricedAliases(); len(unpriced) > 0 {
+		s.Logger.WarnE().Strs("aliases", unpriced).Msg("gateway: aliases without prices whose upstream reports no cost: their calls count nothing against a budget")
+	}
 }
 
 // natsConn is the gateway's own NATS connection, the messenger's, which
