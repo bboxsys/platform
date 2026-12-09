@@ -50,8 +50,9 @@ const (
 
 	// aiUsageCountBatch is how many records the count of an older store
 	// reads before it writes them, under the lock, in as few transactions
-	// as hold them.
-	aiUsageCountBatch = 4096
+	// as hold them: a record stored meanwhile waits for one batch (tens of
+	// milliseconds).
+	aiUsageCountBatch = 1024
 )
 
 // usageDigest is the hex of the first 16 bytes of a SHA-256 of parts, each
