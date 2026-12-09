@@ -62,7 +62,8 @@ type claimUpdateResponse struct {
 // resolver and skips the update. StartCollectors calls it on its system
 // account connection, and the collectors call it again while any account
 // stays queued (retryClaims). Accounts whose update fails stay pending for
-// the next call.
+// the next call. A process without collectors has the admin push them on a
+// connection of its own: StartClaimsPush.
 func (adminServer *AdminServer) PushAccountClaims(nc *nats.Conn) error {
 	if nc == nil {
 		return errors.New("push account claims: no connection")
@@ -116,6 +117,13 @@ func (col *Collectors) retryClaims(r *claimsRetry, now time.Time) {
 	if sys, err := adminServer.GetSysAccountID(); err == nil && sys != "" {
 		nc = col.Conn(sys)
 	}
+	adminServer.retryClaimsOn(r, nc, now)
+}
+
+// retryClaimsOn is the retry of the queue over nc, a system-account
+// connection or nil: the collectors' (retryClaims) or the admin's own
+// (StartClaimsPush).
+func (adminServer *AdminServer) retryClaimsOn(r *claimsRetry, nc *nats.Conn, now time.Time) {
 	connected := nc != nil && nc.IsConnected()
 	back := connected && !r.connected
 	r.connected = connected

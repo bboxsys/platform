@@ -328,17 +328,21 @@ func (adminServer *AdminServer) signAccount(account *user.Account, claims *jwt.A
 }
 
 // pushAccountNow sends the account's JWT to the controller over the system
-// account's collector connection and reports whether it took it. Without
-// a connection, or when the update fails, the account is queued: the
-// collectors push it again when the system connection is back and every
-// minute until the controller takes it (retryClaims); the resolver serves
-// the new JWT meanwhile.
+// account's collector connection, or the admin's own (StartClaimsPush)
+// when no collectors run, and reports whether it took it. Without a
+// connection, or when the update fails, the account is queued: the
+// collectors, or the admin's own push, send it again when the system
+// connection is back and every minute until the controller takes it
+// (retryClaimsOn); the resolver serves the new JWT meanwhile.
 func (adminServer *AdminServer) pushAccountNow(accountID string) bool {
 	var nc *nats.Conn
 	if col := adminServer.collectors; col != nil {
 		if sys, err := adminServer.GetSysAccountID(); err == nil && sys != "" {
 			nc = col.Conn(sys)
 		}
+	}
+	if nc == nil {
+		nc = adminServer.claimsConn()
 	}
 	if nc != nil {
 		err := pushAccountClaims(nc, adminServer.st, accountID)

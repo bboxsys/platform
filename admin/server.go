@@ -90,6 +90,9 @@ type AdminServer struct {
 	// takes the JWT from here.
 	deletedClaims  map[string]string
 	claimUpdatesMu sync.Mutex
+	// claimsPush is the admin's own system-account connection
+	// (StartClaimsPush, claimspush.go); nil when none was started.
+	claimsPush atomic.Pointer[claimsPusher]
 	// Agent pairing, sign-in and secrets (managed_agents.go, pairing.go,
 	// secrets_vault.go).
 	signIn        SignInVerifier
@@ -123,6 +126,8 @@ func (adminServer *AdminServer) Close() {
 	if adminServer.collectors != nil {
 		adminServer.collectors.Close()
 	}
+	// Before the store: its renewals and pushes read it.
+	adminServer.stopClaimsPush()
 	if adminServer.logStopChan != nil {
 		close(adminServer.logStopChan)
 	}
