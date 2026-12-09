@@ -1,6 +1,7 @@
 package vector
 
 import (
+	"context"
 	"errors"
 	"fmt"
 )
@@ -26,8 +27,15 @@ type Bulk interface {
 	// since BeginBulk (an Add, AddBatch, a Remove that found its id, a
 	// Rebuild or another Bulk's Finish), even by writes that left it
 	// empty again, and leaves it as it is then. The Bulk is done after
-	// it.
+	// it. Finish is FinishContext(context.Background()).
 	Finish() error
+	// FinishContext is Finish that stops when ctx ends: it checks ctx
+	// before the build and between the graph's insertions, and once ctx
+	// has ended it answers ctx.Err() and leaves the index as it was at
+	// BeginBulk, empty and taking writes and a new BeginBulk. The Bulk is
+	// done after it, whatever it answers; the vectors appended are
+	// dropped.
+	FinishContext(ctx context.Context) error
 }
 
 // ErrBulk is returned by BeginBulk for an index that is not empty or
@@ -83,6 +91,10 @@ func (b *bulk) Append(id string, vec []float32) error {
 }
 
 func (b *bulk) Finish() error {
+	return b.FinishContext(context.Background())
+}
+
+func (b *bulk) FinishContext(ctx context.Context) error {
 	if b.done {
 		return ErrBulk
 	}
@@ -95,6 +107,9 @@ func (b *bulk) Finish() error {
 		if b.e.writes != b.writes {
 			return ErrBulk
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		b.e.writes++
 		b.e.s = s
 		return nil
@@ -102,16 +117,26 @@ func (b *bulk) Finish() error {
 	h := b.h
 	// The graph is built from the store no search can see yet, under the
 	// writer's lock alone, so searches of the empty index go on meanwhile.
+	// The write count moves only with the swap: a build that stops leaves
+	// the index as BeginBulk found it.
 	h.wmu.Lock()
 	defer h.wmu.Unlock()
 	if h.writes != b.writes {
 		return ErrBulk
 	}
-	h.writes++
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if h.o.ExactBelow > 0 && s.live() < h.o.ExactBelow {
+		h.writes++
 		h.swap(s, nil, false)
 		return nil
 	}
-	h.swap(s, buildGraph(s, h.o.M, h.o.EfConstruction, h.rng, h.o.Seed == 0), s.n() > 0)
+	g, err := buildGraphContext(ctx, s, h.o.M, h.o.EfConstruction, h.rng, h.o.Seed == 0)
+	if err != nil {
+		return err
+	}
+	h.writes++
+	h.swap(s, g, s.n() > 0)
 	return nil
 }

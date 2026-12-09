@@ -1,6 +1,7 @@
 package vector
 
 import (
+	"context"
 	"math"
 	"math/rand/v2"
 	"runtime"
@@ -404,6 +405,19 @@ const parallelBelow = 2048
 // graph is the same for the same rng. Dead slots get an empty node, so
 // slots and nodes stay aligned.
 func buildGraph(s *store, m, efc int, rng *rand.Rand, parallel bool) *graph {
+	g, _ := buildGraphContext(context.Background(), s, m, efc, rng, parallel)
+	return g
+}
+
+// buildGraphContext is buildGraph that checks ctx before each insert and
+// gives up once it ends: it returns nil and ctx's error, and the store is
+// untouched. A context that cannot end costs no check.
+func buildGraphContext(ctx context.Context, s *store, m, efc int, rng *rand.Rand, parallel bool) (*graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	check := ctx.Done() != nil
+	ended := func() bool { return check && ctx.Err() != nil }
 	g := newGraph(m, efc)
 	n := s.n()
 	for slot := range n {
@@ -417,14 +431,18 @@ func buildGraph(s *store, m, efc int, rng *rand.Rand, parallel bool) *graph {
 	workers := runtime.GOMAXPROCS(0)
 	if !parallel || workers < 2 || n < parallelBelow {
 		sc := getScratch(n)
+		defer putScratch(sc)
 		var cs []cand
 		for slot := range n {
-			if !s.dead[slot] {
-				cs = b.insert(uint32(slot), sc, cs)
+			if s.dead[slot] {
+				continue
 			}
+			if ended() {
+				return nil, ctx.Err()
+			}
+			cs = b.insert(uint32(slot), sc, cs)
 		}
-		putScratch(sc)
-		return g
+		return g, nil
 	}
 	// The first slots go in alone, so the workers start from a graph and
 	// not from one node they would all crowd around.
@@ -432,9 +450,14 @@ func buildGraph(s *store, m, efc int, rng *rand.Rand, parallel bool) *graph {
 	sc := getScratch(n)
 	var cs []cand
 	for ; next < n && next < 256; next++ {
-		if !s.dead[next] {
-			cs = b.insert(uint32(next), sc, cs)
+		if s.dead[next] {
+			continue
 		}
+		if ended() {
+			putScratch(sc)
+			return nil, ctx.Err()
+		}
+		cs = b.insert(uint32(next), sc, cs)
 	}
 	putScratch(sc)
 	g.locks = make([]sync.Mutex, lockStripes)
@@ -458,16 +481,23 @@ func buildGraph(s *store, m, efc int, rng *rand.Rand, parallel bool) *graph {
 					return
 				}
 				for slot := from; slot < to; slot++ {
-					if !s.dead[slot] {
-						cs = b.insert(uint32(slot), sc, cs)
+					if s.dead[slot] {
+						continue
 					}
+					if ended() {
+						return
+					}
+					cs = b.insert(uint32(slot), sc, cs)
 				}
 			}
 		})
 	}
 	wg.Wait()
 	g.locks = nil
-	return g
+	if err := ctx.Err(); check && err != nil {
+		return nil, err
+	}
+	return g, nil
 }
 
 // bytes estimates the memory the graph holds.
