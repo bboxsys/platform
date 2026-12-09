@@ -2023,8 +2023,8 @@ func (adminServer *AdminServer) ChangeUserPassword(w http.ResponseWriter, r *htt
 	// Hash new password and store
 	up := &user.UserPassword{
 		ID:           u.ID,
-		HashCost:     12,
-		PasswordHash: user.PasswordHashAndSalt(req.NewPassword, 12),
+		HashCost:     user.PasswordHashCost,
+		PasswordHash: user.PasswordHashAndSalt(req.NewPassword, user.PasswordHashCost),
 	}
 	if err := adminServer.st.PutUserPassword(accountID, up); err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("changeUserPassword: error saving password")
