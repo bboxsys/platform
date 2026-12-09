@@ -482,7 +482,10 @@ location.search)`: it ends the pending sign-in and takes a `#session=`
 only when the query's `signin` matches the pending nonce
 (`readSignInFragment(hash)` is the parse alone). Anything else is "not
 started here", and an `#oidc_error=`'s text is never shown: a link can
-carry any fragment.
+carry any fragment. A button that starts an OIDC connection's sign-in is
+labelled `ssoLabel(cfg)` from `GET /api/v1/oidc/config`: "Continue with
+single sign-on to {account_name} ({issuer_host})", so the page says whose
+sign-in a link starts.
 
 ## ServiceApiExplorer
 

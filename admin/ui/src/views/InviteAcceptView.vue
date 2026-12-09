@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { invitationsApi, oauthApi } from '@/api/admin'
-import { beginSignIn, errorMessage, newSignInNonce, signInReturnTo } from '@bboxsys/ui'
+import { beginSignIn, errorMessage, newSignInNonce, signInReturnTo, ssoLabel } from '@bboxsys/ui'
 import { useSessionStore } from '@/stores/session'
 import type { PublicInvitation } from '@bboxsys/ui'
 import { fmtRelative } from '@bboxsys/ui'
@@ -23,8 +23,10 @@ const invitation = ref<PublicInvitation | null>(null)
 const error = ref('')
 const busy = ref(false)
 const oauthEnabled = ref(false)
-// The slug of the invited account's OIDC connection, '' when it has none.
+// The slug of the invited account's OIDC connection, '' when it has none,
+// and the label of its button, which names the account and provider.
 const oidcSlug = ref('')
+const oidcButton = ref('')
 const form = ref({ firstname: '', lastname: '', password: '', confirm: '' })
 
 onMounted(async () => {
@@ -47,6 +49,7 @@ onMounted(async () => {
     try {
       const cfg = await oauthApi.oidcConfig(invitation.value.account_id)
       oidcSlug.value = cfg.enabled && cfg.slug ? cfg.slug : ''
+      oidcButton.value = ssoLabel(cfg)
     } catch {
       oidcSlug.value = ''
     }
@@ -143,7 +146,7 @@ async function oidc() {
           <template v-if="oauthEnabled || oidcSlug">
             <div class="my-1 flex items-center gap-3 text-xs text-muted-foreground"><Separator class="flex-1" /> or <Separator class="flex-1" /></div>
             <Button v-if="oauthEnabled" type="button" variant="outline" @click="google">Continue with Google</Button>
-            <Button v-if="oidcSlug" type="button" variant="outline" @click="oidc">Continue with single sign-on</Button>
+            <Button v-if="oidcSlug" type="button" variant="outline" @click="oidc">{{ oidcButton }}</Button>
           </template>
         </form>
 

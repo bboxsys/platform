@@ -45,11 +45,16 @@ const confirmDelete = ref(false)
 const roles = useAsync(() => usersApi.roles(), ROLES as string[])
 const roleList = computed(() => (roles.data.value?.length ? roles.data.value : (ROLES as string[])))
 
+// The connection as last loaded or saved: the Login URL is its, never an
+// unsaved slug in the form.
+const saved = ref<{ slug: string; enabled: boolean } | null>(null)
+
 // The console's sign-in page for this connection: it offers the
-// connection's single sign-on (LoginView, ?sso=).
+// connection's single sign-on (LoginView, ?sso=), and only while the saved
+// connection is enabled.
 const router = useRouter()
 const loginUrl = computed(() =>
-  exists.value && form.slug.trim() ? new URL(router.resolve({ path: '/login', query: { sso: form.slug.trim() } }).href, window.location.origin).href : '',
+  saved.value?.enabled && saved.value.slug ? new URL(router.resolve({ path: '/login', query: { sso: saved.value.slug } }).href, window.location.origin).href : '',
 )
 const suggestedRedirect = computed(() => (form.slug.trim() ? `${adminBase()}/api/v1/oidc/${form.slug.trim()}/callback` : ''))
 
@@ -73,6 +78,7 @@ async function load() {
   try {
     const c = await oidcApi.get(props.accountId)
     exists.value = true
+    saved.value = { slug: c.slug, enabled: c.enabled }
     form.slug = c.slug
     form.enabled = c.enabled
     form.issuer_url = c.issuer_url
@@ -87,6 +93,7 @@ async function load() {
   } catch (e) {
     if (e instanceof HttpError && e.status === 404) {
       exists.value = false
+      saved.value = null
       resetForm()
     } else {
       loadError.value = errorMessage(e)
@@ -144,6 +151,7 @@ async function save() {
     toast.success('Identity provider saved')
     form.client_secret = ''
     exists.value = true
+    saved.value = { slug: payload.slug, enabled: payload.enabled }
     load()
   } catch (e) {
     toast.error(errorMessage(e))
@@ -157,6 +165,7 @@ async function doDelete() {
   await oidcApi.remove(props.accountId)
   toast.success('Identity provider removed')
   exists.value = false
+  saved.value = null
   resetForm()
 }
 </script>

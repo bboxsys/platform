@@ -6,7 +6,7 @@
 // callback page with code and state, OIDC to return_to with the session in
 // the fragment.
 import { request } from './http'
-import type { LoginResponse, SignInAuthorizeRequest, SignInAuthorizeResponse } from '../types/admin'
+import type { LoginResponse, OIDCPublicConfig, SignInAuthorizeRequest, SignInAuthorizeResponse } from '../types/admin'
 
 // The sessionStorage key of a sign-in this tab started: the state of the
 // provider's address ('' when it names none), the nonce of its return_to
@@ -38,6 +38,19 @@ export function googleAuthorize(base: string, body: SignInAuthorizeRequest = {})
 // (POST /api/v1/oidc/{slug}/authorize).
 export function oidcAuthorize(base: string, slug: string, body: SignInAuthorizeRequest = {}): Promise<SignInAuthorizeResponse> {
   return request<SignInAuthorizeResponse>(`${base}/api/v1/oidc/${encodeURIComponent(slug)}/authorize`, { method: 'POST', json: body })
+}
+
+// ssoLabel answers the label of the button that starts the sign-in of an
+// OIDC connection: it names the connection's account and its identity
+// provider's host, as GET /api/v1/oidc/config answers them, so that the
+// page says whose sign-in a link starts.
+export function ssoLabel(cfg: Pick<OIDCPublicConfig, 'account_name' | 'issuer_host'> | null | undefined): string {
+  const account = cfg?.account_name?.trim()
+  const host = cfg?.issuer_host?.trim()
+  let label = 'Continue with single sign-on'
+  if (account) label += ` to ${account}`
+  if (host) label += ` (${host})`
+  return label
 }
 
 // newSignInNonce answers a random value that binds an OIDC sign-in to this

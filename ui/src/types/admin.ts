@@ -262,6 +262,10 @@ export interface OAuthPublicConfig {
 export interface OIDCPublicConfig {
   enabled: boolean
   slug?: string
+  // The name of the connection's account and the host of its identity
+  // provider (platform v0.41.0), which the button that starts it names.
+  account_name?: string
+  issuer_host?: string
 }
 
 // The body of POST /api/v1/oauth/google/authorize and POST
