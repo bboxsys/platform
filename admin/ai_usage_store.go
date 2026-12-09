@@ -853,10 +853,32 @@ func (s *AIUsageStore) RunsPage(q AIRunQuery) ([]usage.Record, bool, error) {
 // filter's bytes in each stored record, decoding none.
 func (s *AIUsageStore) CountRuns(q AIRunQuery) (int, error) {
 	s.flushQueue()
+	if len(newRunFilter(q)) > 0 {
+		// A filtered walk reads every value: wait for the fill instead.
+		s.awaitFill()
+	}
 	if n, ok := s.countedRuns(q); ok {
 		return n, nil
 	}
 	return s.walkCountRuns(q)
+}
+
+// fillWait is how long a read that would walk every record waits for the
+// fill at the open to end instead: a walk of its own beside the fill reads
+// as much and holds as much memory again.
+const fillWait = 2 * time.Minute
+
+// awaitFill waits, at most fillWait, for the fill of the indexes to end.
+func (s *AIUsageStore) awaitFill() {
+	if s.fillDone == nil {
+		return
+	}
+	t := time.NewTimer(fillWait)
+	defer t.Stop()
+	select {
+	case <-s.fillDone:
+	case <-t.C:
+	}
 }
 
 // walkCountRuns counts the records matching q by a walk.
@@ -900,7 +922,8 @@ func (s *AIUsageStore) Runs(q AIRunQuery) ([]usage.Record, int, error) {
 // The whole hours after since whose records the store still holds come
 // from the index (ai_usage_index.go); the rest, the part of an hour after
 // since and the hours whose records may have begun to expire, from a walk
-// of the records from since on. Until the index is filled, all of it.
+// of the records from since on. Until the index is filled it waits for
+// the fill, at most fillWait, and then walks all of it.
 func (s *AIUsageStore) Summary(since time.Time, group string) ([]AIUsageGroup, error) {
 	fields, err := ParseAIUsageGroups(group)
 	if err != nil {
@@ -913,6 +936,7 @@ func (s *AIUsageStore) Summary(since time.Time, group string) ([]AIUsageGroup, e
 		fromHour++
 	}
 	fromHour = max(fromHour, s.exactFrom(s.now()))
+	s.awaitFill()
 	var until time.Time // the walk's end: none without the index
 	untilKey := ""
 	if s.indexedSummary(fromHour, fields, groups) {
@@ -1027,7 +1051,21 @@ func (s *AIUsageStore) Sessions(q AISessionQuery) ([]AISessionSpend, error) {
 	}
 	sessions := map[key]*acc{}
 	s.flushQueue()
+	// Only the gateway's records with a session id, of the identity asked
+	// for, are decoded: the others are told by their bytes, as runFilter
+	// tells them (a top-level string field with a value is in the stored
+	// bytes exactly when the pattern is).
+	gatewayOnly, _ := json.Marshal(gateway.UsageInstance)
+	match := runFilter{append([]byte(`"instance":`), gatewayOnly...)}
+	if q.Identity != "" {
+		id, _ := json.Marshal(q.Identity)
+		match = append(match, append([]byte(`"user_id":`), id...))
+	}
+	noSession := []byte(`"session_id":""`)
 	err := s.walkRecords(sinceBound(q.Since), "", func(v []byte) (bool, error) {
+		if !match.matches(v) || bytes.Contains(v, noSession) {
+			return false, nil
+		}
 		var r usage.Record
 		if err := json.Unmarshal(v, &r); err != nil {
 			return false, err

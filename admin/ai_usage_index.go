@@ -15,7 +15,8 @@ import (
 // counts (ai_usage_count.go), and the totals of the summary per UTC hour
 // of the records' time and per combination of the summary's fields. One
 // walk at the open fills both, off the lock, while PutRecord adds to them;
-// until it ends, the reads walk the records.
+// until it ends, a read that would walk every record waits for it, at most
+// fillWait, rather than read as much again beside it.
 //
 // What they hold grows with the distinct values the records carry, which
 // a publisher chooses, so it is bounded: every write drops what has

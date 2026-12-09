@@ -11,7 +11,7 @@ import (
 // the counts: per combination of the filters' fields, with a ledger of
 // when each count expires, by the minute of the records' expiry. The walk
 // at the open (ai_usage_index.go) fills them; until it ends, CountRuns
-// walks.
+// without a filter counts the keys, and with one waits for it (fillWait).
 
 // runCombo is the fields AIRunQuery filters on, as a record has them.
 type runCombo struct{ instance, host, account, model string }

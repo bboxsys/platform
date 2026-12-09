@@ -656,3 +656,35 @@ func TestAIUsageStoreSyncsEachCommit(t *testing.T) {
 	us := newTestAIUsageStore(t)
 	assert.True(t, us.Store.DB.Opts().SyncWrites)
 }
+
+// Sessions tells the records it skips by their bytes, and a value that
+// holds the patterns' text does not fool it.
+func TestAIUsageSessionsSkipByBytes(t *testing.T) {
+	us := newTestAIUsageStore(t)
+	now := time.Now().UTC()
+	put := func(instance, identity, session, alias string) {
+		r := aiTestRecord(now.Add(-time.Minute), instance, "h1", "acct", "m", 1, "")
+		r.UserID, r.SessionID, r.Alias = identity, session, alias
+		require.NoError(t, us.PutRecord(r))
+	}
+	put(gateway.UsageInstance, "alice", "s1", `"session_id":""`)
+	put(gateway.UsageInstance, `"user_id":"bob"`, "s2", "a")
+	put("other", "alice", "s3", `"instance":"gateway"`)
+	put(gateway.UsageInstance, "alice", "", `"session_id":"s9"`)
+
+	got, err := us.Sessions(AISessionQuery{Since: now.Add(-time.Hour)})
+	require.NoError(t, err)
+	ids := map[string]string{}
+	for _, s := range got {
+		ids[s.SessionID] = s.Identity
+	}
+	assert.Equal(t, map[string]string{"s1": "alice", "s2": `"user_id":"bob"`}, ids)
+
+	got, err = us.Sessions(AISessionQuery{Since: now.Add(-time.Hour), Identity: "bob"})
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	got, err = us.Sessions(AISessionQuery{Since: now.Add(-time.Hour), Identity: "alice"})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "s1", got[0].SessionID)
+}

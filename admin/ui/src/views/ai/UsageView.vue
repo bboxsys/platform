@@ -40,7 +40,14 @@ const byModel = computed(() => foldUsageGroups(grouped.data.value, 'model'))
 const byIdentity = computed(() => foldUsageGroups(grouped.data.value, 'identity'))
 const byAlias = computed(() => foldUsageGroups(grouped.data.value, 'alias'))
 const groupsLoading = computed(() => grouped.loading.value && !grouped.data.value.length)
+// Sessions read the gateway's records of the period one by one: they load
+// when their tab is first shown, not with the page.
 const sessions = useAsync(() => aiApi.usage.sessions(since()), [] as AIUsageSession[])
+const sessionsLoaded = ref(false)
+async function loadSessions() {
+  sessionsLoaded.value = true
+  await sessions.run()
+}
 
 // Runs, identities and sessions name identities as stored. One request
 // names every identity on the page once it has loaded; runs loaded later
@@ -79,7 +86,7 @@ const tabItems = computed(() => [
   { value: 'models', label: 'Models', count: byModel.value.length },
   { value: 'identities', label: 'Identities', count: byIdentity.value.length },
   { value: 'aliases', label: 'Gateway aliases', count: aliasRows.value.length },
-  { value: 'sessions', label: 'Gateway sessions', count: sessions.data.value.length },
+  { value: 'sessions', label: 'Gateway sessions', count: sessionsLoaded.value ? sessions.data.value.length : undefined },
 ])
 
 // ---- Tiles ----------------------------------------------------------------
@@ -189,6 +196,7 @@ async function loadMoreRuns() {
 // Runs load when their tab is first shown and again whenever a filter changes.
 watch(runQuery, () => { if (tab.value === 'runs' || runsLoaded.value) reloadRuns().then(nameIdentities) })
 watch(tab, t => { if (t === 'runs' && !runsLoaded.value) reloadRuns().then(nameIdentities) })
+watch(tab, t => { if (t === 'sessions' && !sessionsLoaded.value) loadSessions().then(nameIdentities) })
 
 const runColumns: Column<AIUsageRecord>[] = [
   { key: 'at', label: 'Time', class: 'w-44 text-muted-foreground tabular-nums' },
@@ -309,8 +317,9 @@ const sessionFacts = computed<Fact[]>(() => {
 
 async function refresh() {
   const work: Promise<unknown>[] = [
-    instances.run(), grouped.run(), sessions.run(),
+    instances.run(), grouped.run(),
   ]
+  if (tab.value === 'sessions' || sessionsLoaded.value) work.push(loadSessions())
   if (tab.value === 'runs' || runsLoaded.value) work.push(reloadRuns())
   await Promise.all(work)
   await nameIdentities()

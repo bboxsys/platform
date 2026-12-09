@@ -87,8 +87,10 @@ service's entries; open an invitation link.
 - **The gateway seeds its upstream month counters** from the month's
   usage records, once: about 20 s at a million records.
 - **`ai_usage.db` fills an in-memory index** at every open with one walk
-  of its records: about 30 s at a million records. The reads walk the
-  records until it is filled.
+  of its records: about 30 s at a million records. Until it is filled,
+  a summary or a filtered run count waits for it (at most two minutes)
+  rather than walk the records beside it, and the admin console's
+  gateway sessions load when their tab is opened.
 
 ### Checklist
 
