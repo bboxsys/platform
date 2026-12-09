@@ -235,3 +235,25 @@ func TestLogReadsStopAtThePage(t *testing.T) {
 	})
 	require.Less(t, allocs, 2000.0, "a page does not decode the store")
 }
+
+// TestLogStoreEntriesCountInTheStoresKeys: PutLogEntry writes through the
+// store, so the store's key estimate counts the entries while Badger holds
+// them in memory tables (0080), and a rewrite of an entry keeps the bytes
+// as open counts them.
+func TestLogStoreEntriesCountInTheStoresKeys(t *testing.T) {
+	ls := openLogStore(t, t.TempDir(), LogStoreOptions{})
+	defer ls.Close()
+	start := time.Now().Add(-time.Minute)
+	ids := putEntries(t, ls, start, 0, 111, 0)
+	m := ls.Store.CollectMetrics()
+	if m.NumTables != 0 {
+		t.Skipf("Badger wrote %d tables; the test needs every key in memory tables", m.NumTables)
+	}
+	require.GreaterOrEqual(t, m.NumKeys, int64(111), "num_keys with every entry in memory tables")
+
+	require.NoError(t, ls.PutLogEntry(&logentry.LogEntry{ID: ids[0], Timestamp: start.UnixMilli(), Service: "svc", Level: "info", Message: "rewritten, longer than before"}))
+	n, b := recount(t, ls)
+	entries, bytes := ls.Size()
+	require.Equal(t, n, entries)
+	require.Equal(t, b, bytes)
+}

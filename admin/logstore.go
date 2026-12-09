@@ -227,19 +227,21 @@ func (ls *LogStore) PutLogEntry(entry *logentry.LogEntry) error {
 	if err != nil {
 		return err
 	}
-	key := []byte(logKeyPrefix + entry.ID)
+	key := logKeyPrefix + entry.ID
 	var replaced int64
 	existed := false
-	err = ls.Store.DB.Update(func(txn *badger.Txn) error {
+	// Through the store, so that its num_keys counts the entry while
+	// Badger holds it in a memory table.
+	err = ls.Store.Update(func(tx *store.Tx) error {
 		replaced, existed = 0, false
-		item, err := txn.Get(key)
+		old, err := tx.Get(key)
 		switch {
 		case err == nil:
-			replaced, existed = item.EstimatedSize(), true
+			replaced, existed = int64(len(key)+len(old)), true
 		case !errors.Is(err, badger.ErrKeyNotFound):
 			return err
 		}
-		return txn.Set(key, value)
+		return tx.Put(key, value)
 	})
 	if err != nil {
 		return err
