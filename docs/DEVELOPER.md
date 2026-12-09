@@ -214,7 +214,9 @@ origin reads the wait of a 429 or a locked 403.
 `NewServer` sets `MaxHeaderBytes` (`server.MaxHeaderBytes`, 64 KiB; 431
 above it over HTTP/1.1, where Go reads up to 4 KiB more before it refuses,
 so a header block of about 68 KiB may still pass; over HTTP/2 a block over
-it resets the stream instead of answering 431) and `server.APIHeaders`: `X-Content-Type-Options: nosniff` and
+it resets the stream instead of answering 431), `ReadHeaderTimeout`
+(`server.ReadHeaderTimeout`, 10 s; a connection whose header block, TLS
+handshake included, is not complete by then is closed) and `server.APIHeaders`: `X-Content-Type-Options: nosniff` and
 `Cache-Control: no-store` (a handler may set its own) on every answer
 under `/api/`, `/v1/` and `/mcp`. A console's document and bootstrap
 routes go through `server.ConsoleHeaders(h, origins)`: on HTML answers the
@@ -343,21 +345,25 @@ serves the new JWT (`Store.EnableAccountsJetStream`; a second start changes
 nothing). A controller that has already loaded such an account keeps the
 old JWT, because the URL resolver does not fetch it again, so
 `StartCollectors` sends the new ones on its SYS connection to
-`$SYS.REQ.ACCOUNT.{id}.CLAIMS.UPDATE` (`PushAccountClaims`, which a host
-without collectors can call itself).
+`$SYS.REQ.ACCOUNT.{id}.CLAIMS.UPDATE` (`PushAccountClaims`; a host without
+collectors calls `StartClaimsPush`, which keeps its own SYS connection and
+pushes the queue as the collectors do).
 
 Host-process integration methods you will actually call:
 `Store()`, `GetBaseStore()`, `AdminAccountID()`, `OperatorID()`,
 `GetSysAccountID()`, `GetOperatorJWT()` (both feed the NATS controller),
 `AddTrustedAccount(id)`,
 `ServiceCredentials(accountName, serviceName) (*user.Credentials, error)`,
-`NewServiceSession(accountName, serviceName)`, `AgentConfiguration(...)`,
+`NewServiceSession(accountName, serviceName)`,
+`NewServiceSessionByID(accountID, serviceName)`, `AgentConfiguration(...)`,
+`StartCollectors(opts)`, `StartClaimsPush(opts)`,
 `LogStore()`, `MetricsStore()`, `SetConfigPersister(fn)`.
 
 `ServiceCredentials(accountName, serviceName)` mints a JWT for the service
 identity (made on first use, with its account) that expires after
 `admin.ServiceJWTLifetime` (24 h); `Credentials.Expires` says when.
-Nothing stores it. A process that keeps a connection or a bearer opens
+`admin.SetLifetimesForTest(service, host)` shortens it and
+`HostJWTLifetime` for a test and returns the restore. Nothing stores it. A process that keeps a connection or a bearer opens
 `NewServiceSession(accountName, serviceName)`: `Credentials()`, `Token()`
 (the current JWT, for a bearer), `Attach(*messenger.Client)`, `Close()`.
 At half the lifetime it mints again (a failure is retried every minute),
@@ -507,6 +513,59 @@ log and metrics subjects.
   same walk and keep only counts.
 - `MetricsStore` prunes to MaxEntries.
 
+### Sealed at rest (v0.40.0)
+
+Every value below is stored as enc2 and nothing else: the seed of
+`operator:{id}` and `account:{id}`; the seed and token of
+`{account}:user:`, `:service:` and `:agent:` records; the token of
+`{account}:apitoken:`; the sealed field of `{account}:secretversion:`;
+secret and pending_secret of `{account}:totp:` (one label, totp); the
+client_secret of `{account}:oidcconn:`. enc2 is AES-256-GCM under the
+seal key (`secrets.key`, or `admin_server.secrets_key_file`), with the
+associated data `bbox-seal/2\x00{the record's full store key}\x00{label}`.
+A value moved to another record, account or field does not open, and a
+value in clear or enc1 is refused at its read.
+
+`secretBox.seal(plain, sealContext{Key, Label})` writes enc2 only; `open`
+reads enc2 only; `openLegacy` (enc1 and clear) is for the start pass and
+`VerifySealed` alone. The table is `sealedFieldsOf` in
+`admin/sealrecords.go`. Every write of those kinds goes through a `Store`
+method (`putSealed` and the methods built on it), every read opens with
+the key it read, and nothing copies a sealed string between records. A
+sealed field is read by its exact JSON name: a record that holds the field
+under any other spelling encoding/json would accept for it (the same name
+under case folding) is refused at its read, and `VerifySealed` counts that
+value in clear (`Plain`) and the record as `Unreadable`. TOTP secrets are
+bytes: they stay sealed in memory and are opened under their record by
+`openTOTPSecret`. A TOTP record is read only for the user its `user_id`
+names; one stored at another user's key is refused.
+
+The first start of v0.40.0 seals every product's admin store once
+(`sealAtRest`, `admin/sealatrest.go`): every enc1 and clear value is
+re-sealed as enc2, at most 1000 records a transaction, and then the
+unscoped marker `seal_version` (`{"version":2}`) is written; one log line
+`admin store: sealed at rest` gives the counts per kind and the duration.
+The pass writes an unscoped `seal_started` record before its first batch.
+Its check value is sealed for the key `seal_started` with the label
+`marker`, and the pass deletes it in the same transaction that writes
+`seal_version`. A store without `seal_version` that holds an enc2 value
+starts only while a `seal_started` that opens with the key is present (a
+pass cut short). Otherwise `NewStore` fails with `admin store: sealed
+values without the seal marker`. A `seal_started` that does not open fails
+with `secrets key: the key does not open this store`. A value that does
+not open fails `NewStore` with counts per kind, and nothing is written.
+With the marker, a version above 2 is refused and every operator seed must
+open. The key file is created only for a store with no marker and no
+sealed value; otherwise a missing key file fails `NewStore`. The
+re-sealing cannot be undone: a platform before v0.40.0 cannot read a
+sealed store.
+
+The Get*Stream methods of users, agents, services, operators and accounts
+leave seed and token out. A product that reads admin records with the
+store's own methods (`GetScoped`, `ListScoped`, `GetOne`) gets enc2
+strings where seeds and secrets were: read them through `admin.Store`'s
+methods.
+
 ### API tokens (bring-your-own credential vault)
 
 `admin.APIToken` stores a credential the caller supplies (`Type`, `ID`,
@@ -515,14 +574,19 @@ Endpoint, Tags}`) and never returns the secret: every handler responds with
 `APITokenView`, which has `has_token` instead of `token`. The secret is
 sealed with AES-256-GCM before it is written (key: `AdminStoreOptions.
 SecretsKey`, else `SecretsKeyFile`, else `secrets.key` beside the store,
-created on first run). Records written before sealing existed read back
-unchanged and are sealed on their next write.
+created on the first run of a store that holds nothing sealed), as enc2
+bound to its record (see "Sealed at rest" below).
 
 `admin.VerifySealed(st, secretsKey)` opens every sealed value of an admin
-store with a key and reports how many opened (`SealedReport`: API token
-secrets, vault secret versions and two-factor secrets, in every account,
+store with a key and reports how many opened (`SealedReport`: seeds of
+the operator, accounts, users, services and agents, identity tokens, API
+token secrets, vault secret versions, two-factor secrets and OIDC client
+secrets, in every account, each count with its `Legacy` (enc1) values,
 with the values stored in clear and the records that do not parse; never
-a name or a value). It takes a plain `store.Store` and reads only: a host
+a name or a value). `SealVersion` is the store's marker, and `Clear()` the
+number of values in clear where a sealed one belongs: every `Plain` and
+`Legacy` with `seal_version` 2; without it, the vault's versions and the
+TOTP secrets in clear, and every kind once the store holds an enc2 value. It takes a plain `store.Store` and reads only: a host
 that restores a backup into a scratch directory uses it to show that the
 copy can be read with the key it keeps, before anything depends on it.
 `SealedReport.Failed()` is the number of sealed values the key did not
@@ -748,7 +812,8 @@ with JWT claims.
   (`tokens_valid_after`, Unix seconds, 0 for never set) refuses every
   token issued before it.
 - `NewUser(userConfig, accountSigningKeyPair) (*User, *UserPassword, error)`
-  -- bcrypt cost 12. `ValidatePassword(hash, pw)`.
+  -- bcrypt cost `user.PasswordHashCost` (`DefaultPasswordHashCost`, 12;
+  tests set `bcrypt.MinCost` in a TestMain). `ValidatePassword(hash, pw)`.
 - Tokens: `NewUserToken(user, minutes, keyPair)`,
   `user.CreateToken(minutes, keyPair)`,
   `ValidateUserToken(token, accountPublicKey) (*UserClaims, error)`
@@ -857,6 +922,16 @@ process, which must call `Close` in its own shutdown order. `cmd/admin`
 closes the collectors, the queue server, the admin server and then the
 controller.
 
+The server's own lines go through the controller's logger (component
+`nats-server`): notices at info, warnings at warn, errors and fatals at
+error. Debug and trace are off, so no line holds a payload. An inbox
+subject keeps `_INBOX` and, when more tokens follow, the next one (an
+agent's public key); the rest becomes `*`. Each line is cut to 1,024
+bytes. Once the server is ready, at most 10 lines a second are written,
+and the excess is counted in one warn line a minute (`dropped`). A refused
+client and a publish or subscribe outside a client's permissions each
+leave one error line (`controller/serverlog_test.go`).
+
 JetStream is off unless `JetStream` is set, so a product that does not ask
 for it runs as before. Its config keys are `controller.jetstream`,
 `controller.store_dir` (`cmd/admin` defaults it to
@@ -935,7 +1010,10 @@ monitoring listener binds `controller.MonitorHost`, 127.0.0.1 when empty
 machine or the pod alone; read them through the admin's proxy or
 `kubectl port-forward`. With `admin_server.messenger = true`, connects
 its own messenger client. Whenever a controller is configured it also
-feeds the Logs and Store metrics pages: `adminServer.StartCollectors`
+feeds the Logs and Store metrics pages (the console labels `num_keys`
+"Keys, estimated", with the store's definition as its tooltip: superseded
+and deleted keys count until compaction, memory tables only after a
+flush): `adminServer.StartCollectors`
 (`admin/collectors.go`) subscribes to `sys.log.>` and `sys.metrics.>`
 once per account, as that account's `log_collector` service user, and
 follows accounts as they are created and deleted. Each collector
@@ -976,6 +1054,11 @@ configuration's `ca` carries the issuing chain plus the admin server's
 own CA (`security.ca_file`), which is what the agent needs to verify the
 controller. A configuration saved without `controller_url` runs with
 local-only logging and says so; `./run-agent.sh` re-registers such a file.
+With `jwt_expires_at` in the configuration, `Start` also renews the JWT at
+half of its remaining lifetime (`host/renew.go`: `POST
+/api/v1/agents/renew` with the bearer and `host.RenewProof`, a reconnect
+with the new JWT, a retry every minute); `Agent.JWT()` reads the current
+one. `StartWith` leaves renewal to its caller.
 
 With `queue_server.port` set as well, `cmd/admin/queue.go` runs the job
 queue relay (section 9) in-process as the `queue` service account, adds
@@ -1208,19 +1291,25 @@ generated id replaces it on the request, on the response and in the line.
 
 `AttachPublisher` (and `AttachHook` + `NewNATSHook(&NATSHookOptions{Publisher,
 Service, Component, MaxPerSec})`) mirrors log events to NATS,
-rate-limited and fire-and-forget, on `sys.log.{service}.{publicKey}` when
-the publisher has a `PublicKey()` method with a non-empty answer
-(`*messenger.Client`, the key of its seed), else on the legacy
-`sys.log.{service}`. Third-party libs with their own logging get adapters
+rate-limited and fire-and-forget, on `sys.log.{service}.{publicKey}`, the
+key being what the publisher's `PublicKey()` method answers
+(`*messenger.Client`: the key of its seed). A publisher without the
+method, or with an empty key, publishes nothing, since the collectors
+refuse a subject without the key; its lines stay on the console. Third-party libs with their own logging get adapters
 (see `letsencrypt.NewLegoLogger`).
 
 `logentry.LogEntry{ID(ulid), Timestamp, Service, Level, Message,
 Component, Hostname, Fields, Account, Sender, Truncated}` with
-`NATSSubjectFor(service, publicKey)`, `NATSSubject(service)` (legacy) and
+`NATSSubjectFor(service, publicKey)` ("" for an empty key),
+`NATSSubject(service)` (the legacy form, refused by the collectors since
+v0.40.0) and
 `NATSSubjectWildcard` (`sys.log.>`). The admin's collectors subscribe in
 every account and hand each message to `LogStore.Collect(accountID,
 subject, data)`. `Collect` stores the entry as the hub decides, not as the
 publisher claims:
+- the subject is `sys.log.{service}.{publicKey}` (the legacy
+  `sys.log.{service}`, `sys.log.agent` included, is dropped with reason
+  `subject`);
 - at most 1 MiB;
 - per sender 100 entries a second with a burst of 300, per account 1,000,
   checked before the message is decoded (the usage collector does the
@@ -1313,13 +1402,14 @@ qs, _ := queue.NewQueueServer(&server.ServerOptions{
     Application, Component: "queue_server", HTTPPort, PrivateKey, Certificate, CA,
     Messenger: true, MessengerServerURL, MessengerJWT, MessengerSeed, TrustedAccounts,
     Metadata: map[string]interface{}{"storeLocation": root + "/queue.db"},
-})
+}, queue.WithIdentities(adminServer.Store()))   // bearer check follows revocations; qs.Auth() is the routes' Auth
 go qs.Start()            // relay + REST; qs.Ready(), qs.Close(), qs.GetBaseStore() for metrics
 ```
 
 The relay (`queue.Queue`) subscribes to `job.request.*.*`, stores each job,
 and republishes it with `Enqueue`; it subscribes to `job.status.*` and keeps
-the latest status per job. Its REST surface, all bearer-authenticated:
+the latest status per job. Its REST surface, all bearer-authenticated,
+through `qs.Auth()`, which `Start` keeps:
 `POST /api/v1/queue` takes `{service, name, payload}` and answers
 `{"status": "created", "id"}`; `GET /api/v1/queue` lists every job with its
 latest status, oldest first; `GET /api/v1/queue/{id}` returns one. The
@@ -1436,7 +1526,10 @@ r.Stop()
 
 `pki`: `NewCA(name, org)` (10-year self-signed root),
 `NewIntermediate(caFile, certFile, keyFile, org)` +
-`Intermediate.NewCertificate/NewTLSCertificate/Chain()`,
+`Intermediate.NewCertificate/NewTLSCertificate/Chain()` (server leaves:
+serverAuth and clientAuth), `Intermediate.NewClientCertificate(cn, sans)`
+(clientAuth alone, for agents and nodes; `CertificateOptions.ClientOnly`);
+`CertSign` is set only on a certificate authority (`IsCA`),
 `NewSelfSignedCertificatePair`, PEM/DER parse/write helpers,
 `CertInfoFromFile` (+`Status()` valid/expiring/expired, `DaysRemaining`),
 OS trust store `InstallCA`/`UninstallCA` (darwin/linux).
@@ -1539,12 +1632,47 @@ Transport draws a reply inbox, a body inbox and a token from crypto/rand:
 `_INBOX.{publicKey}`), and `natsapi.NewToken`, 22 base62 characters. It
 sends the token in `X-Reply-Token`. The service sends the token back on
 every reply message and every body pull, and it pulls into an inbox of its
-own. Either side drops a message that carries another token. In v0.39.0 a
-message without a token is still taken, from a caller or service older
-than the token, until a message with the token has arrived.
+own. Either side drops a message that carries another token. From
+v0.40.0 the token is required: the service answers 400 `missing
+X-Reply-Token` to a request without one, before the handler runs. The
+caller ends the call with `natsapi.ErrReplyToken` on a reply message
+without one, and ignores a body pull without one. A reply message whose
+`X-Seq` is not the next one ends the body with `natsapi.ErrSequence`,
+never a body with a gap.
 `X-Reply-Token` is a protocol header: a handler never sees it, a response
 never carries it, and it is never logged. A connection whose inbox prefix
 is not under `_INBOX` cannot call over natsapi.
+
+**Cancel.** A caller that stops reading before `X-End` publishes one empty
+message carrying the request's `X-Reply-Token` on
+`natsapi.CancelSubject(service)` (`api.{service}.CANCEL`; three tokens, so
+no endpoint receives it). It stops reading when its context ends, a wait
+times out, it closes the body early, it sends a GET again (below), or it
+refuses a reply. It never sends a cancel after `X-End`, and a failed
+publish is ignored. `RoundTrip` publishes nothing for a request whose
+context has already ended and returns the context's error, as net/http
+does. Every served connection subscribes the cancel subject without a
+queue group. A matching token ends the handler's context; from then on
+`Write` returns `context.Canceled`, nothing more is published (no
+`X-End`), and the request line gains `canceled=true`. A cancel whose token
+matches no request in flight is kept for 10 s (at most 4,096 tokens,
+oldest dropped first): a request that arrives with a kept token runs no
+handler, and its request line has status 499 and `canceled=true`. An
+unknown token is never logged. A caller that may publish `api.{service}.>`
+may cancel; a narrower allow list needs `api.{service}.CANCEL` beside its
+methods (`user.ReadOnlyAPIPermissions` and
+`user.AgentSessionPublishSubjects` carry it). A service older than v0.40.0
+has no subscriber, and its call runs to its end.
+
+**Reconnects.** An answer the service publishes while the caller is not
+connected is lost. While a GET or HEAD whose body fit in the request
+message waits for its first reply message, the Transport watches the
+connection (`StatusChanged(CONNECTED)`, one listener shared by the reads
+in flight on a connection). If the connection reopened after the publish
+and nothing arrived 250 ms later, the request is published once more with
+a new inbox and token, and the first is canceled. Any other request waits
+for its timeout as before, so a write is never sent twice. GET handlers
+must therefore stay free of side effects.
 
 The bridge's `natsapi: request` line names the path as `LogRequest`'s
 access line does (`logger.TrackPath`): no query, the template a handler
@@ -1636,7 +1764,9 @@ means unrestricted, as before. Roles for an agent go in the same request.
 **Limits.** Only `/api/` paths are bridged; the SPA, websocket, OAuth,
 and Basic login routes are not. The service runs each request on its own
 goroutine, instances of a service share queue group `api`, and the client
-waits `Transport.Timeout` (30s) for each response message. All packages
+waits `Transport.Timeout` (30s) for each response message. The handler's
+context ends when the caller cancels (above); a handler that streams
+should stop on `r.Context().Done()`. All packages
 test against an embedded `nats-server`; `natsapi/natsapi_test.go` is the
 reference for wiring a router behind the bridge.
 
@@ -1681,7 +1811,8 @@ ai.StaticCredentials{ModelCredential, EmbeddingCredential *Credential; MCPServer
 (*Service).Mount(router *mux.Router, prefix string, wrap func(http.HandlerFunc) http.HandlerFunc)
 
 // ai/anthropic
-anthropic.New(cred ai.Credential, anthropic.Options{Effort, MaxTokens, Fallbacks, DisableCompaction, HTTPClient, GatewayToken, Logger})
+anthropic.New(cred ai.Credential, anthropic.Options{Effort, MaxTokens, Fallbacks, DisableCompaction, CacheConversation, HTTPClient, GatewayToken, Logger})
+    // CacheConversation: a top-level cache_control beside the system breakpoint, off by default; the gateway moves it onto the last block on bedrock and vertex
 anthropic.Factory(opts) ai.ProviderFactory          // default model claude-opus-5-5, effort medium, 16000 tokens
     // GatewayToken func(ctx) (string, error): a client of the model gateway's POST /v1/messages; cred.Endpoint the /v1 base,
     // cred.Model the alias, the token as Authorization: Bearer on every request; no API key, no environment credentials
@@ -1734,10 +1865,12 @@ instance.PathHasPrefix(path, prefix) bool  // "*" and "{x}" match one segment; f
 
 // ai/usage
 usage.UsageSubjectFor(instance, publicKey) // sys.ai.usage.{instance}.{publicKey}; HeartbeatSubjectFor: sys.ai.heartbeat.{instance}.{publicKey}; SubjectWildcard sys.ai.>
-usage.UsageSubject(instance)               // legacy sys.ai.usage.{instance}, for a publisher without a key
+usage.UsageSubject(instance)               // legacy sys.ai.usage.{instance}: refused by the collectors since v0.40.0
 usage.NewRecorder(usage.RecorderOptions{Instance, Service, Host, Version, Store, Publisher, Local,
     Retention, HeartbeatInterval, Provider, Model, Logger}) (*Recorder, error)  // implements ai.UsageSink
-(*Recorder).Start(); Close(); Records(ctx, since, limit); Totals()
+(*Recorder).Start(); Close(); Records(ctx, since, limit); Totals()   // totals per UTC hour of the records, kept as RecordRun adds them; Start scans the store once without holding up RecordRun; a heartbeat reads no record
+AIUsageStore: Runs(q) (records, total); RunsPage(q) (records, more); CountRuns(q); Summary(since, "field[,field...]") (up to 8 of instance, model, account, day, identity, alias, operation, provider, sender; ParseAIUsageGroups); Sessions(q); Instances() (rows only)
+// The store keeps in memory the run counts and the summary's hourly totals, filled by one walk at the open (`ai usage store: index filled`); until then the reads walk.
 
 // ai/mcp
 mcp.Handler(get func(*http.Request) ([]ai.Tool, error)) http.Handler  // stateless streamable HTTP
@@ -1791,8 +1924,9 @@ defer inst.Close()
 **Usage.** Each run is stored in the instance for 30 days and, with a
 `Publisher` (the host's `*messenger.Client`; `serverhost.New` sets it), published
 on `sys.ai.usage.{name}.{publicKey}`; a heartbeat with totals goes out
-every 60 s on `sys.ai.heartbeat.{name}.{publicKey}` (the legacy subjects
-without the key when the publisher has none). Unpublished records wait in an outbox and are
+every 60 s on `sys.ai.heartbeat.{name}.{publicKey}`. A publisher without
+a key is not used: the records stay in the outbox (or go to Local).
+Unpublished records wait in an outbox and are
 retried each heartbeat. The admin collectors subscribe to `sys.ai.>` in
 every account into `ai_usage.db`; super admins read it on AI > Usage.
 See `docs/AI.md` section 11.
@@ -2019,6 +2153,9 @@ ix, err := vector.New(vector.Options{Dim: 1024}) // HNSW; M 16, EfConstruction 2
                                                  // RebuildFraction 0.2, ExactBelow 5000, Int8 false
 err = ix.Add(id, vec)                 // replaces id; copied and normalized; ErrDim, ErrVector
 err = ix.AddBatch(ids, vecs)          // all or none; a large batch builds the graph on all cores
+b, err := vector.BeginBulk(ix, n)     // an empty index; n sizes its arrays (0 is fine)
+err = b.Append(id, buf)               // normalizes buf in place and copies it once; buf is yours again
+err = b.Finish()                      // builds the graph once; vector.ErrBulk if the index was written meanwhile
 ix.Remove(id)                         // a tombstone in the graph until the next rebuild
 hits, err := ix.Search(query, 10, inScope) // []Hit{ID, Score}, best first; filter may be nil
 ix.Len(); ix.Dim(); ix.Stats()        // Kind, Len, Tombstones, Graph, Levels, Rebuilds, Bytes, ...
@@ -2036,12 +2173,27 @@ vector.NewExact(opts)                 // the brute-force scan, and the yardstick
   tombstone that searches walk through and never return; past
   `RebuildFraction` of the graph it is built again from the live vectors.
   `Rebuild` forces that.
+- A vector added again unchanged (the same vector once normalized; with
+  `Int8`, the same quantized vector) changes nothing: no graph insert and
+  no tombstone. `AddBatch` leaves such vectors out before it decides
+  whether the batch rebuilds the graph. An id a batch names twice is
+  applied in order.
 - Searches run in parallel. Writes are serialized; a write computes its
   links while searches go on and holds the lock only to apply them. A
   whole graph (at `ExactBelow`, on a rebuild, for an `AddBatch` of at
   least a quarter of the index) is built aside on all cores and swapped
-  in, so searches never wait for it. Load an index with one `AddBatch`,
-  never one `Add` at a time. `Seed` builds on one goroutine so the same
+  in, so searches never wait for it. Load an index with `BeginBulk` when
+  its vectors are read one by one, from a store or a file: each `Append`
+  normalizes the caller's buffer in place and copies it into the index's
+  own arrays, so the load holds the vectors once. `Finish` builds the
+  graph once and installs the load. It fails with `ErrBulk` if the index
+  was written since `BeginBulk`: an `Add`, an `AddBatch`, a `Remove` that
+  found its id, a `Rebuild`, or another Bulk's `Finish`. This holds even
+  when those writes left the index empty again, and the index then keeps
+  what those writes left. A `Bulk` dropped without `Finish` changes
+  nothing. `AddBatch` needs every vector held first and makes a
+  normalized copy of them all; use it for a batch already in memory.
+  Never load with one `Add` at a time. `Seed` builds on one goroutine so the same
   writes give the same graph; it is for tests.
 - A filter is a `func(id string) bool`, asked under the read lock: keep it
   fast and never call the index from it. The search estimates from a
@@ -2065,7 +2217,18 @@ vector.NewExact(opts)                 // the brute-force scan, and the yardstick
   `ErrSnapshot` and never a half-loaded index. `EfSearch`,
   `RebuildFraction`, `ExactBelow` and `Seed` are taken from the caller.
   Save writes a snapshot with the sequence it covers; at start, load it and
-  replay only the changes after that sequence.
+  replay only the changes after that sequence. Save does not hold writes
+  while it writes to disk. With a graph, it copies the tombstones under
+  the writer's lock and reads the links in pieces under it, so writes
+  wait only while a piece is copied; the snapshot is the index as it was
+  when `Save` began, less any link to a vector added since. Without a
+  graph, a write changes a vector in place, so Save copies the store
+  under the lock and writes the copy. That costs a second copy of the
+  scope's vectors while the snapshot is written: 5,000 vectors of 1,024
+  dimensions are about 20 MiB. The copy is bounded at 64 MiB. A larger
+  store without a graph, which only a high `ExactBelow` allows, is written
+  under the writer's lock instead, so its writes wait for the disk while
+  it is saved. `Exact.Save` holds writes for its whole write.
 
 Measured on an Apple M4 Max (16 cores) with defaults, on clustered
 synthetic data (1,000 centres), recall at 10 against `Exact`; the commands
@@ -2100,6 +2263,12 @@ are at the top of `bench_test.go`. Build is one `AddBatch` on all cores.
 - Random Gaussian vectors, with no structure, are the hard case: at
   10,000 of 384 dimensions recall at 10 is 0.54 with `EfSearch` 100 and
   0.89 with 400. Real embeddings sit between that and the table.
+- On a Xeon D-2146NT (16 cores), 100,000 vectors of 1,024 dimensions read
+  one by one (`BenchmarkLoad`): `AddBatch` peaks at 870 MiB of heap for
+  the 411 MiB the index keeps (2.1 times), a bulk load at 476 MiB (1.16
+  times). A snapshot of a graph of 100,000 (`BenchmarkSaveWhileAdding`)
+  holds an `Add` for at most 16 ms, where it held one for 478 ms when
+  `Save` kept the lock.
 
 `github.com/coder/hnsw` was evaluated and not adopted: at 100,000 vectors
 of 384 and 1024 dimensions its recall at 10 was 0.00 to 0.05, at 20,000
@@ -2132,9 +2301,11 @@ heuristic.
 - `NewAdminServer` panics on missing `Metadata["storeLocation"]` /
   `["tokenValidMinutes"]`.
 - `NewStore` fails if `secrets.key` beside the store (or `SecretsKeyFile`)
-  exists but is not a base64 32-byte key. Losing the key makes every sealed
-  API token unreadable; such records are skipped by list calls and fail
-  by-name reads.
+  exists but is not a base64 32-byte key, and, for a store that holds
+  sealed values, if it is missing: it never makes a new key for such a
+  store. Losing the key makes every seed, token and secret of the store
+  unreadable; list reads skip such records and log them, single reads
+  fail.
 - `ServeUI` must be called before `Start()` (AddHandlers reads the FS).
 - A dev SPA's sign-in URL comes from the endpoint map, not the dev proxy.
   Use `BBOX_DEV_ENDPOINTS`; `ADMIN_PROXY_TARGET_DEV` only moves the proxy.
@@ -2148,6 +2319,9 @@ heuristic.
 - `clientip.Middleware` has a known bug (discards the context-carrying
   request); `logger.LogRequest` calls `clientip.FromRequest(r)` directly,
   which works. Do not rely on `clientip.FromContext`.
+- The client address is `clientip.FromRequest`: the peer, or, from a peer
+  in `clientip.SetTrustedProxies`, the right-most untrusted
+  X-Forwarded-For entry. Nothing believes the header by default.
 - admin root `server_test.go`/`store_test.go` note in README is stale:
   admin tests were rewritten 2026-08-30 and pass.
 - After adding an import of a module the workspace has not vendored yet
@@ -2229,8 +2403,20 @@ lower-case letters, digits, `-`, `_`, `.`.
 | `aliases.{name}.prices.long_prompt_tokens`, `.long_prompt_factor` | every rate times the factor when the prompt (input plus cache reads and writes) passes the threshold (Claude Haiku 5.5: 100000, "5") |
 | `aliases.{name}.prices.request` | US dollars per call, added to the token prices; may be set alone (a rerank on a cloud) |
 | `aliases.{name}.prices.fast_factor` | every rate times the factor for a call run in fast mode (`usage.speed: "fast"`; Claude Opus 5.5: "2") |
-| `aliases.{name}.fallback` | another alias of the same type, tried once on a 429, a 5xx, a timeout, an unreachable upstream or the upstream refusing the gateway's key, before anything reached the caller; not followed further. An embedding fallback must serve the same model and dimensions |
-| `budget.daily_usd`, `budget.monthly_usd` | the spend limit of every caller whose grant sets none, administrators included; UTC periods; empty or "0" is none |
+| `aliases.{name}.prices.web_search` | US dollars per web search a messages call ran (`usage.server_tool_use.web_search_requests`), added to the token prices; may be set alone ("0.01" for Anthropic's $10 per 1,000 searches) |
+| `aliases.{name}.prices.us_factor` | every token rate times the factor for a call whose request has a top-level `inference_geo: "us"` ("1.1" for Claude models that charge 1.1 times); needs `input` and `output` |
+| `aliases.{name}.fallback` | another alias of the same type, tried once on a 429, a 5xx, a timeout, an unreachable upstream or the upstream refusing the gateway's key, before anything reached the caller; not followed further. An embedding fallback must serve the same model and dimensions. When the alias's upstream sends the provider policy, the fallback must send at least as much: an upstream that sends the policy, no looser `data_collection`, `zdr` when the alias has it, and `providers` that are a subset of the alias's. Otherwise the configuration is refused (`... fallback sends a looser data policy than the alias ({keys}); set fallback_policy = "account" to accept it`) |
+| `aliases.{name}.fallback_policy` | `account` accepts a fallback whose data policy is looser than the alias's: one on an upstream whose policy is the account's (anthropic, bedrock, vertex) or that sends none. Needs `fallback` |
+| `budget.daily_usd`, `budget.monthly_usd` | the spend limit of every caller whose grant sets none, administrators included; UTC periods; empty or "0" is none; a period can end above its limit by at most `max_in_flight` calls of one identity |
+| `budget.max_in_flight` | how many calls one identity may have in flight at once, 1 to 1024, default 8; a gateway key counts as its owner; administrators and `count_tokens` included; not settable per grant. Past it a call is a 429 `too_many_in_flight` (`rate_limit_error` on the messages routes) with `Retry-After: 1` and `X-Should-Retry: true`, which clients retry |
+
+An alias that sets no price, on an upstream not known to report its cost,
+is unpriced (`Config.UnpricedAliases()`). Only an openai_compatible
+upstream that sends the provider policy, as OpenRouter's does, is known to
+report it. An unpriced alias's calls are recorded at 0 and count nothing
+against a budget. `NewServer` logs one warning naming the unpriced
+aliases. An alias that is free on purpose sets `prices.request = "0"` and
+is not unpriced.
 
 **Routes.** All bearer-authenticated; an unknown query parameter is a 400
 (`apicontract`, document at `GET /api/v1/openapi.json`, exported as
@@ -2243,12 +2429,12 @@ body; `TestOpenAPIMatchesRoutes` holds it to the router).
 | `POST /v1/rerank` | granted | `model`, `query`, `documents` (at most 1000), `top_n`. Answer `{model: <upstream model>, results: [{index, relevance_score}], usage}`, best first; documents an upstream echoes are dropped |
 | `GET /v1/models` | granted | `{object: "list", data: [{id: alias, object: "model", owned_by: "gateway", type, model, dimensions}]}`; clients key stored vectors by `model` and `dimensions`. `limit` is accepted and ignored (Claude Code's model discovery sends `limit=1000` and keeps ids containing `claude`) |
 | `POST /v1/chat/completions` | granted | OpenAI shape, whole or streamed; model set to the alias's, the alias's `provider` policy and `usage: {include: true}` added on OpenRouter-style upstreams, `stream_options.include_usage` forced on a stream; a caller's `provider` is a 400 |
-| `POST /v1/messages` | granted | Anthropic Messages, passed through: the body byte for byte but for `model` when the alias names another; `anthropic-version` (default `2023-06-01`) and `anthropic-beta` forwarded unfiltered; `?beta=true` passed on; a stream relayed event by event with a flush per event, pings included. The caller's `Authorization`/`x-api-key` never goes upstream |
+| `POST /v1/messages` | granted | Anthropic Messages, passed through: the body byte for byte but for `model` when the alias names another; `anthropic-version` (default `2023-06-01`) and `anthropic-beta` forwarded unfiltered; `?beta=true` passed on; a stream relayed event by event with a flush per event, pings included. The caller's `Authorization`/`x-api-key` never goes upstream; on bedrock and vertex no header goes upstream: the `anthropic-beta` values go into the body's `anthropic_beta` |
 | `POST /v1/messages/count_tokens` | granted | passed through like messages; logged, no usage record, no budget |
 | the same under `/api/v1/` | granted | for callers over NATS: `natsapi` bridges `/api/` paths only, and a stream arrives whole there |
-| `GET /api/v1/gateway/upstreams` | administrators | name, kind, base URL, credential name, `key_present`, `key_problem`, last failure kind and times and last success time (`last_error`, `last_error_at`, `last_ok_at`; kept in the store, below), and `balance` `{source: openrouter|estimate, limit_usd, remaining_usd, used_usd, period, checked_at, error}` when one can be known; never the key |
-| `GET /api/v1/gateway/aliases` | administrators | each alias with its fixed parameters, data policy and providers |
-| `GET /api/v1/gateway/grants` | administrators | stored and static grants (`static: true`, read-only; `managed_by` on a managed one) |
+| `GET /api/v1/gateway/upstreams` | administrators | name, kind, base URL, credential name, `key_present`, `key_problem`, last failure kind and times and last success time (`last_error`, `last_error_at`, `last_ok_at`; kept in the store, below), and `balance` `{source: openrouter|estimate, limit_usd, remaining_usd, used_usd, period, checked_at, error}` when one can be known (the estimate is `monthly_limit_usd` less the upstream's month counter); `unpriced_aliases` (the upstream's unpriced aliases, for every kind); never the key |
+| `GET /api/v1/gateway/aliases` | administrators | each alias with its fixed parameters, data policy, providers, prices, fallback and `fallback_policy`, and `unpriced` |
+| `GET /api/v1/gateway/grants` | administrators | stored and static grants (`static: true`, read-only; `managed_by` on a managed one; a static grant carries the budget the host gave it) |
 | `PUT /api/v1/gateway/grants/{identity}` | administrators | body `{aliases: [...]}`, `"*"` for all; records `updated_by` and `updated_at`; unknown alias 400, static or managed 409 |
 | `DELETE /api/v1/gateway/grants/{identity}` | administrators | `{identity, deleted}`; static or managed 409 |
 | `GET /api/v1/gateway/keys` | anyone; not with a key | gateway keys: every key for administrators, the caller's own otherwise; `[{id, name, identity, account, created_at, expires_at?, last_used_at?}]`, never the secret |
@@ -2275,7 +2461,10 @@ A host that defines identities outside the console (Brian's
 `Grant` with `managed_by`) and removes them with `DeleteManagedGrant`.
 The routes answer 409 `managed by {managed_by}` for such a grant, and the
 two methods return `ErrNotManaged` rather than touch a grant an
-administrator set.
+administrator set. `PutManagedGrant` writes nothing when the stored grant
+has the same aliases, budget and `managed_by`: its `updated_at` stays the
+time of its last change, and no `gateway: managed grant set` line is
+written.
 
 **Callers.** The bearer is a user's, an agent's or a service's NATS user
 JWT, from `Authorization: Bearer` or `x-api-key`. OpenAI-style clients do
@@ -2287,7 +2476,9 @@ first request. The identity follows Brian's knowledge service: a user is
 `{accountID}:{email}` (looked up by public key), an agent or a service its
 public key. An account administrator (a user of the request's account
 with the administrator role; agents and services never) may call every
-alias. Anyone else needs a static grant (`Options.Grants`) or a stored
+alias. Anyone else needs a static grant (`Options.Grants`; their budgets,
+by identity, are `Options.GrantBudgets`, amounts checked as a `Budget`'s)
+or a stored
 one listing the alias. No grant is a 403; an alias the caller may not
 call answers 404 exactly like a missing one.
 
@@ -2311,11 +2502,19 @@ says why.
 | upstream 401 or 403 (about the gateway's key) | 502 | `upstream_auth` |
 | upstream timeout | 504 | `timeout` |
 | other upstream status | 502 | `status_{code}` |
+| upstream redirect (3xx) | 502 | `status_{code}`; never followed, no fallback |
 | unreachable, malformed answer | 502 | `unreachable`, `malformed` |
 | a bedrock or vertex credential that does not parse | 502 | `credential` |
 | upstream over NATS: no connection or no instance | 503 | `unreachable` |
 
-Request bodies are at most 8 MiB (32 MiB for chat and messages). No
+Request bodies are at most 8 MiB (32 MiB for chat and messages). Every
+model route runs the same steps in this order: the caller and its grant
+(401, 403) before a byte of the body is read; a slot among the caller's
+calls in flight (429 `in_flight`); the body, read under a 30 s idle
+deadline that moves forward as bytes arrive (408 `body_timeout`; over NATS
+the body is already in memory); then the alias, its type and the budget
+(404, 400, 429 `budget_*`). The slot is held until the call's usage record
+is written. No
 error, log line or usage record carries a text, a query, a document, an
 upstream answer, a URL with its query, or a key.
 
@@ -2323,17 +2522,41 @@ upstream answer, a URL with its query, or a key.
 alias tried reaches the caller as it came (status, body, `retry-after`,
 `x-should-retry`, `anthropic-ratelimit-*`, `request-id`): Claude Code
 recovers by the upstream's wording. A 401 or 403 is about the gateway's
-key and stays a 502. Errors the gateway makes itself are in Anthropic's
+key and stays a 502, and so does a redirect: no upstream client follows
+one. Errors the gateway makes itself are in Anthropic's
 shape (`{type: "error", error: {type, message}}`) on the messages routes
-and the OpenAI shape elsewhere. The upstream's `timeout` bounds the wait
+and the OpenAI shape elsewhere. A chat or messages body that names its
+model more than once (`model` twice, or a key such as `Model`) is a 400,
+and on a chat alias whose upstream (or fallback's) sends the data policy
+so are `models` and `route`. The upstream's `timeout` bounds the wait
 for the answer's headers; a stream then runs as long as the upstream
-sends and the caller stays, and a caller that goes away cancels the
-upstream call (outcome `canceled`). A stream that ends without
+sends. A stream line is at most 8 MiB; a longer one ends the call
+(`malformed`) and the caller's stream where it stands. Once a stream's
+headers are in, the gateway, not the caller, ends the upstream request. A
+caller that leaves after the answer's last content (a `content_block_stop`
+with no `content_block_start` after it; a chunk with a `finish_reason`) is
+read on, written nothing, to the end marker, the upstream's end or 60 s,
+so the upstream's own usage is recorded (outcome `canceled`); this holds
+for Bedrock's event stream too. A caller that leaves at any other point,
+or content that starts again while draining, cancels the upstream request
+at once. A call that ends without its usage is charged an estimate: output
+tokens are the most reported or the generated content relayed at 4 bytes
+a token, input tokens those reported or the body's at 4 bytes a token,
+where a picture sent inline in a message counts 1,600 tokens (or its own
+size when smaller) instead of its base64. It is priced at the alias's
+prices, else, for an alias whose upstream reports its cost, at the
+highest rate a call of at least 1,000 tokens of that alias reported since
+the start, else at 0. Its record says `estimated: true`, and it counts
+against the budget. A stream that ends without
 `message_stop` or `[DONE]` is recorded as `stream_incomplete`, one broken
 off as `stream_broken`. Usage comes from the answer (`message_start` and
 `message_delta` on a stream; the final chunk of a chat stream). Cost is
 the upstream's `usage.cost` when it reports one, else the alias's prices;
-an alias without prices records 0, which means unknown. A spent budget
+an alias without prices records 0 (it is unpriced, above). The record
+carries the thinking tokens (`usage.output_tokens_details.thinking_tokens`
+on messages, `completion_tokens_details.reasoning_tokens` on chat), as
+part of the output and priced once. The log line adds `thinkingTokens`,
+`webSearches` and `estimated` when they apply. A spent budget
 answers 429 `budget_exceeded` (`rate_limit_error` on messages) with
 `Retry-After` in seconds until the period ends and `X-Should-Retry:
 false`, so clients do not retry it.
@@ -2345,7 +2568,8 @@ call: the fallback when it did), `operation` (`embeddings`, `rerank`,
 `chat`, `messages`), `session_id` and `agent_id` (Claude Code's
 `x-claude-code-session-id` and `x-claude-code-agent-id`), the upstream as
 `provider`, its model and credential name, input, output, cache-read and
-cache-write tokens, `cost_micros` from OpenRouter's
+cache-write tokens, thinking tokens, `estimated` when they are an
+estimate, `cost_micros` from OpenRouter's
 `usage.cost` (credits, which are US dollars), latency and outcome. It goes
 to `UsageLocal` (the admin's `AIUsageStore` in process) or out through
 `UsagePublisher`. Every call, refused ones included, logs one line:
@@ -2513,10 +2737,15 @@ What each alias type reaches (the alias's `model` is the cloud's model id):
 | `messages` | `POST /model/{model}/invoke` with the Anthropic body less `model` and `stream`, plus `"anthropic_version": "bedrock-2023-05-31"`; streamed through `/model/{model}/invoke-with-response-stream` | `POST /v1/projects/{p}/locations/{l}/publishers/anthropic/models/{model}:rawPredict` (`:streamRawPredict` when streamed) with the body less `model`, plus `"anthropic_version": "vertex-2023-10-16"` |
 | `chat` | `POST /openai/v1/chat/completions` on the runtime host (Bedrock's OpenAI-compatible endpoint), body as for any chat upstream without `provider` | `POST /v1/projects/{p}/locations/{l}/endpoints/openapi/chat/completions`, `model` as `google/{model}` unless it names a publisher |
 
-The body edits keep every other value byte for byte (`editTopLevel`); a
+The body edits keep every other value byte for byte (`cloudBody`), and a
 caller's `anthropic_version` is replaced. No request header of the caller
-goes to a cloud (no `anthropic-version`, no `anthropic-beta`, no
-`?beta=true`).
+goes to a cloud: no `anthropic-version`, and no `?beta=true`. The values
+of the `anthropic-beta` headers, split at commas and trimmed, with empty
+values and repeats dropped, go into the body's `anthropic_beta` after the
+values the body already carries. A body `anthropic_beta` that is not an
+array of strings answers 400. A top-level `cache_control` is removed and
+put on the last content block of the last message when that block has
+none; a string content first becomes one text block.
 
 Answers. An embedding is checked and fitted to the asked dimensions as on
 any upstream; a rerank's indexes must be in range and seen once. A
@@ -2550,7 +2779,7 @@ its token counts, plus `prices.request`, US dollars per call, a new price
 key that may be set alone (a rerank counts no tokens). `Rates.Cost` adds
 it to every priced call of the alias. With no prices the call costs zero,
 and the upstreams view lists the alias under `unpriced_aliases` (for every
-upstream that reports no cost: anthropic, bedrock, vertex). Embeddings and
+upstream that reports no cost; see unpriced aliases above). Embeddings and
 rerank on any upstream are now priced from the alias when the upstream
 reports no `usage.cost`. The balance is never read from either cloud
 (`balance` is absent unless `monthly_limit_usd` gives an estimate).
@@ -2636,25 +2865,39 @@ monthly_usd = "50"
   `budget.daily_usd` or `budget.monthly_usd`; `{}` exempts the identity
   from the default), else `Config.Budget`, administrators included. The
   PUT replaces the grant, so a PUT without `budget` returns the identity
-  to the default. Static grants have no budget.
+  to the default. A static grant's budget is `Options.GrantBudgets[identity]`
+  (`budget_source` `static`). A stored grant's budget comes first, then the
+  static one, then the default. A static budget replaces the default as a
+  whole.
 - **Spend.** `budgetCharge` adds a call's cost in micros to
   `gateway_spend:{identity}:d:{YYYY-MM-DD}` and `...:m:{YYYY-MM}` under one
   mutex (one process writes the store). An identity's first charge of a
   day prunes its daily counters older than 40 days and monthly ones older
   than 13 months. A call made with a gateway key is charged to the
-  key's identity.
+  key's identity. The same transaction adds the cost to
+  `gateway_upstream_spend:{upstream}:m:{YYYY-MM}`, the counter of the
+  upstream that served the call. It is written also for a caller without
+  an identity, and pruned after 13 months. The balance estimate reads that
+  counter. On the first start of v0.40.0 (no
+  `gateway_upstream_spend_seeded` marker), one scan of the current month's
+  usage records sets each upstream's counter, then the marker.
 - **Check.** `budgetCheck` is over once the day's spend has reached the
   daily limit or the month's the monthly one; a spent month wins, and
   `retryAfter` is the time to the end of that UTC period. The model routes
   answer it with 429. The call that crosses a limit is not cut short, so a
-  period can end above its limit by one call. A budget or spend that
+  period can end above its limit by at most `max_in_flight` calls of one
+  identity. A budget or spend that
   cannot be read lets the call through, with a log line.
 - **`GET /api/v1/gateway/spend`.** Administrators of the gateway's account
-  see every identity with spend this month or a budget on its grant;
+  see every identity with spend this month or a budget on its stored or
+  static grant;
   anyone else sees their own entry. Each entry: `{identity, day, month,
   daily_micros, monthly_micros, budget: {daily_usd, monthly_usd},
-  budget_source}`, `budget_source` `grant`, `default` or empty for none.
+  budget_source}`, `budget_source` `grant`, `static`, `default` or empty
+  for none.
   Paging as on the other list routes. A host reads the administrator's
   answer without a request through `gateway.Server.Spend(now)`
   (`[]SpendInfo` for the UTC day and month of `now`, sorted by identity);
   the route calls it.
+- `gateway.db` is opened with `SyncWrites`: a commit returns once it is
+  on disk.

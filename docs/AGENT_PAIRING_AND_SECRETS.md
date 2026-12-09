@@ -90,6 +90,10 @@ A pairing token lets one host become one agent, once.
   `host`, keyed by `host_id` when it is free. A token for an existing host
   agent (managed, or unmanaged and pairing again) hands that agent, with
   its nkey, its configuration again.
+- The certificate that pairing, sign-in, node pairing and registration
+  issue (`addAgentTLS`) has extended key usage clientAuth alone (`pki`
+  `NewClientCertificate`, v0.40.0): it does not serve TLS for its name.
+  Certificates issued before stay valid until they expire.
 
 ## Sign-in (Kubernetes)
 
@@ -108,19 +112,28 @@ A pairing token lets one host become one agent, once.
 - `POST /api/v1/agents/renew` with the agent's JWT as bearer (valid,
   unexpired) answers `{"jwt", "jwt_expires_at"}`. From v0.39.0 the agent
   sends a fresh proof of its seed as the body beside the bearer, over
-  HTTPS and over NATS. The body is the same JSON as the renewal without a
-  bearer below, and each request signs its own proof. The v0.39.0 admin
-  ignores that body; a later release requires it. Both forms send
-  `X-Blackbox-AccountID` (the NATS bridge sets it); a refusal is 401
-  `{"error": "renewal refused"}`.
+  HTTPS and over NATS (the JSON of the renewal without a bearer below;
+  each request signs its own). From v0.40.0 the admin requires it: the
+  bearer must authenticate and name the proof's `public_key`, and the
+  proof must be valid and unused; a bearer alone, or a proof of another
+  key, is 401 `{"error": "renewal refused"}` (logged reason `proof`). An
+  agent built on a platform before v0.39.0 that has an admin URL falls
+  back to the proof alone over HTTPS on that 401; one that reaches the
+  admin over NATS alone cannot renew, so every agent moves to v0.39.0 or
+  later before the hub runs v0.40.0.
+  Both forms send `X-Blackbox-AccountID` (the NATS bridge sets it).
 - Without a bearer, a paired host whose JWT expired renews with proof of
   its seed: `{"public_key", "at": "<RFC 3339>", "signature": "<base64url
   (no padding) of the nkey signature of renew:{public_key}:{at}>"}` (the
   agent writes `at` with nanoseconds, UTC, so two proofs in one second
   differ; the admin parses RFC 3339 with or without a fraction), with
   `X-Blackbox-AccountID` set, `at` within five minutes of the server's
-  clock, each proof accepted once. Kind `kubernetes` agents cannot; they
-  sign in again.
+  clock, each proof accepted once. Kind `kubernetes` agents never renew,
+  by bearer or by proof (logged reason `kind`); they sign in again.
+- A `host.Agent` started from a configuration that carries
+  `jwt_expires_at` renews itself from v0.40.0, at half of its remaining
+  lifetime, with its bearer and `host.RenewProof` (the proof the `agent`
+  package also sends).
 - Pairing, sign-in, renewal and every secret read set the agent's
   `last_seen`.
 

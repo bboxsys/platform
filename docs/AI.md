@@ -728,7 +728,7 @@ exactly the same surface as the generated tools.
 | `OpenAPI`, `Handler`, `ToolPrefix`, `ToolFilter` | none | API tools and `{prefix}api_request`; the instance's own routes are always filtered out |
 | `MaxToolResponseBytes`, `ToolGuidance` | 32 KiB, `apitool.DefaultGuidance` | the API tool response budget and the advice in a problem document (`apitool.Bounded`) |
 | `Publisher` | none | `usage.Publisher`, normally the host's `*messenger.Client` (a typed nil is ignored) |
-| `Local` | none | in-process `usage.Local` sink (the admin's usage store) |
+| `Local` | none | in-process `usage.Local` sink (the admin's usage store); a `usage.QueuedLocal` takes records without RecordRun waiting for its write |
 | `UsageRetention` | 30 days | how long the instance keeps its own records |
 | `HeartbeatInterval` | 60 s | usage heartbeat period |
 | `Version` | platform module build version | reported in heartbeats |
@@ -794,15 +794,17 @@ Every instance reports what it spends; nothing has to be turned on.
   under `ai_usage:` with a TTL of `UsageRetention` (30 days by default),
   and handed to `Local` when set.
 - **Publish.** With a `Publisher`, the record goes out on
-  `sys.ai.usage.{instance}.{publicKey}` (`usage.UsageSubjectFor`; the
-  legacy `sys.ai.usage.{instance}` when the publisher has no
-  `PublicKey()`) without blocking the request; a record that
+  `sys.ai.usage.{instance}.{publicKey}` (`usage.UsageSubjectFor`; a
+  publisher with no `PublicKey()`, or an empty one, is not used, and the
+  records wait in the outbox) without blocking the request; a record that
   cannot be published waits in the `ai_usage_outbox:` prefix and is retried
   (up to 500 per beat) on the next heartbeat. The collector stores by
   record id, so a retry never counts twice.
 - **Heartbeat.** Every 60 s (`HeartbeatInterval`) and once on start and
   close, a `usage.Heartbeat` with the version, default provider and model,
-  start time, interval, and running totals over the retained records goes
+  start time, interval, and running totals over the retained records (kept
+  per UTC hour as records are made; the heartbeat reads no record, and
+  Start scans the store once) goes
   out on `sys.ai.heartbeat.{instance}.{publicKey}`. An instance three intervals late
   is shown offline.
 - **Collector.** The admin server's per-account collectors subscribe to
@@ -810,7 +812,9 @@ Every instance reports what it spends; nothing has to be turned on.
   retention). A JWT with a publish allow list may publish only its own
   key's subjects (`user.OwnPublishSubjects`). They keep a message only
   when:
-  - its subject's instance is the message's;
+  - its subject is `sys.ai.{usage|heartbeat}.{instance}.{publicKey}` and
+    its instance is the message's (the forms without the key are
+    refused);
   - it is at most 8,192 bytes;
   - it is within the rate: per sender 50 a second with a burst of 1,000,
     per account 500, checked before it is decoded;
@@ -818,7 +822,9 @@ Every instance reports what it spends; nothing has to be turned on.
     whose Local is the store calls `ReserveInstance`: `gateway`,
     `admin_service`);
   - a record's id is a ULID, neither it nor `at` is more than a minute
-    ahead, and `at` is not older than the retention;
+    ahead, `at` is not older than the retention, and the id's time is
+    within a minute of `at` (else `decode`: the reads find a record by its
+    id and count it by its time);
   - a heartbeat is not more than a minute ahead.
 
   They stamp `source_account` and `sender` (the subject's key). While an
@@ -827,6 +833,18 @@ Every instance reports what it spends; nothing has to be turned on.
   The identity summary counts a record that arrived over NATS under
   `{source_account}/{sender}/{user_id}`: the identity it names is its
   publisher's word. The admin's own instance writes in process through `Local`.
+  A Local that implements `usage.QueuedLocal` (`QueueRecord`), as
+  `AIUsageStore` does, is handed each record without RecordRun waiting
+  for its write. The store keeps the queue in order, writes each batch in
+  one transaction, stores the queue before every read and at Close, and
+  stores a record at once past 4,096 queued. A record and its instance
+  row are written in one transaction: one synced commit per record or
+  batch. The run counts and the summary's hourly totals are kept in
+  memory, filled by one walk at the open. Each write drops what has
+  expired from them. They are bounded at about 64 MiB as estimated: past
+  that they are dropped, with one warn line `ai usage store: the index
+  outgrew its limit`, and the reads walk the records until the store is
+  opened again.
   At open, the store deletes instance rows dated more than a minute ahead.
 - **Model gateway.** The gateway (`ai/gateway`) is an instance too
   (`gateway`, service `gateway_server`): one record per call it relays,
@@ -841,14 +859,24 @@ Every instance reports what it spends; nothing has to be turned on.
   dollar) is set when a provider says what a call cost (the gateway reads
   OpenRouter's `usage.cost`); `Usage.Add` and the totals carry it. Zero is
   unknown, not free. Records written before it existed read as zero.
+  `Usage.ThinkingTokens` (`thinking_tokens`) is the part of
+  `output_tokens` spent thinking and is never added to it.
+  `RunRecord.Estimated` (`estimated`) marks a usage that was estimated.
+  Older records read as 0 and false.
 - **Page.** Super admins read it on AI > Usage (`/ai/usage`): tiles for
   the last 30 days (cost among them), instances (online state, totals),
   runs, models, identities and gateway aliases, each with a cost column,
   backed by `GET /api/v1/ai/usage/{instances,runs,summary,sessions}`;
-  `summary` groups by `instance`, `model`, `account` (the account a
-  record arrived from over NATS, else the run's account), `day`,
-  `identity` (the run's `user_id`) or `alias`. The Gateway sessions tab reads
-  `sessions`.
+  `summary` groups by one field or a comma-separated list of up to 8:
+  `instance`, `model`, `account` (the account a record arrived from over
+  NATS, else the run's account), `day`, `identity` (the run's `user_id`),
+  `alias`, `operation`, `provider` or `sender`. Each group has `key`
+  (values joined with `|`), `values`, `totals`, `first_at` and `last_at`.
+  `runs` answers `records`, `more` and `total`. The store keeps the run
+  counts and the hourly totals in memory, filled at the open; `instances`
+  reads the instance rows alone. The page makes one read grouped by
+  instance, model, identity and alias and folds it per tab; the Runs tab
+  reads `total`. The Gateway sessions tab reads `sessions`.
 - **Sessions.** A gateway record carries the client's session id
   (`session_id`, Claude Code's `x-claude-code-session-id`) and agent id
   (`agent_id`, `x-claude-code-agent-id`) when the client sends them.

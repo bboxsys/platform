@@ -105,7 +105,7 @@ site, err := docsite.Load(acmedocs.FS(), docsite.Options{Project: "acme", Title:
 h, err := docsite.Handler(site, docsite.HandlerOptions{
     Prefix: "/docs",
     Auth:   trusted,          // IsPublicKeyTrusted: *admin/client.Auth, or a lookup in the admin store
-    Users:  adminServer.Store(), // optional: fills Identity.Roles for Authorize
+    Users:  adminServer.Store(), // recommended: roles for Authorize, and sessions follow revocation
     SignIn: func(next string) string { return "/session/docs?next=" + url.QueryEscape(next) },
 })
 mux.Handle("/docs", h)
@@ -172,6 +172,14 @@ the app's guard first and lands back here with `next` intact. At sign-out
 the app calls `closeDocsSession()`. In development the Vite proxy
 forwards `/docs` to the product's UI server beside `/serviceendpoints`,
 so the gate and the pages share the dev origin.
+
+Give `HandlerOptions.Users` (`adminServer.Store()`, or the
+`IdentityLookup` your `Auth` uses). With it the default check refuses a
+token without an expiry, an identity not on record and a token issued
+before the identity's `tokens_valid_after`, and a documentation session
+ends at the next request once revoke-sessions (or a password change)
+passes its start. A custom `Validate` may set `Identity.IssuedAt`; left
+zero, the session's start is when it was established.
 
 Who may read is the product's choice: `Authorize` receives the request
 and the `Identity` (account, user public key, roles when `Users` is set).

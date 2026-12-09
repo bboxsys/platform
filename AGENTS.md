@@ -43,7 +43,7 @@ wiring a new service or changing any exported surface.
   /api/v1/users/{userID}/token` signs only for the signed-in user. Never
   log an attempted user name longer than 254 bytes.
 - `server.NewServer` sets `MaxHeaderBytes` (`server.MaxHeaderBytes`, 64
-  KiB; 431 above it) and `server.APIHeaders`: `X-Content-Type-Options:
+  KiB; 431 above it), `ReadHeaderTimeout` (10 s) and `server.APIHeaders`: `X-Content-Type-Options:
   nosniff` and `Cache-Control: no-store` (a handler may set its own) on
   every answer under `/api/`, `/v1/` and `/mcp`. A console's document and
   bootstrap routes go through `server.ConsoleHeaders(h, origins)`. On HTML
@@ -187,13 +187,23 @@ wiring a new service or changing any exported surface.
 - The access line (`logger.LogRequest`) and natsapi's request line name
   the path alone, never the query, cut to 2 KiB. A handler whose path can
   carry a token calls `logger.LogPath(r, template)` before it answers.
+- X-Forwarded-For is believed only from `clientip.SetTrustedProxies`;
+  never parse it by hand (`admin.getClientIP` calls
+  `clientip.FromRequest`).
 - `natsapi/` bridges a service's HTTP API over NATS: a request on
   `api.{service}.{METHOD}.{resource}` with `X-Path` becomes an
   `*http.Request` through the service's own router, so REST permissions
   apply unchanged; bodies stream in chunks. Replies and body streams go
   only to `_INBOX.` subjects, drawn fresh per request (`natsapi.NewInbox`),
   and every request carries a fresh `X-Reply-Token` (`natsapi.NewToken`)
-  that replies and body pulls echo. Never give a natsapi caller a
+  that replies and body pulls echo. A request or reply without the token
+  is refused (v0.40.0). A caller that stops reading before `X-End`
+  publishes a cancel on `natsapi.CancelSubject(service)`, which ends the
+  handler's context; a handler that streams stops on it, and a narrow
+  allow list needs the cancel subject beside its methods
+  (`user.ReadOnlyAPIPermissions`, `user.AgentSessionPublishSubjects`). A
+  GET or HEAD whose answer was lost to a reconnect is sent once more;
+  nothing else is. Never give a natsapi caller a
   connection whose inbox prefix is outside `_INBOX`, and never use
   nats.go's `NewInbox` for natsapi. `ServerOptions.NATSAPI` turns
   it on for any `server.Server`; `AdminServer.StartNATSAPI` serves
@@ -236,7 +246,10 @@ wiring a new service or changing any exported surface.
   `Exact` and `HNSW` behind `Index`, cosine over normalized float32 or
   int8, snapshots carrying the caller's sequence and a checksum. It is
   product-free like `search/bm25`: one index per partition that must
-  never mix, a filter for the rest. Load an index with `AddBatch`. A
+  never mix, a filter for the rest. Load an index with `BeginBulk` when
+  the vectors are read one by one, or with `AddBatch` for a batch in
+  memory; never `Add` by `Add`. An unchanged vector added again leaves no
+  tombstone, and `Save` holds writes only while it copies a piece. A
   snapshot `Load` refuses (`ErrSnapshot`) is rebuilt from the caller's
   records, never repaired. A change to the graph is measured against
   `Exact` (`TestRecallClustered50k`, recall at 10 of 0.95 or more).
@@ -363,6 +376,14 @@ cd ui && npm run typecheck && npm test   # shared Vue kit
 cd admin/ui && npm run build        # admin SPA (needed before -tags adminui)
 go build -tags adminui ./...        # verify the embed
 ```
+
+Every package whose tests create users with passwords sets
+`user.PasswordHashCost = bcrypt.MinCost` in a TestMain
+(`hashcost_test.go`); `user` and `admin` check that the product's cost
+is 12. A test fake that captures log lines or usage records through a
+publisher has a `PublicKey() string` answering a user public key made
+for the run (`capture_keys_test.go`): a publisher without one publishes
+nothing.
 
 Local dev needs a repo-local `go.work` (gitignored) that uses `.` and
 `../store`; it shadows the shared `~/go/src/github.com/go.work`, whose

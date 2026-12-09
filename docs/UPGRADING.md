@@ -1,25 +1,347 @@
-# Upgrading to platform v0.39.0
+# Upgrading to platform v0.40.0
 
-This guide is for a product built on platform v0.22.x, with
-`github.com/bboxsys/store` v0.3.0 and `@bboxsys/ui` 0.22, that moves to
-platform v0.39.0, store v0.5.0 and `@bboxsys/ui` 0.39.0.
+This guide is for a product built on platform v0.39.0 that moves to
+platform v0.40.0, `github.com/bboxsys/store` v0.6.0 and `@bboxsys/ui`
+0.40.0: read [v0.40.0](#v0400). It is also for one built on v0.22.x, with
+store v0.3.0 and `@bboxsys/ui` 0.22: read [Before you
+start](#before-you-start) and [v0.39.0](#v0390) first, then v0.40.0.
 
 Raise the store first, then the platform, then the kit. You can go from
-v0.22.x to v0.39.0 in one step: the releases between them need not be
-taken one at a time. v0.39.0 changes the most a caller can notice, so it
-comes first below. The earlier releases follow, then the kit, then what
-to look at when something breaks.
+v0.22.x to v0.40.0 in one step: the releases between them need not be
+taken one at a time. The newest release comes first below. The earlier
+releases follow, then the kit, then what to look at when something
+breaks.
 
 The reference for the current behaviour is [the developer
 guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.40.0](#v0400)
 - [Before you start](#before-you-start)
 - [v0.39.0](#v0390)
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.40.0
+
+v0.40.0 refuses what v0.39.0 still accepted from older peers, seals the
+admin store at rest, and needs store v0.6.0. Every exported name of
+v0.39.0 is kept but one: `clientip.SetTrustForwardedFor` is gone
+(`clientip.SetTrustedProxies` replaces it, [item 10](#10-http-servers-and-the-client-address)).
+`admin.ServiceJWTLifetime` and `admin.HostJWTLifetime` are now variables.
+
+Upgrade in this order: every agent and every process that calls another
+over NATS to v0.39.0 or later, then the store, then the hub (the process
+that hosts the admin server) to v0.40.0. A peer built on v0.38.0 or
+earlier can no longer call a v0.40.0 service over NATS, and an agent
+before v0.39.0 that reaches the admin over NATS alone can no longer renew.
+
+```sh
+go get github.com/bboxsys/store@v0.6.0
+go get github.com/bboxsys/platform@v0.40.0
+go mod tidy
+npm install @bboxsys/ui@0.40.0
+```
+
+### What v0.40.0 refuses
+
+| v0.39.0 accepted | v0.40.0 | What to change |
+|---|---|---|
+| A natsapi request without `X-Reply-Token`, and a reply without it from a service older than the token | The service answers 400 `missing X-Reply-Token` before the handler runs; the caller ends the call with `natsapi.ErrReplyToken` | Call through `natsapi.Transport`. Code that publishes raw natsapi requests sets the header (`natsapi.NewToken()`) |
+| An agent's renewal (`POST /api/v1/agents/renew`) by bearer alone | 401 `{"error": "renewal refused"}` unless the body is a fresh proof of the agent's own seed; kind `kubernetes` agents never renew | Renew through the `agent` package or `host.Agent` (both send `host.RenewProof`) ([AGENT_PAIRING_AND_SECRETS.md](AGENT_PAIRING_AND_SECRETS.md#renewal)) |
+| Logs on `sys.log.{service}` (`sys.log.agent` included) and usage on `sys.ai.usage.{instance}` and `sys.ai.heartbeat.{instance}` | The collectors drop them, counted with reason `subject`; a publisher without a key publishes nothing | Publish through a `*messenger.Client` with a seed, or give your publisher `PublicKey() string` |
+| `GET /api/v1/invitations/{token}` and `POST /api/v1/invitations/{token}/accept`, with `Deprecation: true` | 410 `{"error": "moved to POST /api/v1/invitations/lookup"}` (or `/redeem`); neither the token nor the body is read | Use `POST /api/v1/invitations/lookup` and `/redeem` (v0.39.0, [item 5](#5-invitations-the-token-goes-in-the-body)) |
+
+A publisher without a `PublicKey() string` method, or with an empty key,
+publishes nothing: `logger.AttachPublisher` and `NewNATSHook` keep the
+lines on the console, and a `usage.Recorder` keeps its records (in the
+outbox when it has no Local) and logs one warn line when it is made.
+`logentry.NATSSubjectFor`, `usage.UsageSubjectFor` and
+`usage.HeartbeatSubjectFor` answer "" for an empty key. A test fake that
+captures log lines through `AttachPublisher`, or usage through a
+Recorder's `Publisher`, needs a `PublicKey() string` answering a user
+public key (`nkeys.CreateUser`) when the test hands what it captured to
+`LogStore.Collect`; any non-empty string is enough when the test only
+reads the lines.
+
+Test: call every service over NATS through the `Transport`; renew an
+agent and find `outcome=renewed`; open the Logs page and find each
+service's entries; open an invitation link.
+
+### The first start of v0.40.0
+
+- **The admin store is sealed at rest.** Every seed, stored token and
+  secret is re-sealed once, bound to its record (enc2), and the store gets
+  a `seal_version` marker; one line, `admin store: sealed at rest`, gives
+  the counts. Take a backup first. The re-sealing cannot be undone: a
+  platform before v0.40.0 cannot read the store, so going back means
+  restoring that backup into an empty directory, never running an older
+  build on the same data. A store that holds sealed values no longer
+  starts without its key file (`secrets.key`, or
+  `admin_server.secrets_key_file`), and it no longer makes a new one.
+- **The gateway seeds its upstream month counters** from the month's
+  usage records, once: about 20 s at a million records.
+- **`ai_usage.db` fills an in-memory index** at every open with one walk
+  of its records: about 30 s at a million records. The reads walk the
+  records until it is filled.
+
+### Checklist
+
+#### 1. The admin store: sealed values and deleted accounts
+
+- A product that reads admin records with the store's own methods
+  (`GetScoped`, `ListScoped`, `GetOne` on `operator:`, `account:`, user,
+  service, agent, apitoken, secretversion, totp, oidcconn) now gets enc2
+  strings where seeds and secrets were. Read them through `admin.Store`'s
+  methods. The `Get*Stream` methods of users, agents, services, operators
+  and accounts leave seed and token out.
+- `admin.VerifySealed`'s report gains `Seeds`, `IdentityTokens`,
+  `OIDCSecrets`, `SealVersion`, each count's `Legacy`, and `Clear()`:
+  values in clear where a sealed one belongs. That is every `Plain` plus
+  `Legacy` with `seal_version` 2, and the vault's versions and the TOTP
+  secrets in clear without it.
+- `AdminStoreOptions` gains `Logger`, for the line of the start pass.
+- `DELETE /api/v1/accounts/{accountID}` now removes the account's records
+  and the e-mail, OAuth and invitation index entries that name it, stops
+  trusting its tokens at once (`Auth.RemoveTrustedAccount`, new), and
+  revokes every JWT it signed on NATS before its record goes. An ID that
+  names no account answers 404 and deletes nothing.
+
+Test: start on a copy of your data and find the `sealed at rest` line;
+run `VerifySealed` on a backup of it and check `Clear()` is 0.
+
+#### 2. Store v0.6.0: synced commits and value size
+
+- `store.Options` gains `SyncWrites` (a commit returns once it is synced
+  to disk; two `msync` a commit, a millisecond or more) and
+  `ValueThreshold` (values of at least that many bytes go to Badger's
+  value log; 0 keeps Badger's 1 MiB, and a low threshold needs
+  `StartGC`). The platform opens `admin.db`, `ai.db`, `gateway.db` and
+  `ai_usage.db` with `SyncWrites`; `logs.db` and `metrics.db` stay
+  unsynced and can lose their last seconds if the machine stops. Open
+  your own stores with it where a commit must survive the machine.
+- `BackupCounted(w)` returns the key counts of the backup it writes;
+  `store.ErrTxnTooBig`, `Store.EntrySize` and `Tx.Fits` let a large write
+  split itself over transactions.
+- `Backup` and `Load` hold a bounded amount of memory whatever the size
+  of the store, and `Backup` fails on a value Badger cannot read.
+- `CollectMetrics` reads no key: the sizes are bytes on disk (allocated
+  blocks) and `NumKeys` is an estimate from the tables' index. A size
+  that looked like 2 GiB for an empty store is now what `du` says.
+- `StartGC` stops when the store is closed.
+
+Nothing to migrate: a store written by v0.5.0 opens as it is.
+
+#### 3. natsapi: a caller that leaves cancels the request
+
+- A caller that stops reading before the end (its context ends, it times
+  out, it closes the body, it refuses a reply) publishes a cancel on
+  `natsapi.CancelSubject(service)` (`api.{service}.CANCEL`). The handler's
+  `r.Context()` ends and `Write` returns `context.Canceled`. A handler that
+  does work after the client left should check the context.
+- A JWT with a narrow publish allow list needs `api.{service}.CANCEL` to
+  cancel. `user.ReadOnlyAPIPermissions` and
+  `user.AgentSessionPublishSubjects` add it; without it the server refuses
+  the cancel, logs a publish violation, and the call runs to its end as
+  before.
+- A cancel that reaches a service before its request still ends that
+  request: the handler does not run, and the request line shows status
+  499 with `canceled=true`. `Transport.RoundTrip` returns the context's
+  error, and publishes nothing, for a request whose context has already
+  ended.
+- A GET or HEAD may reach a handler twice when the caller's connection
+  reopens while it waits: GET handlers must stay free of side effects.
+- A reply message out of sequence ends the body with `natsapi.ErrSequence`.
+- New exported names: `natsapi.CancelSubject`, `natsapi.ErrSequence`.
+
+#### 4. Agents and hosts
+
+- `host.Agent` renews its own JWT. A host started with `Agent.Start` from
+  a configuration that carries `jwt_expires_at` renews the JWT at half of
+  its remaining lifetime with `POST /api/v1/agents/renew`, its bearer and
+  a proof of its seed (`host.RenewProof`, the function the `agent`
+  package also sends), then moves its NATS connection to the new JWT;
+  after a failure it tries again every minute. It renews at the
+  configuration's `admin_url`, or else at its `https` transport; a
+  configuration with neither is not renewed, and the agent logs a
+  warning. A configuration without `jwt_expires_at` runs as before.
+  `StartWith` does not renew: its caller (the `agent` package) keeps the
+  JWT current. Read the current JWT with `Agent.JWT()`, not from `Config`,
+  while the agent runs.
+- Agent and node certificates are issued for client authentication alone
+  (`pki.Intermediate.NewClientCertificate`, `CertificateOptions.ClientOnly`).
+  No leaf certificate carries `CertSign` any more; only a certificate
+  authority does. Certificates issued before stay valid until they
+  expire. A product that served TLS with an agent's certificate must
+  issue a server certificate for that.
+- `agent`: the product section read is bounded at 5 s, and a failed read
+  is retried after `DefaultRunRetry` even when a section is already known.
+- `ApplyManagedAgent` writes, logs and announces nothing when the agent is
+  unchanged.
+
+#### 5. The queue takes the identity store
+
+`queue.NewQueueServer(o, opts...)` takes `queue.WithIdentities(adminServer.Store())`.
+With it, the queue API refuses a token without an expiry, one whose
+identity is not on record, and one issued before the identity's sessions
+were revoked. `AddHandlers` (called by `Start`) now keeps the server's
+`Auth` (`QueueServer.Auth()`) instead of making a new one, so trusted
+accounts added to it before `Start` stay trusted. Pass the option
+wherever you build a queue server; without it the check is signature,
+issuer, lifetime and trusted account alone.
+
+#### 6. Documentation sessions follow revocation
+
+Give `docsite.HandlerOptions.Users` (`adminServer.Store()`, or the
+`IdentityLookup` your `Auth` uses). With it the default check refuses a
+token without an expiry, an identity not on record and a token issued
+before the identity's `tokens_valid_after`, and a documentation session
+ends at the next request once revoke-sessions (or a password change)
+passes its start. A custom `Validate` may set `Identity.IssuedAt`; left
+zero, the session's start is when it was established.
+
+#### 7. Service sessions, claims and tests
+
+- `admin.NewServiceSessionByID(accountID, serviceName)` is a session for
+  an account known by its ID; it never makes an account, fails when none
+  has the ID, and its renewals fail once the account is deleted
+  (`NewServiceSession` by name still makes the account on first use).
+- A process that does not run `StartCollectors` calls
+  `adminServer.StartClaimsPush(admin.CollectorOptions{Application,
+  ControllerURL, PrivateKey, Certificate, CA})` once its controller runs.
+  The admin then keeps a connection of its own in the system account
+  (service `claims_push`) and pushes the queued account JWTs on it: at
+  once, when the connection comes back, and every minute while any stay
+  queued, revocations included. `Close` stops it. A process that runs the
+  collectors does not call it.
+- `admin.SetLifetimesForTest(service, host)` shortens
+  `admin.ServiceJWTLifetime` and `admin.HostJWTLifetime` (variables now,
+  for tests only); call it before the admin server starts and call the
+  function it returns after everything has closed (`t.Cleanup`). A
+  `ServiceSession` then renews at half the lifetime; with 4 s the first
+  renewal comes after about 2 s.
+- Tests that create users with passwords set
+  `user.PasswordHashCost = bcrypt.MinCost` in a `TestMain`; the product's
+  cost stays `user.DefaultPasswordHashCost` (12).
+
+#### 8. Sign-in through Google or OIDC by POST
+
+`POST /api/v1/oauth/google/authorize` and
+`POST /api/v1/oidc/{slug}/authorize` take `{"invite_token", "return_to"}`
+in the body and answer `{"url"}`; navigate to it. The GET forms still
+answer in v0.40.0, deprecated, and answer 410 from v0.41.0. The admin
+console and `@bboxsys/ui` call the POST (`googleAuthorize`,
+`oidcAuthorize`, `beginSignIn`). A product console that links to
+`GET /api/v1/oidc/{slug}/authorize?invite_token=...` or calls the GET
+Google route moves to the POST before v0.41.0. An OIDC callback returns
+to `return_to` with the session in the fragment; `takeSignInFragment`
+reads it ([the kit's guide](../ui/docs/DEVELOPER.md#sign-in-through-an-identity-provider)).
+
+#### 9. Logs and AI usage reads
+
+- `GET /api/v1/ai/usage/runs` answers `more` beside `records` and
+  `total`.
+- `group` of `GET /api/v1/ai/usage/summary` takes up to 8 comma-separated
+  fields, with the new `operation`, `provider` and `sender`. Each group
+  gains `values`, `first_at` and `last_at`.
+- `AIUsageStore` gains `RunsPage`, `CountRuns`, `ParseAIUsageGroups` and
+  `Close`; `Runs` and `Summary` keep their signatures. It implements
+  `usage.QueuedLocal`: a Recorder hands it each record through
+  `QueueRecord`, so `RecordRun` does not wait for its write, and every
+  read sees what was queued before it.
+- `ai.Usage.ThinkingTokens` and `ai.RunRecord.Estimated` are new
+  (omitempty).
+- The usage collector refuses a record whose id time and `at` are more
+  than a minute apart (reason `decode`).
+- `ai_usage.db` syncs each commit and has a 16 MiB block cache.
+- The embedded NATS server now logs warnings and errors through the
+  controller's logger (component `nats-server`), capped at 10 lines a
+  second once ready. Expect `authentication error` and
+  `Publish Violation` lines where there were none.
+
+#### 10. HTTP servers and the client address
+
+- `clientip.SetTrustForwardedFor` is gone.
+  `clientip.SetTrustedProxies([]netip.Prefix)` names the proxies in front
+  of the process; none are trusted by default, so the address is the
+  connection's peer. From a trusted peer, X-Forwarded-For is walked from
+  the right and the first untrusted entry is the client. Behind a reverse
+  proxy, call `SetTrustedProxies` at start with its networks, or every
+  user shares the proxy's bucket at sign-in.
+- Every server `server.NewServer` makes sets `ReadHeaderTimeout`
+  (`server.ReadHeaderTimeout`, 10 s, the TLS handshake included); a
+  product's own `http.Server` should set the same.
+
+#### 11. The model gateway
+
+- The caller's grant is checked before the request body is read. Each
+  identity has at most `budget.max_in_flight` calls in flight (default 8),
+  past which the answer is 429 `too_many_in_flight` with `Retry-After: 1`
+  and `X-Should-Retry: true`. A request body that sends nothing for 30 s
+  is answered 408.
+- A chat or messages body that names its model more than once is a 400;
+  `models` and `route` are a 400 on a chat alias of an upstream that sends
+  the provider policy.
+- Upstream clients do not follow redirects: a 3xx is a 502 and does not
+  try the fallback.
+- A streamed line is at most 8 MiB. A stream left after its last content
+  is read on to its usage for at most 60 s; any other call that ends
+  without usage is charged an estimate, recorded with `estimated: true`.
+- A configuration whose fallback sends a looser data policy than its
+  alias is refused. Set `fallback_policy = "account"` on the alias to
+  accept it.
+- Unpriced aliases now include openai_compatible upstreams that send no
+  provider policy, and `NewServer` warns of them. An alias that is free on
+  purpose sets `prices.request = "0"`. New prices: `web_search` and
+  `us_factor`.
+- On Bedrock and Vertex the anthropic-beta values now reach the cloud in
+  the body's `anthropic_beta`. A body `anthropic_beta` that is not an
+  array of strings answers 400.
+- `Options.GrantBudgets` gives static grants a budget (`budget_source`
+  `static`). `PutManagedGrant` writes nothing when the grant is unchanged.
+- `gateway.db` syncs every commit.
+
+#### 12. Vector index: bulk loads, unchanged vectors, snapshots
+
+`vector.BeginBulk(ix, n)` loads an empty index from vectors appended one
+at a time: `Append` normalizes the caller's buffer in place and copies it
+once, and `Finish` builds the graph (`vector.ErrBulk` if the index was
+written meanwhile). A loader that collected every vector for one
+`AddBatch` can move to it and hold the vectors once instead of three
+times. `HNSW` now leaves a vector the id already holds as it is, so
+`Stats().Tombstones` and rebuilds count only real changes. `HNSW.Save` no
+longer holds writes for the length of the write: a snapshot is the index
+as it was when `Save` began, apart from links to vectors added since,
+which it leaves out. No code change is required.
+
+#### 13. The kit 0.40.0
+
+All additive. The types follow the routes above (`AIUsageGroup.values`,
+`first_at`, `last_at`; `AIUsageRunsPage.more`; `thinking_tokens`,
+`estimated`; the gateway's `unpriced`, `fallback_policy`, `web_search`,
+`us_factor` and budget source `static`; `SignInAuthorizeRequest`,
+`SignInAuthorizeResponse`). `lib/signin.ts` is the sign-in by POST
+(item 8), `lib/usage.ts` folds a summary grouped by several fields
+(`usageGroupParam`, `foldUsageGroups`, `sumUsageGroups`), and a
+`DataTable` column may carry a header tooltip (`title`). The admin
+document marks `x-ai-read-only: false` on every GET the assistant is
+denied, so the kit's `ApiExplorer` in `readOnly` greys those reads.
+
+### Testing the v0.40.0 upgrade
+
+- Start once on a copy of your data: find `admin store: sealed at rest`,
+  sign in, and read a secret.
+- Restore your backup into an empty directory once, as a downgrade
+  would, and keep it until the new build has run a while: it is the only
+  way back.
+- Call each service over NATS through the `Transport`, leave a call
+  before its end, and find `canceled=true` in the service's request line.
+- Renew every agent once and find `outcome=renewed`.
+- Delete a test account and see its tokens answer 401 at once.
+- Sign in with Google and with an OIDC connection from an invitation.
+- Behind a proxy, sign in from two addresses and see two buckets.
 
 ## Before you start
 
@@ -47,11 +369,12 @@ Contents:
    npm run build
    ```
 
-5. Plan to upgrade every process that talks to another over NATS, and
-   every agent, before v0.40.0. v0.39.0 still accepts what older peers
-   send in three places (natsapi replies without a token, log and usage
-   messages on the old subjects, an agent's renewal without a proof);
-   v0.40.0 will not.
+5. Upgrade every process that talks to another over NATS, and every
+   agent, to v0.39.0 before the hub goes to v0.40.0. v0.39.0 still
+   accepts what older peers send in three places (natsapi replies without
+   a token, log and usage messages on the old subjects, an agent's
+   renewal without a proof); v0.40.0 does not ([What v0.40.0
+   refuses](#what-v0400-refuses)).
 
 ## v0.39.0
 
@@ -100,6 +423,8 @@ What this means for you:
   connection in the system account and call
   `adminServer.PushAccountClaims(nc)` once it is up, then again every
   minute or so: accounts whose push fails stay queued for the next call.
+  From v0.40.0, `adminServer.StartClaimsPush` does this for you
+  ([v0.40.0, item 7](#7-service-sessions-claims-and-tests)).
 
 ### Checklist
 
@@ -179,10 +504,10 @@ Also:
 - `user.UserBase.MintToken(kp, ttl)` mints a JWT with an expiry from a
   record's key, roles and permissions, if you mint your own.
 
-Test: `admin.ServiceJWTLifetime` and `admin.HostJWTLifetime` are
-constants and the renewal's timing is not exported, so a product cannot
-run a renewal with a short lifetime in its own tests; the platform's
-tests cover the renewal itself. Test what is yours: that every client is
+Test: in v0.39.0 `admin.ServiceJWTLifetime` and `admin.HostJWTLifetime`
+are constants, so a product cannot run a renewal with a short lifetime in
+its own tests; from v0.40.0 `admin.SetLifetimesForTest` shortens them
+([v0.40.0, item 7](#7-service-sessions-claims-and-tests)). Test what is yours: that every client is
 attached to a session (`Attach`), that `Credentials().Expires` is set,
 and that every session is closed before the admin server. In a running
 process, look for the `service session renewal` line with
@@ -352,8 +677,8 @@ initials; a record that already has a `picture` keeps it.
 | `POST /api/v1/invitations/{token}/accept` | `POST /api/v1/invitations/redeem` with `{"token", "email", "password", "firstname", "lastname"}` |
 | `DELETE /api/v1/invitations/{token}` | `DELETE /api/v1/invitations/{invitation}`, where `{invitation}` is the invitation's id |
 
-The two old routes still answer, with `Deprecation: true`, and go in
-v0.40.0. The lookup's answer holds no token. Change an invitation page to
+The two old routes still answer, with `Deprecation: true`; from v0.40.0
+they answer 410. The lookup's answer holds no token. Change an invitation page to
 read the token from its link and post it.
 
 #### 6. Sign-in is limited and locks
@@ -368,9 +693,11 @@ read the token from its link and post it.
 - CORS answers expose `Retry-After`, so a console on another origin can
   read it.
 
-The client address is `clientip.FromRequest`'s. Behind a reverse proxy,
-keep `X-Forwarded-For` trusted (`clientip.SetTrustForwardedFor`, true by
-default), or every user shares the proxy's bucket.
+The client address is `clientip.FromRequest`'s. From v0.40.0 nothing
+believes X-Forwarded-For by default: behind a reverse proxy, name it with
+`clientip.SetTrustedProxies` ([v0.40.0, item
+10](#10-http-servers-and-the-client-address)), or every user shares the
+proxy's bucket.
 
 The kit's `LoginCard` shows the wait. Elsewhere, read
 `HttpError.retryAfter`.
@@ -401,8 +728,8 @@ a form can ask for the secret before it sends.
   on every reply and body pull; either side drops a message with another
   token.
 - In v0.39.0 a message without a token is still taken, from a peer older
-  than the token, until one with the token has arrived. v0.40.0 will
-  require it: upgrade every caller and every service before then.
+  than the token, until one with the token has arrived. v0.40.0 requires
+  it: upgrade every caller and every service before then.
 - A connection whose inbox prefix (`messenger.ClientOptions.InboxPrefix`)
   is not under `_INBOX` cannot call over natsapi.
 - The discovery verbs (`$SRV.PING`, `$SRV.INFO`, `$SRV.STATS`) are
@@ -427,14 +754,15 @@ service's request line has no `reason=reply`.
   `logger.AttachPublisher(mc, ...)` and a `*messenger.Client` there is
   nothing to change.
 - A publisher of your own (a wrapper around the client) must have a
-  `PublicKey() string` method, or it publishes on the old subjects.
+  `PublicKey() string` method, or it publishes on the old subjects
+  (v0.39.0) or not at all (v0.40.0).
 - Every JWT with a publish allow list has its `sys.log.*` and `sys.ai.*`
   entries replaced by the identity's own subjects
   (`user.OwnPublishSubjects`). A user's JWT without an allow list is
   denied `sys.log.>` and `sys.ai.>`.
 - The collectors still accept the old subjects (`sys.log.{service}`,
   `sys.ai.usage.{instance}`) in v0.39.0, from an identity allowed to
-  publish there; a later release drops them.
+  publish there; v0.40.0 drops them.
 
 The collectors now decide what is stored, not the publisher: the
 arrival account and the subject's key become the entry's `account` and
@@ -540,9 +868,11 @@ of some groups; an index holds at most `bm25.MaxGroups` (65,535).
   JWT that expires after `admin.HostJWTLifetime` (24 hours), with
   `jwt_expires_at`; before, it got the stored JWT, which did not expire.
   The `agent` package's command renews it. A host that runs `host.Agent`
-  from such a configuration on its own does not: renew with
-  `POST /api/v1/agents/renew` before `jwt_expires_at`, or move it to the
-  `agent` package (`agent.Execute`, `register` or `pair`). A host still on
+  from such a configuration on its own does not renew it in v0.39.0. From
+  v0.40.0, `host.Agent.Start` renews it itself ([v0.40.0, item
+  4](#4-agents-and-hosts)); before that, renew with
+  `POST /api/v1/agents/renew` before `jwt_expires_at`, or move the host to
+  the `agent` package (`agent.Execute`, `register` or `pair`). A host still on
   the stored JWT from before the upgrade is refused 24 hours and a minute
   after the first start; register it again.
 - The `agent` package's command (`agent.NewCommand`, or `agent.Execute`)
@@ -562,8 +892,8 @@ of some groups; an index holds at most `bm25.MaxGroups` (65,535).
   admin server on an internal PKI given with `--ca-file`.
 - A renewal by bearer (`POST /api/v1/agents/renew`) carries a fresh proof
   of the agent's seed as its body, over HTTPS and NATS. The v0.39.0 admin
-  ignores it; a later release requires it. Upgrade agents (the `agent`
-  package) before the admin server goes past v0.39.0.
+  ignores it; v0.40.0 requires it. Upgrade agents (the `agent` package)
+  before the admin server goes past v0.39.0.
 - An agent's session JWT may publish to the admin API only on the subjects
   of its own routes (`user.AgentSessionPublishSubjects`), and its logs on
   `sys.log.agent.{publicKey}`.
@@ -826,7 +1156,7 @@ another origin shows it blocked in the browser's console.
 | 401 for a token that verifies, in a process with the admin store | The token has no expiry, its identity is gone, or it was issued before the identity's sessions were revoked | Mint a new token; see [item 3](#3-the-bearer-check-asks-the-identity-store) |
 | 403 for an agent or a service on an admin route | The role wrappers let through users on record only | Let a user do it, or give the agent what it needs another way ([item 2](#2-the-role-wrappers-let-through-users-on-record-only)) |
 | 403 for every caller of a `RequireAdmin` route in your own service | That `Auth` has no store | Pass the admin store, or use `Bearer` and decide in the handler |
-| 429 or 403 `account locked` at sign-in | The per-address limit or the user's lock | Wait for `Retry-After`, or unlock the user. Behind a proxy, check that `X-Forwarded-For` is trusted |
+| 429 or 403 `account locked` at sign-in | The per-address limit or the user's lock | Wait for `Retry-After`, or unlock the user. Behind a proxy, list it in `clientip.SetTrustedProxies` |
 | 400 with `fields` when saving a credential | The edit moves where the secret is sent | Send the secret with the edit ([item 7](#7-moving-a-stored-secret-needs-the-secret)) |
 | natsapi calls time out; the service logs `reason=reply` | The reply subject is not an `_INBOX.` inbox | Call through `natsapi.Transport`, or reply to an inbox; keep `InboxPrefix` under `_INBOX` |
 | The Logs page is empty for a service, or usage is missing | Its publisher has no key and its JWT allows only per-key subjects, or a user's JWT is publishing | Publish through a `*messenger.Client`, or give your publisher `PublicKey() string` ([item 9](#9-logs-and-ai-usage-go-on-per-key-subjects)) |
@@ -846,3 +1176,12 @@ another origin shows it blocked in the browser's console.
 | A TypeScript error on `user.seed`, `user.token` or `account.seed` | The kit's types no longer have them | Remove the read; use a credentials route |
 | A new federated user has no avatar | The provider's picture is no longer copied | Show `profile_photo`, else initials |
 | A page that changed a password gets 401 on its next call | A password change ends every session | Use `changePassword` from the session store, then sign in |
+| natsapi calls answer 400 `missing X-Reply-Token`, or end with `natsapi.ErrReplyToken` (v0.40.0) | A peer older than the token | Upgrade it, or set `X-Reply-Token` in raw requests ([What v0.40.0 refuses](#what-v0400-refuses)) |
+| An agent's renewal answers 401 `renewal refused` (v0.40.0) | It renewed by bearer alone, or it is a kubernetes agent | Upgrade the agent to v0.39.0 or later; a kubernetes agent signs in again |
+| The admin server does not start: `sealed values without the seal marker`, `the key does not open this store`, or a missing key file (v0.40.0) | The store is sealed and its key file is missing or another store's | Put back the key file that sealed it; never make a new one |
+| An earlier build cannot read the admin store (v0.40.0) | The first start sealed it at rest | Restore the backup taken before the upgrade into an empty directory |
+| A handler sees its context end before it answered (v0.40.0) | Its caller left and the call was canceled | Stop work on `r.Context().Done()` |
+| `Publish Violation` for `api.{service}.CANCEL` in the controller's log (v0.40.0) | The caller's allow list lacks the cancel subject | Add `natsapi.CancelSubject(service)` to it |
+| 429 `too_many_in_flight` from the gateway (v0.40.0) | The identity has `budget.max_in_flight` calls running | Retry after a second, or raise `budget.max_in_flight` |
+| The gateway does not start: `fallback sends a looser data policy` (v0.40.0) | An alias's fallback is held to the alias's data policy | Fix the fallback, or set `fallback_policy = "account"` |
+| Every sign-in shares one limit behind a proxy (v0.40.0) | X-Forwarded-For is no longer believed by default | `clientip.SetTrustedProxies` with the proxy's networks |

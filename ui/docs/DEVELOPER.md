@@ -18,6 +18,7 @@ built on the platform.
 - [Theme (@bboxsys/ui/theme.css, tokens, useTheme, ThemeToggle)](#theme)
 - [Session store (createSessionStore)](#session-store)
 - [LoginCard](#logincard)
+- [Sign-in through an identity provider (lib/signin)](#sign-in-through-an-identity-provider)
 - [ServiceApiExplorer](#serviceapiexplorer)
 - [Admin API types (types/admin)](#admin-api-types)
 - [API token authentication (lib/apitokenAuth, ApiTokenAuthFields)](#api-token-authentication)
@@ -460,6 +461,29 @@ and a 403 (a locked account) say how long to wait, read from
 `Retry-After`. Without that header, a 403 keeps the locked-account message
 that sends the user to an administrator. It shows `session.endpoint('login_service')` under the form.
 
+## Sign-in through an identity provider
+
+Sign-in through Google or an OIDC connection is `lib/signin.ts`.
+`googleAuthorize(base, body?)` and `oidcAuthorize(base, slug, body?)`
+POST `/api/v1/oauth/google/authorize` and `/api/v1/oidc/{slug}/authorize`
+with `{invite_token?, return_to?}` and answer `{url}`. An invitation token
+goes in the body, never in a URL. `beginSignIn(res, nonce?)` accepts only
+an absolute http(s) address, records in sessionStorage
+(`SIGN_IN_STATE_KEY`) that this tab started a sign-in (the address's
+`state`, the nonce of an OIDC `return_to`, and the time; the record lasts
+`SIGN_IN_TTL_MS`, 15 minutes), and returns the address to navigate to.
+Google returns to the app's OAuth callback page with `code` and `state`;
+compare `state` with `pendingSignIn()`. An OIDC sign-in sends `return_to`
+as `signInReturnTo('/oauth/callback', newSignInNonce())` and passes the
+same nonce to `beginSignIn`; the connection returns to `return_to` with
+`#session=` (unpadded base64url JSON of a `LoginResponse`) or
+`#oidc_error=`. The callback page calls `takeSignInFragment(location.hash,
+location.search)`: it ends the pending sign-in and takes a `#session=`
+only when the query's `signin` matches the pending nonce
+(`readSignInFragment(hash)` is the parse alone). Anything else is "not
+started here", and an `#oidc_error=`'s text is never shown: a link can
+carry any fragment.
+
 ## ServiceApiExplorer
 
 ```vue
@@ -489,6 +513,24 @@ credentials file comes only from `POST users/me/credentials` or
 `PublicInvitation` (the `invitations/lookup` answer) has no token.
 `LogEntry` carries the collector's `account`, `sender` and `truncated`.
 Usage records, heartbeats and instances carry `sender`.
+
+From 0.40.0: `AIUsageGroupBy` adds `operation`, `provider` and `sender`;
+`AIUsageGroup` carries `values` (each field asked, "" when a record has
+none), `first_at` and `last_at`; `AIUsageRunsPage` carries `more`;
+`AIUsage` carries `thinking_tokens` (part of `output_tokens`) and
+`AIUsageRecord` `estimated`. `GatewayPrices` adds `web_search` and
+`us_factor`, `GatewayAlias` `unpriced` and `fallback_policy`, and
+`GatewaySpend.budget_source` may be `static`. `OIDCPublicConfig` is `GET
+/api/v1/oidc/config`; `SignInAuthorizeRequest` and
+`SignInAuthorizeResponse` are the bodies of the two authorize routes.
+
+### Usage summary helpers
+
+`usageGroupParam(group)` builds the summary's `group` parameter (one
+field or up to 8, each once). `foldUsageGroups(groups, field)` turns a
+read grouped by several fields into the rows of one field, sorted as the
+admin sorts them. `sumUsageGroups(groups)` is the whole.
+`addUsageTotals`, `emptyUsageTotals` and `emptyUsage` are the parts.
 
 `IdentityName` (with `IdentityKind`) is one entry of `GET
 /api/v1/identity-names`: what a stored identity (a user's store id or a
@@ -750,6 +792,7 @@ interface Column<T> {
   class?: string
   sortable?: boolean
   value?: (row: T) => string | number | undefined   // used for search, sort, and default cell text
+  title?: string   // the header's tooltip
 }
 ```
 
@@ -1147,7 +1190,8 @@ is dropped.
 The result badge and the documented responses show the standard reason
 phrase beside each status code (`200 OK`, `412 Precondition Failed`), from
 `httpStatusText(code)`, which the kit exports for an app that renders status
-codes of its own; it returns `''` for a code it does not know. A documented
+codes of its own; it returns `''` for any key that is not a status it
+knows, including inherited object keys. A documented
 description that merely repeats the phrase is not shown twice.
 
 ## Assistant
