@@ -1352,6 +1352,7 @@ mc, _ := messenger.NewClient(&messenger.ClientOptions{
     SystemRoots,                      // trust the system roots besides CA
     PingInterval, MaxPingsOut,        // notice a dead connection (zero: nats.go's)
     MaxReconnects, ReconnectWait,     // reconnects before it closes (zero: 600, 1 s)
+    ReconnectForever,                 // never close: then every 30 s, auth refusals included
 })                                    // Certificate/PrivateKey may be empty (WebSocket)
 mc.Connect()                          // FATAL (exits) on failure
 mc, err := messenger.Dial(opts)       // one attempt, the error answered (choosing a transport)
@@ -1370,7 +1371,11 @@ Reconnect: retry-on-failed-connect (`NewClient`), 1 s between attempts,
 at most 600 (ten minutes), then the connection closes. `MaxReconnects`
 and `ReconnectWait` change both; the agent sets three, and a ping every
 20 s with two outstanding at most, so it moves to another transport
-within a minute or so.
+within a minute or so. `ReconnectForever` never closes the connection:
+after those tries it tries every `ReconnectForeverWait` (30 s), and a
+refused authorization does not end it; a `host.Agent` whose JWT is
+renewed sets it, so a renewal after an outage past the JWT's expiry
+reconnects it.
 
 ---
 
