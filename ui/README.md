@@ -41,6 +41,8 @@ npm install vue pinia @vueuse/core @lucide/vue reka-ui clsx \
 `@astrojs/starlight` is an optional peer, needed only for a documentation
 site.
 
+Upgrading from 0.22: see the [upgrade guide](https://github.com/bboxsys/platform/blob/main/docs/UPGRADING.md).
+
 ## Setup
 
 The kit expects Tailwind v4 with `tw-animate-css` and `shadcn-vue` in your

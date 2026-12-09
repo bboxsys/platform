@@ -102,6 +102,9 @@ The kit is released with the platform Go module, under the same version:
 3. In each consumer, bump `@bboxsys/ui` in package.json, run
    `npm install`, and build.
 
+What a consumer changes from 0.22 to 0.39.0 is in the platform's
+[upgrade guide](../../docs/UPGRADING.md).
+
 `version` in `ui/package.json` is informational between releases; the tag
 is authoritative. Keep changes backward compatible within a minor line.
 

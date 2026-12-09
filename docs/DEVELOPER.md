@@ -7,6 +7,8 @@ The API contract and integration recipes for `github.com/bboxsys/platform`
 only from the command that hosts the admin server; a process that only
 serves a SPA needs just `server` for SPAHandler.
 
+Moving a product from an earlier release: [UPGRADING.md](UPGRADING.md).
+
 Contents:
 1. [Authenticating a service (admin/client)](#1-authenticating-a-service-adminclient)
 2. [The base HTTP server (server)](#2-the-base-http-server-server)
