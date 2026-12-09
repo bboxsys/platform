@@ -236,3 +236,85 @@ func TestManagedAgentPermissions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, stored.Permissions)
 }
+
+// TestApplyManagedAgentUnchangedWritesNothing: an apply equal to the record
+// stored writes no record (a write seals the seed again under a new nonce),
+// logs no "managed agent applied" line and sends no notice, and still
+// answers the state; a change writes, logs and announces once.
+func TestApplyManagedAgentUnchangedWritesNothing(t *testing.T) {
+	f := newVaultFixture(t)
+	srv := startTestNATS(t)
+	mc, err := messenger.NewClientFromConn(natsConnect(t, srv), "test", "collector")
+	require.NoError(t, err)
+	f.as.collectors = &Collectors{adminServer: f.as, clients: map[string]*messenger.Client{f.tenant: mc}}
+	notices := make(chan *nats.Msg, 8)
+	sub, err := natsConnect(t, srv).ChanSubscribe("agents.config.>", notices)
+	require.NoError(t, err)
+	defer sub.Unsubscribe()
+	time.Sleep(50 * time.Millisecond)
+	countNotices := func() int {
+		n := 0
+		for {
+			select {
+			case <-notices:
+				n++
+			case <-time.After(200 * time.Millisecond):
+				return n
+			}
+		}
+	}
+	// Log lines reach the capture asynchronously.
+	applied := func() int { return strings.Count(f.logs.all(), "managed agent applied") }
+	appliedIs := func(n int, why string) {
+		t.Helper()
+		require.Eventually(t, func() bool { return applied() == n }, 2*time.Second, 10*time.Millisecond, "%s: %d lines", why, applied())
+	}
+	stored := func() map[string]string { return sealedValues(t, f.as.Store().Store) }
+
+	m := ManagedAgent{AccountID: f.tenant, Name: "pod", ManagedBy: "BrianAgent brian/pod", Kind: AgentKindKubernetes,
+		Roles: []string{user.RoleUser}, Secrets: []string{"db", "api"}, Config: json.RawMessage(`{"tasks":[]}`),
+		Permissions: &user.NATSPermissions{PublishAllow: []string{"api.knowledge_server.>"}}}
+	first, err := f.as.ApplyManagedAgent(m)
+	require.NoError(t, err)
+	appliedIs(1, "the first apply")
+	before := stored()
+
+	for i := range 3 {
+		again := m
+		again.Secrets = []string{"api", "db", "db"}
+		again.Config = json.RawMessage(`{ "tasks": [ ] }`)
+		st, err := f.as.ApplyManagedAgent(again)
+		require.NoError(t, err)
+		assert.Equal(t, first.PublicKey, st.PublicKey)
+		assert.Equal(t, first.ConfigVersion, st.ConfigVersion, "pass %d", i)
+		assert.Equal(t, []string{"api", "db"}, st.Secrets)
+	}
+	assert.Equal(t, before, stored(), "an equal apply writes no record")
+	assert.Zero(t, countNotices(), "an equal apply announces nothing")
+	assert.Equal(t, 1, applied(), "an equal apply logs nothing")
+
+	changed := m
+	changed.Config = json.RawMessage(`{"tasks":[{"name":"t"}]}`)
+	_, err = f.as.ApplyManagedAgent(changed)
+	require.NoError(t, err)
+	assert.NotEqual(t, before, stored())
+	appliedIs(2, "a changed section")
+	assert.Equal(t, 1, countNotices())
+	_, err = f.as.ApplyManagedAgent(changed)
+	require.NoError(t, err)
+	assert.Zero(t, countNotices())
+	assert.Equal(t, 2, applied())
+
+	// Each field counts: the managed_by, the kind, the secrets.
+	for name, edit := range map[string]func(*ManagedAgent){
+		"managed_by": func(m *ManagedAgent) { m.ManagedBy = "BrianAgent brian/other" },
+		"kind":       func(m *ManagedAgent) { m.Kind = AgentKindHost },
+		"secrets":    func(m *ManagedAgent) { m.Secrets = []string{"db"} },
+	} {
+		n := applied()
+		edit(&changed)
+		_, err = f.as.ApplyManagedAgent(changed)
+		require.NoError(t, err)
+		appliedIs(n+1, name)
+	}
+}
