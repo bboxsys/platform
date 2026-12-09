@@ -35,7 +35,11 @@ const (
 	HourPrefix = "ai_usage_hour:"
 	// TotalsVersionKey marks a store whose hour totals count every record
 	// it holds; its value is totalsVersion. Start counts a store without it
-	// (one written before v0.41.0) once, from its records.
+	// (one written before v0.41.0) once, from its records. The writer
+	// writes it again in each commit that stores records, so its version
+	// is that of the newest record counted: a record of a later version
+	// was stored by a version before v0.41.0 (a downgrade and back), and
+	// Start counts it.
 	TotalsVersionKey = "ai_usage_totals_version"
 	totalsVersion    = "1"
 	// OutboxFlushLimit bounds the outbox records published per heartbeat.
@@ -103,6 +107,9 @@ type Recorder struct {
 	// the update of inFlight that follows it, so that Start sees, under
 	// both locks, exactly which records its read of the hour totals holds.
 	commitMu sync.Mutex
+	// marked is set, under commitMu, once the store holds TotalsVersionKey:
+	// from then on each commit of records writes the key again.
+	marked bool
 	// written is signalled, under mu, each time the writer has committed
 	// (or failed) a batch.
 	written *sync.Cond
@@ -216,6 +223,16 @@ func NewRecorder(o RecorderOptions) (*Recorder, error) {
 		writesDone:       make(chan struct{}),
 	}
 	r.written = sync.NewCond(&r.mu)
+	var marked bool
+	err := o.Store.View(func(tx *store.Tx) error {
+		var err error
+		marked, err = tx.Has(TotalsVersionKey)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("usage: read the totals version: %w", err)
+	}
+	r.marked = marked
 	if l, ok := o.Local.(interface{ ReserveInstance(name string) }); ok {
 		l.ReserveInstance(o.Instance)
 	}
@@ -402,9 +419,10 @@ func (r *Recorder) writeRecords(batch []queuedRecord) {
 }
 
 // commit writes the items of batch at the indexes in one transaction: the
-// records, with what they add to their hours' totals, and the host's puts.
-// A conflict on an hour's totals (another Recorder on the store) is tried
-// again.
+// records, with what they add to their hours' totals, and the host's puts,
+// and TotalsVersionKey when the store is marked and the transaction holds
+// a record. A conflict on an hour's totals (another Recorder on the store)
+// is tried again.
 func (r *Recorder) commit(batch []queuedRecord, idx []int, values [][]byte, puts [][]Put) error {
 	if len(idx) == 0 {
 		return nil
@@ -418,15 +436,15 @@ func (r *Recorder) commit(batch []queuedRecord, idx []int, values [][]byte, puts
 	}
 	var err error
 	for range 3 {
-		err = r.opts.Store.DB.Update(func(txn *badger.Txn) error {
+		err = r.opts.Store.Update(func(tx *store.Tx) error {
 			for _, i := range idx {
 				if batch[i].write != nil {
 					for _, p := range puts[i] {
 						var err error
 						if p.Delete {
-							err = txn.Delete([]byte(p.Key))
+							err = tx.Delete(p.Key)
 						} else {
-							err = txn.Set([]byte(p.Key), p.Value)
+							err = tx.Put(p.Key, p.Value)
 						}
 						if err != nil {
 							return err
@@ -434,12 +452,17 @@ func (r *Recorder) commit(batch []queuedRecord, idx []int, values [][]byte, puts
 					}
 					continue
 				}
-				e := badger.NewEntry([]byte(RecordPrefix+batch[i].rec.ID), values[i]).WithTTL(r.opts.Retention)
-				if err := txn.SetEntry(e); err != nil {
+				if err := tx.PutWithTTL(RecordPrefix+batch[i].rec.ID, values[i], r.opts.Retention); err != nil {
 					return err
 				}
 			}
-			return addHours(txn, hours, r.opts.Retention)
+			if err := addHours(tx, hours, r.opts.Retention); err != nil {
+				return err
+			}
+			if r.marked && len(hours) > 0 {
+				return tx.Put(TotalsVersionKey, []byte(totalsVersion))
+			}
+			return nil
 		})
 		if !errors.Is(err, badger.ErrConflict) {
 			return err
@@ -451,19 +474,15 @@ func (r *Recorder) commit(batch []queuedRecord, idx []int, values [][]byte, puts
 // hourKey is the store key of the totals of hour h.
 func hourKey(h int64) string { return HourPrefix + strconv.FormatInt(h, 10) }
 
-// addHours adds the totals of hours to their stored totals in txn. A key
+// addHours adds the totals of hours to their stored totals in tx. A key
 // expires retention after its hour ends, with the last record it counts.
-func addHours(txn *badger.Txn, hours map[int64]*Totals, retention time.Duration) error {
+func addHours(tx *store.Tx, hours map[int64]*Totals, retention time.Duration) error {
 	for h, t := range hours {
-		key := []byte(hourKey(h))
+		key := hourKey(h)
 		var stored Totals
-		item, err := txn.Get(key)
-		switch {
-		case err == nil:
-			if err := item.Value(func(v []byte) error { return json.Unmarshal(v, &stored) }); err != nil {
-				return err
-			}
-		case !errors.Is(err, badger.ErrKeyNotFound):
+		switch err := tx.GetJSON(key, &stored); {
+		case errors.Is(err, badger.ErrKeyNotFound):
+		case err != nil:
 			return err
 		}
 		stored.merge(*t)
@@ -471,11 +490,10 @@ func addHours(txn *badger.Txn, hours map[int64]*Totals, retention time.Duration)
 		if err != nil {
 			return err
 		}
-		e := badger.NewEntry(key, v)
-		if exp := (h+1)*3600 + int64(retention/time.Second); exp > 0 {
-			e.ExpiresAt = uint64(exp)
-		}
-		if err := txn.SetEntry(e); err != nil {
+		// Badger sets the expiry from its own clock read a moment later,
+		// in whole seconds: the hour's end plus retention, to the second.
+		expires := time.Unix((h+1)*3600+int64(retention/time.Second), 0)
+		if err := tx.PutWithTTL(key, v, time.Until(expires)); err != nil {
 			return err
 		}
 	}
@@ -776,18 +794,25 @@ func readHours(txn *badger.Txn) (map[int64]*Totals, error) {
 	return hours, nil
 }
 
-// countRecords makes the hour totals of a store written before v0.41.0
-// whole, once: without TotalsVersionKey it scans the records in a read of
-// the store and adds to each hour what its records hold beyond its stored
-// totals (those of the records this version wrote, which are counted
-// already), then writes the marker, in one transaction under commitMu.
-// The writer goes on meanwhile; RecordRun never waits on the scan.
+// countRecords makes the hour totals of the store whole. Without
+// TotalsVersionKey (a store written before v0.41.0) it scans the records in
+// a read of the store and adds to each hour what its records hold beyond
+// its stored totals (those of the records this version wrote, which are
+// counted already). With the key, it reads only the records of a version
+// after the key's: each commit of records writes the key again while the
+// store is marked, so those were stored by a version before v0.41.0 since
+// the last count (a downgrade and back), and none is in an hour's totals.
+// Either way it writes what it found and the key in one transaction under
+// commitMu. The writer goes on meanwhile; RecordRun never waits on the
+// scan.
 func (r *Recorder) countRecords() error {
 	txn := r.opts.Store.DB.NewTransaction(false)
 	defer txn.Discard()
-	switch _, err := txn.Get([]byte(TotalsVersionKey)); {
+	var since uint64
+	marked := false
+	switch item, err := txn.Get([]byte(TotalsVersionKey)); {
 	case err == nil:
-		return nil
+		since, marked = item.Version(), true
 	case !errors.Is(err, badger.ErrKeyNotFound):
 		return err
 	}
@@ -797,6 +822,9 @@ func (r *Recorder) countRecords() error {
 	opts.Prefix = []byte(RecordPrefix)
 	// Each value is read once, in place: no copies made ahead.
 	opts.PrefetchValues = false
+	// The records committed with the key share its version: only those of
+	// later versions are read.
+	opts.SinceTs = since
 	it := txn.NewIterator(opts)
 	for it.Rewind(); it.Valid(); it.Next() {
 		var c recordCounts
@@ -808,12 +836,17 @@ func (r *Recorder) countRecords() error {
 		addToBucket(diff, c.At, func(t *Totals) { t.Add(rec) })
 	}
 	it.Close()
-	stored, err := readHours(txn)
-	if err != nil {
-		return err
+	if marked && records == 0 {
+		return nil
 	}
-	for h, t := range stored {
-		addToBucket(diff, time.Unix(h*3600, 0), func(d *Totals) { d.unmerge(*t) })
+	if !marked {
+		stored, err := readHours(txn)
+		if err != nil {
+			return err
+		}
+		for h, t := range stored {
+			addToBucket(diff, time.Unix(h*3600, 0), func(d *Totals) { d.unmerge(*t) })
+		}
 	}
 	for h, t := range diff {
 		if *t == (Totals{}) {
@@ -823,12 +856,13 @@ func (r *Recorder) countRecords() error {
 
 	r.commitMu.Lock()
 	defer r.commitMu.Unlock()
+	var err error
 	for range 3 {
-		err = r.opts.Store.DB.Update(func(txn *badger.Txn) error {
-			if err := addHours(txn, diff, r.opts.Retention); err != nil {
+		err = r.opts.Store.Update(func(tx *store.Tx) error {
+			if err := addHours(tx, diff, r.opts.Retention); err != nil {
 				return err
 			}
-			return txn.Set([]byte(TotalsVersionKey), []byte(totalsVersion))
+			return tx.Put(TotalsVersionKey, []byte(totalsVersion))
 		})
 		if !errors.Is(err, badger.ErrConflict) {
 			break
@@ -837,9 +871,13 @@ func (r *Recorder) countRecords() error {
 	if err != nil {
 		return err
 	}
+	r.marked = true
 	if r.opts.Logger != nil {
-		r.opts.Logger.InfoE().Str("instance", r.opts.Instance).Int("records", records).Int("hours", len(diff)).
-			Msg("usage: the stored records counted into the hour totals, once")
+		msg := "usage: the stored records counted into the hour totals, once"
+		if marked {
+			msg = "usage: records stored by an earlier version counted into the hour totals"
+		}
+		r.opts.Logger.InfoE().Str("instance", r.opts.Instance).Int("records", records).Int("hours", len(diff)).Msg(msg)
 	}
 	return nil
 }

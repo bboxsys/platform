@@ -803,7 +803,7 @@ Every instance reports what it spends; nothing has to be turned on.
   record id, so a retry never counts twice.
 - **Heartbeat.** Every 60 s (`HeartbeatInterval`) and once on start and
   close, a `usage.Heartbeat` with the version, default provider and model,
-  start time, interval, and running totals over the retained records (kept per UTC hour as records are made, in memory and in the instance's store under `ai_usage_hour:`; the heartbeat reads no record, and Start reads the hour totals, counting the records of a store from before v0.41.0 once) goes
+  start time, interval, and running totals over the retained records (kept per UTC hour as records are made, in memory and in the instance's store under `ai_usage_hour:`; the heartbeat reads no record, and Start reads the hour totals, counting the records of a store from before v0.41.0 once, and those an older version stored after a downgrade at the next start) goes
   out on `sys.ai.heartbeat.{instance}.{publicKey}`. An instance three intervals late
   is shown offline.
 - **Collector.** The admin server's per-account collectors subscribe to

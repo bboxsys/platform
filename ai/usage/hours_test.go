@@ -164,9 +164,7 @@ func TestRecorderCountsAStoreWithoutHourTotalsOnce(t *testing.T) {
 	}
 	r.Close()
 
-	// Counted once: a record put behind the Recorder's back is not counted
-	// at the next start.
-	putOldRecords(t, s, 5, now)
+	// Counted once: a later start reads the hour totals alone.
 	r2, err := NewRecorder(RecorderOptions{Instance: "svc", Store: s, Local: &fakeLocal{}, HeartbeatInterval: time.Hour})
 	if err != nil {
 		t.Fatal(err)
@@ -175,6 +173,87 @@ func TestRecorderCountsAStoreWithoutHourTotalsOnce(t *testing.T) {
 	r2.Start()
 	if got := r2.Totals().Runs; got != n {
 		t.Errorf("after a restart runs = %d, want %d", got, n)
+	}
+}
+
+// TestUsageRecordsOfADowngradeAreCountedWhereverTheySort: a store this
+// version has counted, then written by a version before v0.41.0 (records,
+// no hour totals), then opened by this version again. The next Start
+// counts the records of the downgrade, older and newer than this
+// version's, once; the records this version wrote, before Start and
+// while it runs, are not counted twice.
+func TestUsageRecordsOfADowngradeAreCountedWhereverTheySort(t *testing.T) {
+	s := newStore(t)
+	now := time.Now().UTC()
+	open := func() *Recorder {
+		t.Helper()
+		r, err := NewRecorder(RecorderOptions{Instance: "svc", Store: s, Local: &fakeLocal{}, HeartbeatInterval: time.Hour})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	one := ai.RunRecord{Turns: 1, Usage: ai.Usage{InputTokens: 1, ThinkingTokens: 2}}
+
+	putOldRecords(t, s, 300, now.Add(-2*time.Hour))
+	r := open()
+	r.Start()
+	for i := 0; i < 20; i++ {
+		r.RecordRun(context.Background(), one)
+	}
+	r.Close()
+
+	// The downgrade: records before, among and after this version's.
+	putOldRecords(t, s, 40, now.Add(-5*time.Hour))
+	putOldRecords(t, s, 30, now.Add(-time.Hour))
+	putOldRecords(t, s, 5, now.Add(time.Minute))
+
+	r = open()
+	for i := 0; i < 3; i++ {
+		r.RecordRun(context.Background(), one) // before Start
+	}
+	r.Start()
+	for i := 0; i < 7; i++ {
+		r.RecordRun(context.Background(), one)
+	}
+	const want = 300 + 20 + 40 + 30 + 5 + 3 + 7
+	if got := r.Totals(); got.Runs != want || got.Usage.ThinkingTokens != 2*want {
+		t.Errorf("totals after the downgrade = %d runs, %d thinking; want %d, %d", got.Runs, got.Usage.ThinkingTokens, want, 2*want)
+	}
+	r.Close()
+	if got := storedHours(t, s); got.Runs != want {
+		t.Errorf("stored hour totals = %d runs, want %d", got.Runs, want)
+	}
+
+	r = open()
+	defer r.Close()
+	r.Start()
+	if got := r.Totals().Runs; got != want {
+		t.Errorf("at the next start runs = %d, want %d: counted once", got, want)
+	}
+}
+
+// TestRecorderWritesCountInTheStoresKeys: the writer commits through the
+// store, so the store's key estimate counts the records and hour totals
+// while Badger holds them in memory tables (0080).
+func TestRecorderWritesCountInTheStoresKeys(t *testing.T) {
+	s := newStore(t)
+	r, err := NewRecorder(RecorderOptions{Instance: "svc", Store: s, Local: &fakeLocal{}, HeartbeatInterval: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Start()
+	for i := 0; i < 50; i++ {
+		r.RecordRun(context.Background(), run(1, ""))
+	}
+	r.Close()
+	m := s.CollectMetrics()
+	if m.NumTables != 0 {
+		t.Skipf("Badger wrote %d tables; the test needs every key in memory tables", m.NumTables)
+	}
+	// 50 records, one hour's totals (two when the hour turned), the key.
+	if m.NumKeys < 52 {
+		t.Errorf("num_keys = %d with every key in memory tables, want at least 52", m.NumKeys)
 	}
 }
 

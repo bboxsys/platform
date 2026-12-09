@@ -76,9 +76,10 @@ again:
   store) counts the records it holds into hour totals
   (`ai_usage_hour:{hour}`, marked by `ai_usage_totals_version`): about
   2 s at 100,000 records, 15 to 20 s at a million. Later starts read at
-  most the retention window's hour keys, about 20 ms. Going back to
-  v0.40.0 and forward again leaves the records v0.40.0 wrote in between
-  out of the heartbeat totals until they expire.
+  most the retention window's hour keys, about 20 ms. Records written
+  by v0.40.0 after v0.41.0 (a downgrade and back) are counted at the
+  next start: each commit of records writes the marker again, and a
+  start reads only the records of later versions.
 
 ### Checklist
 
