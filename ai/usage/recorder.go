@@ -692,10 +692,11 @@ func (r *Recorder) load() {
 		}
 	}
 	r.buckets = inFlight
+	now := r.now()
 	r.mu.Unlock()
 	r.commitMu.Unlock()
 
-	hours, err := readHours(txn)
+	hours, err := readWindow(txn, now, r.opts.Retention)
 	txn.Discard()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -712,7 +713,40 @@ func (r *Recorder) load() {
 	}
 }
 
-// readHours reads the hour totals in txn.
+// windowGets is the most hours readWindow reads one by one.
+const windowGets = 2000
+
+// readWindow reads the hour totals in txn that Totals can count at now:
+// the hours of the retention window, and the next one. It gets each by its
+// key, which never reads a key's older versions (the writer writes an
+// hour's key at each commit, and the versions stay until a compaction),
+// so it takes the same time whatever the number of commits. A window of
+// more than windowGets hours is read with readHours.
+func readWindow(txn *badger.Txn, now time.Time, retention time.Duration) (map[int64]*Totals, error) {
+	last := now.Unix() / 3600
+	first := now.Add(-retention).Unix()/3600 - 1
+	if last-first > windowGets || first > last {
+		return readHours(txn)
+	}
+	hours := map[int64]*Totals{}
+	for h := first; h <= last+1; h++ {
+		item, err := txn.Get([]byte(hourKey(h)))
+		if errors.Is(err, badger.ErrKeyNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		var t Totals
+		if err := item.Value(func(v []byte) error { return json.Unmarshal(v, &t) }); err != nil {
+			return nil, err
+		}
+		hours[h] = &t
+	}
+	return hours, nil
+}
+
+// readHours reads every hour's totals in txn, walking the prefix.
 func readHours(txn *badger.Txn) (map[int64]*Totals, error) {
 	hours := map[int64]*Totals{}
 	opts := badger.DefaultIteratorOptions
