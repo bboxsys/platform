@@ -1,0 +1,112 @@
+package vector
+
+import (
+	"errors"
+	"fmt"
+)
+
+// Bulk loads an empty index one vector at a time, without holding the
+// vectors anywhere but in the index's own arrays. It is the way to build
+// an index from records read one by one: the caller decodes each vector
+// into one buffer, appends it and reuses the buffer.
+//
+// The vectors are kept aside until Finish, which builds the graph once
+// and puts them in the index; until then the index stays empty and
+// searches find nothing new. A Bulk is used from one goroutine. Dropping
+// it without Finish leaves the index as it was.
+type Bulk interface {
+	// Append stores vec under id, replacing what an earlier Append gave
+	// id. It normalizes vec in place and copies it into the index's own
+	// arrays; vec is the caller's again on return. A vector of the wrong
+	// dimension or that cannot be normalized is refused with ErrDim or
+	// ErrVector, left as it was, and the Bulk goes on.
+	Append(id string, vec []float32) error
+	// Finish builds the graph, when the index keeps one at this size, and
+	// puts the vectors in the index. It fails when the index was written
+	// since BeginBulk, and leaves it as it is then. The Bulk is done
+	// after it.
+	Finish() error
+}
+
+// ErrBulk is returned by BeginBulk for an index that is not empty or
+// not of this package, by Finish for an index written meanwhile, and by
+// a Bulk used after Finish.
+var ErrBulk = errors.New("vector: bulk load needs an empty index of this package")
+
+// BeginBulk starts a bulk load of idx, an empty index made by New,
+// NewHNSW or NewExact. n is the number of vectors expected; it sizes the
+// index's arrays and may be 0.
+func BeginBulk(idx Index, n int) (Bulk, error) {
+	switch ix := idx.(type) {
+	case *HNSW:
+		ix.wmu.Lock()
+		defer ix.wmu.Unlock()
+		if ix.s.n() != 0 {
+			return nil, ErrBulk
+		}
+		return &bulk{dim: ix.o.Dim, s: newStoreCap(ix.o.Dim, ix.o.Int8, n), h: ix}, nil
+	case *Exact:
+		ix.mu.RLock()
+		defer ix.mu.RUnlock()
+		if ix.s.n() != 0 {
+			return nil, ErrBulk
+		}
+		return &bulk{dim: ix.o.Dim, s: newStoreCap(ix.o.Dim, ix.o.Int8, n), e: ix}, nil
+	}
+	return nil, ErrBulk
+}
+
+type bulk struct {
+	dim  int
+	s    *store // nil after Finish
+	h    *HNSW
+	e    *Exact
+	done bool
+}
+
+func (b *bulk) Append(id string, vec []float32) error {
+	if b.done {
+		return ErrBulk
+	}
+	if err := normalizeInto(vec, vec, b.dim); err != nil {
+		return fmt.Errorf("vector %q: %w", id, err)
+	}
+	if slot, ok := b.s.slots[id]; ok {
+		b.s.set(slot, vec)
+	} else {
+		b.s.append(id, vec)
+	}
+	return nil
+}
+
+func (b *bulk) Finish() error {
+	if b.done {
+		return ErrBulk
+	}
+	b.done = true
+	s := b.s
+	b.s = nil
+	if b.e != nil {
+		b.e.mu.Lock()
+		defer b.e.mu.Unlock()
+		if b.e.s.n() != 0 {
+			return ErrBulk
+		}
+		b.e.s = s
+		return nil
+	}
+	h := b.h
+	// The graph is built from the store no search can see yet, under the
+	// writer's lock alone, so searches of the empty index go on meanwhile.
+	h.wmu.Lock()
+	defer h.wmu.Unlock()
+	if h.s.n() != 0 {
+		return ErrBulk
+	}
+	if h.o.ExactBelow > 0 && s.live() < h.o.ExactBelow {
+		h.swap(s, nil, false)
+		return nil
+	}
+	h.swap(s, buildGraph(s, h.o.M, h.o.EfConstruction, h.rng, h.o.Seed == 0), s.n() > 0)
+	return nil
+}

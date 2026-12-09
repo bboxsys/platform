@@ -31,6 +31,28 @@ func newStore(dim int, quant bool) *store {
 	return &store{dim: dim, q8: quant, slots: map[string]uint32{}}
 }
 
+// newStoreCap returns an empty store with room for n slots, so filling it
+// grows nothing.
+func newStoreCap(dim int, quant bool, n int) *store {
+	if n <= 0 {
+		return newStore(dim, quant)
+	}
+	s := &store{
+		dim: dim, q8: quant,
+		ids:   make([]string, 0, n),
+		slots: make(map[string]uint32, n),
+		dead:  make([]bool, 0, n),
+	}
+	chunks := (n + chunkSize - 1) / chunkSize
+	if quant {
+		s.i8 = make([][]int8, 0, chunks)
+		s.scale = make([]float32, 0, n)
+	} else {
+		s.f32 = make([][]float32, 0, chunks)
+	}
+	return s
+}
+
 func (s *store) n() int    { return len(s.ids) }
 func (s *store) live() int { return len(s.ids) - s.ndead }
 
