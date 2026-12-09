@@ -922,6 +922,7 @@ func (adminServer *AdminServer) AddHandlers() {
 	/////////////////////////////////////////////////////////////////////////////////////////
 	// OIDC (per-tenant federated login)
 	// Public, slug-routed browser flow:
+	adminServer.Router.HandleFunc("/api/v1/oidc/{slug}/authorize", adminServer.OIDCAuthorizePost).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/oidc/{slug}/authorize", adminServer.OIDCAuthorize).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/oidc/{slug}/callback", adminServer.OIDCCallback).Methods("GET")
 	// Public secret-free config for a tenant's login UI:
@@ -934,6 +935,7 @@ func (adminServer *AdminServer) AddHandlers() {
 	// OAuth (DEPRECATED Google shims - delegate to the unified OIDC flow)
 	/////////////////////////////////////////////////////////////////////////////////////////
 	adminServer.Router.HandleFunc("/api/v1/oauth/config", adminServer.GetOAuthConfig).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/oauth/google/authorize", adminServer.OAuthGoogleAuthorizePost).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/oauth/google/authorize", adminServer.OAuthGoogleAuthorize).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/oauth/google/callback", adminServer.OAuthGoogleCallback).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/oauth/accounts", adminServer.auth.Bearer(adminServer.OAuthCreateAccount)).Methods("POST")
@@ -3271,13 +3273,76 @@ func (adminServer *AdminServer) GetOAuthConfig(w http.ResponseWriter, r *http.Re
 	json.NewEncoder(w).Encode(adminServer.googleOAuth.GetPublicConfig())
 }
 
+// authorizeBodyLimit bounds the body of the POST authorize routes.
+const authorizeBodyLimit = 4 << 10
+
+// authorizeRequest is the body of POST /api/v1/oauth/google/authorize and
+// POST /api/v1/oidc/{slug}/authorize: the invitation the sign-in redeems,
+// if any, and the same-origin path to come back to. Both are optional.
+type authorizeRequest struct {
+	InviteToken string `json:"invite_token,omitempty"`
+	ReturnTo    string `json:"return_to,omitempty"`
+}
+
+// authorizeResponse is their answer: the identity provider's authorize
+// URL, which the console navigates to.
+type authorizeResponse struct {
+	URL string `json:"url"`
+}
+
+// readAuthorizeRequest reads the body of a POST authorize route, at most
+// authorizeBodyLimit; an empty body is an empty request. It answers 400
+// itself when it cannot.
+func readAuthorizeRequest(w http.ResponseWriter, r *http.Request) (authorizeRequest, bool) {
+	var req authorizeRequest
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, authorizeBodyLimit))
+	if err != nil || (len(bytes.TrimSpace(body)) > 0 && json.Unmarshal(body, &req) != nil) {
+		writeErrorJSON(w, http.StatusBadRequest, "the request body is not the expected JSON")
+		return req, false
+	}
+	return req, true
+}
+
+// authorize answers a POST authorize route for conn: a state bound to the
+// invitation and the return path, and the identity provider's URL.
+func (adminServer *AdminServer) authorize(w http.ResponseWriter, r *http.Request, conn *user.OIDCConnection, req authorizeRequest) {
+	url, _, err := adminServer.oidc.AuthorizationURL(r.Context(), conn, req.InviteToken, req.ReturnTo)
+	if err != nil {
+		adminServer.Logger.ErrorE().Str("slug", conn.Slug).Err(err).Msg("oidc authorize")
+		writeErrorJSON(w, http.StatusInternalServerError, "the sign-in could not be started")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSONBody(w, http.StatusOK, authorizeResponse{URL: url})
+}
+
+// POST /api/v1/oauth/google/authorize
+//
+// Starts the Google sign-in with the invitation token, if any, in the body
+// ({"invite_token", "return_to"}) and answers {"url"}, the URL the console
+// navigates to. Google runs through the unified OIDC flow.
+func (adminServer *AdminServer) OAuthGoogleAuthorizePost(w http.ResponseWriter, r *http.Request) {
+	conn := adminServer.googleConnection()
+	if conn == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "OAuth is not enabled")
+		return
+	}
+	req, ok := readAuthorizeRequest(w, r)
+	if !ok {
+		return
+	}
+	adminServer.authorize(w, r, conn, req)
+}
+
 // GET /api/v1/oauth/google/authorize
 //
-// DEPRECATED: Google is now modeled as a preconfigured OIDC connection. This
-// shim is retained because the current Vue admin UI still calls it; it delegates
-// to the unified OIDC flow. Prefer /api/v1/oidc/{slug}/authorize.
+// DEPRECATED: the invitation token rides in the query string. Use POST
+// /api/v1/oauth/google/authorize, which takes it in the body; this form
+// answers 410 from platform v0.41.0. Google is modeled as a preconfigured
+// OIDC connection; the shim delegates to the unified OIDC flow.
 func (adminServer *AdminServer) OAuthGoogleAuthorize(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Deprecation", "true")
 
 	conn := adminServer.googleConnection()
 	if conn == nil {
@@ -3726,9 +3791,32 @@ func (adminServer *AdminServer) oidcConnectionAccountID(r *http.Request) string 
 	return adminServer.resolveTargetAccountID(r, r.URL.Query().Get("account_id"))
 }
 
+// POST /api/v1/oidc/{slug}/authorize
+// Resolves the connection by slug and answers {"url"}, the IdP authorize
+// URL the console navigates to; the invitation token, if any, and the
+// return path are in the body ({"invite_token", "return_to"}).
+func (adminServer *AdminServer) OIDCAuthorizePost(w http.ResponseWriter, r *http.Request) {
+	slug := mux.Vars(r)["slug"]
+	conn, err := adminServer.st.GetOIDCConnectionBySlug(slug)
+	if err != nil || conn == nil || !conn.Enabled {
+		writeErrorJSON(w, http.StatusNotFound, "unknown or disabled oidc connection")
+		return
+	}
+	req, ok := readAuthorizeRequest(w, r)
+	if !ok {
+		return
+	}
+	adminServer.authorize(w, r, conn, req)
+}
+
 // GET /api/v1/oidc/{slug}/authorize
 // Resolves the connection by slug and 302-redirects to the IdP authorize URL.
+//
+// DEPRECATED: the invitation token rides in the query string, and the
+// browser's history keeps it. Use POST /api/v1/oidc/{slug}/authorize; this
+// form answers 410 from platform v0.41.0.
 func (adminServer *AdminServer) OIDCAuthorize(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Deprecation", "true")
 	slug := mux.Vars(r)["slug"]
 	conn, err := adminServer.st.GetOIDCConnectionBySlug(slug)
 	if err != nil || conn == nil || !conn.Enabled {

@@ -1,0 +1,225 @@
+package admin
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/bboxsys/platform/user"
+	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/gorilla/mux"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// fakeIdP puts a provider for issuer in the admin's cache, so that no
+// discovery request leaves the test.
+func fakeIdP(as *AdminServer, issuer string) {
+	p := (&oidc.ProviderConfig{
+		IssuerURL: issuer,
+		AuthURL:   issuer + "/authorize",
+		TokenURL:  issuer + "/token",
+		JWKSURL:   issuer + "/keys",
+	}).NewProvider(context.Background())
+	as.oidc.mu.Lock()
+	as.oidc.cache[issuer] = p
+	as.oidc.mu.Unlock()
+}
+
+// TestAuthorizeTakesTheInvitationInTheBody (0120): the POST authorize
+// routes of Google and of an OIDC connection take the invitation token
+// and the return path in the body, bind them to the state and answer the
+// identity provider's URL, which holds no invitation token; the GET forms
+// still work in this release and say they are deprecated.
+func TestAuthorizeTakesTheInvitationInTheBody(t *testing.T) {
+	f := newVaultFixture(t)
+	const issuer = "https://idp.example.com"
+	const invite = "inv-0120-made-up-invitation-token"
+	fakeIdP(f.as, issuer)
+	fakeIdP(f.as, user.GoogleIssuerURL)
+	conn := user.NewOIDCConnection(f.tenant, "acme", issuer, "client-id", "client-secret", "https://console.example.com/api/v1/oidc/acme/callback")
+	require.NoError(t, f.as.Store().PutOIDCConnection(f.tenant, conn))
+
+	post := func(path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		rr := httptest.NewRecorder()
+		f.as.Srv.Handler.ServeHTTP(rr, r)
+		return rr
+	}
+	// started reads the answer's URL and the state it carries.
+	started := func(rr *httptest.ResponseRecorder) (*url.URL, *user.OAuthState) {
+		t.Helper()
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.Equal(t, "no-store", rr.Header().Get("Cache-Control"))
+		var body map[string]string
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
+		assert.Len(t, body, 1, "the answer is the URL alone")
+		u, err := url.Parse(body["url"])
+		require.NoError(t, err)
+		assert.NotContains(t, body["url"], invite)
+		st, err := f.as.Store().GetOAuthState(u.Query().Get("state"))
+		require.NoError(t, err)
+		return u, st
+	}
+
+	t.Run("oidc", func(t *testing.T) {
+		u, st := started(post("/api/v1/oidc/acme/authorize", `{"invite_token":"`+invite+`","return_to":"/invite/done"}`))
+		assert.Equal(t, "idp.example.com", u.Host)
+		assert.Equal(t, "client-id", u.Query().Get("client_id"))
+		assert.Equal(t, invite, st.InviteToken)
+		assert.Equal(t, "/invite/done", st.RedirectURI)
+		assert.Equal(t, f.tenant, st.AccountID)
+
+		_, st = started(post("/api/v1/oidc/acme/authorize", ""))
+		assert.Empty(t, st.InviteToken, "a sign-in without an invitation")
+		assert.Equal(t, "/", st.RedirectURI)
+		_, st = started(post("/api/v1/oidc/acme/authorize", `{"return_to":"//elsewhere.example.com"}`))
+		assert.Equal(t, "/", st.RedirectURI, "same origin only")
+
+		rr := post("/api/v1/oidc/acme/authorize", `{"invite_token":`)
+		assert.Equal(t, http.StatusBadRequest, rr.Code)
+		rr = post("/api/v1/oidc/acme/authorize", `{"invite_token":"`+strings.Repeat("a", authorizeBodyLimit)+`"}`)
+		assert.Equal(t, http.StatusBadRequest, rr.Code, "at most authorizeBodyLimit")
+		rr = post("/api/v1/oidc/nobody/authorize", `{}`)
+		assert.Equal(t, http.StatusNotFound, rr.Code)
+		assert.JSONEq(t, `{"error":"unknown or disabled oidc connection"}`, rr.Body.String())
+
+		// The GET form, until v0.41.0.
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/oidc/acme/authorize?invite_token="+invite, nil)
+		rr = httptest.NewRecorder()
+		f.as.Srv.Handler.ServeHTTP(rr, r)
+		assert.Equal(t, http.StatusFound, rr.Code)
+		assert.Equal(t, "true", rr.Header().Get("Deprecation"))
+	})
+
+	t.Run("google", func(t *testing.T) {
+		rr := post("/api/v1/oauth/google/authorize", `{"invite_token":"`+invite+`"}`)
+		assert.Equal(t, http.StatusServiceUnavailable, rr.Code, "not enabled")
+
+		f.as.oauthConfig = &OAuthConfig{Enabled: true, GoogleClientID: "google-client", GoogleClientSecret: "google-secret", RedirectURI: "https://console.example.com/oauth/callback"}
+		u, st := started(post("/api/v1/oauth/google/authorize", `{"invite_token":"`+invite+`","return_to":"/welcome"}`))
+		assert.Equal(t, "google-client", u.Query().Get("client_id"))
+		assert.Equal(t, invite, st.InviteToken)
+		assert.Equal(t, "/welcome", st.RedirectURI)
+		assert.Equal(t, f.adminAccount, st.AccountID)
+		assert.Equal(t, http.StatusBadRequest, post("/api/v1/oauth/google/authorize", `[`).Code)
+
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/oauth/google/authorize", nil)
+		rr = httptest.NewRecorder()
+		f.as.Srv.Handler.ServeHTTP(rr, r)
+		assert.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.Equal(t, "true", rr.Header().Get("Deprecation"))
+	})
+
+	f.noLeak(t, []string{invite})
+}
+
+// queryTokenReaders are the handlers that still read an invitation token
+// from the query string: the deprecated GET authorize forms, which answer
+// 410 from v0.41.0. Do not add to it.
+var queryTokenReaders = map[string]bool{
+	"OAuthGoogleAuthorize": true,
+	"OIDCAuthorize":        true,
+}
+
+// TestNoRouteTakesAnInvitationTokenInTheURL (0120, 0045): no route but the
+// retired ones (which answer 410) has a token in its path, and no handler
+// but the deprecated GET authorize forms reads one from the query string.
+func TestNoRouteTakesAnInvitationTokenInTheURL(t *testing.T) {
+	as := newTestAdminServer(t, t.TempDir()+"/admin.db")
+	t.Cleanup(as.Close)
+	as.AddHandlers()
+	retired := map[string]bool{
+		"GET /api/v1/invitations/{invitation}":         true,
+		"POST /api/v1/invitations/{invitation}/accept": true,
+	}
+	// The revoke names the invitation by its ID, never its token.
+	byID := map[string]bool{"DELETE /api/v1/invitations/{invitation}": true}
+	require.NoError(t, as.Router.Walk(func(route *mux.Route, _ *mux.Router, _ []*mux.Route) error {
+		tpl, err := route.GetPathTemplate()
+		if err != nil {
+			return nil
+		}
+		methods, _ := route.GetMethods()
+		for _, seg := range strings.Split(tpl, "/") {
+			name := strings.ToLower(strings.Trim(seg, "{}"))
+			if !strings.HasPrefix(seg, "{") || !(strings.Contains(name, "token") || strings.Contains(name, "invitation") || strings.Contains(name, "invite")) {
+				continue
+			}
+			for _, m := range methods {
+				if byID[m+" "+tpl] {
+					continue
+				}
+				if !assert.True(t, retired[m+" "+tpl], "%s %s takes a token in its path", m, tpl) {
+					continue
+				}
+				rr := httptest.NewRecorder()
+				as.Srv.Handler.ServeHTTP(rr, httptest.NewRequest(m, strings.ReplaceAll(tpl, seg, "made-up"), nil))
+				assert.Equal(t, http.StatusGone, rr.Code, "%s %s", m, tpl)
+			}
+		}
+		return nil
+	}))
+
+	// The handlers that read "invite_token" or "token" from a query.
+	files, err := filepath.Glob("*.go")
+	require.NoError(t, err)
+	fset := token.NewFileSet()
+	found := map[string]bool{}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(name)
+		require.NoError(t, err)
+		if !bytes.Contains(src, []byte("Query()")) {
+			continue
+		}
+		file, err := parser.ParseFile(fset, name, src, 0)
+		require.NoError(t, err)
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok || len(call.Args) != 1 {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "Get" {
+					return true
+				}
+				inner, ok := sel.X.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				if q, ok := inner.Fun.(*ast.SelectorExpr); !ok || q.Sel.Name != "Query" {
+					return true
+				}
+				lit, ok := call.Args[0].(*ast.BasicLit)
+				if !ok {
+					return true
+				}
+				key := strings.ToLower(strings.Trim(lit.Value, "\"`"))
+				if strings.Contains(key, "invite") || strings.Contains(key, "invitation") {
+					found[fn.Name.Name] = true
+					assert.True(t, queryTokenReaders[fn.Name.Name], "%s (%s) reads %s from the query string", fn.Name.Name, name, key)
+				}
+				return true
+			})
+		}
+	}
+	assert.Equal(t, queryTokenReaders, found, "the deprecated readers are the only ones, and are still there until v0.41.0")
+}
