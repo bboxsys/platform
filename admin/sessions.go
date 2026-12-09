@@ -15,8 +15,24 @@ import (
 )
 
 // ServiceJWTLifetime is how long a JWT ServiceCredentials mints lasts. A
-// ServiceSession mints the next one at half of it.
-const ServiceJWTLifetime = 24 * time.Hour
+// ServiceSession mints the next one at half of it. It is a variable for
+// SetLifetimesForTest alone; a product never changes it.
+var ServiceJWTLifetime = 24 * time.Hour
+
+// SetLifetimesForTest sets ServiceJWTLifetime and HostJWTLifetime, for
+// tests only: a product's test that runs a renewal (a ServiceSession, a
+// host agent) shortens them to seconds. A JWT's times are whole seconds,
+// so a lifetime under two seconds renews at once. Call it before the admin
+// server and anything that mints starts, and call the function it returns
+// once they have closed (t.Cleanup); the variables are not guarded, so a
+// change while something mints is a data race.
+func SetLifetimesForTest(service, host time.Duration) (restore func()) {
+	oldService, oldHost := ServiceJWTLifetime, HostJWTLifetime
+	ServiceJWTLifetime, HostJWTLifetime = service, host
+	return func() {
+		ServiceJWTLifetime, HostJWTLifetime = oldService, oldHost
+	}
+}
 
 // serviceRenewRetry is how soon a ServiceSession tries again after a
 // renewal failed.
@@ -50,16 +66,37 @@ func (adminServer *AdminServer) NewServiceSession(accountName, serviceName strin
 	})
 }
 
-// newAccountServiceSession is NewServiceSession for an account known by
-// its ID (the collectors' per-account identities, the assistant's): the
-// service is made on first use, the account is not, and the credentials
-// carry no trusted accounts. accountName names it in the log lines.
+// NewServiceSessionByID is NewServiceSession for an account known by its
+// ID: the service is made on first use, the account never is. It fails
+// when no account has the ID, and so does every renewal once the account
+// is deleted, so a session that outlives its account cannot bring it back.
+// The credentials carry no trusted accounts.
+func (adminServer *AdminServer) NewServiceSessionByID(accountID, serviceName string) (*ServiceSession, error) {
+	account, err := adminServer.st.GetAccountByID(accountID)
+	if err != nil || account.ID == "" || account.ID != accountID {
+		return nil, errNoSuchAccount
+	}
+	return adminServer.newAccountServiceSession(accountID, account.Name, serviceName)
+}
+
+// errNoSuchAccount is the failure of a by-ID session whose account is not
+// on record.
+var errNoSuchAccount = errors.New("admin: service session: no such account")
+
+// newAccountServiceSession is NewServiceSessionByID with the account's
+// name in hand (the collectors' per-account identities, the assistant's).
+// accountName names it in the log lines.
 func (adminServer *AdminServer) newAccountServiceSession(accountID, accountName, serviceName string) (*ServiceSession, error) {
 	return adminServer.newServiceSession(accountName, serviceName, func() (*user.Credentials, error) {
 		// Serialized with ServiceCredentials, so two first calls cannot
 		// make two identities of the same name.
 		adminServer.serviceCredentialsMu.Lock()
 		defer adminServer.serviceCredentialsMu.Unlock()
+		// The account is never made here: a deleted one stays deleted,
+		// and no service record is written for it.
+		if account, err := adminServer.st.GetAccountByID(accountID); err != nil || account.ID != accountID {
+			return nil, errNoSuchAccount
+		}
 		return adminServer.serviceCredentialsForAccount(accountID, serviceName)
 	})
 }
@@ -289,6 +326,32 @@ func (adminServer *AdminServer) revokeKeys(accountID string, publicKeys []string
 	return nil
 }
 
+// revokeDeletedAccount revokes every JWT the account signed (jwt.All, now)
+// and pushes the account's JWT, before its record is deleted. When the push
+// is queued, the JWT is kept in deletedClaims, which the queue pushes once
+// the record is gone. A failure is logged: the account's bearers already
+// fail on HTTP, which no longer trusts it.
+func (adminServer *AdminServer) revokeDeletedAccount(accountID string) {
+	if err := adminServer.revokeKeys(accountID, []string{jwt.All}, time.Now()); err != nil {
+		adminServer.Logger.ErrorE().Err(err).Str("accountID", accountID).Msg("revoke: writing the deleted account's revocation failed")
+		return
+	}
+	adminServer.claimUpdatesMu.Lock()
+	defer adminServer.claimUpdatesMu.Unlock()
+	if !slices.Contains(adminServer.claimUpdates, accountID) {
+		return
+	}
+	account, err := adminServer.st.GetAccountByID(accountID)
+	if err != nil {
+		adminServer.Logger.ErrorE().Err(err).Str("accountID", accountID).Msg("revoke: the deleted account's queued JWT could not be kept")
+		return
+	}
+	if adminServer.deletedClaims == nil {
+		adminServer.deletedClaims = map[string]string{}
+	}
+	adminServer.deletedClaims[accountID] = account.Token
+}
+
 // pruneRevocations drops the account's revocations made before cutoff: the
 // JWTs they stop have expired. It keeps jwt.All, and the key of every
 // identity that held a stored token before v0.39.0 (LegacyJWTKeys): a JWT
@@ -501,7 +564,7 @@ func (s *Store) ClearStoredTokens() (StoredTokenCounts, error) {
 				continue
 			}
 			u.Token = ""
-			if err := s.PutScoped(account.ID, "user", u.ID, u); err != nil {
+			if err := s.PutUser(account.ID, u); err != nil {
 				return n, err
 			}
 			n.Users++

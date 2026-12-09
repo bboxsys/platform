@@ -37,7 +37,7 @@ func TestRevokeSurvivesAConcurrentUserWrite(t *testing.T) {
 		u, err := f.as.Store().GetUserByID(f.tenant, target.user.ID)
 		require.NoError(t, err)
 		u.TokensValidAfter = 0
-		require.NoError(t, f.as.Store().PutScoped(f.tenant, "user", u.ID, u))
+		require.NoError(t, f.as.Store().putScopedSealed(f.tenant, "user", u.ID, u))
 
 		var stop atomic.Bool
 		var wg sync.WaitGroup

@@ -2,7 +2,6 @@ package admin
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -13,12 +12,18 @@ import (
 
 // SealedCount counts the sealed values of one kind in a store.
 type SealedCount struct {
-	// Sealed is how many values are sealed.
+	// Sealed is how many values are sealed, enc1 and enc2.
 	Sealed int `json:"sealed"`
-	// Opened is how many of them the key opened.
+	// Opened is how many of them the key opened: an enc2 value with its
+	// record's identity, an enc1 value without.
 	Opened int `json:"opened"`
-	// Plain is how many values are stored in clear, from before sealing;
-	// they need no key.
+	// Legacy is how many values are sealed as enc1, from before v0.40.0;
+	// they are counted in Sealed too.
+	Legacy int `json:"legacy"`
+	// Plain is how many values are stored in clear; they need no key. A
+	// value under another spelling of its field's name (the same name
+	// under case folding) is counted here too, whatever it holds: it is
+	// not sealed where the field is, and its record is Unreadable.
 	Plain int `json:"plain"`
 }
 
@@ -33,24 +38,87 @@ type SealedReport struct {
 	SecretVersions SealedCount `json:"secret_versions"`
 	// TOTPSecrets are two-factor secrets, pending enrolments included.
 	TOTPSecrets SealedCount `json:"totp_secrets"`
+	// Seeds are the signing seeds of the operator, the accounts, and the
+	// users, services and agents.
+	Seeds SealedCount `json:"seeds"`
+	// IdentityTokens are the tokens stored with users, services and
+	// agents (none since v0.39.0 cleared them).
+	IdentityTokens SealedCount `json:"identity_tokens"`
+	// OIDCSecrets are the client secrets of OIDC connections.
+	OIDCSecrets SealedCount `json:"oidc_secrets"`
+	// SealVersion is the store's seal_version marker, 0 without one (a
+	// store from before v0.40.0).
+	SealVersion int `json:"seal_version"`
 	// Unreadable is how many records of those kinds do not parse; no
 	// value of theirs was looked at.
 	Unreadable int `json:"unreadable"`
 }
 
+func (r SealedReport) counts() []SealedCount {
+	return []SealedCount{r.APITokens, r.SecretVersions, r.TOTPSecrets, r.Seeds, r.IdentityTokens, r.OIDCSecrets}
+}
+
+func (r *SealedReport) count(k sealKind) *SealedCount {
+	switch k {
+	case sealSeeds:
+		return &r.Seeds
+	case sealIdentityTokens:
+		return &r.IdentityTokens
+	case sealAPITokens:
+		return &r.APITokens
+	case sealSecretVersions:
+		return &r.SecretVersions
+	case sealTOTP:
+		return &r.TOTPSecrets
+	default:
+		return &r.OIDCSecrets
+	}
+}
+
 // Sealed is the number of sealed values of every kind.
 func (r SealedReport) Sealed() int {
-	return r.APITokens.Sealed + r.SecretVersions.Sealed + r.TOTPSecrets.Sealed
+	n := 0
+	for _, c := range r.counts() {
+		n += c.Sealed
+	}
+	return n
 }
 
 // Opened is the number of sealed values the key opened.
 func (r SealedReport) Opened() int {
-	return r.APITokens.Opened + r.SecretVersions.Opened + r.TOTPSecrets.Opened
+	n := 0
+	for _, c := range r.counts() {
+		n += c.Opened
+	}
+	return n
 }
 
 // Failed is the number of sealed values the key did not open.
 func (r SealedReport) Failed() int {
 	return r.Sealed() - r.Opened()
+}
+
+// Clear is the number of values in clear where a sealed one belongs. In a
+// store sealed at rest (SealVersion 2) that is every value in clear or
+// enc1, of every kind. In a store from before v0.40.0 (no marker) it is
+// the vault's versions and the two-factor secrets in clear only: such a
+// store holds seeds in clear and enc1 values by design. A store without the
+// marker that holds any value sealed in a format after enc1 is not one from
+// before v0.40.0, and is counted as a sealed one: only a start pass cut
+// short leaves such a value without the marker, and no backup holds one.
+func (r SealedReport) Clear() int {
+	legacy := 0
+	for _, c := range r.counts() {
+		legacy += c.Legacy
+	}
+	if r.SealVersion >= sealVersion || r.Sealed() > legacy {
+		n := 0
+		for _, c := range r.counts() {
+			n += c.Plain + c.Legacy
+		}
+		return n
+	}
+	return r.SecretVersions.Plain + r.TOTPSecrets.Plain
 }
 
 // ReadSecretsKey reads the key that seals an admin store's secrets from
@@ -76,10 +144,14 @@ func ReadSecretsKey(path string) ([]byte, error) {
 }
 
 // VerifySealed opens every sealed value of an admin store with secretsKey
-// and reports how many opened: the secrets of API tokens, the versions of
-// the vault's secrets and the two-factor secrets, in every account. It is
-// how a restored copy of an admin store is shown to be readable with the
-// key kept for it, before anything depends on it.
+// and reports how many opened, per kind: the seeds of the operator, the
+// accounts and every identity, the tokens stored with identities, the
+// secrets of API tokens, the versions of the vault's secrets, the
+// two-factor secrets and the OIDC client secrets, in every account. Each
+// enc2 value is opened with the associated data of the key it was scanned
+// at, so a value moved to another record does not open. It is how a
+// restored copy of an admin store is shown to be readable with the key
+// kept for it, before anything depends on it.
 //
 // st is a plain store on an admin store's data: VerifySealed reads only,
 // and neither reads nor creates a key file. Nothing it opens leaves the
@@ -95,52 +167,43 @@ func VerifySealed(st *store.Store, secretsKey []byte) (SealedReport, error) {
 	if err != nil {
 		return report, fmt.Errorf("verify sealed: %w", err)
 	}
-	// check counts one stored value: sealed and opening, sealed and not,
-	// or in clear. An empty value is no secret at all.
-	check := func(c *SealedCount, value string) {
-		switch {
-		case value == "":
-		case !strings.HasPrefix(value, sealedPrefix):
-			c.Plain++
-		default:
-			c.Sealed++
-			if _, err := box.open(value); err == nil {
-				c.Opened++
-			}
-		}
+	version, err := readSealVersion(st)
+	if err != nil {
+		return report, errors.New("verify sealed: the seal version does not read")
 	}
+	report.SealVersion = version
 	err = st.View(func(tx *store.Tx) error {
 		return tx.Scan(store.ScanOptions{}, func(key string, value []byte) error {
-			// Scoped records are {accountID}:{prefix}:{key}.
-			parts := strings.SplitN(key, ":", 3)
-			if len(parts) != 3 {
+			if sealedFieldsOf(key) == nil {
 				return nil
 			}
-			switch parts[1] {
-			case "apitoken":
-				var rec struct {
-					Token string `json:"token"`
+			for _, f := range sealedAliases(key, value) {
+				report.count(f.kind).Plain++
+			}
+			_, err := mapSealedFields(key, value, func(f sealedField, v string) (string, error) {
+				c := report.count(f.kind)
+				switch sealFormat(v) {
+				case "":
+					c.Plain++
+				case sealedPrefix:
+					c.Sealed++
+					if _, err := box.open(v, sealContext{Key: key, Label: f.label}); err == nil {
+						c.Opened++
+					}
+				case legacySealedPrefix:
+					c.Sealed++
+					c.Legacy++
+					if _, err := box.openLegacy(v); err == nil {
+						c.Opened++
+					}
+				default:
+					// A format this platform does not know never opens.
+					c.Sealed++
 				}
-				if json.Unmarshal(value, &rec) != nil {
-					report.Unreadable++
-					return nil
-				}
-				check(&report.APITokens, rec.Token)
-			case secretVersionPrefix:
-				var rec secretVersionRecord
-				if json.Unmarshal(value, &rec) != nil {
-					report.Unreadable++
-					return nil
-				}
-				check(&report.SecretVersions, rec.Sealed)
-			case totpPrefix:
-				var rec totpRecord
-				if json.Unmarshal(value, &rec) != nil {
-					report.Unreadable++
-					return nil
-				}
-				check(&report.TOTPSecrets, rec.Secret)
-				check(&report.TOTPSecrets, rec.PendingSecret)
+				return v, nil
+			})
+			if err != nil {
+				report.Unreadable++
 			}
 			return nil
 		})

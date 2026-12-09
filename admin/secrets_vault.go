@@ -264,16 +264,18 @@ func versionKey(name string, version int) string {
 
 // openVersion returns a version's values.
 func (adminServer *AdminServer) openVersion(accountID, name string, version int) (map[string]string, error) {
+	// The sealed document opens only under the key it is read at; one that
+	// does not (moved, in clear, another key) is logged by the store.
 	var vr secretVersionRecord
-	if err := adminServer.st.GetScoped(accountID, secretVersionPrefix, versionKey(name, version), &vr); err != nil {
+	err := adminServer.st.getSealed(store.ScopedKey(accountID, secretVersionPrefix, versionKey(name, version)), &vr)
+	if errors.Is(err, badger.ErrKeyNotFound) {
 		return nil, errSecretVersion
 	}
-	plain, err := adminServer.st.secrets.open(vr.Sealed)
 	if err != nil {
 		return nil, fmt.Errorf("secret %s version %d: %w", name, version, err)
 	}
 	values := map[string]string{}
-	if err := json.Unmarshal([]byte(plain), &values); err != nil {
+	if err := json.Unmarshal([]byte(vr.Sealed), &values); err != nil {
 		return nil, fmt.Errorf("secret %s version %d: the sealed values do not parse", name, version)
 	}
 	return values, nil
@@ -303,10 +305,6 @@ func (adminServer *AdminServer) writeSecretLocked(accountID, name string, descri
 		if err != nil {
 			return nil, false, err
 		}
-		sealed, err := adminServer.st.secrets.seal(string(plain))
-		if err != nil {
-			return nil, false, err
-		}
 		keep := rec.Versions[:0]
 		for _, v := range rec.Versions {
 			switch {
@@ -323,11 +321,18 @@ func (adminServer *AdminServer) writeSecretLocked(accountID, name string, descri
 		rec.Version++
 		keys := slices.Sorted(maps.Keys(values))
 		rec.Versions = append(rec.Versions, secretVersionMeta{Version: rec.Version, Keys: keys, CreatedAt: now, CreatedBy: by})
-		put = &secretVersionRecord{Name: name, Version: rec.Version, Sealed: sealed}
+		// Sealed holds the values in clear until sealedJSON seals them
+		// under the version's own key.
+		put = &secretVersionRecord{Name: name, Version: rec.Version, Sealed: string(plain)}
 	}
 	err = adminServer.st.Update(func(tx *store.Tx) error {
 		if put != nil {
-			if err := tx.PutJSON(store.ScopedKey(accountID, secretVersionPrefix, versionKey(name, put.Version)), put); err != nil {
+			key := store.ScopedKey(accountID, secretVersionPrefix, versionKey(name, put.Version))
+			sealed, err := adminServer.st.sealedJSON(key, put)
+			if err != nil {
+				return err
+			}
+			if err := tx.Put(key, sealed); err != nil {
 				return err
 			}
 		}

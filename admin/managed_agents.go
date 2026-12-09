@@ -24,10 +24,11 @@ const (
 )
 
 // Lifetimes of the agent JWTs that pairing, sign-in and renewal issue.
-const (
-	KubernetesJWTLifetime = 60 * time.Minute
-	HostJWTLifetime       = 24 * time.Hour
-)
+// HostJWTLifetime is a variable for SetLifetimesForTest alone; a product
+// never changes it.
+const KubernetesJWTLifetime = 60 * time.Minute
+
+var HostJWTLifetime = 24 * time.Hour
 
 // ManagedAgent is an agent defined outside the console, such as a
 // BrianAgent resource. The console shows it read-only.
@@ -81,7 +82,8 @@ type SignInVerifier interface {
 // section and its NATS permissions. A name an unmanaged agent of the
 // account has is ErrAgentNameTaken. When the section of an existing agent
 // changes, an empty message on agents.config.{publicKey} in its account
-// tells the agent to read it again.
+// tells the agent to read it again. An apply that changes nothing writes,
+// logs and announces nothing, and still answers the state.
 func (adminServer *AdminServer) ApplyManagedAgent(m ManagedAgent) (ManagedAgentState, error) {
 	if err := validManagedAgent(m); err != nil {
 		return ManagedAgentState{}, err
@@ -106,6 +108,9 @@ func (adminServer *AdminServer) ApplyManagedAgent(m ManagedAgent) (ManagedAgentS
 	// holds is not what the admin would issue now. The config notice tells
 	// a connected agent to renew at once rather than at its next renewal.
 	reissued := false
+	// unchanged: the record stored is the one this apply would store, so
+	// nothing is written, logged or announced.
+	unchanged := false
 	switch {
 	case err == nil && agent.ManagedBy == "":
 		return ManagedAgentState{}, ErrAgentNameTaken
@@ -113,6 +118,8 @@ func (adminServer *AdminServer) ApplyManagedAgent(m ManagedAgent) (ManagedAgentS
 		rolesChanged := !slices.Equal(agent.Roles, m.Roles)
 		permsChanged := !samePermissions(agent.Permissions, perms)
 		configChanged = !bytes.Equal(agent.ManagedConfig, config)
+		unchanged = !rolesChanged && !permsChanged && !configChanged &&
+			agent.ManagedBy == m.ManagedBy && agent.Kind == m.Kind && slices.Equal(agent.ManagedSecrets, secrets)
 		agent.ManagedBy, agent.Kind, agent.ManagedSecrets = m.ManagedBy, m.Kind, secrets
 		agent.ManagedConfig = config
 		if rolesChanged || permsChanged {
@@ -146,11 +153,17 @@ func (adminServer *AdminServer) ApplyManagedAgent(m ManagedAgent) (ManagedAgentS
 	default:
 		return ManagedAgentState{}, err
 	}
-	if err := adminServer.st.PutAgent(m.AccountID, agent); err != nil {
-		return ManagedAgentState{}, err
+	if !unchanged {
+		if err := adminServer.st.PutAgent(m.AccountID, agent); err != nil {
+			return ManagedAgentState{}, err
+		}
 	}
+	// The grants are compared one by one and written only where they differ.
 	if err := adminServer.syncManagedGrants(m.AccountID, agent); err != nil {
 		return ManagedAgentState{}, err
+	}
+	if unchanged {
+		return adminServer.managedAgentState(m.AccountID, agent), nil
 	}
 	if configChanged || reissued {
 		adminServer.publishConfigNotice(m.AccountID, agent.PublicKey)

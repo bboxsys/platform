@@ -13,9 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestInvitationTokenStaysOutOfTheLog (0045): lookup, redeem, revoke and
-// both deprecated routes answer as they should, and no log entry holds an
-// invitation's token.
+// TestInvitationTokenStaysOutOfTheLog (0045): lookup, redeem and revoke
+// answer as they should, both retired routes answer 410 and change
+// nothing, and no log entry holds an invitation's token.
 func TestInvitationTokenStaysOutOfTheLog(t *testing.T) {
 	as := newTestAdminServer(t, t.TempDir()+"/admin.db")
 	t.Cleanup(as.Close)
@@ -76,9 +76,9 @@ func TestInvitationTokenStaysOutOfTheLog(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, send(nil, "", http.MethodPost, "/api/v1/invitations/lookup", `{"token":"`+strings.Repeat("a", 1100)+`"}`).Code, "1 KiB at most")
 
 		rr = send(nil, "", http.MethodGet, "/api/v1/invitations/"+inv.Token, "")
-		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-		assert.Equal(t, "true", rr.Header().Get("Deprecation"))
-		noToken(t, rr)
+		require.Equal(t, http.StatusGone, rr.Code, rr.Body.String())
+		assert.JSONEq(t, `{"error":"moved to POST /api/v1/invitations/lookup"}`, rr.Body.String())
+		assert.Equal(t, http.StatusGone, send(nil, "", http.MethodGet, "/api/v1/invitations/no-such-token", "").Code)
 	})
 
 	t.Run("redeem", func(t *testing.T) {
@@ -101,13 +101,17 @@ func TestInvitationTokenStaysOutOfTheLog(t *testing.T) {
 		second := invite("nopassword@example.com")
 		assert.Equal(t, http.StatusBadRequest, send(nil, "", http.MethodPost, "/api/v1/invitations/redeem", `{"token":"`+second.Token+`"}`).Code, "no password")
 
+		// The retired accept creates no user and leaves the invitation
+		// pending.
 		inv = invite("accept@example.com")
 		rr = send(nil, "", http.MethodPost, "/api/v1/invitations/"+inv.Token+"/accept", `{"password":"pw-accept"}`)
-		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-		assert.Equal(t, "true", rr.Header().Get("Deprecation"))
-		assert.NotContains(t, rr.Body.String(), `"seed"`)
-		assert.Equal(t, http.StatusBadRequest, send(nil, "", http.MethodPost, "/api/v1/invitations/"+inv.Token+"/accept", `{"password":"pw"}`).Code)
-		assert.Equal(t, http.StatusNotFound, send(nil, "", http.MethodPost, "/api/v1/invitations/no-such-token/accept", `{"password":"pw"}`).Code)
+		require.Equal(t, http.StatusGone, rr.Code, rr.Body.String())
+		assert.JSONEq(t, `{"error":"moved to POST /api/v1/invitations/redeem"}`, rr.Body.String())
+		assert.Equal(t, http.StatusGone, send(nil, "", http.MethodPost, "/api/v1/invitations/no-such-token/accept", `{"password":"pw"}`).Code)
+		rr = send(nil, "", http.MethodPost, "/api/v1/invitations/lookup", `{"token":"`+inv.Token+`"}`)
+		assert.Contains(t, rr.Body.String(), `"status":"pending"`)
+		u, _ := as.Store().GetUserByID(tenant, tenant+":accept@example.com")
+		assert.True(t, u == nil || u.ID == "", "no user was created")
 
 		third := invite("taken@example.com")
 		require.Equal(t, http.StatusOK, send(nil, "", http.MethodPost, "/api/v1/invitations/redeem", `{"token":"`+third.Token+`","email":"dup@example.com","password":"pw"}`).Code)
@@ -143,5 +147,6 @@ func TestInvitationTokenStaysOutOfTheLog(t *testing.T) {
 	for _, tok := range tokens {
 		assert.NotContains(t, all, tok, "no log entry holds an invitation token")
 	}
-	assert.Regexp(t, `"uri":"/api/v1/invitations/(\{|%7B)invitation(\}|%7D)/accept"`, all, "the deprecated routes name their template")
+	assert.Regexp(t, `"uri":"/api/v1/invitations/(\{|%7B)invitation(\}|%7D)/accept"`, all, "the retired routes name their template")
+	assert.Regexp(t, `"uri":"/api/v1/invitations/(\{|%7B)invitation(\}|%7D)"`, all)
 }

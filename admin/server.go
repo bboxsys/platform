@@ -24,6 +24,7 @@ import (
 
 	"github.com/bboxsys/platform/admin/email"
 	"github.com/bboxsys/platform/ai/instance"
+	"github.com/bboxsys/platform/clientip"
 	"github.com/bboxsys/platform/logger"
 	"github.com/bboxsys/platform/pki"
 	"github.com/bboxsys/platform/server"
@@ -83,8 +84,15 @@ type AdminServer struct {
 	assistants                *AssistantGateway
 	// claimUpdates are the accounts migrateAccountsJetStream signed again
 	// that PushAccountClaims has not yet sent to the controller.
-	claimUpdates   []string
+	claimUpdates []string
+	// deletedClaims are the last JWTs of deleted accounts, revoking every
+	// user, whose push is queued: their records are gone, so the push
+	// takes the JWT from here.
+	deletedClaims  map[string]string
 	claimUpdatesMu sync.Mutex
+	// claimsPush is the admin's own system-account connection
+	// (StartClaimsPush, claimspush.go); nil when none was started.
+	claimsPush atomic.Pointer[claimsPusher]
 	// Agent pairing, sign-in and secrets (managed_agents.go, pairing.go,
 	// secrets_vault.go).
 	signIn        SignInVerifier
@@ -118,6 +126,8 @@ func (adminServer *AdminServer) Close() {
 	if adminServer.collectors != nil {
 		adminServer.collectors.Close()
 	}
+	// Before the store: its renewals and pushes read it.
+	adminServer.stopClaimsPush()
 	if adminServer.logStopChan != nil {
 		close(adminServer.logStopChan)
 	}
@@ -434,8 +444,12 @@ func NewAdminServer(options *server.ServerOptions) (*AdminServer, error) {
 	}
 	s, err := server.NewServer(options)
 	if err != nil {
+		_ = st.Close()
 		return &AdminServer{}, err
 	}
+	// Reads of sealed values that do not open are logged where the
+	// server's lines go.
+	st.log = s.Logger
 	adminServer := &AdminServer{
 		Server:                    s,
 		st:                        st,
@@ -908,6 +922,7 @@ func (adminServer *AdminServer) AddHandlers() {
 	/////////////////////////////////////////////////////////////////////////////////////////
 	// OIDC (per-tenant federated login)
 	// Public, slug-routed browser flow:
+	adminServer.Router.HandleFunc("/api/v1/oidc/{slug}/authorize", adminServer.OIDCAuthorizePost).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/oidc/{slug}/authorize", adminServer.OIDCAuthorize).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/oidc/{slug}/callback", adminServer.OIDCCallback).Methods("GET")
 	// Public secret-free config for a tenant's login UI:
@@ -920,6 +935,7 @@ func (adminServer *AdminServer) AddHandlers() {
 	// OAuth (DEPRECATED Google shims - delegate to the unified OIDC flow)
 	/////////////////////////////////////////////////////////////////////////////////////////
 	adminServer.Router.HandleFunc("/api/v1/oauth/config", adminServer.GetOAuthConfig).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/oauth/google/authorize", adminServer.OAuthGoogleAuthorizePost).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/oauth/google/authorize", adminServer.OAuthGoogleAuthorize).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/oauth/google/callback", adminServer.OAuthGoogleCallback).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/oauth/accounts", adminServer.auth.Bearer(adminServer.OAuthCreateAccount)).Methods("POST")
@@ -932,7 +948,7 @@ func (adminServer *AdminServer) AddHandlers() {
 	// The token in the body; fixed paths before the templated ones.
 	adminServer.Router.HandleFunc("/api/v1/invitations/lookup", adminServer.LookupInvitation).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/invitations/redeem", adminServer.RedeemInvitation).Methods("POST")
-	// Deprecated: the token in the path.
+	// Retired: the token in the path; 410.
 	adminServer.Router.HandleFunc("/api/v1/invitations/{invitation}", adminServer.GetInvitationByToken).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/invitations/{invitation}/accept", adminServer.AcceptInvitation).Methods("POST")
 	// {invitation} is the invitation's id. The template is named before
@@ -1237,12 +1253,34 @@ func (adminServer *AdminServer) DeleteAccount(w http.ResponseWriter, r *http.Req
 		writeErrorJSON(w, http.StatusConflict, "the "+owned+" account cannot be deleted: the platform depends on it")
 		return
 	}
+	// Only an account on record is deleted: its data is everything under
+	// its ID, so an ID that names no account deletes nothing.
+	exists, err := adminServer.st.AccountExists(accountID)
+	if err != nil {
+		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
+		adminServer.Logger.ErrorE().Err(err).Msg("error reading account")
+		return
+	}
+	if !exists {
+		writeErrorJSON(w, http.StatusNotFound, "account not found")
+		return
+	}
 	// Capture the name before deletion so the notification can carry it.
 	var accountName string
 	if a, err := adminServer.st.GetAccountByID(accountID); err == nil {
 		accountName = a.Name
 	}
-	err := adminServer.st.DeleteAccount(accountID)
+	// Its data and indexes go first, then the trust in its tokens, then
+	// every JWT it signed is revoked on NATS, and only then its record,
+	// which the revocation is signed into.
+	if err := adminServer.st.DeleteAccountData(accountID); err != nil {
+		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
+		adminServer.Logger.ErrorE().Err(err).Str("accountID", accountID).Msg("error deleting account data")
+		return
+	}
+	adminServer.auth.RemoveTrustedAccount(accountID)
+	adminServer.revokeDeletedAccount(accountID)
+	err = adminServer.st.DeleteAccount(accountID)
 	if err != nil {
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		adminServer.Logger.ErrorE().Err(err).Msg("error deleting account")
@@ -2004,8 +2042,8 @@ func (adminServer *AdminServer) ChangeUserPassword(w http.ResponseWriter, r *htt
 	// Hash new password and store
 	up := &user.UserPassword{
 		ID:           u.ID,
-		HashCost:     12,
-		PasswordHash: user.PasswordHashAndSalt(req.NewPassword, 12),
+		HashCost:     user.PasswordHashCost,
+		PasswordHash: user.PasswordHashAndSalt(req.NewPassword, user.PasswordHashCost),
 	}
 	if err := adminServer.st.PutUserPassword(accountID, up); err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("changeUserPassword: error saving password")
@@ -2737,29 +2775,10 @@ func getEmailPassword(r *http.Request) (string, string, error) {
 	return pair[0], pair[1], nil
 }
 
-// getClientIP returns the client IP for a request. A multi-hop
-// X-Forwarded-For value ("client, proxy1, proxy2") is parsed by taking the
-// left-most (originating client) entry that parses, rather than failing to
-// parse the whole string. Falls back to the connection RemoteAddr.
+// getClientIP returns the client address of a request: clientip.FromRequest,
+// which believes X-Forwarded-For only from the trusted proxies.
 func getClientIP(r *http.Request) net.IP {
-	if xff := r.Header.Get("x-forwarded-for"); xff != "" {
-		for _, part := range strings.Split(xff, ",") {
-			if ip := net.ParseIP(strings.TrimSpace(part)); ip != nil {
-				return ip
-			}
-		}
-	}
-	if r.RemoteAddr != "" {
-		ip, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil {
-			if parsed := net.ParseIP(r.RemoteAddr); parsed != nil {
-				return parsed
-			}
-			return net.ParseIP("0.0.0.0")
-		}
-		return net.ParseIP(ip)
-	}
-	return net.ParseIP("0.0.0.0")
+	return clientip.FromRequest(r)
 }
 
 // getClientIPs returns both the raw IP and the IPv4 string for a request.
@@ -3266,13 +3285,76 @@ func (adminServer *AdminServer) GetOAuthConfig(w http.ResponseWriter, r *http.Re
 	json.NewEncoder(w).Encode(adminServer.googleOAuth.GetPublicConfig())
 }
 
+// authorizeBodyLimit bounds the body of the POST authorize routes.
+const authorizeBodyLimit = 4 << 10
+
+// authorizeRequest is the body of POST /api/v1/oauth/google/authorize and
+// POST /api/v1/oidc/{slug}/authorize: the invitation the sign-in redeems,
+// if any, and the same-origin path to come back to. Both are optional.
+type authorizeRequest struct {
+	InviteToken string `json:"invite_token,omitempty"`
+	ReturnTo    string `json:"return_to,omitempty"`
+}
+
+// authorizeResponse is their answer: the identity provider's authorize
+// URL, which the console navigates to.
+type authorizeResponse struct {
+	URL string `json:"url"`
+}
+
+// readAuthorizeRequest reads the body of a POST authorize route, at most
+// authorizeBodyLimit; an empty body is an empty request. It answers 400
+// itself when it cannot.
+func readAuthorizeRequest(w http.ResponseWriter, r *http.Request) (authorizeRequest, bool) {
+	var req authorizeRequest
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, authorizeBodyLimit))
+	if err != nil || (len(bytes.TrimSpace(body)) > 0 && json.Unmarshal(body, &req) != nil) {
+		writeErrorJSON(w, http.StatusBadRequest, "the request body is not the expected JSON")
+		return req, false
+	}
+	return req, true
+}
+
+// authorize answers a POST authorize route for conn: a state bound to the
+// invitation and the return path, and the identity provider's URL.
+func (adminServer *AdminServer) authorize(w http.ResponseWriter, r *http.Request, conn *user.OIDCConnection, req authorizeRequest) {
+	url, _, err := adminServer.oidc.AuthorizationURL(r.Context(), conn, req.InviteToken, req.ReturnTo)
+	if err != nil {
+		adminServer.Logger.ErrorE().Str("slug", conn.Slug).Err(err).Msg("oidc authorize")
+		writeErrorJSON(w, http.StatusInternalServerError, "the sign-in could not be started")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSONBody(w, http.StatusOK, authorizeResponse{URL: url})
+}
+
+// POST /api/v1/oauth/google/authorize
+//
+// Starts the Google sign-in with the invitation token, if any, in the body
+// ({"invite_token", "return_to"}) and answers {"url"}, the URL the console
+// navigates to. Google runs through the unified OIDC flow.
+func (adminServer *AdminServer) OAuthGoogleAuthorizePost(w http.ResponseWriter, r *http.Request) {
+	conn := adminServer.googleConnection()
+	if conn == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "OAuth is not enabled")
+		return
+	}
+	req, ok := readAuthorizeRequest(w, r)
+	if !ok {
+		return
+	}
+	adminServer.authorize(w, r, conn, req)
+}
+
 // GET /api/v1/oauth/google/authorize
 //
-// DEPRECATED: Google is now modeled as a preconfigured OIDC connection. This
-// shim is retained because the current Vue admin UI still calls it; it delegates
-// to the unified OIDC flow. Prefer /api/v1/oidc/{slug}/authorize.
+// DEPRECATED: the invitation token rides in the query string. Use POST
+// /api/v1/oauth/google/authorize, which takes it in the body; this form
+// answers 410 from platform v0.41.0. Google is modeled as a preconfigured
+// OIDC connection; the shim delegates to the unified OIDC flow.
 func (adminServer *AdminServer) OAuthGoogleAuthorize(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Deprecation", "true")
 
 	conn := adminServer.googleConnection()
 	if conn == nil {
@@ -3721,9 +3803,32 @@ func (adminServer *AdminServer) oidcConnectionAccountID(r *http.Request) string 
 	return adminServer.resolveTargetAccountID(r, r.URL.Query().Get("account_id"))
 }
 
+// POST /api/v1/oidc/{slug}/authorize
+// Resolves the connection by slug and answers {"url"}, the IdP authorize
+// URL the console navigates to; the invitation token, if any, and the
+// return path are in the body ({"invite_token", "return_to"}).
+func (adminServer *AdminServer) OIDCAuthorizePost(w http.ResponseWriter, r *http.Request) {
+	slug := mux.Vars(r)["slug"]
+	conn, err := adminServer.st.GetOIDCConnectionBySlug(slug)
+	if err != nil || conn == nil || !conn.Enabled {
+		writeErrorJSON(w, http.StatusNotFound, "unknown or disabled oidc connection")
+		return
+	}
+	req, ok := readAuthorizeRequest(w, r)
+	if !ok {
+		return
+	}
+	adminServer.authorize(w, r, conn, req)
+}
+
 // GET /api/v1/oidc/{slug}/authorize
 // Resolves the connection by slug and 302-redirects to the IdP authorize URL.
+//
+// DEPRECATED: the invitation token rides in the query string, and the
+// browser's history keeps it. Use POST /api/v1/oidc/{slug}/authorize; this
+// form answers 410 from platform v0.41.0.
 func (adminServer *AdminServer) OIDCAuthorize(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Deprecation", "true")
 	slug := mux.Vars(r)["slug"]
 	conn, err := adminServer.st.GetOIDCConnectionBySlug(slug)
 	if err != nil || conn == nil || !conn.Enabled {
@@ -4061,10 +4166,10 @@ func (adminServer *AdminServer) GetInvitations(w http.ResponseWriter, r *http.Re
 }
 
 // Invitation tokens stay out of paths: POST /api/v1/invitations/lookup and
-// /redeem take the token in the body. The routes that hold it in the path,
+// /redeem take the token in the body. The routes that held it in the path,
 // GET /api/v1/invitations/{invitation} and POST .../{invitation}/accept,
-// still answer as the new ones do, with Deprecation: true, and name their
-// template in the access line instead of the path (logPath).
+// answer 410 since v0.40.0 and name their template in the access line
+// instead of the path (logger.LogPath).
 
 const (
 	invitationLookupLimit = 1 << 10
@@ -4128,12 +4233,12 @@ func (adminServer *AdminServer) LookupInvitation(w http.ResponseWriter, r *http.
 	adminServer.lookupInvitation(w, req.Token)
 }
 
-// GetInvitationByToken serves the deprecated GET
-// /api/v1/invitations/{invitation}: the lookup with the token in the path.
+// GetInvitationByToken serves the retired GET
+// /api/v1/invitations/{invitation}: 410, naming the lookup that replaced it.
+// It reads nothing and names its template in the access line.
 func (adminServer *AdminServer) GetInvitationByToken(w http.ResponseWriter, r *http.Request) {
 	logger.LogPath(r, invitationPathLog)
-	w.Header().Set("Deprecation", "true")
-	adminServer.lookupInvitation(w, mux.Vars(r)["invitation"])
+	writeErrorJSON(w, http.StatusGone, "moved to POST /api/v1/invitations/lookup")
 }
 
 // invitationRedemption is the body of a redemption. The token is read
@@ -4163,36 +4268,13 @@ func (adminServer *AdminServer) RedeemInvitation(w http.ResponseWriter, r *http.
 	adminServer.redeemInvitation(w, r, req)
 }
 
-// AcceptInvitation serves the deprecated POST
-// /api/v1/invitations/{invitation}/accept: the redemption with the token in
-// the path.
+// AcceptInvitation serves the retired POST
+// /api/v1/invitations/{invitation}/accept: 410, naming the redemption that
+// replaced it. It reads neither the token nor the body and names its
+// template in the access line.
 func (adminServer *AdminServer) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
 	logger.LogPath(r, invitationAcceptLog)
-	w.Header().Set("Deprecation", "true")
-	w.Header().Set("Content-Type", "application/json")
-	token := mux.Vars(r)["invitation"]
-	if token == "" {
-		http.Error(w, "token is required", http.StatusBadRequest)
-		return
-	}
-	var req invitationRedemption
-	body, err := io.ReadAll(io.LimitReader(r.Body, invitationRedeemLimit))
-	if err != nil {
-		adminServer.Logger.ErrorE().Err(err).Msg("accept invitation: error reading body")
-		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
-		return
-	}
-	if inv, err := adminServer.st.GetInvitationByToken(token); err != nil || !inv.CanBeAccepted() {
-		// Answered by redeemInvitation before the body is read, as before.
-		adminServer.redeemInvitation(w, r, invitationRedemption{Token: token})
-		return
-	}
-	if err := json.Unmarshal(body, &req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
-		return
-	}
-	req.Token = token
-	adminServer.redeemInvitation(w, r, req)
+	writeErrorJSON(w, http.StatusGone, "moved to POST /api/v1/invitations/redeem")
 }
 
 // redeemInvitation creates the invited user, marks the invitation accepted

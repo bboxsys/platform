@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bboxsys/store"
 	"github.com/dgraph-io/badger/v4"
 	"github.com/gorilla/mux"
 	"rsc.io/qr"
@@ -61,7 +62,10 @@ var (
 )
 
 // totpRecord is a user's TOTP state as the store keeps it, under
-// {accountID}:totp:{userID}. Secrets are sealed.
+// {accountID}:totp:{userID}. Both secrets are sealed under the record
+// (label totp) and stay sealed in memory: the secret is bytes, not text, so
+// it never goes through JSON in clear. An enrolment moves the pending value
+// into Secret within the record.
 type totpRecord struct {
 	UserID     string    `json:"user_id"`
 	Secret     string    `json:"secret,omitempty"`
@@ -145,6 +149,14 @@ func normalTOTPCode(code string) (string, bool) {
 
 var totpBase32 = base32.StdEncoding.WithPadding(base32.NoPadding)
 
+// errTOTPRecordMoved is a TOTP record whose user_id is not the user it was
+// read for: its secrets are sealed for the record's own key, and the
+// record is never another user's.
+var errTOTPRecordMoved = errors.New("totp: the record is not the user's")
+
+// getTOTP reads the user's record, nil without one. A record whose user_id
+// differs from userID is an error, so that its secrets are opened and
+// written back only under the key it was read at.
 func (s *Store) getTOTP(accountID, userID string) (*totpRecord, error) {
 	var rec totpRecord
 	if err := s.GetScoped(accountID, totpPrefix, userID, &rec); err != nil {
@@ -153,6 +165,10 @@ func (s *Store) getTOTP(accountID, userID string) (*totpRecord, error) {
 		}
 		return nil, err
 	}
+	if rec.UserID != userID {
+		s.logSealFailure(store.ScopedKey(accountID, totpPrefix, userID), 1)
+		return nil, errTOTPRecordMoved
+	}
 	return &rec, nil
 }
 
@@ -160,20 +176,27 @@ func (s *Store) putTOTP(accountID string, rec *totpRecord) error {
 	return s.PutScoped(accountID, totpPrefix, rec.UserID, rec)
 }
 
-func (s *Store) deleteTOTP(accountID, userID string) error {
-	return s.DeleteScoped(accountID, totpPrefix, userID)
+// totpSealContext is what a user's TOTP secrets are sealed for.
+func totpSealContext(accountID, userID string) sealContext {
+	return sealContext{Key: store.ScopedKey(accountID, totpPrefix, userID), Label: "totp"}
 }
 
-// openTOTPSecret opens a sealed secret into its bytes.
-func (s *Store) openTOTPSecret(sealed string) ([]byte, error) {
-	if !strings.HasPrefix(sealed, sealedPrefix) {
-		return nil, errors.New("totp secret is not sealed")
+// openTOTPSecret opens a sealed secret of the user's record into its bytes.
+// A value in clear, enc1, or sealed for another record is an error.
+func (s *Store) openTOTPSecret(accountID, userID, sealed string) ([]byte, error) {
+	if sealed == "" {
+		return nil, errors.New("totp: no secret")
 	}
-	plain, err := s.secrets.open(sealed)
+	plain, err := s.secrets.open(sealed, totpSealContext(accountID, userID))
 	if err != nil {
+		s.logSealFailure(store.ScopedKey(accountID, totpPrefix, userID), 1)
 		return nil, err
 	}
 	return []byte(plain), nil
+}
+
+func (s *Store) deleteTOTP(accountID, userID string) error {
+	return s.DeleteScoped(accountID, totpPrefix, userID)
 }
 
 // checkTOTPCode verifies code against the sealed secret, applying the
@@ -198,7 +221,7 @@ func (adminServer *AdminServer) checkTOTPCode(accountID string, rec *totpRecord,
 	rec.Failures = kept
 	ok := false
 	if normal, valid := normalTOTPCode(code); valid {
-		key, err := adminServer.st.openTOTPSecret(sealed)
+		key, err := adminServer.st.openTOTPSecret(accountID, rec.UserID, sealed)
 		if err != nil {
 			return err
 		}
@@ -370,7 +393,7 @@ func (adminServer *AdminServer) StartMyTOTP(w http.ResponseWriter, r *http.Reque
 		writeErrorJSON(w, http.StatusInternalServerError, "the secret could not be made")
 		return
 	}
-	sealed, err := adminServer.st.secrets.seal(string(key))
+	sealed, err := adminServer.st.secrets.seal(string(key), totpSealContext(c.Account, rec.UserID))
 	if err != nil {
 		writeErrorJSON(w, http.StatusInternalServerError, "the secret could not be sealed")
 		return

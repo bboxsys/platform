@@ -2,6 +2,8 @@ package admin
 
 import (
 	"encoding/json"
+	"net/http"
+	"sort"
 	"strings"
 	"testing"
 
@@ -105,4 +107,40 @@ func TestAssistantNeverHandlesAgentCredentials(t *testing.T) {
 	} {
 		assert.True(t, include(c.method, c.path), "%s %s", c.method, c.path)
 	}
+}
+
+// TestDeniedReadsAreMarkedNotReadOnly (0096): every GET or HEAD of the
+// document that the assistant is never offered, by a path of
+// aiDeniedRoutes or by the aiDeniedTag, carries x-ai-read-only: false, so
+// a client that runs only reads (the console's API page, a generated
+// tool) does not send it either.
+func TestDeniedReadsAreMarkedNotReadOnly(t *testing.T) {
+	include, err := aiToolFilter(openapiSpec)
+	require.NoError(t, err)
+	var doc struct {
+		Paths map[string]map[string]json.RawMessage `json:"paths"`
+	}
+	require.NoError(t, json.Unmarshal(openapiSpec, &doc))
+	var unmarked []string
+	denied := 0
+	for path, item := range doc.Paths {
+		for method, raw := range item {
+			m := strings.ToUpper(method)
+			if (m != http.MethodGet && m != http.MethodHead) || include(m, path) {
+				continue
+			}
+			denied++
+			var op struct {
+				ID       string `json:"operationId"`
+				ReadOnly *bool  `json:"x-ai-read-only"`
+			}
+			require.NoError(t, json.Unmarshal(raw, &op), "%s %s", m, path)
+			if op.ReadOnly == nil || *op.ReadOnly {
+				unmarked = append(unmarked, m+" "+path+" ("+op.ID+")")
+			}
+		}
+	}
+	sort.Strings(unmarked)
+	assert.Empty(t, unmarked, "denied to the assistant and not marked x-ai-read-only: false")
+	assert.GreaterOrEqual(t, denied, 16, "the denied reads found")
 }

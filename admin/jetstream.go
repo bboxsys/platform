@@ -62,7 +62,8 @@ type claimUpdateResponse struct {
 // resolver and skips the update. StartCollectors calls it on its system
 // account connection, and the collectors call it again while any account
 // stays queued (retryClaims). Accounts whose update fails stay pending for
-// the next call.
+// the next call. A process without collectors has the admin push them on a
+// connection of its own: StartClaimsPush.
 func (adminServer *AdminServer) PushAccountClaims(nc *nats.Conn) error {
 	if nc == nil {
 		return errors.New("push account claims: no connection")
@@ -72,7 +73,16 @@ func (adminServer *AdminServer) PushAccountClaims(nc *nats.Conn) error {
 	var errs []error
 	pending := adminServer.claimUpdates[:0]
 	for _, accountID := range adminServer.claimUpdates {
-		if err := pushAccountClaims(nc, adminServer.st, accountID); err != nil {
+		var err error
+		if token, deleted := adminServer.deletedClaims[accountID]; deleted {
+			err = pushClaimsToken(nc, accountID, token)
+			if err == nil {
+				delete(adminServer.deletedClaims, accountID)
+			}
+		} else {
+			err = pushAccountClaims(nc, adminServer.st, accountID)
+		}
+		if err != nil {
 			errs = append(errs, err)
 			pending = append(pending, accountID)
 			continue
@@ -107,6 +117,13 @@ func (col *Collectors) retryClaims(r *claimsRetry, now time.Time) {
 	if sys, err := adminServer.GetSysAccountID(); err == nil && sys != "" {
 		nc = col.Conn(sys)
 	}
+	adminServer.retryClaimsOn(r, nc, now)
+}
+
+// retryClaimsOn is the retry of the queue over nc, a system-account
+// connection or nil: the collectors' (retryClaims) or the admin's own
+// (StartClaimsPush).
+func (adminServer *AdminServer) retryClaimsOn(r *claimsRetry, nc *nats.Conn, now time.Time) {
 	connected := nc != nil && nc.IsConnected()
 	back := connected && !r.connected
 	r.connected = connected
@@ -145,7 +162,12 @@ func pushAccountClaims(nc *nats.Conn, st *Store, accountID string) error {
 	if err != nil {
 		return fmt.Errorf("account %s: %w", accountID, err)
 	}
-	msg, err := nc.Request(fmt.Sprintf(accountClaimsUpdateSubject, accountID), []byte(account.Token), accountClaimsUpdateTimeout)
+	return pushClaimsToken(nc, accountID, account.Token)
+}
+
+// pushClaimsToken sends an account JWT to the NATS servers.
+func pushClaimsToken(nc *nats.Conn, accountID, token string) error {
+	msg, err := nc.Request(fmt.Sprintf(accountClaimsUpdateSubject, accountID), []byte(token), accountClaimsUpdateTimeout)
 	if err != nil {
 		return fmt.Errorf("account %s: %w", accountID, err)
 	}

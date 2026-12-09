@@ -17,6 +17,11 @@ type Identity struct {
 	// Expires is when the session ends; the token's expiry, bounded by
 	// HandlerOptions.MaxAge.
 	Expires time.Time
+	// IssuedAt is the session's start: the token's issue time, or, when
+	// Validate leaves it zero, when the session was established. With
+	// HandlerOptions.Users the session ends once its identity's
+	// TokensValidAfter is later.
+	IssuedAt time.Time
 }
 
 // sessions is the handler's in-memory session table: a random id in the

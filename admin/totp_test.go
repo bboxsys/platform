@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bboxsys/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -402,4 +403,24 @@ func TestTwoFactorRoutesNeverTools(t *testing.T) {
 	// The neighbours stay tools.
 	assert.True(t, include("GET", "/api/v1/users/a:b@example.com"))
 	assert.True(t, include("PUT", "/api/v1/users/me/theme"))
+}
+
+// TestMovedTOTPRecordIsRefused: a user's TOTP record copied whole to
+// another user's key is refused, so the first user's codes never pass the
+// second's check.
+func TestMovedTOTPRecordIsRefused(t *testing.T) {
+	f, clock := totpFixture(t)
+	st := f.as.Store()
+	a, b := f.member, f.tenantAdmin
+	secretA := f.enrol(t, clock, a, f.tenant)
+	f.enrol(t, clock, b, f.tenant)
+	clock.add(TOTPPeriod)
+
+	aKey := store.ScopedKey(f.tenant, totpPrefix, a.user.ID)
+	bKey := store.ScopedKey(f.tenant, totpPrefix, b.user.ID)
+	require.NoError(t, st.PutOne(bKey, rawRecord(t, st, aKey)))
+
+	err := f.as.VerifyTOTP(f.tenant, b.user.ID, codeAt(t, secretA, clock.now(), 0))
+	assert.ErrorIs(t, err, errTOTPRecordMoved, "user A's code passes user B's two-factor check")
+	assert.Equal(t, rawRecord(t, st, aKey), rawRecord(t, st, bKey), "nothing was written back")
 }

@@ -236,7 +236,7 @@ func NewUser(userConfig *UserConfig, signingKeyPair nkeys.KeyPair) (*User, *User
 
 	userPassword := UserPassword{}
 	if userConfig.Password != "" {
-		userPassword.HashCost = 12
+		userPassword.HashCost = PasswordHashCost
 		userPassword.PasswordHash = PasswordHashAndSalt(userConfig.Password, userPassword.HashCost)
 		userPassword.ID = user.ID
 	}
@@ -320,6 +320,17 @@ func (user *User) NATSCreds(seed string) nats.Option {
 		return nil
 	}
 }
+
+// DefaultPasswordHashCost is the bcrypt cost of every password the
+// platform stores.
+const DefaultPasswordHashCost = 12
+
+// PasswordHashCost is the bcrypt cost NewUser and the admin's password
+// change hash a password with: DefaultPasswordHashCost. It is a variable
+// for tests alone, which set it to bcrypt.MinCost in a TestMain, before
+// any test runs, to keep the race detector's runs short; a product never
+// changes it.
+var PasswordHashCost = DefaultPasswordHashCost
 
 // User password hash and salt.
 type UserPassword struct {
