@@ -150,8 +150,10 @@ type fakeAdmin struct {
 	seenProofs   map[string]bool
 	transports   []user.Transport
 	vault        map[string]*secrets.Secret
-	// config is the product section GET agents/me/config answers.
-	config json.RawMessage
+	// config is the product section GET agents/me/config answers;
+	// configFailures is how many reads of it answer 500 first.
+	config         json.RawMessage
+	configFailures int
 }
 
 // setConfig replaces the product section; nil is none.
@@ -410,6 +412,11 @@ func (f *fakeAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/agents/me/config":
 		if !authorized() {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		if f.configFailures > 0 {
+			f.configFailures--
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "not now"})
 			return
 		}
 		if f.config == nil {

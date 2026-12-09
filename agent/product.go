@@ -24,6 +24,9 @@ const (
 	DefaultConfigPoll = 5 * time.Minute
 	// configPath is the agent's product section on the admin API.
 	configPath = "/api/v1/agents/me/config"
+	// configReadTimeout bounds one read of the section, so that an answer
+	// lost on the way delays a change by this much at most.
+	configReadTimeout = 5 * time.Second
 )
 
 // product runs Options.Run on one link: it reads the section, calls Run
@@ -86,23 +89,13 @@ func (p *product) loop(ctx context.Context) {
 		config  json.RawMessage
 		version string
 		known   bool
-		retry   *time.Timer
-		retryC  <-chan time.Time
+		// retry calls Run again after it failed; reread reads the
+		// section again after a read failed.
+		retry  = newRetry(a.runRetry)
+		reread = newRetry(a.runRetry)
 	)
-	setRetry := func() {
-		if retry != nil {
-			retry.Stop()
-		}
-		retry = time.NewTimer(a.runRetry)
-		retryC = retry.C
-	}
-	clearRetry := func() {
-		if retry != nil {
-			retry.Stop()
-		}
-		retry, retryC = nil, nil
-	}
-	defer clearRetry()
+	defer retry.clear()
+	defer reread.clear()
 	stop := func() {
 		if cur == nil {
 			return
@@ -113,7 +106,7 @@ func (p *product) loop(ctx context.Context) {
 	}
 	defer stop()
 	start := func() {
-		clearRetry()
+		retry.clear()
 		rctx, cancel := context.WithCancel(ctx)
 		c := &runCall{cancel: cancel, exited: make(chan error, 1)}
 		env := p.env(config, version)
@@ -130,11 +123,10 @@ func (p *product) loop(ctx context.Context) {
 				return
 			}
 			a.l.WarnE().Str("reason", errReason(err)).Msg("product section not read")
-			if !known {
-				setRetry()
-			}
+			reread.set()
 			return
 		}
+		reread.clear()
 		if known && ver == version {
 			return
 		}
@@ -163,17 +155,42 @@ func (p *product) loop(ctx context.Context) {
 			cur = nil
 			if err != nil && ctx.Err() == nil {
 				a.l.WarnE().Str("reason", errReason(err)).Dur("retry", a.runRetry).Msg("product run failed; running it again later")
-				setRetry()
+				retry.set()
 			}
-		case <-retryC:
-			retry, retryC = nil, nil
-			if !known {
-				refresh()
-			} else if cur == nil {
+		case <-retry.c:
+			retry.clear()
+			if known && cur == nil {
 				start()
 			}
+		case <-reread.c:
+			reread.clear()
+			refresh()
 		}
 	}
+}
+
+// retryTimer is a timer of the product's loop; c is nil while it is not
+// set.
+type retryTimer struct {
+	after time.Duration
+	t     *time.Timer
+	c     <-chan time.Time
+}
+
+func newRetry(after time.Duration) *retryTimer { return &retryTimer{after: after} }
+
+// set starts the timer again from now.
+func (r *retryTimer) set() {
+	r.clear()
+	r.t = time.NewTimer(r.after)
+	r.c = r.t.C
+}
+
+func (r *retryTimer) clear() {
+	if r.t != nil {
+		r.t.Stop()
+	}
+	r.t, r.c = nil, nil
 }
 
 // callRun calls run, turning a panic into an error so a product cannot
@@ -190,7 +207,7 @@ func callRun(ctx context.Context, run func(context.Context, *Env) error, env *En
 // read asks the admin for the product section. An admin that does not
 // know the route (404) has none for the agent.
 func (p *product) read(ctx context.Context) (json.RawMessage, string, error) {
-	rctx, cancel := context.WithTimeout(ctx, httpTimeout)
+	rctx, cancel := context.WithTimeout(ctx, configReadTimeout)
 	defer cancel()
 	resp, err := p.l.Do(rctx, http.MethodGet, configPath, nil)
 	if err != nil {
