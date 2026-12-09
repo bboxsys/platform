@@ -2,7 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { oauthApi } from '@/api/admin'
-import { errorMessage } from '@bboxsys/ui'
+import { endSignIn, errorMessage, pendingSignIn, takeSignInFragment } from '@bboxsys/ui'
 import { useSessionStore } from '@/stores/session'
 import type { LoginResponse, OAuthNewUserResponse } from '@bboxsys/ui'
 import { Button } from '@/components/ui/button'
@@ -21,13 +21,30 @@ const account = ref({ name: '', description: '' })
 const busy = ref(false)
 
 onMounted(async () => {
+  // An OIDC connection comes back with the session (or an error) in the
+  // fragment. The fragment and the nonce leave the address bar and the
+  // history at once, and a session is taken only when this tab started the
+  // sign-in that return_to's nonce names: a link can carry any fragment.
+  const callback = takeSignInFragment(window.location.hash, window.location.search)
+  if (callback) {
+    window.history.replaceState(window.history.state, '', window.location.pathname)
+    if ('session' in callback) {
+      finish(callback.session)
+    } else if (callback.error === 'not-started') {
+      error.value = 'This sign-in was not started here. Start the sign-in again.'
+    } else {
+      error.value = 'Single sign-on did not complete. Start the sign-in again.'
+    }
+    return
+  }
+
   const code = typeof route.query.code === 'string' ? route.query.code : ''
   const state = typeof route.query.state === 'string' ? route.query.state : ''
   if (!code || !state) {
     error.value = 'Missing code or state in the callback URL.'
     return
   }
-  const expected = sessionStorage.getItem('bboxsys.oauth.state')
+  const expected = pendingSignIn()?.state
   if (expected && expected !== state) {
     error.value = 'OAuth state mismatch. Start the sign-in again.'
     return
@@ -45,7 +62,7 @@ onMounted(async () => {
 })
 
 function finish(res: LoginResponse) {
-  sessionStorage.removeItem('bboxsys.oauth.state')
+  endSignIn()
   session.adopt(res)
   router.replace('/')
 }
@@ -69,7 +86,7 @@ async function createAccount() {
       <CardHeader>
         <CardTitle>{{ newUser ? 'Create your account' : 'Signing in' }}</CardTitle>
         <CardDescription v-if="newUser">Welcome, {{ newUser.name || newUser.email }}. Name the account you will administer.</CardDescription>
-        <CardDescription v-else-if="!error">Completing Google sign-in.</CardDescription>
+        <CardDescription v-else-if="!error">Completing sign-in.</CardDescription>
       </CardHeader>
       <CardContent class="grid gap-4">
         <Alert v-if="error" variant="destructive"><AlertDescription>{{ error }}</AlertDescription></Alert>

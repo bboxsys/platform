@@ -38,6 +38,14 @@ function bodyRowTexts(wrapper: ReturnType<typeof mountTable>): string[] {
 }
 
 describe('DataTable', () => {
+  it('gives a header the column title as its tooltip', () => {
+    const wrapper = mountTable({ columns: [{ key: 'name', label: 'Name' }, { key: 'size', label: 'Size, estimated', title: 'An estimate' }] })
+    const heads = wrapper.findAll('thead th')
+    expect(heads[0].attributes('title')).toBeUndefined()
+    expect(heads[1].attributes('title')).toBe('An estimate')
+    expect(heads[1].text()).toBe('Size, estimated')
+  })
+
   it('renders one row per data item', () => {
     const wrapper = mountTable()
     const texts = bodyRowTexts(wrapper)

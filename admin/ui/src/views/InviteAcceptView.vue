@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { invitationsApi, oauthApi } from '@/api/admin'
-import { errorMessage } from '@bboxsys/ui'
+import { beginSignIn, errorMessage, newSignInNonce, signInReturnTo } from '@bboxsys/ui'
 import { useSessionStore } from '@/stores/session'
 import type { PublicInvitation } from '@bboxsys/ui'
 import { fmtRelative } from '@bboxsys/ui'
@@ -23,6 +23,8 @@ const invitation = ref<PublicInvitation | null>(null)
 const error = ref('')
 const busy = ref(false)
 const oauthEnabled = ref(false)
+// The slug of the invited account's OIDC connection, '' when it has none.
+const oidcSlug = ref('')
 const form = ref({ firstname: '', lastname: '', password: '', confirm: '' })
 
 onMounted(async () => {
@@ -40,6 +42,14 @@ onMounted(async () => {
     oauthEnabled.value = !!(await oauthApi.config()).enabled
   } catch {
     oauthEnabled.value = false
+  }
+  if (invitation.value?.account_id) {
+    try {
+      const cfg = await oauthApi.oidcConfig(invitation.value.account_id)
+      oidcSlug.value = cfg.enabled && cfg.slug ? cfg.slug : ''
+    } catch {
+      oidcSlug.value = ''
+    }
   }
 })
 
@@ -65,11 +75,26 @@ async function accept() {
   }
 }
 
+// Both buttons send the invitation token in a POST body and navigate to the
+// provider's address the admin answers. Google comes back to the OAuth
+// callback page with code and state; an OIDC connection to return_to, the
+// same page, with the session in the fragment and the nonce that binds it
+// to this tab in the query.
 async function google() {
+  error.value = ''
   try {
-    const res = await oauthApi.authorize(token.value)
-    sessionStorage.setItem('bboxsys.oauth.state', res.state)
-    window.location.href = res.authorization_url
+    window.location.href = beginSignIn(await oauthApi.google({ invite_token: token.value }))
+  } catch (e) {
+    error.value = errorMessage(e)
+  }
+}
+
+async function oidc() {
+  error.value = ''
+  try {
+    const nonce = newSignInNonce()
+    const res = await oauthApi.oidc(oidcSlug.value, { invite_token: token.value, return_to: signInReturnTo('/oauth/callback', nonce) })
+    window.location.href = beginSignIn(res, nonce)
   } catch (e) {
     error.value = errorMessage(e)
   }
@@ -115,9 +140,10 @@ async function google() {
             <Input id="pw2" v-model="form.confirm" type="password" minlength="8" required autocomplete="new-password" />
           </div>
           <Button type="submit" :disabled="busy">{{ busy ? 'Creating your account' : 'Accept invitation' }}</Button>
-          <template v-if="oauthEnabled">
+          <template v-if="oauthEnabled || oidcSlug">
             <div class="my-1 flex items-center gap-3 text-xs text-muted-foreground"><Separator class="flex-1" /> or <Separator class="flex-1" /></div>
-            <Button type="button" variant="outline" @click="google">Continue with Google</Button>
+            <Button v-if="oauthEnabled" type="button" variant="outline" @click="google">Continue with Google</Button>
+            <Button v-if="oidcSlug" type="button" variant="outline" @click="oidc">Continue with single sign-on</Button>
           </template>
         </form>
 

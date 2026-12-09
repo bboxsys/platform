@@ -1,0 +1,65 @@
+import { describe, expect, it, vi } from 'vitest'
+import { mount } from '@vue/test-utils'
+import ServiceApiExplorer from './ServiceApiExplorer.vue'
+import ApiExplorer, { type ApiService } from './api-explorer/ApiExplorer.vue'
+import type { ServiceEndpoint } from '../types/admin'
+
+function endpoint(url: string): ServiceEndpoint {
+  return { kind: '', url, health: {} }
+}
+
+function fakeSession(endpoints: Record<string, ServiceEndpoint>, auth: { token?: string; accountId?: string }) {
+  return { endpoints, auth, bootstrapEndpoints: vi.fn() }
+}
+
+function mountExplorer(session: ReturnType<typeof fakeSession>, props: Record<string, unknown> = {}) {
+  return mount(ServiceApiExplorer as any, {
+    props: { session, ...props },
+    global: { stubs: { ApiExplorer: true } },
+  })
+}
+
+describe('ServiceApiExplorer', () => {
+  const endpoints = {
+    login_service: endpoint('https://admin.example.com'),
+    controller_service: endpoint('nats://nats.example.com:4222'),
+    knowledge_service: endpoint('https://kg.example.com'),
+    command_service: endpoint('wss://cmd.example.com'),
+    socket_only: endpoint('tcp://raw.example.com:9000'),
+    admin_service: endpoint('https://admin.example.com'),
+  }
+
+  it('lists the HTTP services of the endpoint map, with their documents, primary first', () => {
+    const session = fakeSession(endpoints, { token: 't' })
+    const wrapper = mountExplorer(session, { primary: 'knowledge_service' })
+    expect(session.bootstrapEndpoints).toHaveBeenCalledOnce()
+    const services = wrapper.findComponent(ApiExplorer).props('services') as ApiService[]
+    expect(services).toEqual([
+      { name: 'knowledge_service', baseUrl: 'https://kg.example.com', specUrl: 'https://kg.example.com/api/v1/openapi.json' },
+      { name: 'admin_service', baseUrl: 'https://admin.example.com', specUrl: 'https://admin.example.com/api/v1/openapi.json' },
+      { name: 'command_service', baseUrl: 'https://cmd.example.com', specUrl: 'https://cmd.example.com/api/v1/openapi.json' },
+    ])
+  })
+
+  it('puts the included services ahead and skips the excluded kinds', () => {
+    const session = fakeSession(endpoints, {})
+    const own: ApiService = { name: 'admin', baseUrl: '', specUrl: '/api/v1/openapi.json' }
+    const wrapper = mountExplorer(session, { include: [own], exclude: ['login_service', 'controller_service', 'admin_service', 'command_service'] })
+    const services = wrapper.findComponent(ApiExplorer).props('services') as ApiService[]
+    expect(services.map(s => s.name)).toEqual(['admin', 'knowledge_service'])
+  })
+
+  it('hands the explorer the session bearer and account, and nothing without a token', () => {
+    const withToken = mountExplorer(fakeSession(endpoints, { token: 'made-up-jwt', accountId: 'ACCT' }))
+    const headers = withToken.findComponent(ApiExplorer).props('authHeaders') as () => Record<string, string>
+    expect(headers()).toEqual({ Authorization: 'Bearer made-up-jwt', 'X-Blackbox-AccountID': 'ACCT' })
+
+    const without = mountExplorer(fakeSession(endpoints, { accountId: 'ACCT' }))
+    expect((without.findComponent(ApiExplorer).props('authHeaders') as () => Record<string, string>)()).toEqual({})
+  })
+
+  it('passes readOnly through', () => {
+    const wrapper = mountExplorer(fakeSession({}, {}), { readOnly: true })
+    expect(wrapper.findComponent(ApiExplorer).props('readOnly')).toBe(true)
+  })
+})

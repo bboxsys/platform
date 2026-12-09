@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { LoginCard } from '@bboxsys/ui'
+import { LoginCard, beginSignIn } from '@bboxsys/ui'
 import { useSessionStore } from '@/stores/session'
 import { oauthApi } from '@/api/admin'
 import { useBrandingStore } from '@/stores/branding'
@@ -33,9 +33,7 @@ function done() {
 async function google() {
   error.value = ''
   try {
-    const res = await oauthApi.authorize()
-    sessionStorage.setItem('bboxsys.oauth.state', res.state)
-    window.location.href = res.authorization_url
+    window.location.href = beginSignIn(await oauthApi.google())
   } catch (e) {
     error.value = (e as Error).message
   }

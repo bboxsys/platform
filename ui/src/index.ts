@@ -24,6 +24,11 @@ export * from './lib/httpStatus'
 export * from './lib/pageScrollFocus'
 // The one sanitizer configuration for text rendered as HTML.
 export { SANITIZE_CONFIG, sanitizeHTML } from './lib/sanitize'
+// Sign-in through Google or an account's OIDC connection: the authorize
+// routes by POST, the tab's pending sign-in, the OIDC callback's fragment.
+export * from './lib/signin'
+// The AI usage summary grouped by several fields and folded per field.
+export * from './lib/usage'
 
 // Theme: the token bridge for canvas renderers, chart and tone helpers, and
 // the persisted light/dark mode. The stylesheet itself is

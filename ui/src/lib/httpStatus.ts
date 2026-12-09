@@ -65,7 +65,9 @@ const STATUS_TEXT: Record<string, string> = {
 }
 
 // httpStatusText returns the standard reason phrase for a status code, or
-// '' for one it does not know.
+// '' for one it does not know. A document's response keys reach it, so it
+// reads own keys only.
 export function httpStatusText(code: string | number): string {
-  return STATUS_TEXT[String(code)] ?? ''
+  const key = String(code)
+  return Object.prototype.hasOwnProperty.call(STATUS_TEXT, key) ? STATUS_TEXT[key] : ''
 }

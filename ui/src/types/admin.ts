@@ -257,6 +257,28 @@ export interface OAuthPublicConfig {
   allow_self_service_accounts?: boolean
 }
 
+// GET /api/v1/oidc/config?account_id= (or ?slug=): whether the account has
+// an enabled OIDC connection, and its slug. Never a secret.
+export interface OIDCPublicConfig {
+  enabled: boolean
+  slug?: string
+}
+
+// The body of POST /api/v1/oauth/google/authorize and POST
+// /api/v1/oidc/{slug}/authorize. invite_token is the invitation a new user
+// signs in to redeem; return_to the same-origin path the OIDC callback
+// sends the browser back to (the admin keeps "/" for anything else).
+export interface SignInAuthorizeRequest {
+  invite_token?: string
+  return_to?: string
+}
+
+// The answer of both authorize routes: the identity provider's address,
+// which the console navigates to.
+export interface SignInAuthorizeResponse {
+  url: string
+}
+
 export interface UserDetail {
   user: User
   activity?: Activity
@@ -515,10 +537,16 @@ export interface LogBucket {
   count: number
 }
 
+// One store's metrics (the store's Metrics). The sizes are bytes allocated
+// on disk: size_lsm the table files, size_vlog the value log, size_total
+// every file of the store's directory.
 export interface StoreMetrics {
   size_lsm: number
   size_vlog: number
   size_total: number
+  // An estimate from the store's table index, not a count of live keys:
+  // superseded and deleted keys count until compaction drops them, and keys
+  // still in memory tables count only after a flush.
   num_keys: number
   num_levels: number
   num_tables: number
@@ -644,6 +672,9 @@ export interface AIUsage {
   // Cost in millionths of a US dollar, when the provider reports one (the
   // model gateway reads OpenRouter's usage.cost). Absent means unknown.
   cost_micros?: number
+  // The thinking or reasoning tokens the model reported: part of
+  // output_tokens, never added to it. Absent on older records.
+  thinking_tokens?: number
 }
 
 export interface AIToolCall {
@@ -871,6 +902,9 @@ export interface AIUsageRecord {
   // The public key that published the record over NATS; absent for a
   // record written in process.
   sender?: string
+  // Set when the counts are the gateway's estimate (a stream the caller
+  // left) rather than the upstream's own.
+  estimated?: boolean
 }
 
 // Cumulative counters (usage.Totals).
@@ -919,15 +953,27 @@ export interface AIInstanceSummary {
   last_run_at?: string
 }
 
-// What GET /api/v1/ai/usage/summary groups by.
-// identity is the run's user_id (a gateway caller's identity); alias the
-// model gateway alias.
-export type AIUsageGroupBy = 'instance' | 'model' | 'account' | 'day' | 'identity' | 'alias'
+// What GET /api/v1/ai/usage/summary groups by: one field, or a list of up
+// to 8, each named once (sent comma-separated). instance is
+// "{instance}@{host}"; day the UTC date YYYY-MM-DD; identity the run's
+// user_id (a gateway caller's identity); alias, operation and provider the
+// model gateway's; sender the public key that published the record.
+export type AIUsageGroupBy =
+  | 'instance' | 'model' | 'account' | 'day' | 'identity' | 'alias' | 'operation' | 'provider' | 'sender'
 
-// One row of GET /api/v1/ai/usage/summary.
+// One row of GET /api/v1/ai/usage/summary. key is the values joined with
+// "|" in the order asked (the value itself for one field); values maps each
+// field asked to its value, "" when a record has none. first_at and last_at
+// are the earliest and latest record of the group. Rows come sorted by
+// day, ascending, when day is the only field, and by runs, most first,
+// otherwise. values, first_at and last_at are absent from an admin before
+// platform v0.40.0.
 export interface AIUsageGroup {
   key: string
+  values?: Partial<Record<AIUsageGroupBy, string>>
   totals: AIUsageTotals
+  first_at?: string
+  last_at?: string
 }
 
 // One client session's spend through the model gateway (GET
@@ -947,11 +993,13 @@ export interface AIUsageSession {
   last_seen: string
 }
 
-// The answer of GET /api/v1/ai/usage/runs: one page, newest first, and the
-// number of records that match the filters.
+// The answer of GET /api/v1/ai/usage/runs: one page, newest first, the
+// number of records that match the filters, and whether another match
+// follows the page (absent from an admin before platform v0.40.0).
 export interface AIUsageRunsPage {
   records: AIUsageRecord[]
   total: number
+  more?: boolean
 }
 
 // The model gateway (platform/ai/gateway), as the admin's proxy under
@@ -1009,6 +1057,11 @@ export interface GatewayPrices {
   cache_write_1h?: string
   // US dollars per call, added to the token prices.
   request?: string
+  // US dollars per web search the model ran.
+  web_search?: string
+  // A decimal factor on every token price for a call that asks for US
+  // inference (inference_geo "us").
+  us_factor?: string
 }
 
 // One alias (GET /api/v1/ai/gateway/aliases).
@@ -1027,6 +1080,12 @@ export interface GatewayAlias {
   prices?: GatewayPrices
   // The alias a call goes to when this one's upstream fails.
   fallback?: string
+  // "account" when the fallback may send under a looser data policy than
+  // the alias; absent when it may not.
+  fallback_policy?: 'account'
+  // No price is set and the upstream reports no cost: the alias's calls
+  // are recorded at 0 and count nothing against a budget.
+  unpriced?: boolean
 }
 
 // A spend limit: decimal US dollars as strings. Either may be absent.
@@ -1081,7 +1140,8 @@ export interface GatewayKeyCreated extends Omit<GatewayKey, 'last_used_at'> {
 // Today's and this month's spend of one identity against its budget (GET
 // /api/v1/ai/gateway/spend). day is YYYY-MM-DD and month YYYY-MM (UTC);
 // the spend is in millionths of a US dollar. budget_source says where the
-// budget comes from: the identity's grant, the gateway's default, or none.
+// budget comes from: the identity's stored grant, its static grant's
+// configured budget, the gateway's default, or none.
 export interface GatewaySpend {
   identity: string
   day: string
@@ -1089,7 +1149,7 @@ export interface GatewaySpend {
   daily_micros: number
   monthly_micros: number
   budget: GatewayBudget
-  budget_source: 'grant' | 'default' | ''
+  budget_source: 'grant' | 'static' | 'default' | ''
 }
 
 // The filters and page of GET /api/v1/ai/usage/runs.

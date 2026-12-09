@@ -206,7 +206,10 @@ function balanceTitle(b?: GatewayUpstream['balance']): string {
 // output, the inspector every price.
 function priceSummary(p?: GatewayPrices): string {
   if (!p) return ''
-  const parts = [p.input && `in ${fmtUsd(p.input)}`, p.output && `out ${fmtUsd(p.output)}`, p.request && `${fmtUsd(p.request)} a call`].filter(Boolean)
+  const parts = [
+    p.input && `in ${fmtUsd(p.input)}`, p.output && `out ${fmtUsd(p.output)}`,
+    p.request && `${fmtUsd(p.request)} a call`, p.web_search && `${fmtUsd(p.web_search)} a search`,
+  ].filter(Boolean)
   return parts.length ? parts.join(', ') : 'cache only'
 }
 
@@ -232,6 +235,7 @@ function openAlias(a: GatewayAlias) {
 }
 
 const PER_M = 'US dollars per million tokens'
+const UNPRICED = 'No price is set and the upstream reports no cost: the calls are recorded at $0 and count nothing against a budget'
 
 const aliasFacts = computed<Fact[]>(() => {
   const a = selectedAlias.value
@@ -244,6 +248,7 @@ const aliasFacts = computed<Fact[]>(() => {
     { label: 'Dimensions', value: a.dimensions },
     { label: 'Input type', value: a.input_type },
     { label: 'Fallback', value: a.fallback },
+    { label: 'Fallback policy', value: a.fallback_policy, title: 'account: the fallback may send under a looser data policy than the alias' },
     { label: 'Data collection', value: a.data_collection },
     { label: 'Zero retention', value: a.zdr ? 'yes' : 'no' },
     { label: 'Providers', value: a.providers.length ? a.providers.join(', ') : 'any', mono: a.providers.length > 0 },
@@ -253,6 +258,9 @@ const aliasFacts = computed<Fact[]>(() => {
     { label: 'Cache write, 5 min', value: fmtUsd(p.cache_write_5m), title: PER_M },
     { label: 'Cache write, 1 hour', value: fmtUsd(p.cache_write_1h), title: PER_M },
     { label: 'Price per call', value: fmtUsd(p.request), title: 'US dollars per call' },
+    { label: 'Price per web search', value: fmtUsd(p.web_search), title: 'US dollars per web search the model runs' },
+    { label: 'US inference factor', value: p.us_factor, title: 'Multiplies every token price of a call that asks for US inference' },
+    ...(a.unpriced ? [{ label: 'Priced', value: 'no', title: UNPRICED }] : []),
   ]
 })
 
@@ -477,7 +485,7 @@ function spendState(s: GatewaySpend): { tone: Tone; label: string } {
   return { tone: 'good', label: 'Within budget' }
 }
 
-const SOURCES: Record<string, string> = { grant: 'grant', default: 'gateway default' }
+const SOURCES: Record<string, string> = { grant: 'grant', static: 'configured grant', default: 'gateway default' }
 
 const spendColumns: Column<GatewaySpend>[] = [
   { key: 'identity', label: 'Identity', sortable: true, value: s => `${names.label(s.identity)} ${s.identity}` },
@@ -614,7 +622,8 @@ function setTab(v: string | number) {
       <template #cell-type="{ row }"><Badge variant="outline">{{ row.type }}</Badge></template>
       <template #cell-model="{ row }"><span class="font-mono text-xs">{{ row.model }}</span></template>
       <template #cell-prices="{ row }">
-        <span v-if="row.prices" class="whitespace-nowrap tabular-nums" :title="PER_M">{{ priceSummary(row.prices) }}</span>
+        <span v-if="row.unpriced" :title="UNPRICED"><ToneLabel tone="warn" label="Not priced" /></span>
+        <span v-else-if="row.prices" class="whitespace-nowrap tabular-nums" :title="PER_M">{{ priceSummary(row.prices) }}</span>
         <span v-else class="text-muted-foreground">-</span>
       </template>
       <template #cell-fallback="{ row }">
