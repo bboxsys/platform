@@ -400,7 +400,7 @@ func (x *txIndex) flush() error {
 }
 
 // indexStored adds a record whose transaction has committed to the
-// indexes in memory, where indexWrites counted it; the caller holds s.mu.
+// indexes in memory, where txIndex.add counted it; the caller holds s.mu.
 func (s *AIUsageStore) indexStored(ix indexedRecord) {
 	if !s.index.filling && !s.index.ready {
 		return
