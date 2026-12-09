@@ -405,17 +405,30 @@ func (h *HNSW) Stats() Stats {
 	return st
 }
 
+// saveCopyMax bounds the copy Save makes of a store without a graph:
+// a larger one is written under the writer's lock instead.
+const saveCopyMax = 64 << 20
+
 // Save writes a snapshot of the index, graph included, so Load needs no
 // rebuild. Searches go on meanwhile, and writes wait only while a piece
 // is copied, never for the disk: the ids, vectors and tombstones are
 // those of the moment Save began, and the links of a later piece may show
 // a write made since, less any link to a vector added after that moment.
+//
+// Without a graph a write changes vectors in place, so Save copies the
+// store, up to 64 MiB of it (5,000 vectors of 1,024 dimensions are
+// 20 MiB), and writes the copy; writes wait for the copy alone. A larger
+// store (an ExactBelow set high) is written under the writer's lock, so
+// that a snapshot never doubles it in memory: writes then wait for the
+// disk.
 func (h *HNSW) Save(w io.Writer, seq uint64) error {
 	h.wmu.Lock()
 	s, g := h.s, h.g
 	if g == nil {
-		// Without a graph a write changes vectors in place, so the store is
-		// copied; it holds fewer than ExactBelow vectors.
+		if s.bytes() > saveCopyMax {
+			defer h.wmu.Unlock()
+			return save(w, kindHNSW, h.o, seq, saveView{s: *s, n: s.n(), ndead: s.ndead})
+		}
 		c := s.clone()
 		h.wmu.Unlock()
 		return save(w, kindHNSW, h.o, seq, saveView{s: *c, n: c.n(), ndead: c.ndead})
