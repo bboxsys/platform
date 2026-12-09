@@ -24,10 +24,11 @@ const (
 )
 
 // Lifetimes of the agent JWTs that pairing, sign-in and renewal issue.
-const (
-	KubernetesJWTLifetime = 60 * time.Minute
-	HostJWTLifetime       = 24 * time.Hour
-)
+// HostJWTLifetime is a variable for SetLifetimesForTest alone; a product
+// never changes it.
+const KubernetesJWTLifetime = 60 * time.Minute
+
+var HostJWTLifetime = 24 * time.Hour
 
 // ManagedAgent is an agent defined outside the console, such as a
 // BrianAgent resource. The console shows it read-only.

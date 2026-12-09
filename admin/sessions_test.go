@@ -627,3 +627,43 @@ func TestRevokeSessionsNeverTools(t *testing.T) {
 	}
 	assert.True(t, include("GET", "/api/v1/users/a:b@example.com"), "the neighbour stays a tool")
 }
+
+// TestNewServiceSessionByID (0124): a by-ID session renews at half of a
+// lifetime SetLifetimesForTest shortened, never makes an account, and
+// after its account is deleted renews nothing and brings nothing back.
+func TestNewServiceSessionByID(t *testing.T) {
+	t.Cleanup(SetLifetimesForTest(4*time.Second, 6*time.Second))
+	f := newVaultFixture(t)
+	assert.Equal(t, 6*time.Second, agentLifetime(AgentKindHost), "a host agent's JWT")
+	assert.Equal(t, KubernetesJWTLifetime, agentLifetime(AgentKindKubernetes))
+
+	_, err := f.as.NewServiceSessionByID("ANOSUCHACCOUNT", "worker")
+	require.ErrorIs(t, err, errNoSuchAccount)
+	services, err := f.as.Store().GetServices("ANOSUCHACCOUNT")
+	assert.True(t, err != nil || services == nil || len(*services) == 0, "no service record for an account that does not exist")
+
+	s, err := f.as.NewServiceSessionByID(f.other, "worker")
+	require.NoError(t, err)
+	t.Cleanup(s.Close)
+	first := s.Credentials()
+	assert.Equal(t, f.other, first.AccountID)
+	assert.Empty(t, first.TrustedAccounts)
+	claims, err := user.ValidateUserToken(first.JWT, f.other)
+	require.NoError(t, err)
+	assert.InDelta(t, time.Now().Add(4*time.Second).Unix(), claims.Expires, 1)
+	require.Eventually(t, func() bool { return s.Credentials().JWT != first.JWT }, 10*time.Second, 50*time.Millisecond, "renewed at half of the lifetime")
+
+	// The account goes: the renewals fail and make nothing.
+	s.setRetry(50 * time.Millisecond)
+	r := f.as_(f.super, f.adminAccount, "DELETE", "/api/v1/accounts/"+f.other, nil, t)
+	require.Equal(t, http.StatusNoContent, r.status, string(r.body))
+	time.Sleep(3 * time.Second)
+	_, err = f.as.Store().GetAccountByID(f.other)
+	assert.Error(t, err, "the account stays deleted")
+	byName, err := f.as.Store().GetAccountByName("other")
+	assert.True(t, err != nil || byName.ID == "", "and is not made again by name")
+	services, err = f.as.Store().GetServices(f.other)
+	assert.True(t, err != nil || services == nil || len(*services) == 0, "no service record is written for it")
+	_, err = f.as.NewServiceSessionByID(f.other, "worker")
+	assert.ErrorIs(t, err, errNoSuchAccount)
+}
