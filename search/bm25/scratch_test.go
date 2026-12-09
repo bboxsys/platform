@@ -2,6 +2,7 @@ package bm25
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"testing"
 )
@@ -38,8 +39,13 @@ func TestScratchOutlastsWrites(t *testing.T) {
 
 // BenchmarkSearchAfterAdd adds one record before each search for two
 // rare words, the case where the per-record arrays are most of the cost.
+// 1,000,000 records run only with BM25_BENCH_1M=1.
 func BenchmarkSearchAfterAdd(b *testing.B) {
-	for _, n := range []int{100_000} {
+	sizes := []int{100_000}
+	if os.Getenv("BM25_BENCH_1M") != "" {
+		sizes = append(sizes, 1_000_000)
+	}
+	for _, n := range sizes {
 		b.Run(fmt.Sprint("n=", n), func(b *testing.B) {
 			ix := New(Options{})
 			for i := range n {
