@@ -10,6 +10,9 @@ import (
 // The pooled per-record arrays have room for a quarter more records, so
 // a search after a write reuses them rather than making them again.
 func TestScratchOutlastsWrites(t *testing.T) {
+	if raceOn {
+		t.Skip("sync.Pool drops items at random under the race detector")
+	}
 	const n, writes = 20000, 200
 	ix := New(Options{})
 	for i := range n {
