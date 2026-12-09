@@ -11826,7 +11826,7 @@
           "Auth"
         ],
         "summary": "Start OIDC sign-in",
-        "description": "Unauthenticated. The invitation token, if any, and the return path are in the body, at most 4 KiB (an empty body is an empty request); the answer is the identity provider's authorize URL for an enabled connection, to navigate to.",
+        "description": "Unauthenticated. The invitation token, if any, and the return path are in the body, at most 4 KiB (an empty body is an empty request); the answer is the identity provider's authorize URL for an enabled connection, to navigate to. An invitation must be one that can be accepted, to the connection's account; the sign-in it carries creates the invited user alone, whose e-mail the provider asserts as verified, whatever the connection's auto_provision, and never signs in a user already on record.",
         "parameters": [
           {
             "name": "slug",
@@ -11860,7 +11860,7 @@
             }
           },
           "400": {
-            "description": "The body is not the expected JSON, or is over 4 KiB"
+            "description": "The body is not the expected JSON, or is over 4 KiB; or the invitation cannot be accepted or is for another account"
           },
           "404": {
             "description": "Unknown or disabled connection"

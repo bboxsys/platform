@@ -46,6 +46,7 @@ npm install @bboxsys/ui@0.41.0
 | v0.40.0 accepted | v0.41.0 | What to change |
 |---|---|---|
 | `GET /api/v1/oauth/google/authorize` and `GET /api/v1/oidc/{slug}/authorize` (deprecated in v0.40.0) | 410 with a JSON body, with or without `invite_token`; nothing is read; no longer in `admin/openapi.json` | Call `POST` with `{"invite_token", "return_to"}` and navigate to the `url` it answers (`googleAuthorize`, `oidcAuthorize`, `beginSignIn` in `@bboxsys/ui`; v0.40.0 item 8) |
+| An invitation carried by any account's OIDC connection, signing in whoever the provider named | `POST /api/v1/oidc/{slug}/authorize` answers 400 for an invitation that cannot be accepted or is for another account than the connection's. The sign-in an invitation carries (OIDC or Google) creates the invited user alone: the provider must assert the invited e-mail as verified, and a user already on record is answered 409, never signed in. It creates the invitee whatever the connection's `auto_provision` says | Invite through the account's own connection; a user on record signs in without the invitation |
 
 A Login URL an administrator copied from the identity provider tab
 before v0.41.0 (`.../api/v1/oidc/{slug}/authorize`) now shows that 410

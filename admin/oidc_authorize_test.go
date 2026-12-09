@@ -38,11 +38,14 @@ func fakeIdP(as *AdminServer, issuer string) {
 func TestAuthorizeTakesTheInvitationInTheBody(t *testing.T) {
 	f := newVaultFixture(t)
 	const issuer = "https://idp.example.com"
-	const invite = "inv-0120-made-up-invitation-token"
 	fakeIdP(f.as, issuer)
 	fakeIdP(f.as, user.GoogleIssuerURL)
 	conn := user.NewOIDCConnection(f.tenant, "acme", issuer, "client-id", "client-secret", "https://console.example.com/api/v1/oidc/acme/callback")
 	require.NoError(t, f.as.Store().PutOIDCConnection(f.tenant, conn))
+	inv, err := user.NewInvitation(&user.InvitationConfig{Email: "invitee@tenant.example.com", Roles: []string{user.RoleUser}}, f.tenant, "inviter")
+	require.NoError(t, err)
+	require.NoError(t, f.as.Store().PutInvitation(inv))
+	invite := inv.Token
 
 	post := func(path, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
@@ -97,7 +100,10 @@ func TestAuthorizeTakesTheInvitationInTheBody(t *testing.T) {
 		_, st = started(post("/api/v1/oidc/acme/authorize", `{"return_to":"/invite/done?step=2"}`))
 		assert.Equal(t, "/invite/done?step=2", st.RedirectURI)
 
-		rr := post("/api/v1/oidc/acme/authorize", `{"invite_token":`)
+		rr := post("/api/v1/oidc/acme/authorize", `{"invite_token":"inv-0120-made-up-invitation-token"}`)
+		assert.Equal(t, http.StatusBadRequest, rr.Code, "an invitation that is not on record")
+		assert.JSONEq(t, `{"error":"invalid or expired invitation"}`, rr.Body.String())
+		rr = post("/api/v1/oidc/acme/authorize", `{"invite_token":`)
 		assert.Equal(t, http.StatusBadRequest, rr.Code)
 		rr = post("/api/v1/oidc/acme/authorize", `{"invite_token":"`+strings.Repeat("a", authorizeBodyLimit)+`"}`)
 		assert.Equal(t, http.StatusBadRequest, rr.Code, "at most authorizeBodyLimit")

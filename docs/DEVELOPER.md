@@ -406,7 +406,11 @@ through `AI().Turn` (`docs/AI.md` section 20).
 Route auth tiers (as registered in AddHandlers): unauthenticated --
 openapi.json, `/serviceendpoints/`, `/jwt/v1/accounts/*` (NATS account
 resolver), OAuth and OIDC authorize (`POST`, the invitation and `return_to` in
-the body; the GET forms answer 410 since v0.41.0), OAuth callback and
+the body; the GET forms answer 410 since v0.41.0; an OIDC connection takes
+only an invitation to its own account, Google's any; the sign-in an
+invitation carries creates the invited user alone, whose e-mail the
+provider asserts as verified, whatever `auto_provision` says, and answers
+409 for a user already on record, as redeem does), OAuth callback and
 config,
 invitation lookup and redeem
 (`POST /api/v1/invitations/lookup` and `/redeem`, token in the body; the

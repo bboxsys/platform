@@ -3390,7 +3390,7 @@ func (adminServer *AdminServer) OAuthGoogleCallback(w http.ResponseWriter, r *ht
 		return
 	}
 
-	response, status, err := adminServer.runOIDCLogin(r, conn, callbackRequest.Code, callbackRequest.State)
+	response, status, err := adminServer.runOIDCLogin(r, conn, callbackRequest.Code, callbackRequest.State, true)
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("oauth(google) callback")
 		http.Error(w, err.Error(), status)
@@ -3611,7 +3611,14 @@ func (adminServer *AdminServer) googleConnection() *user.OIDCConnection {
 // was bound to the state, and issue the session. It returns the typed
 // SessionResponse, an HTTP status to use on error, and the error. This is the
 // single funnel behind both the generic OIDC callback and the Google shim.
-func (adminServer *AdminServer) runOIDCLogin(r *http.Request, conn *user.OIDCConnection, code, state string) (*SessionResponse, int, error) {
+//
+// An invitation bound to the state creates its invitee and nothing else
+// (redeemInvitation's rule): it must be for the connection's account
+// (anyAccount, the Google shim's, whose provider is no tenant's, lifts
+// that), the provider must assert the invited e-mail as verified, and an
+// e-mail or identity already on record is refused with 409, never linked.
+// The invitation provisions its invitee whatever AutoProvision says.
+func (adminServer *AdminServer) runOIDCLogin(r *http.Request, conn *user.OIDCConnection, code, state string, anyAccount bool) (*SessionResponse, int, error) {
 	claims, stateRecord, err := adminServer.oidc.ExchangeAndVerify(r.Context(), conn, code, state)
 	if err != nil {
 		switch {
@@ -3624,31 +3631,26 @@ func (adminServer *AdminServer) runOIDCLogin(r *http.Request, conn *user.OIDCCon
 		}
 	}
 
-	// Determine the provisioning account and roles. Normally the connection's own
-	// account, but an invitation may direct a brand-new user into a different
-	// account with invitation-specified roles.
-	provisionAccountID := conn.AccountID
-	var provisionRoles []string
-	var inv *user.Invitation
+	var u *user.User
+	var isNew bool
 	if stateRecord.InviteToken != "" {
-		invitation, invErr := adminServer.st.GetInvitationByToken(stateRecord.InviteToken)
-		if invErr != nil || invitation == nil || !invitation.CanBeAccepted() {
-			return nil, http.StatusBadRequest, fmt.Errorf("invalid or expired invitation")
+		inv, status, err := adminServer.invitationForLogin(conn, claims, stateRecord.InviteToken, anyAccount)
+		if err != nil {
+			return nil, status, err
 		}
-		inv = invitation
-		provisionAccountID = invitation.AccountID
-		provisionRoles = invitation.Roles
-	}
-
-	u, isNew, err := adminServer.syncFederatedUser(conn, claims, provisionAccountID, provisionRoles)
-	if err != nil {
-		return nil, http.StatusInternalServerError, err
-	}
-
-	if inv != nil {
+		u, err = adminServer.provisionFederatedUser(conn, claims, inv.AccountID, inv.Roles)
+		if err != nil {
+			return nil, http.StatusInternalServerError, err
+		}
+		isNew = true
 		inv.Accept(u.ID)
 		if err := adminServer.st.UpdateInvitation(inv); err != nil {
 			adminServer.Logger.ErrorE().Err(err).Msg("oidc login: error updating invitation")
+		}
+	} else {
+		u, isNew, err = adminServer.syncFederatedUser(conn, claims, conn.AccountID, nil)
+		if err != nil {
+			return nil, http.StatusInternalServerError, err
 		}
 	}
 
@@ -3657,6 +3659,38 @@ func (adminServer *AdminServer) runOIDCLogin(r *http.Request, conn *user.OIDCCon
 		return nil, http.StatusInternalServerError, err
 	}
 	return resp, http.StatusOK, nil
+}
+
+// errInvitationAccount refuses an invitation to another account than the
+// connection's.
+var errInvitationAccount = errors.New("the invitation is not for this connection's account")
+
+// invitationForLogin reads the invitation of token for a sign-in through
+// conn that the provider answered with claims, and checks it: one that can
+// be accepted, for conn's account unless anyAccount, whose e-mail the
+// provider asserts as verified, with no user or federated identity on
+// record for it. It answers the HTTP status of a refusal.
+func (adminServer *AdminServer) invitationForLogin(conn *user.OIDCConnection, claims *OIDCClaims, token string, anyAccount bool) (*user.Invitation, int, error) {
+	inv, err := adminServer.st.GetInvitationByToken(token)
+	if err != nil || inv == nil || !inv.CanBeAccepted() {
+		return nil, http.StatusBadRequest, fmt.Errorf("invalid or expired invitation")
+	}
+	if !anyAccount && inv.AccountID != conn.AccountID {
+		return nil, http.StatusBadRequest, errInvitationAccount
+	}
+	email := strings.TrimSpace(claims.Email)
+	if email == "" || !claims.EmailVerified || !strings.EqualFold(email, strings.TrimSpace(inv.Email)) {
+		return nil, http.StatusForbidden, fmt.Errorf("the identity provider did not assert the invited e-mail as verified")
+	}
+	for _, e := range []string{email, strings.TrimSpace(inv.Email), strings.ToLower(email)} {
+		if existing, _, err := adminServer.st.GetUserByEmail(e); err == nil && existing != nil && existing.ID != "" {
+			return nil, http.StatusConflict, fmt.Errorf("user already exists")
+		}
+	}
+	if identity, _, err := adminServer.st.ResolveFederatedIdentityScoped(inv.AccountID, conn.IssuerURL, claims.Subject); err == nil && identity != nil && identity.UserID != "" {
+		return nil, http.StatusConflict, fmt.Errorf("user already exists")
+	}
+	return inv, http.StatusOK, nil
 }
 
 // syncFederatedUser resolves (or JIT-provisions) the user for a verified OIDC
@@ -3740,22 +3774,37 @@ func (adminServer *AdminServer) syncFederatedUser(conn *user.OIDCConnection, cla
 	if !conn.AutoProvision {
 		return nil, false, fmt.Errorf("auto-provisioning is disabled for this connection")
 	}
-	if claims.Email == "" {
-		return nil, false, fmt.Errorf("id_token has no email; cannot provision user")
+	u, err := adminServer.provisionFederatedUser(conn, claims, provisionAccountID, provisionRoles)
+	if err != nil {
+		return nil, false, err
 	}
+	return u, true, nil
+}
+
+// provisionFederatedUser creates the user of a verified OIDC login in
+// accountID with roles (the roles of the provider's groups when empty) and
+// links its federated identity.
+func (adminServer *AdminServer) provisionFederatedUser(conn *user.OIDCConnection, claims *OIDCClaims, accountID string, roles []string) (*user.User, error) {
+	if claims.Email == "" {
+		return nil, fmt.Errorf("id_token has no email; cannot provision user")
+	}
+	if len(roles) == 0 {
+		roles = rolesFromGroups(conn, claims.Groups)
+	}
+	providerKey := user.ProviderKeyForIssuer(conn.IssuerURL)
 	u, err := adminServer.st.NewOAuthUser(&user.OAuthUserConfig{
 		Email:         claims.Email,
 		FirstName:     claims.Name,
-		Roles:         provisionRoles,
-		AccountID:     provisionAccountID,
+		Roles:         roles,
+		AccountID:     accountID,
 		OAuthProvider: providerKey,
 		OAuthSubject:  claims.Subject,
 	})
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	adminServer.linkFederatedIdentity(provisionAccountID, providerKey, "", claims, u.ID)
-	return u, true, nil
+	adminServer.linkFederatedIdentity(accountID, providerKey, "", claims, u.ID)
+	return u, nil
 }
 
 // linkFederatedIdentity stores/refreshes the federated identity under the
@@ -3794,6 +3843,18 @@ func (adminServer *AdminServer) OIDCAuthorizePost(w http.ResponseWriter, r *http
 	req, ok := readAuthorizeRequest(w, r)
 	if !ok {
 		return
+	}
+	if req.InviteToken != "" {
+		// No state is stored for an invitation the callback would refuse.
+		inv, err := adminServer.st.GetInvitationByToken(req.InviteToken)
+		if err != nil || inv == nil || !inv.CanBeAccepted() {
+			writeErrorJSON(w, http.StatusBadRequest, "invalid or expired invitation")
+			return
+		}
+		if inv.AccountID != conn.AccountID {
+			writeErrorJSON(w, http.StatusBadRequest, errInvitationAccount.Error())
+			return
+		}
 	}
 	adminServer.authorize(w, r, conn, req)
 }
@@ -3834,7 +3895,7 @@ func (adminServer *AdminServer) OIDCCallback(w http.ResponseWriter, r *http.Requ
 		returnTo = safeReturnTo(sr.RedirectURI)
 	}
 
-	response, _, err := adminServer.runOIDCLogin(r, conn, code, state)
+	response, _, err := adminServer.runOIDCLogin(r, conn, code, state, false)
 	if err != nil {
 		adminServer.Logger.ErrorE().Str("slug", slug).Err(err).Msg("oidc callback")
 		// The fragment says only that the sign-in failed: the reason, which
