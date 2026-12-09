@@ -11,6 +11,9 @@ import (
 // applies: a query parameter a route does not list is a 400.
 func newContract() *apicontract.Contract {
 	ops := []apicontract.Operation{}
+	// order is what every model route does before its alias is looked at.
+	order := "The caller and its grant are checked before the body is read (401, 403). One identity has at most budget.max_in_flight calls in flight (8 by default), a gateway key counting as its owner: past it the answer is a 429 too_many_in_flight with Retry-After: 1 and X-Should-Retry: true, to be retried. A body that sends nothing for 30 s is a 408. "
+	noRedirect := "An upstream redirect (3xx) is not followed: it is a 502, and no fallback is tried. "
 	for _, prefix := range modelPrefixes {
 		over := "OpenAI-style clients use the /v1 base."
 		suffix := ""
@@ -26,7 +29,7 @@ func newContract() *apicontract.Contract {
 				Description: "The OpenAI embeddings shape. model is an alias; input a string or at most 1000 strings. " +
 					"The alias's fixed dimensions and input_type win, and a different value from the caller is a 400. " +
 					"encoding_format is float only. The data policy is the alias's; a caller's provider object is a 400. " +
-					"model in the answer is the upstream's model id. " + over,
+					"model in the answer is the upstream's model id. " + order + noRedirect + over,
 				ResponseSchema: apicontract.Schema[EmbeddingResponse](),
 			},
 			apicontract.Operation{
@@ -34,7 +37,7 @@ func newContract() *apicontract.Contract {
 				RequestSchema: withoutProvider(apicontract.Schema[RerankRequest]()),
 				Summary:       "Score documents against a query with a rerank alias",
 				Description: "The Cohere and Jina rerank shape: model (an alias), query, documents (at most 1000), top_n. " +
-					"results are index and relevance_score, best first. " + over,
+					"results are index and relevance_score, best first. " + order + noRedirect + over,
 				ResponseSchema: apicontract.Schema[RerankResponse](),
 			},
 			apicontract.Operation{
@@ -50,9 +53,10 @@ func newContract() *apicontract.Contract {
 				Method: http.MethodPost, Path: prefix + "/chat/completions", ID: "createChatCompletion" + suffix,
 				RequestSchema: upstreamBody("The OpenAI chat completions request: model (an alias), messages, and the upstream's other fields."),
 				Summary:       "Complete a chat with a chat alias",
-				Description: "The OpenAI chat completions shape, streamed (stream: true, server-sent events) or whole. model is an alias; the body goes to the upstream with model set to the alias's model, the alias's data policy as provider, and stream_options.include_usage on a stream. A caller's provider object is a 400. " +
-					"An upstream answer other than 200 reaches the caller as it came, except a 401 or 403 about the gateway's key, which is a 502. On a 429, a 5xx, a timeout or an unreachable upstream the alias's fallback is tried once, before anything is sent. " +
-					"A spent budget is a 429 budget_exceeded with Retry-After and X-Should-Retry: false. Bodies are at most 32 MiB. " + over,
+				Description: "The OpenAI chat completions shape, streamed (stream: true, server-sent events) or whole. model is an alias; the body goes to the upstream with model set to the alias's model, the alias's data policy as provider, and stream_options.include_usage on a stream. A caller's provider object is a 400, and so are models and route when the alias or its fallback is on an upstream that sends the data policy. A body that names its model more than once (model twice, or a key such as Model) is a 400. " +
+					"An upstream answer other than 200 reaches the caller as it came, except a 401 or 403 about the gateway's key and a redirect, which are a 502. On a 429, a 5xx, a timeout or an unreachable upstream the alias's fallback is tried once, before anything is sent. " +
+					"A spent budget is a 429 budget_exceeded with Retry-After and X-Should-Retry: false. " + order +
+					"Bodies are at most 32 MiB; a streamed line is at most 8 MiB, and a longer one ends the stream. A caller that leaves a stream after its last content is charged the upstream's own usage, read for at most 60 s more; one that leaves earlier is charged an estimate, and the upstream request is canceled. " + over,
 				ResponseSchema: apicontract.Schema[map[string]any](),
 			},
 			apicontract.Operation{
@@ -61,7 +65,7 @@ func newContract() *apicontract.Contract {
 				Summary:       "Send an Anthropic Messages request with a messages alias",
 				Description: "The Anthropic Messages API, passed through: the body unchanged but for model, set to the alias's model when it differs; anthropic-version and anthropic-beta forwarded as they are; a stream relayed event by event, pings included. " +
 					"The gateway's own Anthropic key goes upstream; the caller's credential (Authorization or x-api-key: a platform token or a gateway key) never does. x-claude-code-session-id and x-claude-code-agent-id go into the usage record. " +
-					"Errors the gateway makes are in Anthropic's shape; an upstream error reaches the caller as it came, with retry-after, x-should-retry and anthropic-ratelimit-* headers, except a 401 or 403 about the gateway's key, which is a 502. Fallback and budget as for chat completions. " +
+					"Errors the gateway makes are in Anthropic's shape (too_many_in_flight is a rate_limit_error); an upstream error reaches the caller as it came, with retry-after, x-should-retry and anthropic-ratelimit-* headers, except a 401 or 403 about the gateway's key and a redirect, which are a 502. A body that names its model more than once is a 400. Fallback, budget, calls in flight, the body's deadline and streams as for chat completions. " +
 					"On a bedrock or vertex alias the body goes to the cloud's Anthropic endpoint less model, with the cloud's anthropic_version; no request header is passed on; a Bedrock stream arrives as Anthropic server-sent events and a cloud's error in Anthropic's shape. " + over,
 				Parameters: []apicontract.Parameter{
 					{Name: "beta", In: "query", Description: "Sent by Claude Code; passed on when true.", Schema: map[string]any{"type": "string"}},
@@ -72,7 +76,7 @@ func newContract() *apicontract.Contract {
 				Method: http.MethodPost, Path: prefix + "/messages/count_tokens", ID: "countMessageTokens" + suffix,
 				RequestSchema: upstreamBody("The Anthropic count_tokens request: model (an alias), messages, and the upstream's other fields."),
 				Summary:       "Count the tokens of an Anthropic Messages request",
-				Description:   "Passed through like messages. It costs nothing, leaves no usage record and is not held to a budget. A bedrock or vertex alias answers 400: count_tokens is not offered by this upstream. " + over,
+				Description:   "Passed through like messages. It costs nothing, leaves no usage record and is not held to a budget, but counts among the caller's calls in flight. A body that names its model more than once is a 400. A bedrock or vertex alias answers 400: count_tokens is not offered by this upstream. " + over,
 				Parameters: []apicontract.Parameter{
 					{Name: "beta", In: "query", Description: "Passed on when true.", Schema: map[string]any{"type": "string"}},
 				},
