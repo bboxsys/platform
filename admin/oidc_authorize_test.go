@@ -1,17 +1,11 @@
 package admin
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -183,7 +177,7 @@ var retiredAuthorizeForms = []string{
 // TestNoRouteTakesAnInvitationTokenInTheURL: no route but the
 // retired ones (which answer 410) has a token in its path, the retired GET
 // authorize forms answer 410 with a token in the query, and no handler
-// reads an invitation token from a query string.
+// reads an invitation token from a query string or a form.
 func TestNoRouteTakesAnInvitationTokenInTheURL(t *testing.T) {
 	as := newTestAdminServer(t, t.TempDir()+"/admin.db")
 	t.Cleanup(as.Close)
@@ -226,55 +220,9 @@ func TestNoRouteTakesAnInvitationTokenInTheURL(t *testing.T) {
 		assert.Equal(t, http.StatusGone, rr.Code, "GET %s", tpl)
 	}
 
-	// The handlers that read "invite_token" or "invitation" from a query.
-	files, err := filepath.Glob("*.go")
-	require.NoError(t, err)
-	fset := token.NewFileSet()
-	found := map[string]bool{}
-	for _, name := range files {
-		if strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		src, err := os.ReadFile(name)
-		require.NoError(t, err)
-		if !bytes.Contains(src, []byte("Query()")) {
-			continue
-		}
-		file, err := parser.ParseFile(fset, name, src, 0)
-		require.NoError(t, err)
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok || len(call.Args) != 1 {
-					return true
-				}
-				sel, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok || sel.Sel.Name != "Get" {
-					return true
-				}
-				inner, ok := sel.X.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				if q, ok := inner.Fun.(*ast.SelectorExpr); !ok || q.Sel.Name != "Query" {
-					return true
-				}
-				lit, ok := call.Args[0].(*ast.BasicLit)
-				if !ok {
-					return true
-				}
-				key := strings.ToLower(strings.Trim(lit.Value, "\"`"))
-				if strings.Contains(key, "invite") || strings.Contains(key, "invitation") {
-					found[fn.Name.Name] = true
-					t.Errorf("%s (%s) reads %s from the query string", fn.Name.Name, name, key)
-				}
-				return true
-			})
-		}
+	// No handler of the admin or user packages reads an invitation from a
+	// query string or a form, however spelled (invitationURLReads).
+	for _, dir := range []string{".", "../user"} {
+		assert.Empty(t, invitationURLReads(t, parsePackage(t, dir)), "%s reads an invitation from the request URL", dir)
 	}
-	assert.Empty(t, found, "no handler reads an invitation from the query string")
 }
