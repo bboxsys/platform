@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"strconv"
 	"sync"
 	"time"
 
@@ -27,6 +28,16 @@ const (
 	// OutboxPrefix is the store key prefix of records that still have to
 	// be published.
 	OutboxPrefix = "ai_usage_outbox:"
+	// HourPrefix is the store key prefix of the totals of the records of
+	// one UTC hour (Unix seconds / 3600, in decimal), a JSON Totals the
+	// writer updates in the transaction of the records it adds. A key
+	// expires with the last record of its hour.
+	HourPrefix = "ai_usage_hour:"
+	// TotalsVersionKey marks a store whose hour totals count every record
+	// it holds; its value is totalsVersion. Start counts a store without it
+	// (one written before v0.41.0) once, from its records.
+	TotalsVersionKey = "ai_usage_totals_version"
+	totalsVersion    = "1"
 	// OutboxFlushLimit bounds the outbox records published per heartbeat.
 	OutboxFlushLimit = 500
 	// publishQueue is the capacity of the asynchronous publish channel;
@@ -86,20 +97,20 @@ type Recorder struct {
 	usageSubject     string
 	heartbeatSubject string
 
-	// mu guards the buckets, the record ids and the writes in flight, and
-	// orders them against the bound Start's scan takes, so a record is
-	// never counted twice or missed.
+	// mu guards the buckets, the record ids and the writes in flight.
 	mu sync.Mutex
+	// commitMu is held across each commit of records and hour totals and
+	// the update of inFlight that follows it, so that Start sees, under
+	// both locks, exactly which records its read of the hour totals holds.
+	commitMu sync.Mutex
 	// written is signalled, under mu, each time the writer has committed
 	// (or failed) a batch.
 	written *sync.Cond
-	// seq numbers the records RecordRun makes, in the order of their ids;
-	// inFlight holds those the writer has not committed yet.
+	// seq numbers the records RecordRun makes, in the order of their ids,
+	// and the host's writes (Write); inFlight holds those the writer has
+	// not committed yet: a record's counts, or nil for a host's write.
 	seq      uint64
-	inFlight map[uint64]struct{}
-	// scanSeq is the last seq Start's scan counts: a record up to it that
-	// cannot be stored is in no bucket to leave.
-	scanSeq uint64
+	inFlight map[uint64]*Record
 	// buckets are the totals of the records the instance holds, per UTC
 	// hour of their At (Unix seconds / 3600). RecordRun adds to them;
 	// a bucket goes once every record in it is older than Retention.
@@ -135,10 +146,26 @@ type Recorder struct {
 
 var _ ai.UsageSink = (*Recorder)(nil)
 
-// queuedRecord is a record waiting for the writer, with its seq.
+// queuedRecord is a record waiting for the writer, with its seq, or a
+// host's write (write set).
 type queuedRecord struct {
-	rec Record
-	seq uint64
+	rec   Record
+	seq   uint64
+	write *hostWrite
+}
+
+// hostWrite is a write of a host's own keys (Write).
+type hostWrite struct {
+	puts func() []Put
+	done func(error)
+}
+
+// Put is one key of a host's write: Value is stored under Key, or with
+// Delete the key is deleted.
+type Put struct {
+	Key    string
+	Value  []byte
+	Delete bool
 }
 
 // NewRecorder validates o, applies the defaults, and starts the goroutine
@@ -182,7 +209,7 @@ func NewRecorder(o RecorderOptions) (*Recorder, error) {
 		pubDone:          make(chan struct{}),
 		stop:             make(chan struct{}),
 		buckets:          map[int64]*Totals{},
-		inFlight:         map[uint64]struct{}{},
+		inFlight:         map[uint64]*Record{},
 		entropy:          ulid.Monotonic(rand.Reader, 0),
 		now:              time.Now,
 		writes:           make(chan queuedRecord, writeQueue),
@@ -221,7 +248,7 @@ func (r *Recorder) RecordRun(_ context.Context, run ai.RunRecord) {
 	rec.ID = r.newIDLocked(rec.At)
 	r.seq++
 	q := queuedRecord{rec: rec, seq: r.seq}
-	r.inFlight[q.seq] = struct{}{}
+	r.inFlight[q.seq] = &q.rec
 	addToBucket(r.buckets, rec.At, func(t *Totals) { t.Add(rec) })
 	r.mu.Unlock()
 	r.store(q)
@@ -242,6 +269,31 @@ func (r *Recorder) RecordRun(_ context.Context, run ai.RunRecord) {
 	case r.opts.Local == nil:
 		r.toOutbox(rec)
 	}
+}
+
+// Write hands a write of the host's own keys to the writer, which commits
+// it with the records it stores, so that the host's request path does not
+// wait on the store's commit. When it commits, the writer calls puts for
+// the keys to write, and then done with the commit's outcome; both run on
+// the writer's goroutine (on the caller's after Close) and must not call
+// the Recorder. A host that writes the newest value of a key from puts
+// may queue a write per change: each commit carries the value of its
+// time. Flush waits for the writes queued before it.
+func (r *Recorder) Write(puts func() []Put, done func(error)) {
+	r.mu.Lock()
+	r.seq++
+	q := queuedRecord{seq: r.seq, write: &hostWrite{puts: puts, done: done}}
+	r.inFlight[q.seq] = nil
+	r.mu.Unlock()
+	r.store(q)
+}
+
+// Flush waits until every record and write queued before it is stored
+// or has failed.
+func (r *Recorder) Flush() {
+	r.mu.Lock()
+	r.waitWrittenLocked(r.seq)
+	r.mu.Unlock()
 }
 
 // store hands q to the writer, or after Close writes it itself.
@@ -279,13 +331,22 @@ func (r *Recorder) writeLoop() {
 	}
 }
 
-// writeRecords commits the records of batch, in one transaction when they
-// fit and one by one otherwise. A record that cannot be stored leaves its
-// bucket. Each leaves inFlight.
+// writeRecords commits the records of batch with their hours' totals,
+// and the host's writes, in one transaction when they fit and one by one
+// otherwise. A record that cannot be stored leaves its bucket. Each
+// leaves inFlight, under commitMu with the commit, and a host's write
+// then hears its outcome.
 func (r *Recorder) writeRecords(batch []queuedRecord) {
 	failed := make([]bool, len(batch))
 	values := make([][]byte, len(batch))
+	puts := make([][]Put, len(batch))
 	for i, q := range batch {
+		if q.write != nil {
+			if q.write.puts != nil {
+				puts[i] = q.write.puts()
+			}
+			continue
+		}
 		v, err := json.Marshal(q.rec)
 		if err != nil {
 			r.logErr(err, "usage: store record")
@@ -296,39 +357,121 @@ func (r *Recorder) writeRecords(batch []queuedRecord) {
 	if r.beforeWrite != nil {
 		r.beforeWrite()
 	}
-	put := func(txn *badger.Txn, i int) error {
-		return txn.SetEntry(badger.NewEntry([]byte(RecordPrefix+batch[i].rec.ID), values[i]).WithTTL(r.opts.Retention))
-	}
-	err := r.opts.Store.DB.Update(func(txn *badger.Txn) error {
-		for i := range batch {
-			if !failed[i] {
-				if err := put(txn, i); err != nil {
-					return err
-				}
-			}
+	errs := make([]error, len(batch))
+	r.commitMu.Lock()
+	all := make([]int, 0, len(batch))
+	for i := range batch {
+		if !failed[i] {
+			all = append(all, i)
 		}
-		return nil
-	})
-	if err != nil {
-		for i := range batch {
-			if failed[i] {
-				continue
-			}
-			if err := r.opts.Store.DB.Update(func(txn *badger.Txn) error { return put(txn, i) }); err != nil {
-				r.logErr(err, "usage: store record")
-				failed[i] = true
+	}
+	if err := r.commit(batch, all, values, puts); err != nil {
+		for _, i := range all {
+			if err := r.commit(batch, []int{i}, values, puts); err != nil {
+				errs[i] = err
+				if batch[i].write == nil {
+					r.logErr(err, "usage: store record")
+					failed[i] = true
+				}
 			}
 		}
 	}
 	r.mu.Lock()
 	for i, q := range batch {
-		if failed[i] && q.seq > r.scanSeq {
+		if failed[i] {
 			addToBucket(r.buckets, q.rec.At, func(t *Totals) { t.remove(q.rec) })
 		}
 		delete(r.inFlight, q.seq)
 	}
 	r.written.Broadcast()
 	r.mu.Unlock()
+	r.commitMu.Unlock()
+	for i, q := range batch {
+		if q.write != nil && q.write.done != nil {
+			q.write.done(errs[i])
+		}
+	}
+}
+
+// commit writes the items of batch at the indexes in one transaction: the
+// records, with what they add to their hours' totals, and the host's puts.
+// A conflict on an hour's totals (another Recorder on the store) is tried
+// again.
+func (r *Recorder) commit(batch []queuedRecord, idx []int, values [][]byte, puts [][]Put) error {
+	if len(idx) == 0 {
+		return nil
+	}
+	hours := map[int64]*Totals{}
+	for _, i := range idx {
+		if batch[i].write == nil {
+			rec := batch[i].rec
+			addToBucket(hours, rec.At, func(t *Totals) { t.Add(rec) })
+		}
+	}
+	var err error
+	for range 3 {
+		err = r.opts.Store.DB.Update(func(txn *badger.Txn) error {
+			for _, i := range idx {
+				if batch[i].write != nil {
+					for _, p := range puts[i] {
+						var err error
+						if p.Delete {
+							err = txn.Delete([]byte(p.Key))
+						} else {
+							err = txn.Set([]byte(p.Key), p.Value)
+						}
+						if err != nil {
+							return err
+						}
+					}
+					continue
+				}
+				e := badger.NewEntry([]byte(RecordPrefix+batch[i].rec.ID), values[i]).WithTTL(r.opts.Retention)
+				if err := txn.SetEntry(e); err != nil {
+					return err
+				}
+			}
+			return addHours(txn, hours, r.opts.Retention)
+		})
+		if !errors.Is(err, badger.ErrConflict) {
+			return err
+		}
+	}
+	return err
+}
+
+// hourKey is the store key of the totals of hour h.
+func hourKey(h int64) string { return HourPrefix + strconv.FormatInt(h, 10) }
+
+// addHours adds the totals of hours to their stored totals in txn. A key
+// expires retention after its hour ends, with the last record it counts.
+func addHours(txn *badger.Txn, hours map[int64]*Totals, retention time.Duration) error {
+	for h, t := range hours {
+		key := []byte(hourKey(h))
+		var stored Totals
+		item, err := txn.Get(key)
+		switch {
+		case err == nil:
+			if err := item.Value(func(v []byte) error { return json.Unmarshal(v, &stored) }); err != nil {
+				return err
+			}
+		case !errors.Is(err, badger.ErrKeyNotFound):
+			return err
+		}
+		stored.merge(*t)
+		v, err := json.Marshal(stored)
+		if err != nil {
+			return err
+		}
+		e := badger.NewEntry(key, v)
+		if exp := (h+1)*3600 + int64(retention/time.Second); exp > 0 {
+			e.ExpiresAt = uint64(exp)
+		}
+		if err := txn.SetEntry(e); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // waitWrittenLocked waits, with mu held, until every record up to seq is
@@ -392,10 +535,11 @@ func (r *Recorder) toOutbox(rec Record) {
 	}
 }
 
-// Start loads the totals from the stored records with one scan, sends a
-// heartbeat, and then every HeartbeatInterval retries the outbox and sends
-// a heartbeat. RecordRun does not wait on the scan. A second call does
-// nothing.
+// Start loads the totals from the hour totals the store keeps (a store
+// written before v0.41.0 has its records counted into them once, with one
+// scan), sends a heartbeat, and then every HeartbeatInterval retries the
+// outbox and sends a heartbeat. RecordRun waits on neither read. A second
+// call does nothing.
 func (r *Recorder) Start() {
 	r.lifeMu.Lock()
 	defer r.lifeMu.Unlock()
@@ -519,66 +663,143 @@ type recordCounts struct {
 	Usage     ai.Usage  `json:"usage"`
 }
 
-// load builds the buckets from the stored records with one scan, without
-// holding mu. Under mu it takes a bound: the last id of the current
-// millisecond, after every record made so far, and moves the ids
-// RecordRun makes to the next millisecond, so that every record made
-// later is after it (RecordRun makes its id under mu). It empties the
-// buckets (what they hold is in the store, below the bound, or is being
-// written there), waits until the records made so far are stored, scans
-// the records below the bound, and adds what it found to what RecordRun
-// added meanwhile.
+// load sets the buckets from the hour totals the store keeps, after
+// countRecords has made them whole. Under commitMu and mu it opens a read
+// of the store and takes the buckets of the records still in flight: the
+// read holds every other record of the instance in its hour's totals, and
+// none of these. Off the locks it reads the hour totals and adds them to
+// what RecordRun added meanwhile. On an error it keeps the records counted
+// so far.
 func (r *Recorder) load() {
+	if err := r.countRecords(); err != nil {
+		r.logErr(err, "usage: count the stored records")
+	}
+	r.commitMu.Lock()
 	r.mu.Lock()
-	ms := max(ulid.Timestamp(r.now()), r.lastMs)
-	var last ulid.ULID
-	_ = last.SetTime(ms)
-	_ = last.SetEntropy([]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff})
-	bound := RecordPrefix + last.String()
-	r.lastMs = ms + 1
-	before := r.buckets
-	r.buckets = map[int64]*Totals{}
-	r.scanSeq = r.seq
-	r.waitWrittenLocked(r.scanSeq)
-	r.mu.Unlock()
-
-	scanned := map[int64]*Totals{}
-	err := r.opts.Store.DB.View(func(txn *badger.Txn) error {
-		opts := badger.DefaultIteratorOptions
-		opts.Prefix = []byte(RecordPrefix)
-		// Each value is read once, in place: no copies made ahead.
-		opts.PrefetchValues = false
-		it := txn.NewIterator(opts)
-		defer it.Close()
-		for it.Seek([]byte(RecordPrefix)); it.Valid(); it.Next() {
-			item := it.Item()
-			if string(item.Key()) > bound {
-				break
-			}
-			var c recordCounts
-			if err := item.Value(func(v []byte) error { return json.Unmarshal(v, &c) }); err != nil {
-				continue // a record that does not decode counts for nothing
-			}
-			rec := Record{At: c.At, RunRecord: ai.RunRecord{Turns: c.Turns, ToolCalls: c.ToolCalls, Error: c.Error, Usage: c.Usage}}
-			addToBucket(scanned, c.At, func(t *Totals) { t.Add(rec) })
+	txn := r.opts.Store.DB.NewTransaction(false)
+	inFlight := map[int64]*Totals{}
+	for _, rec := range r.inFlight {
+		if rec != nil {
+			addToBucket(inFlight, rec.At, func(t *Totals) { t.Add(*rec) })
 		}
-		return nil
-	})
+	}
+	// committed are this process's records already stored, which the read
+	// holds: kept should it fail.
+	committed := r.buckets
+	for h, t := range inFlight {
+		if b := committed[h]; b != nil {
+			b.unmerge(*t)
+		}
+	}
+	r.buckets = inFlight
+	r.mu.Unlock()
+	r.commitMu.Unlock()
 
+	hours, err := readHours(txn)
+	txn.Discard()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err != nil {
-		// Keep what was counted before rather than lose it.
-		r.logErr(err, "usage: load records")
-		scanned = before
+		r.logErr(err, "usage: load the hour totals")
+		hours = committed
 	}
-	for h, t := range scanned {
+	for h, t := range hours {
 		if b := r.buckets[h]; b != nil {
 			b.merge(*t)
 		} else {
 			r.buckets[h] = t
 		}
 	}
+}
+
+// readHours reads the hour totals in txn.
+func readHours(txn *badger.Txn) (map[int64]*Totals, error) {
+	hours := map[int64]*Totals{}
+	opts := badger.DefaultIteratorOptions
+	opts.Prefix = []byte(HourPrefix)
+	it := txn.NewIterator(opts)
+	defer it.Close()
+	for it.Rewind(); it.Valid(); it.Next() {
+		item := it.Item()
+		h, err := strconv.ParseInt(string(item.Key()[len(HourPrefix):]), 10, 64)
+		if err != nil {
+			continue
+		}
+		var t Totals
+		if err := item.Value(func(v []byte) error { return json.Unmarshal(v, &t) }); err != nil {
+			return nil, err
+		}
+		hours[h] = &t
+	}
+	return hours, nil
+}
+
+// countRecords makes the hour totals of a store written before v0.41.0
+// whole, once: without TotalsVersionKey it scans the records in a read of
+// the store and adds to each hour what its records hold beyond its stored
+// totals (those of the records this version wrote, which are counted
+// already), then writes the marker, in one transaction under commitMu.
+// The writer goes on meanwhile; RecordRun never waits on the scan.
+func (r *Recorder) countRecords() error {
+	txn := r.opts.Store.DB.NewTransaction(false)
+	defer txn.Discard()
+	switch _, err := txn.Get([]byte(TotalsVersionKey)); {
+	case err == nil:
+		return nil
+	case !errors.Is(err, badger.ErrKeyNotFound):
+		return err
+	}
+	diff := map[int64]*Totals{}
+	records := 0
+	opts := badger.DefaultIteratorOptions
+	opts.Prefix = []byte(RecordPrefix)
+	// Each value is read once, in place: no copies made ahead.
+	opts.PrefetchValues = false
+	it := txn.NewIterator(opts)
+	for it.Rewind(); it.Valid(); it.Next() {
+		var c recordCounts
+		if err := it.Item().Value(func(v []byte) error { return json.Unmarshal(v, &c) }); err != nil {
+			continue // a record that does not decode counts for nothing
+		}
+		records++
+		rec := Record{At: c.At, RunRecord: ai.RunRecord{Turns: c.Turns, ToolCalls: c.ToolCalls, Error: c.Error, Usage: c.Usage}}
+		addToBucket(diff, c.At, func(t *Totals) { t.Add(rec) })
+	}
+	it.Close()
+	stored, err := readHours(txn)
+	if err != nil {
+		return err
+	}
+	for h, t := range stored {
+		addToBucket(diff, time.Unix(h*3600, 0), func(d *Totals) { d.unmerge(*t) })
+	}
+	for h, t := range diff {
+		if *t == (Totals{}) {
+			delete(diff, h)
+		}
+	}
+
+	r.commitMu.Lock()
+	defer r.commitMu.Unlock()
+	for range 3 {
+		err = r.opts.Store.DB.Update(func(txn *badger.Txn) error {
+			if err := addHours(txn, diff, r.opts.Retention); err != nil {
+				return err
+			}
+			return txn.Set([]byte(TotalsVersionKey), []byte(totalsVersion))
+		})
+		if !errors.Is(err, badger.ErrConflict) {
+			break
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if r.opts.Logger != nil {
+		r.opts.Logger.InfoE().Str("instance", r.opts.Instance).Int("records", records).Int("hours", len(diff)).
+			Msg("usage: the stored records counted into the hour totals, once")
+	}
+	return nil
 }
 
 // flushOutbox publishes up to OutboxFlushLimit outbox records, oldest
