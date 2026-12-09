@@ -1886,7 +1886,7 @@ usage.UsageSubjectFor(instance, publicKey) // sys.ai.usage.{instance}.{publicKey
 usage.UsageSubject(instance)               // legacy sys.ai.usage.{instance}: refused by the collectors since v0.40.0
 usage.NewRecorder(usage.RecorderOptions{Instance, Service, Host, Version, Store, Publisher, Local,
     Retention, HeartbeatInterval, Provider, Model, Logger}) (*Recorder, error)  // implements ai.UsageSink
-(*Recorder).Start(); Close(); Records(ctx, since, limit); Totals()   // totals per UTC hour of the records, kept as RecordRun adds them; Start scans the store once without holding up RecordRun; a heartbeat reads no record
+(*Recorder).Start(); Close(); Records(ctx, since, limit); Totals()   // totals per UTC hour of the records, kept as RecordRun adds them; Start scans the store once without holding up RecordRun; a heartbeat reads no record; RecordRun does not wait on the store: a writer commits the records, several a commit, and Records answers once those recorded before it are stored
 AIUsageStore: Runs(q) (records, total); RunsPage(q) (records, more); CountRuns(q); Summary(since, "field[,field...]") (up to 8 of instance, model, account, day, identity, alias, operation, provider, sender; ParseAIUsageGroups); Sessions(q); Instances() (rows only)
 // The store keeps in memory the run counts and the summary's hourly totals, filled by one walk at the open (`ai usage store: index filled`); until then the reads walk.
 

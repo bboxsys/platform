@@ -107,6 +107,19 @@ func (t *Totals) Add(r Record) {
 	t.Usage.Add(r.Usage)
 }
 
+// remove takes back one record Add accumulated.
+func (t *Totals) remove(r Record) {
+	t.Runs--
+	t.Turns -= int64(r.Turns)
+	t.ToolCalls -= int64(r.ToolCalls)
+	if r.Error != "" {
+		t.Errors--
+	}
+	u := r.Usage
+	t.Usage.Add(ai.Usage{InputTokens: -u.InputTokens, OutputTokens: -u.OutputTokens, CacheReadTokens: -u.CacheReadTokens,
+		CacheWriteTokens: -u.CacheWriteTokens, CostMicros: -u.CostMicros, ThinkingTokens: -u.ThinkingTokens})
+}
+
 // merge adds o to t.
 func (t *Totals) merge(o Totals) {
 	t.Runs += o.Runs

@@ -32,6 +32,11 @@ const (
 	// publishQueue is the capacity of the asynchronous publish channel;
 	// a record that does not fit goes to the outbox.
 	publishQueue = 256
+	// writeQueue is the capacity of the record writer's queue: RecordRun
+	// waits on the store only when it is full. writeBatch is the most
+	// records one of the writer's transactions commits.
+	writeQueue = 1024
+	writeBatch = 256
 )
 
 var instancePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -81,10 +86,20 @@ type Recorder struct {
 	usageSubject     string
 	heartbeatSubject string
 
-	// mu guards the buckets and the record ids, and orders a record's
-	// store write against the bound Start's scan takes, so a record is
+	// mu guards the buckets, the record ids and the writes in flight, and
+	// orders them against the bound Start's scan takes, so a record is
 	// never counted twice or missed.
 	mu sync.Mutex
+	// written is signalled, under mu, each time the writer has committed
+	// (or failed) a batch.
+	written *sync.Cond
+	// seq numbers the records RecordRun makes, in the order of their ids;
+	// inFlight holds those the writer has not committed yet.
+	seq      uint64
+	inFlight map[uint64]struct{}
+	// scanSeq is the last seq Start's scan counts: a record up to it that
+	// cannot be stored is in no bucket to leave.
+	scanSeq uint64
 	// buckets are the totals of the records the instance holds, per UTC
 	// hour of their At (Unix seconds / 3600). RecordRun adds to them;
 	// a bucket goes once every record in it is older than Retention.
@@ -94,6 +109,15 @@ type Recorder struct {
 	entropy io.Reader
 	lastMs  uint64
 	now     func() time.Time
+
+	// writeMu guards closing writes against concurrent sends; after
+	// Close a record is written by RecordRun itself.
+	writeMu      sync.RWMutex
+	writes       chan queuedRecord
+	writesDone   chan struct{}
+	writesClosed bool
+	// beforeWrite, when set (tests), runs before each commit of the writer.
+	beforeWrite func()
 
 	// pubMu guards closing pub against concurrent sends.
 	pubMu   sync.RWMutex
@@ -110,6 +134,12 @@ type Recorder struct {
 }
 
 var _ ai.UsageSink = (*Recorder)(nil)
+
+// queuedRecord is a record waiting for the writer, with its seq.
+type queuedRecord struct {
+	rec Record
+	seq uint64
+}
 
 // NewRecorder validates o, applies the defaults, and starts the goroutine
 // that publishes records.
@@ -152,13 +182,18 @@ func NewRecorder(o RecorderOptions) (*Recorder, error) {
 		pubDone:          make(chan struct{}),
 		stop:             make(chan struct{}),
 		buckets:          map[int64]*Totals{},
+		inFlight:         map[uint64]struct{}{},
 		entropy:          ulid.Monotonic(rand.Reader, 0),
 		now:              time.Now,
+		writes:           make(chan queuedRecord, writeQueue),
+		writesDone:       make(chan struct{}),
 	}
+	r.written = sync.NewCond(&r.mu)
 	if l, ok := o.Local.(interface{ ReserveInstance(name string) }); ok {
 		l.ReserveInstance(o.Instance)
 	}
 	go r.publishLoop()
+	go r.writeLoop()
 	return r, nil
 }
 
@@ -170,8 +205,10 @@ func (r *Recorder) Options() RecorderOptions { return r.opts }
 // cannot be queued goes to the outbox and is retried on the next heartbeat.
 // A Local that is a QueuedLocal takes the record without waiting for its
 // write.
-// It never waits on a scan either: under mu it writes one record and adds
-// it to its hour's bucket.
+// It waits neither on a scan nor on the store: under mu it makes the
+// record's id and adds it to its hour's bucket, and the writer stores it,
+// several records a commit. A record the writer cannot store leaves the
+// bucket again. Records answers what RecordRun returned from.
 func (r *Recorder) RecordRun(_ context.Context, run ai.RunRecord) {
 	rec := Record{
 		Instance:  r.opts.Instance,
@@ -182,12 +219,12 @@ func (r *Recorder) RecordRun(_ context.Context, run ai.RunRecord) {
 	r.mu.Lock()
 	rec.At = r.now().UTC()
 	rec.ID = r.newIDLocked(rec.At)
-	if err := r.opts.Store.PutOneWithTTL(RecordPrefix+rec.ID, rec, r.opts.Retention); err != nil {
-		r.logErr(err, "usage: store record")
-	} else {
-		addToBucket(r.buckets, rec.At, func(t *Totals) { t.Add(rec) })
-	}
+	r.seq++
+	q := queuedRecord{rec: rec, seq: r.seq}
+	r.inFlight[q.seq] = struct{}{}
+	addToBucket(r.buckets, rec.At, func(t *Totals) { t.Add(rec) })
 	r.mu.Unlock()
+	r.store(q)
 
 	if q, ok := r.opts.Local.(QueuedLocal); ok {
 		q.QueueRecord(rec)
@@ -204,6 +241,111 @@ func (r *Recorder) RecordRun(_ context.Context, run ai.RunRecord) {
 		}
 	case r.opts.Local == nil:
 		r.toOutbox(rec)
+	}
+}
+
+// store hands q to the writer, or after Close writes it itself.
+func (r *Recorder) store(q queuedRecord) {
+	r.writeMu.RLock()
+	if !r.writesClosed {
+		r.writes <- q
+		r.writeMu.RUnlock()
+		return
+	}
+	r.writeMu.RUnlock()
+	r.writeRecords([]queuedRecord{q})
+}
+
+// writeLoop stores the queued records, as many as are waiting (at most
+// writeBatch) in one commit.
+func (r *Recorder) writeLoop() {
+	defer close(r.writesDone)
+	batch := make([]queuedRecord, 0, writeBatch)
+	for q := range r.writes {
+		batch = append(batch[:0], q)
+	more:
+		for len(batch) < writeBatch {
+			select {
+			case q, ok := <-r.writes:
+				if !ok {
+					break more
+				}
+				batch = append(batch, q)
+			default:
+				break more
+			}
+		}
+		r.writeRecords(batch)
+	}
+}
+
+// writeRecords commits the records of batch, in one transaction when they
+// fit and one by one otherwise. A record that cannot be stored leaves its
+// bucket. Each leaves inFlight.
+func (r *Recorder) writeRecords(batch []queuedRecord) {
+	failed := make([]bool, len(batch))
+	values := make([][]byte, len(batch))
+	for i, q := range batch {
+		v, err := json.Marshal(q.rec)
+		if err != nil {
+			r.logErr(err, "usage: store record")
+			failed[i] = true
+		}
+		values[i] = v
+	}
+	if r.beforeWrite != nil {
+		r.beforeWrite()
+	}
+	put := func(txn *badger.Txn, i int) error {
+		return txn.SetEntry(badger.NewEntry([]byte(RecordPrefix+batch[i].rec.ID), values[i]).WithTTL(r.opts.Retention))
+	}
+	err := r.opts.Store.DB.Update(func(txn *badger.Txn) error {
+		for i := range batch {
+			if !failed[i] {
+				if err := put(txn, i); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		for i := range batch {
+			if failed[i] {
+				continue
+			}
+			if err := r.opts.Store.DB.Update(func(txn *badger.Txn) error { return put(txn, i) }); err != nil {
+				r.logErr(err, "usage: store record")
+				failed[i] = true
+			}
+		}
+	}
+	r.mu.Lock()
+	for i, q := range batch {
+		if failed[i] && q.seq > r.scanSeq {
+			addToBucket(r.buckets, q.rec.At, func(t *Totals) { t.remove(q.rec) })
+		}
+		delete(r.inFlight, q.seq)
+	}
+	r.written.Broadcast()
+	r.mu.Unlock()
+}
+
+// waitWrittenLocked waits, with mu held, until every record up to seq is
+// stored or has failed.
+func (r *Recorder) waitWrittenLocked(seq uint64) {
+	for {
+		pending := false
+		for s := range r.inFlight {
+			if s <= seq {
+				pending = true
+				break
+			}
+		}
+		if !pending {
+			return
+		}
+		r.written.Wait()
 	}
 }
 
@@ -300,6 +442,11 @@ func (r *Recorder) Close() error {
 	if started {
 		<-r.loopDone
 	}
+	r.writeMu.Lock()
+	r.writesClosed = true
+	close(r.writes)
+	r.writeMu.Unlock()
+	<-r.writesDone
 	r.pubMu.Lock()
 	r.closed = true
 	close(r.pub)
@@ -374,12 +521,13 @@ type recordCounts struct {
 
 // load builds the buckets from the stored records with one scan, without
 // holding mu. Under mu it takes a bound: the last id of the current
-// millisecond, after every record already stored, and moves the ids
-// RecordRun makes to the next millisecond, so that every record stored
-// later is after it (RecordRun makes its id and writes its record under
-// mu). It then empties the buckets (what they hold is in the store, below
-// the bound), scans the records below the bound, and adds what it found
-// to what RecordRun added meanwhile.
+// millisecond, after every record made so far, and moves the ids
+// RecordRun makes to the next millisecond, so that every record made
+// later is after it (RecordRun makes its id under mu). It empties the
+// buckets (what they hold is in the store, below the bound, or is being
+// written there), waits until the records made so far are stored, scans
+// the records below the bound, and adds what it found to what RecordRun
+// added meanwhile.
 func (r *Recorder) load() {
 	r.mu.Lock()
 	ms := max(ulid.Timestamp(r.now()), r.lastMs)
@@ -390,6 +538,8 @@ func (r *Recorder) load() {
 	r.lastMs = ms + 1
 	before := r.buckets
 	r.buckets = map[int64]*Totals{}
+	r.scanSeq = r.seq
+	r.waitWrittenLocked(r.scanSeq)
 	r.mu.Unlock()
 
 	scanned := map[int64]*Totals{}
@@ -489,6 +639,9 @@ func (r *Recorder) heartbeat() {
 // most limit of them (limit <= 0 returns all). A zero since returns every
 // record still held.
 func (r *Recorder) Records(ctx context.Context, since time.Time, limit int) ([]Record, error) {
+	r.mu.Lock()
+	r.waitWrittenLocked(r.seq)
+	r.mu.Unlock()
 	lower := RecordPrefix
 	if !since.IsZero() {
 		var id ulid.ULID

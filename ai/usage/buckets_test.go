@@ -70,8 +70,12 @@ func TestRecorderHeartbeatReadsNoRecord(t *testing.T) {
 	defer r.Close()
 	r.Start()
 	r.RecordRun(context.Background(), run(1, ""))
-	// Records removed behind the Recorder's back stay counted: the heartbeat
-	// did not recount them.
+	// Once it is stored (Records waits for the writer), the record is
+	// removed behind the Recorder's back and stays counted: the heartbeat
+	// did not recount it.
+	if _, err := r.Records(context.Background(), time.Time{}, 0); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.DB.DropPrefix([]byte(RecordPrefix)); err != nil {
 		t.Fatal(err)
 	}
@@ -162,5 +166,59 @@ func TestRecorderStartCountsARecordOfTheSameMillisecond(t *testing.T) {
 		if got != int64(i+1) {
 			t.Fatalf("round %d: loaded %d runs, want %d", i, got, i+1)
 		}
+	}
+}
+
+// TestRecordRunDoesNotWaitOnTheStore (0069): RecordRun returns while the
+// store's commit has not happened (a synced store waits on the disk), and
+// the totals count the run at once; Records answers it once it is stored,
+// and a run that cannot be stored leaves the totals.
+func TestRecordRunDoesNotWaitOnTheStore(t *testing.T) {
+	s := newStore(t)
+	r, err := NewRecorder(RecorderOptions{Instance: "svc", Store: s, Local: &fakeLocal{}, HeartbeatInterval: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	release := make(chan struct{})
+	var once sync.Once
+	r.beforeWrite = func() { <-release }
+	defer once.Do(func() { close(release) })
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 100; i++ {
+			r.RecordRun(context.Background(), run(1, ""))
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RecordRun waited on the store's commit")
+	}
+	if got := r.Totals().Runs; got != 100 {
+		t.Fatalf("totals before the commit = %d runs, want 100", got)
+	}
+	once.Do(func() { close(release) })
+	stored, err := r.Records(context.Background(), time.Time{}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored) != 100 {
+		t.Fatalf("stored %d records, want 100", len(stored))
+	}
+
+	// A record the store refuses leaves the totals.
+	r.beforeWrite = nil
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r.RecordRun(context.Background(), run(1, ""))
+	r.mu.Lock()
+	r.waitWrittenLocked(r.seq)
+	r.mu.Unlock()
+	if got := r.Totals().Runs; got != 100 {
+		t.Fatalf("totals after a refused write = %d runs, want 100", got)
 	}
 }
