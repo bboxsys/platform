@@ -109,11 +109,27 @@ type Config struct {
 // Budget limits what one identity may spend through the gateway, in US
 // dollars written as decimal strings ("25", "2.50"). A day and a month
 // are UTC. Empty or "0" means no limit. A call is refused once the spend
-// recorded in the period has reached the limit; the call that crosses it
-// is not cut short, so a period can end above its limit by one call.
+// recorded in the period has reached the limit. The calls already in
+// flight are not cut short, and one identity has at most max_in_flight of
+// them, so a period can end above its limit by at most max_in_flight
+// calls of one identity.
 type Budget struct {
 	DailyUSD   string `mapstructure:"daily_usd" json:"daily_usd,omitempty"`
 	MonthlyUSD string `mapstructure:"monthly_usd" json:"monthly_usd,omitempty"`
+	// MaxInFlight is how many calls one identity may have in flight at
+	// once, 1 to MaxInFlightLimit; 0 is DefaultMaxInFlight. A call past it
+	// is a 429 the client retries. It applies to every caller, account
+	// administrators included, and only from the configuration: it is not
+	// part of a grant's budget.
+	MaxInFlight int `mapstructure:"max_in_flight" json:"-"`
+}
+
+// InFlight is the bound on one identity's calls in flight.
+func (b Budget) InFlight() int {
+	if b.MaxInFlight <= 0 {
+		return DefaultMaxInFlight
+	}
+	return b.MaxInFlight
 }
 
 // Limits is the budget in millionths of a US dollar; 0 is no limit. The
@@ -571,6 +587,9 @@ func (c Config) Validate() error {
 	}
 	if _, err := ParseUSD(c.Budget.MonthlyUSD); err != nil {
 		errs = append(errs, fmt.Errorf("gateway_server.budget.monthly_usd %s", err))
+	}
+	if c.Budget.MaxInFlight < 0 || c.Budget.MaxInFlight > MaxInFlightLimit {
+		errs = append(errs, fmt.Errorf("gateway_server.budget.max_in_flight must be a whole number from 1 to %d", MaxInFlightLimit))
 	}
 	return errors.Join(errs...)
 }

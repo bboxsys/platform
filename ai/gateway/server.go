@@ -134,6 +134,8 @@ type Server struct {
 	contract  *apicontract.Contract
 	upstreams map[string]*upstream
 	static    map[string][]string
+	// inflight bounds each identity's calls in flight (order.go).
+	inflight *inflight
 
 	mu      sync.Mutex
 	ready   bool
@@ -214,6 +216,7 @@ func NewServer(o Options) (*Server, error) {
 		rec:       rec,
 		upstreams: map[string]*upstream{},
 		static:    normalizeStatic(o.Grants),
+		inflight:  newInflight(o.Config.Budget.InFlight()),
 	}
 	s.putLastState = s.writeLastState
 	s.now = time.Now

@@ -376,12 +376,17 @@ const (
 	OutcomeStreamIncomplete = "stream_incomplete"
 )
 
-// readPassThroughBody reads a chat or messages body. It answers 413 or 400
-// itself in the call's dialect.
+// readPassThroughBody reads a chat or messages body under the idle
+// deadline. It answers 408, 413 or 400 itself in the call's dialect.
 func (s *Server) readPassThroughBody(w http.ResponseWriter, r *http.Request, c *call) ([]byte, bool) {
+	clear := withIdleDeadline(w, r)
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxPassThroughBytes))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
+		if bodyTimedOut(err) {
+			s.bodyStalled(w, c)
+			return nil, false
+		}
 		if errors.As(err, &tooLarge) {
 			c.status, c.outcome = http.StatusRequestEntityTooLarge, "too_large"
 			s.writeCallError(w, c, c.status, errTooLarge, "the request body is larger than the gateway accepts")
@@ -391,6 +396,7 @@ func (s *Server) readPassThroughBody(w http.ResponseWriter, r *http.Request, c *
 		s.writeCallError(w, c, c.status, errInvalid, "the request body could not be read")
 		return nil, false
 	}
+	clear()
 	return raw, true
 }
 
@@ -428,9 +434,12 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request, op, rou
 	defer s.finish(r, c)
 	c.sessionID = clipHeader(r.Header.Get("X-Claude-Code-Session-Id"))
 	c.agentID = clipHeader(r.Header.Get("X-Claude-Code-Agent-Id"))
+	acc, ok := s.authorize(w, r, c)
+	if !ok || !s.admit(w, c) {
+		return
+	}
 	raw, ok := s.readPassThroughBody(w, r, c)
 	if !ok {
-		c.caller, _ = resolveCaller(r.Context(), s.opts.IdentityStore)
 		return
 	}
 	var head struct {
@@ -438,12 +447,11 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request, op, rou
 		Stream bool   `json:"stream"`
 	}
 	if err := json.Unmarshal(raw, &head); err != nil {
-		c.caller, _ = resolveCaller(r.Context(), s.opts.IdentityStore)
 		c.status, c.outcome = http.StatusBadRequest, "bad_request"
 		s.writeCallError(w, c, c.status, errInvalid, "the request body is not a JSON object")
 		return
 	}
-	alias, ok := s.begin(w, r, c, head.Model, TypeMessages)
+	alias, ok := s.pick(w, c, acc, head.Model, TypeMessages)
 	if !ok {
 		return
 	}
@@ -622,9 +630,12 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	c := &call{start: time.Now(), operation: ai.OperationChat, status: http.StatusOK}
 	defer s.finish(r, c)
 	c.sessionID = clipHeader(r.Header.Get("X-Claude-Code-Session-Id"))
+	acc, ok := s.authorize(w, r, c)
+	if !ok || !s.admit(w, c) {
+		return
+	}
 	raw, ok := s.readPassThroughBody(w, r, c)
 	if !ok {
-		c.caller, _ = resolveCaller(r.Context(), s.opts.IdentityStore)
 		return
 	}
 	var req map[string]json.RawMessage
@@ -633,12 +644,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		Stream bool   `json:"stream"`
 	}
 	if json.Unmarshal(raw, &req) != nil || json.Unmarshal(raw, &head) != nil {
-		c.caller, _ = resolveCaller(r.Context(), s.opts.IdentityStore)
 		c.status, c.outcome = http.StatusBadRequest, "bad_request"
 		s.writeCallError(w, c, c.status, errInvalid, "the request body is not the expected JSON")
 		return
 	}
-	alias, ok := s.begin(w, r, c, head.Model, TypeChat)
+	alias, ok := s.pick(w, c, acc, head.Model, TypeChat)
 	if !ok {
 		return
 	}

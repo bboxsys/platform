@@ -8,7 +8,6 @@ import (
 	"math"
 	"net/http"
 	"sort"
-	"strconv"
 	"time"
 
 	"github.com/bboxsys/platform/ai"
@@ -39,6 +38,8 @@ var anthropicErrorType = map[string]string{
 	errInvalid:        "invalid_request_error",
 	errTooLarge:       "request_too_large",
 	errBudget:         "rate_limit_error",
+	errInFlight:       "rate_limit_error",
+	errBodyTimeout:    "timeout_error",
 }
 
 // AnthropicErrorBody is the error answer of the messages routes, in
@@ -88,18 +89,29 @@ func writeError(w http.ResponseWriter, status int, typ, msg string) {
 // decodeBody reads a JSON body of at most MaxRequestBytes into v. It
 // answers 413 or 400 itself and returns that status, or 0.
 func decodeBody(w http.ResponseWriter, r *http.Request, v any) int {
+	st, _ := decodeBodyErr(w, r, v)
+	switch st {
+	case http.StatusRequestEntityTooLarge:
+		writeError(w, st, errTooLarge, "the request body is larger than the gateway accepts")
+	case http.StatusBadRequest:
+		writeError(w, st, errInvalid, "the request body is not the expected JSON")
+	}
+	return st
+}
+
+// decodeBodyErr reads a JSON body of at most MaxRequestBytes into v and
+// returns 413, 400 or 0 with the error, answering nothing.
+func decodeBodyErr(w http.ResponseWriter, r *http.Request, v any) (int, error) {
 	r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBytes)
 	dec := json.NewDecoder(r.Body)
 	if err := dec.Decode(v); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			writeError(w, http.StatusRequestEntityTooLarge, errTooLarge, "the request body is larger than the gateway accepts")
-			return http.StatusRequestEntityTooLarge
+			return http.StatusRequestEntityTooLarge, err
 		}
-		writeError(w, http.StatusBadRequest, errInvalid, "the request body is not the expected JSON")
-		return http.StatusBadRequest
+		return http.StatusBadRequest, err
 	}
-	return 0
+	return 0, nil
 }
 
 // EmbeddingRequest is the body of POST /v1/embeddings (the OpenAI shape).
@@ -210,11 +222,18 @@ type call struct {
 	// sessionID and agentID are the client's (Claude Code's headers).
 	sessionID string
 	agentID   string
+	// release gives back the caller's slot among its calls in flight
+	// (admit); finish calls it last.
+	release func()
 }
 
 // finish writes the call's log line and, for a call that reached the
 // upstream stage, its usage record. Neither carries content.
 func (s *Server) finish(r *http.Request, c *call) {
+	if c.release != nil {
+		// After the charge: a slot is free only once its spend counts.
+		defer c.release()
+	}
 	latency := time.Since(c.start)
 	ev := s.Logger.InfoE()
 	if c.status >= 500 {
@@ -286,58 +305,6 @@ func outcomeOr(kind string) string {
 	return kind
 }
 
-// begin resolves the caller and the alias of a model call. It answers the
-// error itself: 401 without a caller, 403 for a caller with no grant, 404
-// for an alias that does not exist or that the caller may not call (the
-// two answer alike), 400 for an alias of the other type.
-func (s *Server) begin(w http.ResponseWriter, r *http.Request, c *call, aliasName, typ string) (Alias, bool) {
-	caller, err := resolveCaller(r.Context(), s.opts.IdentityStore)
-	if err != nil {
-		c.status = http.StatusUnauthorized
-		s.writeCallError(w, c, c.status, errAuthentication, "authentication is required")
-		return Alias{}, false
-	}
-	c.caller = caller
-	acc, err := s.accessOf(caller)
-	if err != nil {
-		c.status, c.outcome = http.StatusInternalServerError, "grant_lookup"
-		s.Logger.ErrorE().Err(err).Msg("gateway: reading grants")
-		s.writeCallError(w, c, c.status, errInternal, "the gateway could not read its grants")
-		return Alias{}, false
-	}
-	if !acc.granted {
-		c.status, c.outcome = http.StatusForbidden, "no_grant"
-		s.writeCallError(w, c, c.status, errPermission, "this identity has no grant on the gateway")
-		return Alias{}, false
-	}
-	alias, exists := s.cfg.Aliases[aliasName]
-	if aliasName == "" || !exists || !acc.allows(aliasName) {
-		c.status, c.outcome = http.StatusNotFound, "unknown_alias"
-		s.writeCallError(w, c, c.status, errNotFound, "the model does not exist or this identity may not call it")
-		return Alias{}, false
-	}
-	c.alias = aliasName
-	if alias.Type != typ {
-		c.status, c.outcome = http.StatusBadRequest, "wrong_type"
-		s.writeCallError(w, c, c.status, errInvalid, "the model is not an "+typ+" model")
-		return Alias{}, false
-	}
-	c.upstream = s.upstreams[alias.Upstream]
-	c.model = alias.Model
-	if c.operation != ai.OperationCountTokens {
-		if over, period, retry := s.budgetCheck(caller); over {
-			secs := int(math.Ceil(retry.Seconds()))
-			w.Header().Set("Retry-After", strconv.Itoa(max(secs, 1)))
-			// A spent budget is not a throttle: clients should not retry.
-			w.Header().Set("X-Should-Retry", "false")
-			c.status, c.outcome = http.StatusTooManyRequests, "budget_"+period
-			s.writeCallError(w, c, c.status, errBudget, "this identity has spent its "+period+" budget on the gateway")
-			return Alias{}, false
-		}
-	}
-	return alias, true
-}
-
 // policy is the provider object an alias sends to an upstream that takes
 // one (OpenRouter's provider routing): the data collection policy, zdr,
 // and with providers the only ones a call may be routed to, in order,
@@ -380,15 +347,15 @@ func (s *Server) failCall(w http.ResponseWriter, c *call, e *callError) {
 func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 	c := &call{start: time.Now(), operation: ai.OperationEmbeddings, status: http.StatusOK}
 	defer s.finish(r, c)
-	var req EmbeddingRequest
-	if st := decodeBody(w, r, &req); st != 0 {
-		c.status, c.outcome = st, "bad_request"
-		if caller, err := resolveCaller(r.Context(), s.opts.IdentityStore); err == nil {
-			c.caller = caller
-		}
+	acc, ok := s.authorize(w, r, c)
+	if !ok || !s.admit(w, c) {
 		return
 	}
-	alias, ok := s.begin(w, r, c, req.Model, TypeEmbedding)
+	var req EmbeddingRequest
+	if !s.readModelBody(w, r, c, &req) {
+		return
+	}
+	alias, ok := s.pick(w, c, acc, req.Model, TypeEmbedding)
 	if !ok {
 		return
 	}
@@ -631,15 +598,15 @@ func fitDimensions(in []Embedding, dims int) ([]Embedding, bool) {
 func (s *Server) handleRerank(w http.ResponseWriter, r *http.Request) {
 	c := &call{start: time.Now(), operation: ai.OperationRerank, status: http.StatusOK}
 	defer s.finish(r, c)
-	var req RerankRequest
-	if st := decodeBody(w, r, &req); st != 0 {
-		c.status, c.outcome = st, "bad_request"
-		if caller, err := resolveCaller(r.Context(), s.opts.IdentityStore); err == nil {
-			c.caller = caller
-		}
+	acc, ok := s.authorize(w, r, c)
+	if !ok || !s.admit(w, c) {
 		return
 	}
-	alias, ok := s.begin(w, r, c, req.Model, TypeRerank)
+	var req RerankRequest
+	if !s.readModelBody(w, r, c, &req) {
+		return
+	}
+	alias, ok := s.pick(w, c, acc, req.Model, TypeRerank)
 	if !ok {
 		return
 	}
