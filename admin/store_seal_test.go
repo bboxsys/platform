@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/bboxsys/platform/user"
 	"github.com/bboxsys/store"
+	"github.com/dgraph-io/badger/v4"
+	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -367,4 +370,77 @@ func TestSealedStoreRefusesClearAndMoved(t *testing.T) {
 	require.NoError(t, err)
 
 	f.noLeak(t, []string{vaultSecretValue, otherValue, "made-up-key-of-the-tenant", "made-up-key-of-the-other"})
+}
+
+// seedsIn counts the strings in b that decode as nkeys seeds.
+func seedsIn(b []byte) int {
+	n := 0
+	for _, m := range seedShape.FindAll(b, -1) {
+		if kp, err := nkeys.FromSeed(m); err == nil {
+			kp.Wipe()
+			n++
+		}
+	}
+	return n
+}
+
+// TestPassLeavesNoClearVersion: a store whose seeds were in clear keeps no
+// earlier version of them once the start pass has run: not in a backup,
+// not in any version Badger still reads, not in the files of the data
+// directory.
+func TestPassLeavesNoClearVersion(t *testing.T) {
+	location := filepath.Join(t.TempDir(), "admin.db")
+	st := reopenStore(t, location, nil)
+	fillEveryKind(t, st)
+	unsealToLegacy(t, st, func(k sealKind) bool { return k == sealSeeds || k == sealIdentityTokens || k == sealOIDC })
+	var before bytes.Buffer
+	require.NoError(t, st.Store.Backup(&before))
+	require.Positive(t, seedsIn(before.Bytes()), "the fixture holds seeds in clear")
+
+	st = reopenStore(t, location, st) // the pass
+	var after bytes.Buffer
+	require.NoError(t, st.Store.Backup(&after))
+	assert.Zero(t, seedsIn(after.Bytes()), "seeds in clear in a backup taken after the pass")
+
+	versions := 0
+	require.NoError(t, st.Store.DB.View(func(txn *badger.Txn) error {
+		opts := badger.DefaultIteratorOptions
+		opts.AllVersions = true
+		it := txn.NewIterator(opts)
+		defer it.Close()
+		for it.Rewind(); it.Valid(); it.Next() {
+			if err := it.Item().Value(func(v []byte) error {
+				versions += seedsIn(v)
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	assert.Zero(t, versions, "seeds in clear in a version the store still reads")
+
+	// A copy loaded from the backup holds none either.
+	copied, err := store.NewStore(&store.Options{Location: filepath.Join(t.TempDir(), "copy"), Application: "unit_testing", Component: "admin_store"})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = copied.Close() })
+	require.NoError(t, copied.Load(bytes.NewReader(after.Bytes())))
+	var again bytes.Buffer
+	require.NoError(t, copied.Backup(&again))
+	assert.Zero(t, seedsIn(again.Bytes()))
+
+	require.NoError(t, st.Close())
+	files := 0
+	require.NoError(t, filepath.WalkDir(location, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		files += seedsIn(b)
+		return nil
+	}))
+	assert.Zero(t, files, "seeds in clear in the data directory")
 }

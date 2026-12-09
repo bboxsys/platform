@@ -547,8 +547,13 @@ unscoped marker `seal_version` (`{"version":2}`) is written; one log line
 `admin store: sealed at rest` gives the counts per kind and the duration.
 The pass writes an unscoped `seal_started` record before its first batch.
 Its check value is sealed for the key `seal_started` with the label
-`marker`, and the pass deletes it in the same transaction that writes
-`seal_version`. A store without `seal_version` that holds an enc2 value
+`marker`. Each re-sealed record is written with Badger's
+discard-earlier-versions bit, so a backup stops at it and holds none of
+the values from before the pass. After `seal_version` the pass deletes
+`seal_started` through `DropPrefix`, which writes the memory tables out
+and compacts level 0, and then `Flatten`s the store: the earlier versions
+leave the files too. A start that finds both `seal_version` and
+`seal_started` (a pass stopped in that step) runs the step again. A store without `seal_version` that holds an enc2 value
 starts only while a `seal_started` that opens with the key is present (a
 pass cut short). Otherwise `NewStore` fails with `admin store: sealed
 values without the seal marker`. A `seal_started` that does not open fails

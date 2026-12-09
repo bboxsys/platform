@@ -125,6 +125,16 @@ func (s *Store) checkSealedStore(version int) error {
 	if failed > 0 {
 		return errSealWrongKey
 	}
+	var unfinished bool
+	if err := s.View(func(tx *store.Tx) (err error) {
+		unfinished, err = tx.Has(sealStartedKey)
+		return err
+	}); err != nil {
+		return fmt.Errorf("admin store: %w", err)
+	}
+	if unfinished {
+		return s.dropEarlierVersions()
+	}
 	return nil
 }
 
@@ -150,7 +160,7 @@ func (s *Store) readSealStarted() (bool, error) {
 // its record, at most sealPassBatch records a transaction, and then the
 // marker is written. A value that does not open with the key fails it
 // before anything is written, with the counts per kind. The pass writes
-// seal_started before its first batch and deletes it with the marker; an
+// seal_started before its first batch and deletes it after the marker; an
 // enc2 value that opens stays as it is when seal_started is there (a pass
 // cut short), and fails the pass when it is not.
 func (s *Store) sealAtRest() error {
@@ -215,9 +225,13 @@ func (s *Store) sealAtRest() error {
 	}
 	for start := 0; start < len(keys); start += sealPassBatch {
 		batch := keys[start:min(start+sealPassBatch, len(keys))]
-		err := s.Update(func(tx *store.Tx) error {
+		err := s.Store.DB.Update(func(txn *badger.Txn) error {
 			for _, key := range batch {
-				value, err := tx.Get(key)
+				item, err := txn.Get([]byte(key))
+				if err != nil {
+					return err
+				}
+				value, err := item.ValueCopy(nil)
 				if err != nil {
 					return err
 				}
@@ -231,7 +245,10 @@ func (s *Store) sealAtRest() error {
 				if err != nil {
 					return err
 				}
-				if err := tx.Put(key, out); err != nil {
+				// The earlier versions of the record hold the values
+				// before the pass: Badger drops them at the next
+				// compaction, and a backup stops at this one.
+				if err := txn.SetEntry(badger.NewEntry([]byte(key), out).WithDiscard()); err != nil {
 					return err
 				}
 			}
@@ -245,13 +262,11 @@ func (s *Store) sealAtRest() error {
 	if err != nil {
 		return err
 	}
-	if err := s.Update(func(tx *store.Tx) error {
-		if err := tx.Put(sealVersionKey, marker); err != nil {
-			return err
-		}
-		return tx.Delete(sealStartedKey)
-	}); err != nil {
+	if err := s.Update(func(tx *store.Tx) error { return tx.Put(sealVersionKey, marker) }); err != nil {
 		return fmt.Errorf("admin store: the seal version could not be written: %w", err)
+	}
+	if err := s.dropEarlierVersions(); err != nil {
+		return err
 	}
 	if s.log != nil {
 		ev := s.log.InfoE()
@@ -260,6 +275,23 @@ func (s *Store) sealAtRest() error {
 		}
 		ev.Int("records", len(keys)).Int("unreadable", unreadable).
 			Int64("durationMs", time.Since(started).Milliseconds()).Msg("admin store: sealed at rest")
+	}
+	return nil
+}
+
+// dropEarlierVersions ends the start pass: it deletes seal_started and
+// compacts the store so that no file keeps a version from before the pass.
+// DropPrefix writes the memory tables to tables and compacts every table of
+// level 0 into the next; Flatten then compacts every level into one. Where a
+// record's version from the pass meets its earlier ones, they are dropped.
+// A store that holds the marker and still has seal_started was stopped
+// before this ended, and its start runs it again.
+func (s *Store) dropEarlierVersions() error {
+	if err := s.Store.DB.DropPrefix([]byte(sealStartedKey)); err != nil {
+		return fmt.Errorf("admin store: the seal pass could not compact the store: %w", err)
+	}
+	if err := s.Store.DB.Flatten(1); err != nil {
+		return fmt.Errorf("admin store: the seal pass could not compact the store: %w", err)
 	}
 	return nil
 }
