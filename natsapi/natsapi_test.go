@@ -341,6 +341,7 @@ func TestBridgeRefusals(t *testing.T) {
 		if path != "" {
 			msg.Header.Set(natsapi.HeaderPath, path)
 		}
+		msg.Header.Set(natsapi.HeaderReplyToken, natsapi.NewToken())
 		msg.Header.Set("Authorization", "Bearer "+f.token)
 		reply, err := f.clientNC.RequestMsg(msg, 2*time.Second)
 		if err != nil {

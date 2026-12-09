@@ -3,6 +3,7 @@ package natsapi_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -181,6 +182,7 @@ func TestBodyStreamOutsideInboxRefused(t *testing.T) {
 	} {
 		msg := &nats.Msg{Subject: "api.test_service.POST.size", Header: nats.Header{}, Data: []byte("x")}
 		msg.Header.Set(natsapi.HeaderPath, "/api/v1/size")
+		msg.Header.Set(natsapi.HeaderReplyToken, natsapi.NewToken())
 		msg.Header.Set(natsapi.HeaderBodyStream, stream)
 		reply, err := w.clientNC.RequestMsg(msg, 2*time.Second)
 		if err != nil {
@@ -335,13 +337,18 @@ func TestBodyPullWithWrongTokenIgnored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A wrong token to another connection's own inbox, and no token to a subject
-	// outside any inbox: neither is answered.
+	// A wrong token and no token to another connection's own inbox, and no
+	// token to a subject outside any inbox: none is answered.
 	for i := 0; i < 32; i++ {
 		pull := &nats.Msg{Subject: stream, Reply: mine, Header: nats.Header{}}
 		pull.Header.Set(natsapi.HeaderSeq, strconv.Itoa(i))
 		pull.Header.Set(natsapi.HeaderReplyToken, "wrong")
 		if err := other.PublishMsg(pull); err != nil {
+			t.Fatal(err)
+		}
+		bare := &nats.Msg{Subject: stream, Reply: mine, Header: nats.Header{}}
+		bare.Header.Set(natsapi.HeaderSeq, strconv.Itoa(i))
+		if err := other.PublishMsg(bare); err != nil {
 			t.Fatal(err)
 		}
 		if err := other.PublishMsg(&nats.Msg{Subject: stream, Reply: "events.x"}); err != nil {
@@ -547,27 +554,13 @@ func TestValidInbox(t *testing.T) {
 	}
 }
 
-// TestOlderServiceAnswered: a service from before the token replies
-// without one and pulls the body without one; v0.39.0 accepts both.
-func TestOlderServiceAnswered(t *testing.T) {
+// TestOlderServiceRefused: a service from before the token replies
+// without one; from v0.40.0 the call ends at once with ErrReplyToken.
+func TestOlderServiceRefused(t *testing.T) {
 	srv := startNATS(t)
 	old := connect(t, srv)
 	_, err := old.Subscribe("api.old_service.POST.>", func(m *nats.Msg) {
-		body := append([]byte(nil), m.Data...)
-		if stream := m.Header.Get(natsapi.HeaderBodyStream); stream != "" {
-			for seq := 0; ; seq++ {
-				chunk, err := old.RequestMsg(&nats.Msg{Subject: stream,
-					Header: nats.Header{natsapi.HeaderSeq: []string{strconv.Itoa(seq)}}}, 2*time.Second)
-				if err != nil {
-					return
-				}
-				body = append(body, chunk.Data...)
-				if chunk.Header.Get(natsapi.HeaderEnd) != "" {
-					break
-				}
-			}
-		}
-		reply := &nats.Msg{Subject: m.Reply, Header: nats.Header{}, Data: []byte(fmt.Sprint(len(body)))}
+		reply := &nats.Msg{Subject: m.Reply, Header: nats.Header{}, Data: []byte(fmt.Sprint(len(m.Data)))}
 		reply.Header.Set(natsapi.HeaderStatus, "200")
 		reply.Header.Set(natsapi.HeaderSeq, "0")
 		reply.Header.Set(natsapi.HeaderEnd, "1")
@@ -580,16 +573,19 @@ func TestOlderServiceAnswered(t *testing.T) {
 		t.Fatal(err)
 	}
 	caller := connect(t, srv)
-	client := &http.Client{Transport: &natsapi.Transport{Conn: caller, ChunkSize: 4096}}
-	req, _ := natsapi.NewRequest(context.Background(), "POST", "old_service", "/api/v1/size", bytes.NewReader(make([]byte, 10000)))
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatal(err)
+	req, _ := natsapi.NewRequest(context.Background(), "POST", "old_service", "/api/v1/size", bytes.NewReader(make([]byte, 100)))
+	start := time.Now()
+	resp, err := natsapi.NewClient(caller).Do(req)
+	took := time.Since(start)
+	if err == nil {
+		resp.Body.Close()
+		t.Fatalf("an answer without the token was accepted: %d", resp.StatusCode)
 	}
-	b, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || string(b) != "10000" {
-		t.Fatalf("got %d %q, want 200 10000", resp.StatusCode, b)
+	if !errors.Is(err, natsapi.ErrReplyToken) {
+		t.Fatalf("err = %v, want ErrReplyToken", err)
+	}
+	if took > time.Second {
+		t.Fatalf("the call took %s, want under 1s", took)
 	}
 }
 
@@ -611,52 +607,78 @@ func TestReplyTokenNeverLogged(t *testing.T) {
 	}
 }
 
-// TestForgedTailDropped: once a message with the request's token arrived,
-// the service is not an older one, and a message without a token is
-// dropped too.
+// TestForgedTailDropped: a message with another token after the first is
+// dropped; one without a token ends the answer with ErrReplyToken.
 func TestForgedTailDropped(t *testing.T) {
-	srv := startNATS(t)
-	release := make(chan struct{})
-	svc, err := natsapi.New(natsapi.Options{Service: "test_b",
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Write([]byte("the real "))
-			w.(http.Flusher).Flush()
-			<-release
-			w.Write([]byte("answer"))
-		})})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.Serve("", connect(t, srv)); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(svc.Close)
-	requests := sniff(t, srv, "api.test_b.>")
-	other := connect(t, srv)
+	for _, tc := range []struct {
+		name  string
+		token string
+		want  error
+	}{
+		{"wrong token", "wrong", nil},
+		{"no token", "", natsapi.ErrReplyToken},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := startNATS(t)
+			release := make(chan struct{})
+			svc, err := natsapi.New(natsapi.Options{Service: "test_b",
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Write([]byte("the real "))
+					w.(http.Flusher).Flush()
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+					w.Write([]byte("answer"))
+				})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.Serve("", connect(t, srv)); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(svc.Close)
+			requests := sniff(t, srv, "api.test_b.GET.>")
+			other := connect(t, srv)
 
-	req, _ := natsapi.NewRequest(context.Background(), "GET", "test_b", "/api/v1/models", nil)
-	resp, err := natsapi.NewClient(connect(t, srv)).Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	seen := <-requests
-	tail := &nats.Msg{Subject: seen.Reply, Header: nats.Header{}, Data: []byte("another tail")}
-	tail.Header.Set(natsapi.HeaderSeq, "1")
-	tail.Header.Set(natsapi.HeaderEnd, "1")
-	if err := other.PublishMsg(tail); err != nil {
-		t.Fatal(err)
-	}
-	if err := other.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(100 * time.Millisecond)
-	close(release)
-	b, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(b) != "the real answer" {
-		t.Fatalf("got %q, want the real answer", b)
+			req, _ := natsapi.NewRequest(context.Background(), "GET", "test_b", "/api/v1/models", nil)
+			resp, err := natsapi.NewClient(connect(t, srv)).Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			seen := <-requests
+			tail := &nats.Msg{Subject: seen.Reply, Header: nats.Header{}, Data: []byte("another tail")}
+			tail.Header.Set(natsapi.HeaderSeq, "1")
+			tail.Header.Set(natsapi.HeaderEnd, "1")
+			if tc.token != "" {
+				tail.Header.Set(natsapi.HeaderReplyToken, tc.token)
+			}
+			if err := other.PublishMsg(tail); err != nil {
+				t.Fatal(err)
+			}
+			if err := other.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(100 * time.Millisecond)
+			close(release)
+			b, err := io.ReadAll(resp.Body)
+			if tc.want != nil {
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("err = %v, want %v", err, tc.want)
+				}
+				if strings.Contains(string(b), "another tail") {
+					t.Fatal("the forged tail was read")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(b) != "the real answer" {
+				t.Fatalf("got %q, want the real answer", b)
+			}
+		})
 	}
 }

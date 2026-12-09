@@ -3,7 +3,6 @@ package agent
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,7 +18,6 @@ import (
 	"github.com/bboxsys/platform/natsapi"
 	"github.com/bboxsys/platform/user"
 	"github.com/nats-io/jwt/v2"
-	"github.com/nats-io/nkeys"
 )
 
 // SignInKubernetes is the --signin kind of an agent on Kubernetes.
@@ -295,31 +293,8 @@ func (s *session) renewByProof(ctx context.Context) (renewAnswer, error) {
 	return readRenewAnswer(resp)
 }
 
-// renewProof is the admin's RenewProof as JSON: the seed's public key, the
-// time and the seed's signature of renew:{public_key}:{at}, base64url. The
-// time carries nanoseconds, so that every request has a proof of its own
-// and a second within the admin's window is never taken for a replay.
-func renewProof(seed string) ([]byte, error) {
-	kp, err := nkeys.FromSeed([]byte(seed))
-	if err != nil {
-		return nil, errors.New("the configuration's seed is not valid")
-	}
-	defer kp.Wipe()
-	publicKey, err := kp.PublicKey()
-	if err != nil {
-		return nil, err
-	}
-	at := time.Now().UTC().Format(time.RFC3339Nano)
-	sig, err := kp.Sign([]byte("renew:" + publicKey + ":" + at))
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(map[string]string{
-		"public_key": publicKey,
-		"at":         at,
-		"signature":  base64.RawURLEncoding.EncodeToString(sig),
-	})
-}
+// renewProof is the admin's RenewProof as JSON (host.RenewProof).
+func renewProof(seed string) ([]byte, error) { return host.RenewProof(seed) }
 
 // bodyOf is a request body for b, nil for none.
 func bodyOf(b []byte) io.Reader {

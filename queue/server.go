@@ -16,7 +16,9 @@ import (
 
 // QueueServer is the queue relay as an HTTPS service. Build it with
 // NewQueueServer from the usual server.ServerOptions (Messenger must be
-// true) plus Metadata["storeLocation"], then Start it in a routine.
+// true) plus Metadata["storeLocation"], then Start it in a routine. Give
+// it the identity store with WithIdentities so that its bearer check
+// follows revocations and deletions.
 //
 // Routes (all bearer-authenticated):
 //
@@ -33,8 +35,30 @@ type QueueServer struct {
 	ready bool
 }
 
-// NewQueueServer builds the server and opens its store.
-func NewQueueServer(o *server.ServerOptions) (*QueueServer, error) {
+// Option configures a QueueServer at NewQueueServer.
+type Option func(*options)
+
+type options struct {
+	identities admin.IdentityLookup
+}
+
+// WithIdentities gives the server's bearer check the identity store
+// (*admin.Store satisfies it): a token is then refused when it has no
+// expiry, when its identity is not on record, and when it was issued
+// before the identity's sessions were revoked. Without it the check is
+// signature, issuer, lifetime and trusted account alone.
+func WithIdentities(ids admin.IdentityLookup) Option {
+	return func(o *options) { o.identities = ids }
+}
+
+// NewQueueServer builds the server, its Auth and its store. The routes
+// AddHandlers mounts use that Auth: what is done to it before Start (Auth)
+// holds.
+func NewQueueServer(o *server.ServerOptions, opts ...Option) (*QueueServer, error) {
+	var cfg options
+	for _, opt := range opts {
+		opt(&cfg)
+	}
 	s, err := server.NewServer(o)
 	if err != nil {
 		return nil, err
@@ -51,7 +75,18 @@ func NewQueueServer(o *server.ServerOptions) (*QueueServer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &QueueServer{Server: s, st: st, auth: &admin.Auth{}}, nil
+	auth := admin.NewAuth(admin.AuthConfig{
+		Logger:          s.Logger,
+		BasicAuth:       false,
+		Identities:      cfg.identities,
+		TrustedAccounts: append([]string(nil), s.TrustedAccounts...),
+	})
+	return &QueueServer{Server: s, st: st, auth: auth}, nil
+}
+
+// Auth is the bearer check of the server's routes.
+func (qs *QueueServer) Auth() *admin.Auth {
+	return qs.auth
 }
 
 // Ready reports whether handlers are installed and the relay is running.
@@ -95,11 +130,16 @@ func (qs *QueueServer) AddHandlers() {
 		BasicAuth: false,
 	})
 	qs.Router.Use(id.Middleware)
-	qs.auth = admin.NewAuth(admin.AuthConfig{
-		Logger:          qs.Logger,
-		BasicAuth:       false,
-		TrustedAccounts: qs.TrustedAccounts,
-	})
+	if qs.auth == nil {
+		qs.auth = admin.NewAuth(admin.AuthConfig{Logger: qs.Logger})
+	}
+	// The server's own Auth, kept: accounts added to TrustedAccounts after
+	// NewQueueServer are trusted too.
+	for _, account := range qs.TrustedAccounts {
+		if !qs.auth.IsPublicKeyTrusted(account) {
+			qs.auth.AddTrustedAccount(account)
+		}
+	}
 
 	qs.Router.HandleFunc("/", qs.auth.Bearer(server.EndpointNotImplemented)).Methods("GET")
 	qs.Router.HandleFunc("/api/v1/noop", qs.auth.Bearer(qs.Noop)).Methods("GET")

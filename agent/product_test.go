@@ -280,6 +280,38 @@ func TestProductRunRetriesAfterAnError(t *testing.T) {
 	eventually(t, "Run called after a panic", func() bool { return rec2.calls() == 2 })
 }
 
+// TestProductRereadsAfterAFailedRead: a read of a changed section that
+// fails while a section is known is tried again after the retry, without
+// another notice. Three reads fail: the notice's, and the one the
+// reconnect of the notice's renewal asks for.
+func TestProductRereadsAfterAFailedRead(t *testing.T) {
+	pki := newTestPKI(t)
+	f := newFakeAdmin(t, pki)
+	f.startNATS(0, 0)
+	f.transports = []user.Transport{{Kind: user.TransportNATS, URL: f.natsURL()}}
+	f.setConfig(map[string]any{"jobs": []string{"sweep"}})
+	dir := t.TempDir()
+	f.writeConfig(filepath.Join(dir, "blackbox-agent.json"))
+	rec := newProductRecorder(blockUntilDone)
+	startAgent(t, func(a *app) {
+		a.opts.Run = rec.run
+		a.runRetry = 150 * time.Millisecond
+	}, "--config-dir", dir, "run", "--secrets-dir", filepath.Join(dir, "secrets"))
+	eventually(t, "Run called", func() bool { return rec.calls() == 1 })
+
+	f.setConfig(map[string]any{"jobs": []string{"index"}})
+	f.mu.Lock()
+	f.configFailures = 3
+	f.mu.Unlock()
+	nc := f.serverConn()
+	nc.Publish(user.AgentConfigSubject(f.publicKey), nil)
+	nc.Flush()
+	eventually(t, "Run called with the changed section", func() bool { return rec.calls() == 2 })
+	if env := rec.env(1); !strings.Contains(string(env.Config), "index") {
+		t.Fatalf("second call: section %s", env.Config)
+	}
+}
+
 func TestProductRunOverHTTPS(t *testing.T) {
 	pki := newTestPKI(t)
 	f := newFakeAdmin(t, pki)

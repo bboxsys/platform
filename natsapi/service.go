@@ -69,6 +69,97 @@ type served struct {
 	mu      sync.Mutex
 	// stats are the endpoint statistics by method, in Methods order.
 	stats []*micro.EndpointStats
+	// inflight are the cancel functions of the requests being served, by
+	// their reply token.
+	inflight map[string]context.CancelFunc
+	// early are the tokens of cancels no request in flight carried, with
+	// the time each came, and earlyOrder the same oldest first. The
+	// cancel and the request are delivered on different goroutines, so a
+	// cancel can come before its request is tracked.
+	early      map[string]time.Time
+	earlyOrder []earlyCancel
+}
+
+type earlyCancel struct {
+	token string
+	at    time.Time
+}
+
+// earlyCancelTTL is how long a cancel that found no request is kept for
+// its request; earlyCancelMax bounds how many are kept, oldest dropped
+// first. Every instance hears every cancel, so most of them are for
+// requests another instance serves.
+const (
+	earlyCancelTTL = 10 * time.Second
+	earlyCancelMax = 4096
+)
+
+// track records the cancel function of a request with token, until the
+// returned function is called. A request whose cancel came first is
+// canceled at once. A token already in flight is not recorded again: its
+// first request keeps it.
+func (sv *served) track(token string, cancel context.CancelFunc) func() {
+	sv.mu.Lock()
+	defer sv.mu.Unlock()
+	if token == "" {
+		return func() {}
+	}
+	if at, ok := sv.early[token]; ok {
+		delete(sv.early, token)
+		if time.Since(at) <= earlyCancelTTL {
+			cancel()
+			return func() {}
+		}
+	}
+	if _, taken := sv.inflight[token]; taken {
+		return func() {}
+	}
+	sv.inflight[token] = cancel
+	return func() {
+		sv.mu.Lock()
+		delete(sv.inflight, token)
+		sv.mu.Unlock()
+	}
+}
+
+// cancel ends the request whose token a cancel message carries. A token
+// no request in flight carries is kept for a while, for a request still
+// on its way, and never logged.
+func (sv *served) cancel(m *nats.Msg) {
+	token := headerValue(m.Header, HeaderReplyToken)
+	if token == "" {
+		return
+	}
+	sv.mu.Lock()
+	cancel := sv.inflight[token]
+	if cancel == nil {
+		sv.rememberLocked(token, time.Now())
+	}
+	sv.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// rememberLocked keeps token as an early cancel, after dropping the
+// expired ones and, at the bound, the oldest. sv.mu is held.
+func (sv *served) rememberLocked(token string, now time.Time) {
+	for len(sv.earlyOrder) > 0 {
+		e := sv.earlyOrder[0]
+		if now.Sub(e.at) <= earlyCancelTTL && len(sv.earlyOrder) < earlyCancelMax {
+			break
+		}
+		if at, ok := sv.early[e.token]; ok && at.Equal(e.at) {
+			delete(sv.early, e.token)
+		}
+		sv.earlyOrder[0] = earlyCancel{}
+		sv.earlyOrder = sv.earlyOrder[1:]
+	}
+	if _, ok := sv.early[token]; ok {
+		return
+	}
+	sv.early[token] = now
+	sv.earlyOrder = append(sv.earlyOrder, earlyCancel{token: token, at: now})
 }
 
 // New validates the options and returns a Service that serves nothing until
@@ -120,7 +211,8 @@ func (s *Service) Serve(accountID string, nc *nats.Conn) error {
 		return nil
 	}
 	sv := &served{accountID: accountID, nc: nc, chunk: s.chunkSize(nc),
-		id: NewToken(), started: time.Now().UTC()}
+		id: NewToken(), started: time.Now().UTC(), inflight: make(map[string]context.CancelFunc),
+		early: make(map[string]time.Time)}
 	for _, method := range Methods {
 		m := method
 		subject := EndpointSubject(s.o.Service, m)
@@ -135,6 +227,13 @@ func (s *Service) Serve(accountID string, nc *nats.Conn) error {
 		}
 		sv.subs = append(sv.subs, sub)
 	}
+	// Every instance hears a cancel: no queue group.
+	cancelSub, err := nc.Subscribe(CancelSubject(s.o.Service), sv.cancel)
+	if err != nil {
+		sv.stop()
+		return fmt.Errorf("natsapi: cancel subscription: %w", err)
+	}
+	sv.subs = append(sv.subs, cancelSub)
 	if err := s.serveDiscovery(sv); err != nil {
 		sv.stop()
 		return fmt.Errorf("natsapi: discovery: %w", err)
@@ -207,7 +306,13 @@ func (s *Service) handle(sv *served, st *micro.EndpointStats, req *nats.Msg) {
 		s.log(sv, req.Subject, logger.LoggablePath(hdr.Get(HeaderPath)), http.StatusBadRequest, start, "reply")
 		return
 	}
-	w := newResponseWriter(sv.nc, req.Reply, hdr.Get(HeaderReplyToken), sv.chunk)
+	token := hdr.Get(HeaderReplyToken)
+	// The request's context ends when its caller cancels it, or when the
+	// request is done.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	defer sv.track(token, cancel)()
+	w := newResponseWriter(ctx, sv.nc, req.Reply, token, sv.chunk)
 	defer func() {
 		sv.count(st, start, w.err != nil)
 	}()
@@ -224,7 +329,7 @@ func (s *Service) handle(sv *served, st *micro.EndpointStats, req *nats.Msg) {
 		w.finish()
 	}()
 
-	r, body, code, reason := s.buildRequest(sv, req, hdr)
+	r, body, code, reason := s.buildRequest(ctx, sv, req, hdr)
 	if code != 0 {
 		http.Error(w, reason, code)
 		s.log(sv, req.Subject, logger.LoggablePath(hdr.Get(HeaderPath)), code, start, "")
@@ -233,6 +338,11 @@ func (s *Service) handle(sv *served, st *micro.EndpointStats, req *nats.Msg) {
 	if body != nil {
 		defer body.Close()
 	}
+	// A request its caller canceled before it got here runs no handler.
+	if ctx.Err() != nil {
+		s.logLine(sv, req.Subject, logger.LoggablePath(hdr.Get(HeaderPath)), statusCanceled, start, "canceled", true)
+		return
+	}
 	// The line names the route's template when the handler gave one to
 	// logger.LogPath: its path can hold a token.
 	r, loggedPath := logger.TrackPath(r)
@@ -240,16 +350,28 @@ func (s *Service) handle(sv *served, st *micro.EndpointStats, req *nats.Msg) {
 	if !w.wroteHeader {
 		w.WriteHeader(http.StatusOK)
 	}
-	s.log(sv, req.Subject, loggedPath(), w.status, start, "")
+	s.logLine(sv, req.Subject, loggedPath(), w.status, start, "", ctx.Err() != nil)
 }
+
+// statusCanceled is the request line's status for a request its caller
+// canceled before the handler ran, as the gateway logs one.
+const statusCanceled = 499
 
 // log writes the request line. reason names why a request was dropped
 // without an answer; it is empty otherwise.
 func (s *Service) log(sv *served, subject, path string, status int, start time.Time, reason string) {
+	s.logLine(sv, subject, path, status, start, reason, false)
+}
+
+// logLine is log with canceled, set for a request its caller canceled.
+func (s *Service) logLine(sv *served, subject, path string, status int, start time.Time, reason string, canceled bool) {
 	e := s.l.InfoE().Str("service", s.o.Service).Str("accountID", sv.accountID).
 		Str("subject", subject).Str("path", path).Int("status", status)
 	if reason != "" {
 		e = e.Str("reason", reason)
+	}
+	if canceled {
+		e = e.Bool("canceled", true)
 	}
 	e.Dur("duration", time.Since(start)).Msg("natsapi: request")
 }
@@ -269,7 +391,12 @@ func requestHeader(req *nats.Msg) http.Header {
 
 // buildRequest turns the NATS message into an *http.Request. A non-zero
 // code means the request was refused before reaching the handler.
-func (s *Service) buildRequest(sv *served, req *nats.Msg, hdr http.Header) (r *http.Request, body io.ReadCloser, code int, reason string) {
+func (s *Service) buildRequest(ctx context.Context, sv *served, req *nats.Msg, hdr http.Header) (r *http.Request, body io.ReadCloser, code int, reason string) {
+	// Every reply and pull carries the caller's token; a request without
+	// one is refused.
+	if hdr.Get(HeaderReplyToken) == "" {
+		return nil, nil, http.StatusBadRequest, "missing " + HeaderReplyToken
+	}
 	path := hdr.Get(HeaderPath)
 	if path == "" {
 		return nil, nil, http.StatusBadRequest, "missing " + HeaderPath + " header"
@@ -310,7 +437,7 @@ func (s *Service) buildRequest(sv *served, req *nats.Msg, hdr http.Header) (r *h
 		if err != nil {
 			return nil, nil, http.StatusServiceUnavailable, "body stream unavailable"
 		}
-		rc = &pullReader{nc: sv.nc, sub: sub, inbox: inbox, subject: stream[0],
+		rc = &pullReader{ctx: ctx, nc: sv.nc, sub: sub, inbox: inbox, subject: stream[0],
 			token: hdr.Get(HeaderReplyToken), timeout: s.o.Timeout, first: req.Data}
 	} else {
 		data := req.Data
@@ -318,7 +445,7 @@ func (s *Service) buildRequest(sv *served, req *nats.Msg, hdr http.Header) (r *h
 		length = int64(len(data))
 	}
 
-	r, err = http.NewRequestWithContext(context.Background(), method, u.String(), rc)
+	r, err = http.NewRequestWithContext(ctx, method, u.String(), rc)
 	if err != nil {
 		_ = rc.Close()
 		return nil, nil, http.StatusBadRequest, "bad request"
@@ -344,8 +471,9 @@ func (s *Service) buildRequest(sv *served, req *nats.Msg, hdr http.Header) (r *h
 // first chunk arrived in the request message itself. Each pull goes out
 // with the request's token, to the caller's body stream, with a reply to
 // the reader's own inbox; a chunk that does not carry the token is
-// dropped.
+// dropped. The pulls end with the request's context.
 type pullReader struct {
+	ctx     context.Context
 	nc      *nats.Conn
 	sub     *nats.Subscription
 	inbox   string
@@ -398,14 +526,14 @@ func (p *pullReader) pull() (*nats.Msg, error) {
 	if err := p.nc.PublishMsg(req); err != nil {
 		return nil, err
 	}
-	deadline := time.Now().Add(p.timeout)
+	ctx, cancel := context.WithTimeout(p.ctx, p.timeout)
+	defer cancel()
 	for {
-		wait := time.Until(deadline)
-		if wait <= 0 {
-			return nil, nats.ErrTimeout
-		}
-		msg, err := p.sub.NextMsg(wait)
+		msg, err := p.sub.NextMsgWithContext(ctx)
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && p.ctx.Err() == nil {
+				return nil, nats.ErrTimeout
+			}
 			return nil, err
 		}
 		if sameToken(headerValue(msg.Header, HeaderReplyToken), p.token) {
@@ -423,8 +551,10 @@ func (p *pullReader) Close() error {
 
 // responseWriter publishes the handler's response to the reply inbox in
 // chunks. The first message carries the status and headers; the last
-// carries HeaderEnd.
+// carries HeaderEnd. Once the request's context ends (its caller canceled
+// it) Write returns context.Canceled and nothing more is published.
 type responseWriter struct {
+	ctx         context.Context
 	nc          *nats.Conn
 	reply       string
 	token       string
@@ -438,8 +568,17 @@ type responseWriter struct {
 	err         error
 }
 
-func newResponseWriter(nc *nats.Conn, reply, token string, chunk int) *responseWriter {
-	return &responseWriter{nc: nc, reply: reply, token: token, chunk: chunk, header: http.Header{}}
+func newResponseWriter(ctx context.Context, nc *nats.Conn, reply, token string, chunk int) *responseWriter {
+	return &responseWriter{ctx: ctx, nc: nc, reply: reply, token: token, chunk: chunk, header: http.Header{}}
+}
+
+// canceled reports whether the caller canceled the request, and from then
+// on keeps the writer from publishing.
+func (w *responseWriter) canceled() bool {
+	if w.err == nil && w.ctx.Err() != nil {
+		w.err = context.Canceled
+	}
+	return errors.Is(w.err, context.Canceled)
 }
 
 func (w *responseWriter) Header() http.Header { return w.header }
@@ -456,6 +595,7 @@ func (w *responseWriter) Write(p []byte) (int, error) {
 	if !w.wroteHeader {
 		w.WriteHeader(http.StatusOK)
 	}
+	w.canceled()
 	if w.err != nil {
 		return 0, w.err
 	}
@@ -500,6 +640,9 @@ func (w *responseWriter) finish() {
 }
 
 func (w *responseWriter) publish(end bool) error {
+	if w.canceled() {
+		return w.err
+	}
 	msg := &nats.Msg{Subject: w.reply, Header: nats.Header{}}
 	if !w.sent {
 		for key, values := range w.header {

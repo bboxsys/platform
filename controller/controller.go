@@ -94,8 +94,10 @@ type Controller struct {
 	Options     *natsd.Options
 	natsdserver *natsd.Server
 	Logger      *logger.Logger
-	mu          sync.Mutex
-	ready       bool
+	// serverLog writes the server's own lines through Logger.
+	serverLog *serverLogger
+	mu        sync.Mutex
+	ready     bool
 }
 
 func (controller *Controller) Ready() bool {
@@ -274,10 +276,14 @@ func NewController(controllerConfig ControllerConfig) *Controller {
 	if err != nil {
 		l.Fatal(fmt.Sprintf("new controller: error creating NewServer: %v", err))
 	}
+	// The server's notices, warnings and errors, never its debug or trace.
+	serverLog := newServerLogger(l)
+	s.SetLoggerV2(serverLog, false, false, false)
 	return &Controller{
 		Options:     options,
 		natsdserver: s,
 		Logger:      l,
+		serverLog:   serverLog,
 	}
 }
 
@@ -286,6 +292,11 @@ func (controller *Controller) Start() {
 	controller.Logger.Info("attempting to start controller within 10 seconds")
 	if !controller.natsdserver.ReadyForConnections(10 * time.Second) {
 		controller.Logger.Fatal("not able to start controller in 10 seconds")
+	}
+	if controller.serverLog != nil {
+		// The start-up lines are written; from here the server's lines are
+		// capped.
+		controller.serverLog.limited.Store(true)
 	}
 	controller.SetReady()
 	controller.Logger.InfoE().Any("host", controller.Options.Host).Any("port", controller.Options.Port).Msg("controller started")
