@@ -131,6 +131,17 @@ func (c *runCounts) add(combo runCombo, sender string, minute int64, n int, full
 	c.shares++
 }
 
+// overflows reports whether a combination c does not hold yet is counted
+// under runOverflow instead: when full is set or the sender's combinations
+// already cost share bytes (share 0: no share).
+func (c *runCounts) overflows(combo runCombo, sender string, full bool, share int64) bool {
+	if _, ok := c.ids[combo]; ok || combo == runOverflow {
+		return false
+	}
+	cost := runComboCost + combo.bytes()
+	return full || (share > 0 && c.senderBytes[sender]+cost > share)
+}
+
 // merge adds o's counts to c, with no bound: o was bounded as it was
 // filled.
 func (c *runCounts) merge(o *runCounts) {

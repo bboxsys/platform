@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bboxsys/platform/ai"
@@ -154,8 +155,13 @@ type AIUsageStore struct {
 	cancelFill context.CancelFunc
 	fillDone   chan struct{}
 	// indexLimit is the most memory, as estimated, the indexes may hold
-	// (usageIndexMaxBytes); past it they are dropped and the reads walk.
+	// (usageIndexMaxBytes); past it new combinations are counted under
+	// usageOverflow.
 	indexLimit int64
+	// byInstance is set while every record is counted in the persisted
+	// indexes and has its aux key (ai_usage_persist.go): RunsPage filtered
+	// by an instance then reads that instance's keys.
+	byInstance atomic.Bool
 
 	// queue holds the records of in-process Recorders that QueueRecord
 	// took and no write has stored yet, under qmu. queueWriting is set
@@ -225,8 +231,14 @@ func newAIUsageStore(location string, retention time.Duration, l *logger.Logger,
 		_ = st.Close()
 		return nil, err
 	}
+	current, err := s.indexCurrent()
+	if err != nil {
+		_ = st.Close()
+		return nil, err
+	}
+	s.byInstance.Store(current)
 	if l != nil {
-		l.InfoE().Int("removed", removed).Int("counted", counted).Msg("ai usage store opened")
+		l.InfoE().Int("removed", removed).Int("counted", counted).Bool("index_current", current).Msg("ai usage store opened")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancelFill, s.fillDone = cancel, make(chan struct{})
@@ -441,12 +453,13 @@ func (s *AIUsageStore) logQueued(r usage.Record, err error) {
 func (s *AIUsageStore) storeRecords(recs []usage.Record) []error {
 	errs := make([]error, len(recs))
 	for start := 0; start < len(recs); {
-		var stored []int
+		var stored []indexedRecord
 		end := start
+		minute := expiryMinute(uint64(max(s.now().Add(s.retention).Unix(), 1)))
 		err := s.Store.Update(func(tx *store.Tx) error {
 			stored, end = stored[:0], start
 			for end < len(recs) {
-				ok, fits, err := s.putRecordTx(tx, recs[end], end == start)
+				ix, ok, fits, err := s.putRecordTx(tx, recs[end], minute, len(stored) == 0)
 				if !fits {
 					return nil
 				}
@@ -456,7 +469,7 @@ func (s *AIUsageStore) storeRecords(recs []usage.Record) []error {
 					end++
 					return err
 				} else if ok {
-					stored = append(stored, end)
+					stored = append(stored, ix)
 				}
 				end++
 			}
@@ -469,24 +482,24 @@ func (s *AIUsageStore) storeRecords(recs []usage.Record) []error {
 			start = end
 			continue
 		}
-		expiresAt := s.now().Add(s.retention).Unix()
-		for _, i := range stored {
-			s.indexStored(recs[i], expiresAt)
+		for _, ix := range stored {
+			s.indexStored(ix)
 		}
 		start = end
 	}
 	return errs
 }
 
-// putRecordTx writes r and its instance's row in tx, unless r is already
-// stored (ok false) or its row refuses its sender (errAIRecordSender).
-// Unless force, it writes nothing and answers fits false when the two
-// writes would not fit in tx.
-func (s *AIUsageStore) putRecordTx(tx *store.Tx, r usage.Record, force bool) (ok, fits bool, err error) {
+// putRecordTx writes r, its instance's row and what counts it in the
+// persisted indexes (indexWrites, its count expiring in minute) in tx,
+// unless r is already stored (ok false) or its row refuses its sender
+// (errAIRecordSender). Unless force, it writes nothing and answers fits
+// false when the writes would not fit in tx.
+func (s *AIUsageStore) putRecordTx(tx *store.Tx, r usage.Record, minute int64, force bool) (ix indexedRecord, ok, fits bool, err error) {
 	key := aiUsageRecordPrefix + r.ID
 	found, err := tx.Has(key)
 	if err != nil || found {
-		return false, true, err
+		return ix, false, true, err
 	}
 	id := aiInstanceID(r.Instance, r.Host)
 	rowKey := aiUsageInstancePrefix + id
@@ -497,13 +510,13 @@ func (s *AIUsageStore) putRecordTx(tx *store.Tx, r usage.Record, force bool) (ok
 		row, err = aiInstanceRow{}, nil
 	}
 	if err != nil {
-		return false, true, err
+		return ix, false, true, err
 	}
 	// While the row is online and has a sender, a record of another sender
 	// is refused, as a heartbeat is: it would name the row's account under
 	// another identity's key.
 	if exists && row.Sender != "" && r.Sender != row.Sender && online(row.AIInstanceSummary, s.now()) {
-		return false, true, errAIRecordSender
+		return ix, false, true, errAIRecordSender
 	}
 	if !exists {
 		row = aiInstanceRow{
@@ -535,19 +548,35 @@ func (s *AIUsageStore) putRecordTx(tx *store.Tx, r usage.Record, force bool) (ok
 	}
 	value, err := json.Marshal(r)
 	if err != nil {
-		return false, true, err
+		return ix, false, true, err
 	}
 	rowValue, err := json.Marshal(row)
 	if err != nil {
-		return false, true, err
+		return ix, false, true, err
 	}
-	if !force && !tx.Fits(2, s.Store.EntrySize(key, len(value))+s.Store.EntrySize(rowKey, len(rowValue))) {
-		return false, false, nil
+	ix, puts, err := s.indexWrites(tx, r, minute, s.retention)
+	if err != nil {
+		return ix, false, true, err
+	}
+	size := s.Store.EntrySize(key, len(value)) + s.Store.EntrySize(rowKey, len(rowValue))
+	for _, p := range puts {
+		size += s.Store.EntrySize(p.key, len(p.value))
+	}
+	if !force && !tx.Fits(2+len(puts), size) {
+		return ix, false, false, nil
 	}
 	if err := tx.PutWithTTL(key, value, s.retention); err != nil {
-		return false, true, err
+		return ix, false, true, err
 	}
-	return true, true, tx.Put(rowKey, rowValue)
+	if err := tx.Put(rowKey, rowValue); err != nil {
+		return ix, false, true, err
+	}
+	for _, p := range puts {
+		if err := p.put(tx); err != nil {
+			return ix, false, true, err
+		}
+	}
+	return ix, true, true, nil
 }
 
 // errAIHeartbeatSender is PutHeartbeat's answer to a heartbeat from
@@ -808,7 +837,8 @@ func (f runFilter) matches(stored []byte) bool {
 // RunsPage returns one page of the records matching q, newest first, and
 // whether another match follows it. It walks the records from the newest
 // and stops after offset + limit + 1 matches, decoding only the matches of
-// the page. Limit defaults to 100 and is capped at 500.
+// the page; filtered by an instance, it walks that instance's keys alone
+// (runsByInstance). Limit defaults to 100 and is capped at 500.
 func (s *AIUsageStore) RunsPage(q AIRunQuery) ([]usage.Record, bool, error) {
 	s.flushQueue()
 	limit := q.Limit
@@ -822,7 +852,7 @@ func (s *AIUsageStore) RunsPage(q AIRunQuery) ([]usage.Record, bool, error) {
 	filter := newRunFilter(q)
 	out := make([]usage.Record, 0, min(limit, 64))
 	matched, more := 0, false
-	err := s.walkNewest(aiUsageRecordPrefix, func(v []byte) (bool, error) {
+	page := func(v []byte) (bool, error) {
 		if !filter.matches(v) {
 			return false, nil
 		}
@@ -840,20 +870,94 @@ func (s *AIUsageStore) RunsPage(q AIRunQuery) ([]usage.Record, bool, error) {
 		}
 		out = append(out, r)
 		return false, nil
-	})
+	}
+	var err error
+	if q.Instance != "" && s.byInstance.Load() {
+		// With no other filter, a key of the instance is a match: the
+		// matches before the page are counted by their keys.
+		onlyInstance := q.Host == "" && q.AccountID == "" && q.Model == ""
+		err = s.runsByInstance(q.Instance, func() bool {
+			if onlyInstance && matched < offset {
+				matched++
+				return true
+			}
+			return false
+		}, page)
+	} else {
+		err = s.walkNewest(aiUsageRecordPrefix, page)
+	}
 	if err != nil {
 		return nil, false, err
 	}
 	return out, more, nil
 }
 
+// runsByInstance calls fn with the stored form of each record of an
+// instance, newest first, by the instance's aux keys, until fn answers
+// stop or an error. Before it reads a record it asks skip, which may pass
+// over it unread. A key whose record has just expired is passed over.
+func (s *AIUsageStore) runsByInstance(instance string, skip func() bool, fn func(val []byte) (stop bool, err error)) error {
+	prefix := instanceRange(instance)
+	return s.Store.DB.View(func(txn *badger.Txn) error {
+		opts := badger.DefaultIteratorOptions
+		opts.Prefix = []byte(prefix)
+		opts.Reverse = true
+		opts.PrefetchValues = false
+		it := txn.NewIterator(opts)
+		defer it.Close()
+		// "~" sorts after every ULID character.
+		for it.Seek([]byte(prefix + "~")); it.Valid(); it.Next() {
+			if skip != nil && skip() {
+				continue
+			}
+			id := it.Item().Key()[len(prefix):]
+			item, err := txn.Get(append([]byte(aiUsageRecordPrefix), id...))
+			if errors.Is(err, badger.ErrKeyNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			var stop bool
+			if err := item.Value(func(v []byte) error {
+				var err error
+				stop, err = fn(v)
+				return err
+			}); err != nil {
+				return err
+			}
+			if stop {
+				return nil
+			}
+		}
+		return nil
+	})
+}
+
+// countByInstance counts the aux keys of an instance, reading no value.
+func (s *AIUsageStore) countByInstance(instance string) (int, error) {
+	n := 0
+	err := s.Store.DB.View(func(txn *badger.Txn) error {
+		opts := badger.DefaultIteratorOptions
+		opts.Prefix = []byte(instanceRange(instance))
+		opts.PrefetchValues = false
+		it := txn.NewIterator(opts)
+		defer it.Close()
+		for it.Rewind(); it.Valid(); it.Next() {
+			n++
+		}
+		return nil
+	})
+	return n, err
+}
+
 // CountRuns counts the records matching q. It answers from the counts the
-// store keeps (ai_usage_index.go), and until their fill at the open has
-// ended, by a walk: without a filter by the keys alone, with one by the
-// filter's bytes in each stored record, decoding none.
+// store keeps (ai_usage_index.go), and when they cannot answer, by a walk
+// (walkCountRuns). Filtered, or while the fill reads the persisted counts
+// (a short read), it waits for the fill first.
 func (s *AIUsageStore) CountRuns(q AIRunQuery) (int, error) {
 	s.flushQueue()
-	if len(newRunFilter(q)) > 0 {
+	if len(newRunFilter(q)) > 0 || s.byInstance.Load() {
 		// A filtered walk reads every value: wait for the fill instead.
 		s.awaitFill()
 	}
@@ -881,19 +985,29 @@ func (s *AIUsageStore) awaitFill() {
 	}
 }
 
-// walkCountRuns counts the records matching q by a walk.
+// walkCountRuns counts the records matching q by a walk: of the keys alone
+// without a filter or with an instance alone, of the instance's records
+// with more filters, and of every record's bytes otherwise, decoding none.
 func (s *AIUsageStore) walkCountRuns(q AIRunQuery) (int, error) {
 	filter := newRunFilter(q)
 	if len(filter) == 0 {
 		return s.countRecordKeys()
 	}
 	n := 0
-	err := s.walkRecords(aiUsageRecordPrefix, "", func(v []byte) (bool, error) {
+	count := func(v []byte) (bool, error) {
 		if filter.matches(v) {
 			n++
 		}
 		return false, nil
-	})
+	}
+	if q.Instance != "" && s.byInstance.Load() {
+		if q.Host == "" && q.AccountID == "" && q.Model == "" {
+			return s.countByInstance(q.Instance)
+		}
+		err := s.runsByInstance(q.Instance, nil, count)
+		return n, err
+	}
+	err := s.walkRecords(aiUsageRecordPrefix, "", count)
 	return n, err
 }
 
