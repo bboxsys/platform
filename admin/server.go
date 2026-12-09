@@ -941,7 +941,7 @@ func (adminServer *AdminServer) AddHandlers() {
 	// The token in the body; fixed paths before the templated ones.
 	adminServer.Router.HandleFunc("/api/v1/invitations/lookup", adminServer.LookupInvitation).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/invitations/redeem", adminServer.RedeemInvitation).Methods("POST")
-	// Deprecated: the token in the path.
+	// Retired: the token in the path; 410.
 	adminServer.Router.HandleFunc("/api/v1/invitations/{invitation}", adminServer.GetInvitationByToken).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/invitations/{invitation}/accept", adminServer.AcceptInvitation).Methods("POST")
 	// {invitation} is the invitation's id. The template is named before
@@ -4061,10 +4061,10 @@ func (adminServer *AdminServer) GetInvitations(w http.ResponseWriter, r *http.Re
 }
 
 // Invitation tokens stay out of paths: POST /api/v1/invitations/lookup and
-// /redeem take the token in the body. The routes that hold it in the path,
+// /redeem take the token in the body. The routes that held it in the path,
 // GET /api/v1/invitations/{invitation} and POST .../{invitation}/accept,
-// still answer as the new ones do, with Deprecation: true, and name their
-// template in the access line instead of the path (logPath).
+// answer 410 since v0.40.0 and name their template in the access line
+// instead of the path (logger.LogPath).
 
 const (
 	invitationLookupLimit = 1 << 10
@@ -4128,12 +4128,12 @@ func (adminServer *AdminServer) LookupInvitation(w http.ResponseWriter, r *http.
 	adminServer.lookupInvitation(w, req.Token)
 }
 
-// GetInvitationByToken serves the deprecated GET
-// /api/v1/invitations/{invitation}: the lookup with the token in the path.
+// GetInvitationByToken serves the retired GET
+// /api/v1/invitations/{invitation}: 410, naming the lookup that replaced it.
+// It reads nothing and names its template in the access line.
 func (adminServer *AdminServer) GetInvitationByToken(w http.ResponseWriter, r *http.Request) {
 	logger.LogPath(r, invitationPathLog)
-	w.Header().Set("Deprecation", "true")
-	adminServer.lookupInvitation(w, mux.Vars(r)["invitation"])
+	writeErrorJSON(w, http.StatusGone, "moved to POST /api/v1/invitations/lookup")
 }
 
 // invitationRedemption is the body of a redemption. The token is read
@@ -4163,36 +4163,13 @@ func (adminServer *AdminServer) RedeemInvitation(w http.ResponseWriter, r *http.
 	adminServer.redeemInvitation(w, r, req)
 }
 
-// AcceptInvitation serves the deprecated POST
-// /api/v1/invitations/{invitation}/accept: the redemption with the token in
-// the path.
+// AcceptInvitation serves the retired POST
+// /api/v1/invitations/{invitation}/accept: 410, naming the redemption that
+// replaced it. It reads neither the token nor the body and names its
+// template in the access line.
 func (adminServer *AdminServer) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
 	logger.LogPath(r, invitationAcceptLog)
-	w.Header().Set("Deprecation", "true")
-	w.Header().Set("Content-Type", "application/json")
-	token := mux.Vars(r)["invitation"]
-	if token == "" {
-		http.Error(w, "token is required", http.StatusBadRequest)
-		return
-	}
-	var req invitationRedemption
-	body, err := io.ReadAll(io.LimitReader(r.Body, invitationRedeemLimit))
-	if err != nil {
-		adminServer.Logger.ErrorE().Err(err).Msg("accept invitation: error reading body")
-		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
-		return
-	}
-	if inv, err := adminServer.st.GetInvitationByToken(token); err != nil || !inv.CanBeAccepted() {
-		// Answered by redeemInvitation before the body is read, as before.
-		adminServer.redeemInvitation(w, r, invitationRedemption{Token: token})
-		return
-	}
-	if err := json.Unmarshal(body, &req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
-		return
-	}
-	req.Token = token
-	adminServer.redeemInvitation(w, r, req)
+	writeErrorJSON(w, http.StatusGone, "moved to POST /api/v1/invitations/redeem")
 }
 
 // redeemInvitation creates the invited user, marks the invitation accepted
