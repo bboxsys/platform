@@ -50,6 +50,16 @@ lib functions, consumer contract). Read it before changing exports.
 - `createSessionStore` is the one session store. Apps wrap it with their
   own `storageKey`; only the admin console passes `adminBase` (same-origin
   API), every other SPA discovers `login_service` from `/serviceendpoints/`.
+- Sign-in through Google or an account's OIDC connection is
+  `lib/signin.ts`: `googleAuthorize` and `oidcAuthorize` POST the
+  authorize routes with the invitation token in the body (never in a URL),
+  `beginSignIn` checks the provider's address and records the tab's
+  pending sign-in, and `readSignInFragment` reads the OIDC callback's
+  `#session=` or `#oidc_error=`. A fragment session is taken only by a tab
+  that started a sign-in, and an error's text is never shown.
+- `lib/usage.ts` folds a usage summary read grouped by several fields into
+  the rows of each (`foldUsageGroups`, `sumUsageGroups`); a page reads the
+  summary once instead of once per field.
 - `LoginCard` owns the form, error mapping, and login-service footer. Apps
   supply title, branding (`logo` prop or `#logo` slot), and route on
   `success`. Do not fork it per app.
