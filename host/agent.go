@@ -182,6 +182,10 @@ func (a *Agent) connectController() {
 		CA:            a.Config.CA,
 		JWT:           a.Config.JWT,
 		Seed:          a.Config.Seed,
+		// A JWT that is renewed can expire while the admin cannot be
+		// reached: the connection keeps trying, and the renewal that
+		// succeeds then reconnects it (renewLoop).
+		ReconnectForever: !a.Config.JWTExpiresAt.IsZero() && a.adminURL() != "",
 	})
 	if err != nil {
 		agentLogger.ErrorE().Str("controllerURL", a.Config.ControllerURL).Err(err).Msg("controller: connect failed; logs stay local")

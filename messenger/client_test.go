@@ -77,6 +77,11 @@ func TestLivenessOptions(t *testing.T) {
 	if o.PingInterval != 20*time.Second || o.MaxPingsOut != 2 || o.MaxReconnect != 3 || o.ReconnectWait != 500*time.Millisecond {
 		t.Fatalf("set: ping %v/%d, reconnect %v x %d", o.PingInterval, o.MaxPingsOut, o.ReconnectWait, o.MaxReconnect)
 	}
+	o = apply(&ClientOptions{Application: "test", Component: "ping", ReconnectForever: true})
+	if o.MaxReconnect != -1 || !o.IgnoreAuthErrorAbort || o.CustomReconnectDelayCB == nil ||
+		o.CustomReconnectDelayCB(600) != time.Second || o.CustomReconnectDelayCB(601) != ReconnectForeverWait {
+		t.Fatalf("forever: reconnect x %d, ignore auth abort %v", o.MaxReconnect, o.IgnoreAuthErrorAbort)
+	}
 }
 
 // The per-key log and usage subjects take the client's identity from

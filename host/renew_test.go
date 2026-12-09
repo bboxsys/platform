@@ -44,6 +44,8 @@ type renewFixture struct {
 
 	mu       sync.Mutex
 	renewals []renewal
+	// down makes the renewal route answer 503 while it is set.
+	down bool
 }
 
 // renewal is what one call to the renewal route carried and answered.
@@ -170,6 +172,13 @@ func newRenewFixture(t *testing.T) *renewFixture {
 func (f *renewFixture) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost || r.URL.Path != "/api/v1/agents/renew" {
 		f.as.Srv.Handler.ServeHTTP(w, r)
+		return
+	}
+	f.mu.Lock()
+	down := f.down
+	f.mu.Unlock()
+	if down {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	body, _ := io.ReadAll(r.Body)
@@ -432,5 +441,57 @@ func TestAgentWithoutExpiryDoesNotRenew(t *testing.T) {
 	}
 	if n := len(f.seen()); n != 0 {
 		t.Fatalf("%d renewals, want none", n)
+	}
+}
+
+func (f *renewFixture) setDown(down bool) {
+	f.mu.Lock()
+	f.down = down
+	f.mu.Unlock()
+}
+
+// TestAgentReconnectsAfterAnOutagePastExpiry (0123): when the admin cannot
+// be reached until well after the JWT has expired, the server's refusals
+// of the expired JWT do not close the connection for good: the renewal
+// that succeeds afterwards brings it back.
+func TestAgentReconnectsAfterAnOutagePastExpiry(t *testing.T) {
+	f := newRenewFixture(t)
+	const subject = "outage.ping"
+	ch := f.observer(subject)
+	cfg := f.configuration("outage")
+	_, expires := cfg.JWT, cfg.JWTExpiresAt
+
+	a, err := host.NewAgent(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host.SetRenewalTimesForTest(a, 200*time.Millisecond, 200*time.Millisecond)
+	f.setDown(true)
+	a.Start()
+	t.Cleanup(a.SignalAndWaitAllClosed)
+	errs := watchErrors(t, a)
+	if err := ping(t, a, ch, subject); err != nil {
+		t.Fatalf("before the outage: %v", err)
+	}
+
+	// The JWT expires, and the server refuses it at several reconnects.
+	time.Sleep(time.Until(expires) + 5*time.Second)
+	if !expiredIn(errs()) {
+		t.Fatalf("no expiry seen: %q", errs())
+	}
+	if a.Messenger.Client.Conn.IsClosed() {
+		t.Fatal("the connection closed during the outage")
+	}
+
+	f.setDown(false)
+	deadline := time.Now().Add(10 * time.Second)
+	for a.Messenger.Client.Conn.Status() != nats.CONNECTED {
+		if time.Now().After(deadline) {
+			t.Fatalf("connection status %v 10s after the admin came back", a.Messenger.Client.Conn.Status())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err := ping(t, a, ch, subject); err != nil {
+		t.Fatalf("after the outage: %v", err)
 	}
 }

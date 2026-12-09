@@ -50,11 +50,21 @@ type ClientOptions struct {
 	MaxPingsOut   int           `json:"-"`
 	MaxReconnects int           `json:"-"`
 	ReconnectWait time.Duration `json:"-"`
+	// ReconnectForever keeps the connection trying for as long as the
+	// client is open, in place of MaxReconnects: after the first
+	// MaxReconnects tries it tries every ReconnectForeverWait, and a
+	// refused authorization (an expired JWT) does not close it either.
+	// Reconnect after SetJWT tries at once.
+	ReconnectForever bool `json:"-"`
 	// InboxPrefix replaces nats.go's _INBOX for the replies this client
 	// asks for: an identity whose JWT may subscribe to its own inbox
 	// alone (_INBOX.{publicKey}.>) must use that prefix.
 	InboxPrefix string `json:"-"`
 }
+
+// ReconnectForeverWait is how long a client with ReconnectForever waits
+// between tries once its first MaxReconnects have failed.
+const ReconnectForeverWait = 30 * time.Second
 
 type Client struct {
 	o         *ClientOptions
@@ -187,7 +197,17 @@ func (mc *Client) natsOptions(retry bool) []nats.Option {
 		options = append(options, nats.RetryOnFailedConnect(true))
 	}
 	options = append(options, nats.ReconnectWait(reconnectDelay))
-	options = append(options, nats.MaxReconnects(maxReconnects))
+	if mc.o.ReconnectForever {
+		options = append(options, nats.MaxReconnects(-1), nats.IgnoreAuthErrorAbort(),
+			nats.CustomReconnectDelay(func(attempts int) time.Duration {
+				if attempts <= maxReconnects {
+					return reconnectDelay
+				}
+				return ReconnectForeverWait
+			}))
+	} else {
+		options = append(options, nats.MaxReconnects(maxReconnects))
+	}
 	if mc.o.PingInterval > 0 {
 		options = append(options, nats.PingInterval(mc.o.PingInterval))
 	}
