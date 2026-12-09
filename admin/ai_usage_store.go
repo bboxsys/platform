@@ -458,10 +458,11 @@ func (s *AIUsageStore) storeRecords(recs []usage.Record) []error {
 		minute := expiryMinute(uint64(max(s.now().Add(s.retention).Unix(), 1)))
 		err := s.Store.Update(func(tx *store.Tx) error {
 			stored, end = stored[:0], start
+			x := s.newTxIndex(tx)
 			for end < len(recs) {
-				ix, ok, fits, err := s.putRecordTx(tx, recs[end], minute, len(stored) == 0)
+				ix, ok, fits, err := s.putRecordTx(x, recs[end], minute, len(stored) == 0)
 				if !fits {
-					return nil
+					break
 				}
 				if errors.Is(err, errAIRecordSender) {
 					errs[end] = err
@@ -473,7 +474,7 @@ func (s *AIUsageStore) storeRecords(recs []usage.Record) []error {
 				}
 				end++
 			}
-			return nil
+			return x.flush()
 		})
 		if err != nil {
 			for i := start; i < end; i++ {
@@ -490,12 +491,13 @@ func (s *AIUsageStore) storeRecords(recs []usage.Record) []error {
 	return errs
 }
 
-// putRecordTx writes r, its instance's row and what counts it in the
-// persisted indexes (indexWrites, its count expiring in minute) in tx,
-// unless r is already stored (ok false) or its row refuses its sender
-// (errAIRecordSender). Unless force, it writes nothing and answers fits
-// false when the writes would not fit in tx.
-func (s *AIUsageStore) putRecordTx(tx *store.Tx, r usage.Record, minute int64, force bool) (ix indexedRecord, ok, fits bool, err error) {
+// putRecordTx writes r and its instance's row in x's transaction, and
+// counts it in the persisted indexes there (txIndex, its count expiring
+// in minute), unless r is already stored (ok false) or its row refuses its
+// sender (errAIRecordSender). Unless force, it writes nothing and answers
+// fits false when the writes would not fit in the transaction.
+func (s *AIUsageStore) putRecordTx(x *txIndex, r usage.Record, minute int64, force bool) (ix indexedRecord, ok, fits bool, err error) {
+	tx := x.tx
 	key := aiUsageRecordPrefix + r.ID
 	found, err := tx.Has(key)
 	if err != nil || found {
@@ -554,27 +556,16 @@ func (s *AIUsageStore) putRecordTx(tx *store.Tx, r usage.Record, minute int64, f
 	if err != nil {
 		return ix, false, true, err
 	}
-	ix, puts, err := s.indexWrites(tx, r, minute, s.retention)
-	if err != nil {
-		return ix, false, true, err
-	}
 	size := s.Store.EntrySize(key, len(value)) + s.Store.EntrySize(rowKey, len(rowValue))
-	for _, p := range puts {
-		size += s.Store.EntrySize(p.key, len(p.value))
-	}
-	if !force && !tx.Fits(2+len(puts), size) {
-		return ix, false, false, nil
+	ix, fits, err = x.add(r, minute, s.retention, 2, size, force)
+	if err != nil || !fits {
+		return ix, false, fits, err
 	}
 	if err := tx.PutWithTTL(key, value, s.retention); err != nil {
 		return ix, false, true, err
 	}
 	if err := tx.Put(rowKey, rowValue); err != nil {
 		return ix, false, true, err
-	}
-	for _, p := range puts {
-		if err := p.put(tx); err != nil {
-			return ix, false, true, err
-		}
 	}
 	return ix, true, true, nil
 }
@@ -837,8 +828,9 @@ func (f runFilter) matches(stored []byte) bool {
 // RunsPage returns one page of the records matching q, newest first, and
 // whether another match follows it. It walks the records from the newest
 // and stops after offset + limit + 1 matches, decoding only the matches of
-// the page; filtered by an instance, it walks that instance's keys alone
-// (runsByInstance). Limit defaults to 100 and is capped at 500.
+// the page; filtered by an instance that holds few of the records, it
+// walks that instance's keys alone (runsByInstance, fewRuns). Limit
+// defaults to 100 and is capped at 500.
 func (s *AIUsageStore) RunsPage(q AIRunQuery) ([]usage.Record, bool, error) {
 	s.flushQueue()
 	limit := q.Limit
@@ -872,7 +864,7 @@ func (s *AIUsageStore) RunsPage(q AIRunQuery) ([]usage.Record, bool, error) {
 		return false, nil
 	}
 	var err error
-	if q.Instance != "" && s.byInstance.Load() {
+	if q.Instance != "" && s.byInstance.Load() && s.fewRuns(q.Instance) {
 		// With no other filter, a key of the instance is a match: the
 		// matches before the page are counted by their keys.
 		onlyInstance := q.Host == "" && q.AccountID == "" && q.Model == ""

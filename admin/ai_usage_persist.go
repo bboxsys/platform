@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
+	"sync"
 	"time"
 
 	"github.com/bboxsys/platform/ai/usage"
@@ -49,7 +51,7 @@ const (
 	// aiUsageCountBatch is how many records the count of an older store
 	// reads before it writes them, under the lock, in as few transactions
 	// as hold them.
-	aiUsageCountBatch = 512
+	aiUsageCountBatch = 4096
 )
 
 // usageDigest is the hex of the first 16 bytes of a SHA-256 of parts, each
@@ -153,88 +155,248 @@ func getJSON(tx *store.Tx, key string, v any) (found bool, err error) {
 	return err == nil, err
 }
 
-// indexWrites answers the writes that count r, whose records expire in
-// minute, in the persisted indexes, and its aux key with recordTTL; the
-// caller holds s.mu. A combination neither tx nor the indexes in memory
-// hold is counted under the overflow when the indexes' bounds refuse it,
-// as addBounded decides.
-func (s *AIUsageStore) indexWrites(tx *store.Tx, r usage.Record, minute int64, recordTTL time.Duration) (indexedRecord, []usagePut, error) {
+// txIndex gathers the persisted index writes of one transaction: each
+// aggregate is read from the transaction once, changed in memory by every
+// record of the transaction, and written once by flush. The caller holds
+// s.mu.
+type txIndex struct {
+	s      *AIUsageStore
+	tx     *store.Tx
+	now    time.Time
+	hours  map[hourSlot]*pendingHour
+	counts map[countSlot]*pendingCount
+	aux    []usagePut
+	// entries and bytes are what flush will write, as Tx.Fits counts them,
+	// with room for the aggregates to grow; cost and senderCost are what
+	// the new combinations add to the indexes in memory, as their bounds
+	// count them.
+	entries    int
+	bytes      int64
+	cost       int64
+	senderCost map[string]int64
+}
+
+type hourSlot struct {
+	hr int64
+	c  usageCombo
+}
+
+type pendingHour struct {
+	key string
+	p   persistedHour
+	ttl time.Duration
+}
+
+type countSlot struct {
+	hr int64 // of the expiry minute
+	c  runCombo
+}
+
+type pendingCount struct {
+	key string
+	p   persistedCount
+	ttl time.Duration
+}
+
+func (s *AIUsageStore) newTxIndex(tx *store.Tx) *txIndex {
 	now := s.now()
 	s.dropExpired(now)
-	full := s.index.counts.size()+s.index.hours.size() >= s.indexLimit
+	return &txIndex{s: s, tx: tx, now: now, hours: map[hourSlot]*pendingHour{}, counts: map[countSlot]*pendingCount{},
+		senderCost: map[string]int64{}}
+}
+
+// The room an aggregate's value is given before it is written: the
+// totals, the times and the minutes besides its strings.
+const (
+	pendingHourRoom  = 512
+	pendingCountRoom = 60*24 + 128
+)
+
+// add counts r, whose records expire in minute, with its aux key written
+// with recordTTL. extraEntries and extraBytes are what the caller writes
+// beside it. Unless force, it changes nothing and answers fits false when
+// the transaction could not hold them all. A combination neither the
+// transaction nor the indexes in memory hold is counted under the
+// overflow when the indexes' bounds refuse it, with the combinations this
+// transaction adds counted against them.
+func (x *txIndex) add(r usage.Record, minute int64, recordTTL time.Duration, extraEntries int, extraBytes int64, force bool) (ix indexedRecord, fits bool, err error) {
+	s := x.s
+	full := s.index.counts.size()+s.index.hours.size()+x.cost >= s.indexLimit
 	share := int64(0)
 	if r.Sender != "" {
 		share = s.indexLimit / usageSenderShares
 	}
-	ix := indexedRecord{r: r, minute: minute}
-	puts := make([]usagePut, 0, 3)
+	ix = indexedRecord{r: r, minute: minute}
+	entries, size, cost := extraEntries, extraBytes, int64(0)
+	costs := map[string]int64{}
 
 	// The summary's hour, while the index still holds it.
+	var hs hourSlot
+	var newHour *pendingHour
 	if hr := hourOf(r.At); hr >= s.index.hours.prunedBefore {
-		ttl := time.Unix((hr+2)*3600, 0).Add(s.retention).Sub(now)
+		ttl := time.Unix((hr+2)*3600, 0).Add(s.retention).Sub(x.now)
 		if ttl >= time.Second {
-			c := comboOf(r)
-			var agg persistedHour
-			found, err := getJSON(tx, hourKey(hr, c), &agg)
-			if err == nil && !found && s.index.hours.overflows(c, full, share) {
-				c = hourOverflow
-				found, err = getJSON(tx, hourKey(hr, c), &agg)
-			}
-			if err != nil {
-				return ix, nil, err
-			}
+			hs = hourSlot{hr, comboOf(r)}
+			found := x.hours[hs] != nil
 			if !found {
-				agg = persistedHour{Hour: hr, Combo: c.fields(), First: r.At, Last: r.At}
+				newHour, err = x.loadHour(hs, ttl)
+				if err != nil {
+					return ix, false, err
+				}
+				if newHour == nil {
+					c := hs.c
+					hcost := usageAggCost + c.bytes()
+					if full || (share > 0 && s.index.hours.senderBytes[c.sender]+x.senderCost["h"+c.sender]+hcost > share) {
+						hs.c = hourOverflow
+						if x.hours[hs] == nil {
+							if newHour, err = x.loadHour(hs, ttl); err != nil {
+								return ix, false, err
+							}
+						}
+					} else {
+						costs["h"+c.sender] += hcost
+						cost += hcost
+					}
+				}
 			}
-			agg.Totals.Add(r)
-			if r.At.Before(agg.First) {
-				agg.First = r.At
+			if x.hours[hs] == nil {
+				if newHour == nil {
+					newHour = &pendingHour{key: hourKey(hs.hr, hs.c), p: persistedHour{Hour: hs.hr, Combo: hs.c.fields(), First: r.At, Last: r.At}, ttl: ttl}
+				}
+				entries++
+				size += s.Store.EntrySize(newHour.key, int(hs.c.bytes())+pendingHourRoom)
 			}
-			if r.At.After(agg.Last) {
-				agg.Last = r.At
-			}
-			v, err := json.Marshal(agg)
-			if err != nil {
-				return ix, nil, err
-			}
-			puts = append(puts, usagePut{hourKey(hr, c), v, ttl})
-			ix.inHours, ix.hour, ix.hourCombo = true, hr, c
+			ix.inHours, ix.hour, ix.hourCombo = true, hs.hr, hs.c
 		}
 	}
 
 	// The run count.
-	rc, sender := runCombo{r.Instance, r.Host, r.AccountID, r.Model}, r.Sender
-	var cnt persistedCount
-	found, err := getJSON(tx, countKey(minute, rc), &cnt)
-	if err == nil && !found && s.index.counts.overflows(rc, sender, full, share) {
-		rc, sender = runOverflow, ""
-		found, err = getJSON(tx, countKey(minute, rc), &cnt)
-	}
-	if err != nil {
-		return ix, nil, err
-	}
-	if !found {
-		cnt = persistedCount{Combo: rc.fields(), Sender: sender}
-	}
-	cnt.add(minute)
-	ix.runCombo, ix.sender = rc, sender
+	cs := countSlot{minute / 60, runCombo{r.Instance, r.Host, r.AccountID, r.Model}}
+	sender := r.Sender
+	var newCount *pendingCount
 	countTTL := time.Duration(0)
 	if minute != neverExpires {
 		// Kept a second past the hour's end; the ledger drops each minute
 		// on time.
-		countTTL = time.Unix((minute/60+1)*3600+1, 0).Sub(now)
+		countTTL = time.Unix((minute/60+1)*3600+1, 0).Sub(x.now)
 	}
-	if minute == neverExpires || countTTL >= time.Second {
-		v, err := json.Marshal(cnt)
-		if err != nil {
-			return ix, nil, err
+	keepCount := minute == neverExpires || countTTL >= time.Second
+	if x.counts[cs] == nil {
+		if newCount, err = x.loadCount(cs, countTTL); err != nil {
+			return ix, false, err
 		}
-		puts = append(puts, usagePut{countKey(minute, rc), v, countTTL})
+		if newCount == nil {
+			if _, held := s.index.counts.ids[cs.c]; !held {
+				ccost := runComboCost + cs.c.bytes()
+				if full || (share > 0 && s.index.counts.senderBytes[sender]+x.senderCost["c"+sender]+ccost > share) {
+					cs.c, sender = runOverflow, ""
+					if x.counts[cs] == nil {
+						if newCount, err = x.loadCount(cs, countTTL); err != nil {
+							return ix, false, err
+						}
+					}
+				} else {
+					costs["c"+sender] += ccost
+					cost += ccost
+				}
+			}
+		}
 	}
+	if x.counts[cs] == nil && keepCount {
+		if newCount == nil {
+			newCount = &pendingCount{key: countKey(minute, cs.c), p: persistedCount{Combo: cs.c.fields(), Sender: sender}, ttl: countTTL}
+		}
+		entries++
+		size += s.Store.EntrySize(newCount.key, int(cs.c.bytes())+len(sender)+pendingCountRoom)
+	}
+	ix.runCombo, ix.sender = cs.c, sender
 
 	// The record under its instance.
-	puts = append(puts, usagePut{instanceRange(r.Instance) + r.ID, nil, recordTTL})
-	return ix, puts, nil
+	aux := usagePut{instanceRange(r.Instance) + r.ID, nil, recordTTL}
+	entries++
+	size += s.Store.EntrySize(aux.key, 0)
+
+	if !force && !x.tx.Fits(x.entries+entries, x.bytes+size) {
+		return ix, false, nil
+	}
+	x.entries += entries
+	x.bytes += size
+	x.cost += cost
+	for k, v := range costs {
+		x.senderCost[k] += v
+	}
+	if ix.inHours {
+		h := x.hours[hs]
+		if h == nil {
+			h = newHour
+			x.hours[hs] = h
+		}
+		h.p.Totals.Add(r)
+		if r.At.Before(h.p.First) {
+			h.p.First = r.At
+		}
+		if r.At.After(h.p.Last) {
+			h.p.Last = r.At
+		}
+	}
+	if keepCount {
+		c := x.counts[cs]
+		if c == nil {
+			c = newCount
+			x.counts[cs] = c
+		}
+		c.p.add(minute)
+	}
+	x.aux = append(x.aux, aux)
+	return ix, true, nil
+}
+
+// loadHour reads the stored aggregate of a slot; nil when there is none.
+func (x *txIndex) loadHour(hs hourSlot, ttl time.Duration) (*pendingHour, error) {
+	h := &pendingHour{key: hourKey(hs.hr, hs.c), ttl: ttl}
+	found, err := getJSON(x.tx, h.key, &h.p)
+	if err != nil || !found {
+		return nil, err
+	}
+	return h, nil
+}
+
+// loadCount reads the stored counts of a slot; nil when there are none.
+func (x *txIndex) loadCount(cs countSlot, ttl time.Duration) (*pendingCount, error) {
+	c := &pendingCount{key: fmt.Sprintf("%s%016x:%s", aiUsageCountPrefix, uint64(cs.hr), usageDigest(cs.c.instance, cs.c.host, cs.c.account, cs.c.model)), ttl: ttl}
+	found, err := getJSON(x.tx, c.key, &c.p)
+	if err != nil || !found {
+		return nil, err
+	}
+	return c, nil
+}
+
+// flush writes what the transaction gathered.
+func (x *txIndex) flush() error {
+	for _, h := range x.hours {
+		v, err := json.Marshal(h.p)
+		if err != nil {
+			return err
+		}
+		if err := (usagePut{h.key, v, h.ttl}).put(x.tx); err != nil {
+			return err
+		}
+	}
+	for _, c := range x.counts {
+		v, err := json.Marshal(c.p)
+		if err != nil {
+			return err
+		}
+		if err := (usagePut{c.key, v, c.ttl}).put(x.tx); err != nil {
+			return err
+		}
+	}
+	for _, p := range x.aux {
+		if err := p.put(x.tx); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // indexStored adds a record whose transaction has committed to the
@@ -252,52 +414,102 @@ func (s *AIUsageStore) indexStored(ix indexedRecord) {
 }
 
 // loadIndexes reads the persisted indexes of txn into counts and hours,
-// unbounded: they were bounded as they were written. It answers how many
-// keys it read.
+// unbounded: they were bounded as they were written. The values are
+// decoded by GOMAXPROCS workers, a batch at a time, and added in this
+// goroutine. It answers how many keys it read.
 func loadIndexes(ctx context.Context, txn *badger.Txn, counts *runCounts, hours *usageHours) (int, error) {
+	type decoded struct {
+		hours  []persistedHour
+		counts []persistedCount
+	}
+	type value struct {
+		hour bool
+		v    []byte
+	}
+	const batchSize = 512
+	batches := make(chan []value)
+	results := make(chan decoded)
+	workers := runtime.GOMAXPROCS(0)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for b := range batches {
+				var d decoded
+				for _, v := range b {
+					if v.hour {
+						var p persistedHour
+						if json.Unmarshal(v.v, &p) == nil {
+							d.hours = append(d.hours, p)
+						}
+					} else {
+						var p persistedCount
+						if json.Unmarshal(v.v, &p) == nil {
+							d.counts = append(d.counts, p)
+						}
+					}
+				}
+				results <- d
+			}
+		}()
+	}
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+	merged := make(chan struct{})
+	go func() {
+		defer close(merged)
+		for d := range results {
+			for _, p := range d.hours {
+				hours.addAgg(p.Hour, comboFromFields(p.Combo), &usageAgg{totals: p.Totals, first: p.First, last: p.Last})
+			}
+			for _, p := range d.counts {
+				c := runCombo{p.Combo[0], p.Combo[1], p.Combo[2], p.Combo[3]}
+				for _, m := range p.Minutes {
+					if m[1] > 0 {
+						counts.add(c, p.Sender, m[0], int(m[1]), false, 0)
+					}
+				}
+			}
+		}
+	}()
+
 	n := 0
-	read := func(prefix string, fn func(v []byte) error) error {
+	var err error
+	batch := make([]value, 0, batchSize)
+	for _, prefix := range []string{aiUsageHourPrefix, aiUsageCountPrefix} {
 		opts := badger.DefaultIteratorOptions
 		opts.Prefix = []byte(prefix)
 		it := txn.NewIterator(opts)
-		defer it.Close()
-		for it.Rewind(); it.Valid(); it.Next() {
+		for it.Rewind(); it.Valid() && err == nil; it.Next() {
 			if n%1024 == 0 {
-				if err := ctx.Err(); err != nil {
-					return err
+				if err = ctx.Err(); err != nil {
+					break
 				}
 			}
 			n++
-			if err := it.Item().Value(fn); err != nil {
-				return err
+			var v []byte
+			if v, err = it.Item().ValueCopy(nil); err != nil {
+				break
+			}
+			batch = append(batch, value{prefix == aiUsageHourPrefix, v})
+			if len(batch) == batchSize {
+				batches <- batch
+				batch = make([]value, 0, batchSize)
 			}
 		}
-		return nil
+		it.Close()
 	}
-	err := read(aiUsageHourPrefix, func(v []byte) error {
-		var p persistedHour
-		if json.Unmarshal(v, &p) != nil {
-			return nil
-		}
-		hours.addAgg(p.Hour, comboFromFields(p.Combo), &usageAgg{totals: p.Totals, first: p.First, last: p.Last})
-		return nil
-	})
-	if err != nil {
-		return n, err
+	if err == nil {
+		err = ctx.Err()
 	}
-	err = read(aiUsageCountPrefix, func(v []byte) error {
-		var p persistedCount
-		if json.Unmarshal(v, &p) != nil {
-			return nil
-		}
-		c := runCombo{p.Combo[0], p.Combo[1], p.Combo[2], p.Combo[3]}
-		for _, m := range p.Minutes {
-			if m[1] > 0 {
-				counts.add(c, p.Sender, m[0], int(m[1]), false, 0)
-			}
-		}
-		return nil
-	})
+	if len(batch) > 0 && err == nil {
+		batches <- batch
+	}
+	close(batches)
+	<-merged
 	return n, err
 }
 
@@ -346,6 +558,20 @@ func (s *AIUsageStore) indexCurrent() (bool, error) {
 		return err
 	})
 	return current, err
+}
+
+// fewRuns reports whether an instance holds at most an eighth of the
+// records, by the counts, or the counts are not filled yet: its keys are
+// then the shorter way to its records. A walk of every record reads the
+// records of an instance that holds most of them in order, which costs
+// less than a lookup each.
+func (s *AIUsageStore) fewRuns(instance string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.index.ready {
+		return true
+	}
+	return 8*s.index.counts.count(AIRunQuery{Instance: instance}) <= s.index.counts.count(AIRunQuery{})
 }
 
 // storedRecord is a record the count of an older store read, with its
@@ -411,41 +637,32 @@ func (s *AIUsageStore) countBatch(batch []storedRecord) (int, error) {
 		end := start
 		err := s.Store.Update(func(tx *store.Tx) error {
 			done, end = done[:0], start
+			x := s.newTxIndex(tx)
 			for end < len(batch) {
 				sr := batch[end]
-				aux := instanceRange(sr.r.Instance) + sr.r.ID
-				has, err := tx.Has(aux)
+				has, err := tx.Has(instanceRange(sr.r.Instance) + sr.r.ID)
 				if err != nil {
 					return err
 				}
 				recordTTL := time.Duration(0)
 				if sr.expiresAt != 0 {
-					recordTTL = time.Unix(int64(min(sr.expiresAt, uint64(neverExpires))), 0).Sub(s.now())
+					recordTTL = time.Unix(int64(min(sr.expiresAt, uint64(neverExpires))), 0).Sub(x.now)
 				}
 				if has || (sr.expiresAt != 0 && recordTTL < time.Second) {
 					end++
 					continue
 				}
-				ix, puts, err := s.indexWrites(tx, sr.r, expiryMinute(sr.expiresAt), recordTTL)
+				ix, fits, err := x.add(sr.r, expiryMinute(sr.expiresAt), recordTTL, 0, 0, len(done) == 0)
 				if err != nil {
 					return err
 				}
-				var size int64
-				for _, p := range puts {
-					size += s.Store.EntrySize(p.key, len(p.value))
-				}
-				if len(done) > 0 && !tx.Fits(len(puts), size) {
-					return nil
-				}
-				for _, p := range puts {
-					if err := p.put(tx); err != nil {
-						return err
-					}
+				if !fits {
+					break
 				}
 				done = append(done, ix)
 				end++
 			}
-			return nil
+			return x.flush()
 		})
 		if err != nil {
 			return counted, err
