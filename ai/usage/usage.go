@@ -107,6 +107,15 @@ func (t *Totals) Add(r Record) {
 	t.Usage.Add(r.Usage)
 }
 
+// merge adds o to t.
+func (t *Totals) merge(o Totals) {
+	t.Runs += o.Runs
+	t.Turns += o.Turns
+	t.ToolCalls += o.ToolCalls
+	t.Errors += o.Errors
+	t.Usage.Add(o.Usage)
+}
+
 // Heartbeat reports that an instance is running and what it has spent.
 // Totals cover the records the instance still holds (its retention
 // window), so they are comparable across restarts.
