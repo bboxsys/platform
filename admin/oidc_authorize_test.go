@@ -232,3 +232,26 @@ func TestNoRouteTakesAnInvitationTokenInTheURL(t *testing.T) {
 		assert.Empty(t, invitationURLReads(t, parsePackage(t, dir)), "%s reads an invitation from the request URL", dir)
 	}
 }
+
+// TestOIDCPublicConfigNamesTheAccount: the sign-in page's config names the
+// connection's account and its identity provider's host, by slug and by
+// account, never the secret; a slug renamed answers disabled.
+func TestOIDCPublicConfigNamesTheAccount(t *testing.T) {
+	f := newVaultFixture(t)
+	conn := user.NewOIDCConnection(f.tenant, "acme", "https://idp.example.com/realms/x", "client-id", "made-up-client-secret", "https://console.example.com/api/v1/oidc/acme/callback")
+	require.NoError(t, f.as.Store().PutOIDCConnection(f.tenant, conn))
+	get := func(query string) string {
+		rr := httptest.NewRecorder()
+		f.as.Srv.Handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/v1/oidc/config?"+query, nil))
+		require.Equal(t, http.StatusOK, rr.Code)
+		return rr.Body.String()
+	}
+	want := `{"enabled":true,"slug":"acme","account_name":"tenant","issuer_host":"idp.example.com"}`
+	assert.JSONEq(t, want, get("slug=acme"))
+	assert.JSONEq(t, want, get("account_id="+url.QueryEscape(f.tenant)))
+
+	conn.Slug = "acme2"
+	require.NoError(t, f.as.Store().PutOIDCConnection(f.tenant, conn))
+	assert.JSONEq(t, `{"enabled":false}`, get("slug=acme"))
+	f.noLeak(t, []string{"made-up-client-secret"})
+}

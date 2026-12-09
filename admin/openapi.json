@@ -11608,7 +11608,7 @@
           "Auth"
         ],
         "summary": "Whether OIDC sign-in is enabled",
-        "description": "Unauthenticated: the sign-in page reads it. By slug, or by account_id; enabled false when there is no enabled connection. Never the client secret.",
+        "description": "Unauthenticated: the sign-in page reads it. By slug, or by account_id; enabled false when there is no enabled connection, and for a slug the account renamed or whose connection it deleted (the slug stays reserved to that account). With an enabled connection, the name of its account and the host of its identity provider, which the sign-in page shows. Never the client secret.",
         "parameters": [
           {
             "name": "slug",
@@ -11641,6 +11641,12 @@
                       "type": "boolean"
                     },
                     "slug": {
+                      "type": "string"
+                    },
+                    "account_name": {
+                      "type": "string"
+                    },
+                    "issuer_host": {
                       "type": "string"
                     }
                   },

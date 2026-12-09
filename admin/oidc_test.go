@@ -161,9 +161,16 @@ func TestOIDCConnectionSlugUniqueness(t *testing.T) {
 	assert.Equal(t, accountA.ID, resolved.AccountID)
 }
 
-func TestOIDCConnectionSlugChangeCleansOldIndex(t *testing.T) {
+// TestOIDCConnectionSlugStaysWithItsAccount: a slug an account renamed or
+// whose connection it deleted resolves to nothing and stays reserved to
+// that account: another account cannot claim it, the account can take it
+// back, and deleting the account releases it.
+func TestOIDCConnectionSlugStaysWithItsAccount(t *testing.T) {
 	st := newTestStore(t)
 	_, account := bootstrapAccount(t, st, "tenant-a")
+	operator, _ := st.GetOperatorByName("operator")
+	accountB, err := st.NewAccount(user.AccountConfig{Name: "tenant-b", OperatorID: operator.ID})
+	require.NoError(t, err)
 
 	conn := user.NewOIDCConnection(account.ID, "old", "https://idp.com", "cid", "sec", "https://app/callback")
 	require.NoError(t, st.PutOIDCConnection(account.ID, conn))
@@ -172,18 +179,35 @@ func TestOIDCConnectionSlugChangeCleansOldIndex(t *testing.T) {
 	require.NoError(t, st.PutOIDCConnection(account.ID, conn))
 
 	// Old slug no longer resolves; new one does.
-	_, err := st.GetOIDCConnectionBySlug("old")
+	_, err = st.GetOIDCConnectionBySlug("old")
 	assert.Error(t, err)
 	byNew, err := st.GetOIDCConnectionBySlug("new")
 	require.NoError(t, err)
 	assert.Equal(t, account.ID, byNew.AccountID)
 
-	// The freed slug can be claimed by another account.
-	operator, _ := st.GetOperatorByName("operator")
-	accountB, err := st.NewAccount(user.AccountConfig{Name: "tenant-b", OperatorID: operator.ID})
-	require.NoError(t, err)
+	// Another account cannot claim the renamed slug, nor the slug of a
+	// deleted connection.
 	connB := user.NewOIDCConnection(accountB.ID, "old", "https://idp.b.com", "cid", "sec", "https://b/callback")
-	require.NoError(t, st.PutOIDCConnection(accountB.ID, connB))
+	require.Error(t, st.PutOIDCConnection(accountB.ID, connB))
+	require.NoError(t, st.DeleteOIDCConnection(account.ID))
+	_, err = st.GetOIDCConnectionBySlug("new")
+	assert.Error(t, err)
+	connB.Slug = "new"
+	require.Error(t, st.PutOIDCConnection(accountB.ID, connB))
+
+	// The account takes its slug back.
+	conn.Slug = "old"
+	require.NoError(t, st.PutOIDCConnection(account.ID, conn))
+	byOld, err := st.GetOIDCConnectionBySlug("old")
+	require.NoError(t, err)
+	assert.Equal(t, account.ID, byOld.AccountID)
+
+	// Deleting the account releases its slugs.
+	require.NoError(t, st.DeleteAccountData(account.ID))
+	for _, slug := range []string{"old", "new"} {
+		connB.Slug = slug
+		require.NoError(t, st.PutOIDCConnection(accountB.ID, connB), slug)
+	}
 }
 
 func TestOIDCConnectionUnknownSlug(t *testing.T) {

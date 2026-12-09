@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -3925,7 +3926,9 @@ func encodeSessionFragment(resp *SessionResponse) (string, error) {
 
 // GET /api/v1/oidc/config
 // Public, secret-free login config for the current tenant's UI: whether a
-// connection is enabled and its slug. Never returns ClientSecret.
+// connection is enabled, its slug, the name of its account and the host of
+// its identity provider, which the sign-in page names on its button. Never
+// returns ClientSecret.
 func (adminServer *AdminServer) GetOIDCPublicConfig(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
@@ -3941,10 +3944,17 @@ func (adminServer *AdminServer) GetOIDCPublicConfig(w http.ResponseWriter, r *ht
 		json.NewEncoder(w).Encode(map[string]interface{}{"enabled": false})
 		return
 	}
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	cfg := map[string]interface{}{
 		"enabled": true,
 		"slug":    conn.Slug,
-	})
+	}
+	if account, err := adminServer.st.GetAccountByID(conn.AccountID); err == nil && account.Name != "" {
+		cfg["account_name"] = account.Name
+	}
+	if u, err := url.Parse(conn.IssuerURL); err == nil && u.Host != "" {
+		cfg["issuer_host"] = u.Host
+	}
+	json.NewEncoder(w).Encode(cfg)
 }
 
 // GET /api/v1/oidc/connection

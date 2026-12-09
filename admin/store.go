@@ -1121,19 +1121,31 @@ func (s *Store) GetOIDCConnectionByAccount(accountID string) (*user.OIDCConnecti
 	return &conn, nil
 }
 
-// GetOIDCConnectionBySlug resolves a connection via the global slug index.
+// GetOIDCConnectionBySlug resolves a connection via the global slug index:
+// the connection of the account the slug names, while it still has that
+// slug. A slug the account renamed or whose connection it deleted resolves
+// to nothing (badger.ErrKeyNotFound).
 func (s *Store) GetOIDCConnectionBySlug(slug string) (*user.OIDCConnection, error) {
 	var index OIDCSlugIndex
 	if err := s.GetOne(oidcSlugIndexKey(slug), &index); err != nil {
 		return nil, err
 	}
-	return s.GetOIDCConnectionByAccount(index.AccountID)
+	conn, err := s.GetOIDCConnectionByAccount(index.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	if conn.Slug != slug {
+		return nil, badger.ErrKeyNotFound
+	}
+	return conn, nil
 }
 
 // PutOIDCConnection stores an account's OIDC connection and maintains the global
 // slug index. Slug uniqueness is enforced across accounts: it is rejected if the
-// slug already maps to a different account. If the account's slug changed, the
-// stale slug-index entry is removed.
+// slug maps to a different account. A slug stays reserved to its account
+// once claimed, after a rename or a delete of the connection too, so that a
+// sign-in link an account handed out never leads to another account's
+// connection; only DeleteAccountData releases an account's slugs.
 func (s *Store) PutOIDCConnection(accountID string, conn *user.OIDCConnection) error {
 	conn.AccountID = accountID
 
@@ -1145,31 +1157,15 @@ func (s *Store) PutOIDCConnection(accountID string, conn *user.OIDCConnection) e
 		}
 	}
 
-	// If this account already had a connection under a different slug, drop the
-	// stale slug-index entry (guarded so we never remove another account's slug).
-	if prev, err := s.GetOIDCConnectionByAccount(accountID); err == nil && prev.Slug != "" && prev.Slug != conn.Slug {
-		var prevIdx OIDCSlugIndex
-		if idxErr := s.GetOne(oidcSlugIndexKey(prev.Slug), &prevIdx); idxErr == nil && prevIdx.AccountID == accountID {
-			s.DeleteOneByKey(oidcSlugIndexKey(prev.Slug))
-		}
-	}
-
 	if err := s.putScopedSealed(accountID, "oidcconn", oidcConnectionKey, conn); err != nil {
 		return err
 	}
 	return s.PutOne(oidcSlugIndexKey(conn.Slug), &OIDCSlugIndex{AccountID: accountID})
 }
 
-// DeleteOIDCConnection removes an account's OIDC connection and its slug index.
-// The slug index is only removed if it still points to this account, mirroring
-// the user_email_index delete guard.
+// DeleteOIDCConnection removes an account's OIDC connection. Its slug stays
+// reserved to the account (PutOIDCConnection).
 func (s *Store) DeleteOIDCConnection(accountID string) error {
-	if conn, err := s.GetOIDCConnectionByAccount(accountID); err == nil && conn.Slug != "" {
-		var idx OIDCSlugIndex
-		if idxErr := s.GetOne(oidcSlugIndexKey(conn.Slug), &idx); idxErr == nil && idx.AccountID == accountID {
-			s.DeleteOneByKey(oidcSlugIndexKey(conn.Slug))
-		}
-	}
 	return s.DeleteScoped(accountID, "oidcconn", oidcConnectionKey)
 }
 
@@ -1349,8 +1345,9 @@ func (s *Store) ValidateUserPassword(accountID, userID, password string) (bool, 
 }
 
 // accountIndexPrefixes are the unscoped indexes whose entries name an
-// account: e-mail addresses, OAuth subjects and invitation tokens.
-var accountIndexPrefixes = []string{"user_email_index:", "oauth_index:", "invitation_index:"}
+// account: e-mail addresses, OAuth subjects, invitation tokens and the OIDC
+// slugs the account has claimed.
+var accountIndexPrefixes = []string{"user_email_index:", "oauth_index:", "invitation_index:", "oidc_slug_index:"}
 
 // DeleteAccountData deletes everything of an account but its record: every
 // record scoped to it ({accountID}:...), the entries of the e-mail, OAuth,
@@ -1360,8 +1357,8 @@ func (s *Store) DeleteAccountData(accountID string) error {
 	if _, err := scopedRecordPrefix(accountID, "user"); err != nil {
 		return err
 	}
-	// Remove the global OIDC slug index before dropping the scoped connection,
-	// otherwise it would be orphaned. Guarded inside DeleteOIDCConnection.
+	// The connection goes here; the slugs it claimed go with the other
+	// index entries below.
 	if _, err := s.GetOIDCConnectionByAccount(accountID); err == nil {
 		if delErr := s.DeleteOIDCConnection(accountID); delErr != nil {
 			return fmt.Errorf("failed to delete oidc connection: %v", delErr)

@@ -52,7 +52,11 @@ A Login URL an administrator copied from the identity provider tab
 before v0.41.0 (`.../api/v1/oidc/{slug}/authorize`) now shows that 410
 in the browser. Hand out the tab's new Login URL instead: the console's
 sign-in page, `{console}/login?sso={slug}`, which offers "Continue with
-single sign-on" for an enabled connection.
+single sign-on to {account} ({provider host})" for an enabled connection.
+The tab shows the Login URL of the connection as saved, and only while it
+is enabled. A slug stays reserved to the account that claimed it after a
+rename or a delete of its connection (it answers as no connection), so
+another account can no longer take it; deleting the account releases it.
 
 ### The first start of v0.41.0
 
@@ -111,6 +115,8 @@ again:
 5. **Sign-in.** The console's login page offers single sign-on at
    `/login?sso={slug}`; the identity provider tab's Login URL links to
    it. The two GET authorize forms answer 410 (the table above).
+   `GET /api/v1/oidc/config` adds `account_name` and `issuer_host`;
+   the kit's `ssoLabel(cfg)` makes the button's label from them.
 6. **Go.** CI builds with Go 1.27.x. `go.mod`'s `go` line is unchanged.
 
 ## v0.40.0
