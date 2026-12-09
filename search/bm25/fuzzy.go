@@ -1,6 +1,7 @@
 package bm25
 
 import (
+	"maps"
 	"math/bits"
 	"slices"
 	"strings"
@@ -17,10 +18,11 @@ import (
 // This was chosen over a BK-tree because the distance is optimal string
 // alignment (a transposition is one edit: "recieve" is one edit from
 // "receive"), which is not a metric and so breaks a BK-tree's pruning, and
-// because a word leaves the vocabulary when its last record is removed:
-// a bucket removes by swapping in its last word, which a tree cannot do
-// cheaply. It was chosen over a deletion index (SymSpell) for memory: two
-// edits on a ten-letter word means 55 deletion keys per word. The scan
+// because a bucket is a flat array a writer only appends to, which a
+// search can read while words are added (cow.go): a word no record holds
+// stays until the index is rebuilt, and a search skips it. It was chosen
+// over a deletion index (SymSpell) for memory: two edits on a ten-letter
+// word means 55 deletion keys per word. The scan
 // reads contiguous memory, and the mask rejects most words with one XOR;
 // BenchmarkVariants measures it against a vocabulary of 300,000 words.
 
@@ -39,38 +41,24 @@ func runeMask(rs []rune) uint64 {
 	return m
 }
 
+// vocabAdd adds a term of the writer's state to its bucket. Buckets are
+// only appended to: a term no record holds stays until a rebuild, and a
+// search skips it by its document frequency.
 func (ix *Index) vocabAdd(tid int32) {
-	t := &ix.terms[tid]
-	b := ix.vocab[t.runes]
-	if b == nil {
-		b = &bucket{n: t.runes}
-		ix.vocab[t.runes] = b
+	w := &ix.w
+	if w.vocabEpoch != ix.epoch {
+		w.vocab = maps.Clone(w.vocab)
+		w.vocabEpoch = ix.epoch
 	}
+	t := w.terms.at(int(tid))
+	n := int(t.runes)
+	b := w.vocab[n]
+	b.n = n
 	rs := []rune(t.text)
-	t.bpos = int32(len(b.ids))
 	b.ids = append(b.ids, tid)
 	b.masks = append(b.masks, runeMask(rs))
 	b.runes = append(b.runes, rs...)
-}
-
-func (ix *Index) vocabRemove(tid int32) {
-	t := &ix.terms[tid]
-	b := ix.vocab[t.runes]
-	at := int(t.bpos)
-	last := len(b.ids) - 1
-	if at != last {
-		moved := b.ids[last]
-		b.ids[at] = moved
-		b.masks[at] = b.masks[last]
-		copy(b.runes[at*b.n:(at+1)*b.n], b.runes[last*b.n:])
-		ix.terms[moved].bpos = int32(at)
-	}
-	b.ids = b.ids[:last]
-	b.masks = b.masks[:last]
-	b.runes = b.runes[:last*b.n]
-	if last == 0 {
-		delete(ix.vocab, t.runes)
-	}
+	w.vocab[n] = b
 }
 
 // MaxEdits is how far a query word may be from a vocabulary word for
@@ -98,7 +86,7 @@ type variant struct {
 // variants returns up to maxVariants vocabulary words within MaxEdits of
 // word, other than word itself, held by a visible record: closest first,
 // then most frequent among the visible records, then by text.
-func (ix *Index) variants(word string, v *view) []variant {
+func (s *state) variants(word string, v *view) []variant {
 	q := []rune(word)
 	k := MaxEdits(len(q))
 	if k == 0 {
@@ -108,8 +96,8 @@ func (ix *Index) variants(word string, v *view) []variant {
 	var out []variant
 	d := newDistance(len(q) + k)
 	for n := len(q) - k; n <= len(q)+k; n++ {
-		b := ix.vocab[n]
-		if b == nil {
+		b, ok := s.vocab[n]
+		if !ok {
 			continue
 		}
 		for i, m := range b.masks {
@@ -122,7 +110,7 @@ func (ix *Index) variants(word string, v *view) []variant {
 				continue
 			}
 			tid := b.ids[i]
-			df := v.docFreq(&ix.terms[tid])
+			df := v.docFreq(s.terms.at(int(tid)))
 			if df == 0 {
 				continue
 			}
@@ -136,7 +124,7 @@ func (ix *Index) variants(word string, v *view) []variant {
 		if a.df != b.df {
 			return b.df - a.df
 		}
-		return strings.Compare(ix.terms[a.tid].text, ix.terms[b.tid].text)
+		return strings.Compare(s.terms.at(int(a.tid)).text, s.terms.at(int(b.tid)).text)
 	})
 	if len(out) > maxVariants {
 		out = out[:maxVariants]

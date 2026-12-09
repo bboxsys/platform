@@ -27,8 +27,9 @@ type SearchOptions struct {
 	// Limit is the most hits returned; 0 or less returns every match.
 	Limit int
 	// Filter, when set, is asked once per matching record and drops the
-	// records it refuses: a caller's scopes, sources or time range. It
-	// runs while the index is read-locked and must not call the index.
+	// records it refuses: a caller's scopes, sources or time range. The
+	// search holds no lock while it runs, so it may call the index; what
+	// it is asked about is the index as the search reads it.
 	Filter func(id string) bool
 	// Match is how partial matches rank; AllFirst by default.
 	Match Match
@@ -190,19 +191,18 @@ func (ix *Index) Search(q Query, o SearchOptions) Result {
 		return Result{}
 	}
 
-	ix.mu.RLock()
-	defer ix.mu.RUnlock()
-	if ix.live == 0 {
+	st := ix.read()
+	if st.live == 0 {
 		return Result{}
 	}
-	s := getScratch(len(ix.docs))
+	s := getScratch(len(st.docs))
 	defer s.release()
-	v := view{live: ix.live, avg: ix.avgLen()}
+	v := view{live: st.live, avg: st.avgLen()}
 	if o.Groups != nil {
-		if len(s.vis) < len(ix.groups) {
-			s.vis = make([]bool, len(ix.groups))
+		if len(s.vis) < st.groups.n {
+			s.vis = make([]bool, st.groups.n)
 		}
-		v = ix.view(o.Groups, s.vis, s.visSet[:0])
+		v = st.view(o.Groups, s.vis, s.visSet[:0])
 		s.visSet = v.set
 		if v.live == 0 {
 			return Result{}
@@ -210,7 +210,7 @@ func (ix *Index) Search(q Query, o SearchOptions) Result {
 	}
 
 	for _, p := range neg {
-		s.pairs = ix.match(p, s.pairs[:0], s, &v)
+		s.pairs = st.match(p, s.pairs[:0], s, &v)
 		for _, m := range s.pairs {
 			if !s.excl[m.slot] {
 				s.excl[m.slot] = true
@@ -220,19 +220,19 @@ func (ix *Index) Search(q Query, o SearchOptions) Result {
 	}
 
 	var res Result
-	cands := ix.evaluate(pos, o, s, &v)
+	cands := ix.evaluate(st, pos, o, s, &v)
 	if o.ExpandBelow > 0 && len(cands) < o.ExpandBelow && len(neg) == 0 {
-		if wider, expanded := ix.expand(pos, &v); expanded != nil {
+		if wider, expanded := st.expand(pos, &v); expanded != nil {
 			s.resetTouched()
-			cands = ix.evaluate(wider, o, s, &v)
+			cands = ix.evaluate(st, wider, o, s, &v)
 			res.Expanded = expanded
 		}
 	}
 	res.Total = len(cands)
-	cands = ix.top(cands, o)
+	cands = st.top(cands, o)
 	res.Hits = make([]Hit, len(cands))
 	for i, c := range cands {
-		res.Hits[i] = Hit{ID: ix.docs[c.slot].id, Score: c.score, All: c.all}
+		res.Hits[i] = Hit{ID: st.docs[c.slot].id, Score: c.score, All: c.all}
 	}
 	return res
 }
@@ -256,13 +256,13 @@ func normalize(p Phrase) Phrase {
 // evaluate scores every visible record matching a positive clause, drops
 // excluded and filtered records, and returns the candidates the Match mode
 // keeps.
-func (ix *Index) evaluate(clauses []evalClause, o SearchOptions, s *scratch, v *view) []candidate {
+func (ix *Index) evaluate(st *state, clauses []evalClause, o SearchOptions, s *scratch, v *view) []candidate {
 	n := float64(v.live)
 	avg := v.avg
 	for ci, c := range clauses {
 		bit := uint64(1) << ci
 		for _, a := range c {
-			s.pairs = ix.match(a.phrase, s.pairs[:0], s, v)
+			s.pairs = st.match(a.phrase, s.pairs[:0], s, v)
 			if len(s.pairs) == 0 {
 				continue
 			}
@@ -277,7 +277,7 @@ func (ix *Index) evaluate(clauses []evalClause, o SearchOptions, s *scratch, v *
 				}
 				s.mask[m.slot] |= bit
 				tf := float64(m.tf)
-				norm := ix.k1 * (1 - ix.b + ix.b*ix.docs[m.slot].length/avg)
+				norm := ix.k1 * (1 - ix.b + ix.b*st.docs[m.slot].length/avg)
 				s.score[m.slot] += a.factor * idf * tf * (ix.k1 + 1) / (tf + norm)
 			}
 		}
@@ -295,7 +295,7 @@ func (ix *Index) evaluate(clauses []evalClause, o SearchOptions, s *scratch, v *
 		if o.Filter != nil {
 			if s.filt[slot] == 0 {
 				s.filt[slot] = 2
-				if o.Filter(ix.docs[slot].id) {
+				if o.Filter(st.docs[slot].id) {
 					s.filt[slot] = 1
 				}
 				s.filtSet = append(s.filtSet, slot)
@@ -314,13 +314,13 @@ func (ix *Index) evaluate(clauses []evalClause, o SearchOptions, s *scratch, v *
 // match appends every visible live record containing the phrase, with the
 // phrase's weighted frequency in it, in slot order within each group. Its
 // length is the phrase's document frequency among the visible records.
-func (ix *Index) match(p Phrase, out []slotTF, s *scratch, v *view) []slotTF {
+func (st *state) match(p Phrase, out []slotTF, s *scratch, v *view) []slotTF {
 	if len(p) == 1 {
-		tid, ok := ix.termIDs[p[0].Term]
+		tid, ok := st.termID(p[0].Term)
 		if !ok {
 			return out
 		}
-		s.lists = v.lists(&ix.terms[tid], s.lists[:0])
+		s.lists = v.lists(st.terms.at(int(tid)), s.lists[:0])
 		for _, l := range s.lists {
 			if l.dead == 0 {
 				// Every entry is live: no record to look up.
@@ -330,7 +330,7 @@ func (ix *Index) match(p Phrase, out []slotTF, s *scratch, v *view) []slotTF {
 				continue
 			}
 			for i, slot := range l.slots {
-				if ix.docs[slot].live {
+				if !st.isDead(slot) {
 					out = append(out, slotTF{slot: slot, tf: l.tf[i]})
 				}
 			}
@@ -345,13 +345,13 @@ func (ix *Index) match(p Phrase, out []slotTF, s *scratch, v *view) []slotTF {
 	for i, t := range p {
 		j, ok := byTerm[t.Term]
 		if !ok {
-			tid, ok := ix.termIDs[t.Term]
+			tid, ok := st.termID(t.Term)
 			if !ok {
 				return out
 			}
 			j = len(terms)
 			byTerm[t.Term] = j
-			terms = append(terms, &ix.terms[tid])
+			terms = append(terms, st.terms.at(int(tid)))
 		}
 		which[i] = j
 	}
@@ -376,7 +376,7 @@ func (ix *Index) match(p Phrase, out []slotTF, s *scratch, v *view) []slotTF {
 			}
 		}
 		if len(s.phrase) == len(terms) {
-			out = ix.matchLists(p, which, s.phrase, out, s)
+			out = st.matchLists(p, which, s.phrase, out, s)
 		}
 	}
 	return out
@@ -384,7 +384,7 @@ func (ix *Index) match(p Phrase, out []slotTF, s *scratch, v *view) []slotTF {
 
 // matchLists appends the records of one group that hold the phrase, given
 // the group's list of each distinct term of the phrase.
-func (ix *Index) matchLists(p Phrase, which []int, lists []*postings, out []slotTF, s *scratch) []slotTF {
+func (st *state) matchLists(p Phrase, which []int, lists []*postings, out []slotTF, s *scratch) []slotTF {
 	type src struct {
 		l      *postings
 		cursor int
@@ -414,10 +414,10 @@ func (ix *Index) matchLists(p Phrase, which []int, lists []*postings, out []slot
 	dl := srcs[driver].l
 next:
 	for di, slot := range dl.slots {
-		d := &ix.docs[slot]
-		if !d.live {
+		if st.isDead(slot) {
 			continue
 		}
+		d := &st.docs[slot]
 		for j := range srcs {
 			if j == driver {
 				srcs[j].at = di
@@ -469,7 +469,7 @@ next:
 // expand widens each plain term of the positive clauses with its
 // vocabulary variants among the visible records. It returns nil maps when
 // nothing was added.
-func (ix *Index) expand(clauses []evalClause, v *view) ([]evalClause, map[string][]string) {
+func (st *state) expand(clauses []evalClause, v *view) ([]evalClause, map[string][]string) {
 	var expanded map[string][]string
 	out := make([]evalClause, len(clauses))
 	for ci, c := range clauses {
@@ -485,8 +485,8 @@ func (ix *Index) expand(clauses []evalClause, v *view) ([]evalClause, map[string
 				continue
 			}
 			word := a.phrase[0].Term
-			for _, vr := range ix.variants(word, v) {
-				text := ix.terms[vr.tid].text
+			for _, vr := range st.variants(word, v) {
+				text := st.terms.at(int(vr.tid)).text
 				if have[text] {
 					continue
 				}
@@ -507,7 +507,7 @@ func (ix *Index) expand(clauses []evalClause, v *view) ([]evalClause, map[string
 
 // top orders the candidates and keeps the limit, with a bounded heap when
 // the limit is much smaller than the candidates.
-func (ix *Index) top(cands []candidate, o SearchOptions) []candidate {
+func (st *state) top(cands []candidate, o SearchOptions) []candidate {
 	better := func(a, b candidate) bool {
 		if o.Match == AllFirst && a.all != b.all {
 			return a.all
@@ -515,7 +515,7 @@ func (ix *Index) top(cands []candidate, o SearchOptions) []candidate {
 		if a.score != b.score {
 			return a.score > b.score
 		}
-		return strings.Compare(ix.docs[a.slot].id, ix.docs[b.slot].id) < 0
+		return strings.Compare(st.docs[a.slot].id, st.docs[b.slot].id) < 0
 	}
 	k := o.Limit
 	if k <= 0 || k >= len(cands) {

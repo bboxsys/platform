@@ -18,18 +18,22 @@
 // whose readers may see only part of an index (Brian: the scopes of an
 // account) puts each part in its own group.
 //
-// An Index is safe for concurrent use: searches run in parallel and a
-// writer (Add, Remove) waits for them.
+// An Index is safe for concurrent use. A search reads the index as it was
+// after the last write that returned before the search began, without a
+// lock: searches never wait for one another, and a writer (Add, Remove)
+// never waits for a search. Writers wait for one another.
 package bm25
 
 import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 )
 
@@ -78,35 +82,52 @@ const (
 )
 
 // Index is an in-memory BM25 index. The zero value is not usable; call New.
+// See cow.go for how searches and writes share it.
 type Index struct {
-	mu  sync.RWMutex
 	tok Tokenizer
 	k1  float64
 	b   float64
 
-	ids       map[string]int32 // live record id -> slot
-	docs      []doc            // by slot; slots only grow until renumber
-	live      int
-	deadSlots int
-	totalLen  lengthSum
+	// cur is the state searches read; dirty is set while the writer's
+	// state holds a write cur does not.
+	cur   atomic.Pointer[state]
+	dirty atomic.Bool
 
-	groups     []group // by group id; an id is free while its group is empty
-	groupIDs   map[string]uint16
+	wmu        sync.Mutex
+	w          state            // the writer's state
+	epoch      uint64           // what the writer made since cur was published
+	ids        map[string]int32 // live record id -> slot
+	deadSlots  int
 	freeGroups []uint16
-
-	terms     []term // by term id
-	termIDs   map[string]int32
-	freeTerms []int32
-	vocab     map[int]*bucket // rune length -> words of that length
 }
 
+// state is the index as one search reads it. Once published it is never
+// written again; see cow.go.
+type state struct {
+	live     int
+	totalLen lengthSum
+	docs     []doc         // by slot; slots only grow until a rebuild
+	dead     paged[uint64] // a bit per slot, set when its record is removed
+
+	groups        paged[group] // by group id; an id is free while its group is empty
+	groupIDs      map[string]uint16
+	groupIDsEpoch uint64
+
+	terms      paged[term] // by term id; a term no record holds has df 0
+	termIDs    *sync.Map   // text -> int32 term id; only grows between rebuilds
+	liveTerms  int         // terms with df > 0
+	vocab      map[int]bucket
+	vocabEpoch uint64
+}
+
+// doc is a record. Its fields never change once it is added: a removal
+// sets its bit in the dead set.
 type doc struct {
 	id      string
 	length  float64
 	weights []float32 // per field
-	terms   []int32   // distinct term ids
+	terms   []int32   // distinct term ids; the writer's alone
 	group   uint16
-	live    bool
 }
 
 // group is the statistics of one group's live records.
@@ -138,11 +159,10 @@ func (s lengthSum) value() float64 { return s.sum + s.comp }
 
 type term struct {
 	text  string
-	runes int   // rune count, the vocabulary bucket
-	bpos  int32 // position in the bucket
-	used  bool
-	df    int         // live records holding the term, in every group
-	lists []groupList // one per group holding the term, by group id
+	runes int32 // rune count, the vocabulary bucket
+	df    int   // live records holding the term, in every group
+	lists []groupList
+	owner uint64 // the epoch lists was made in
 }
 
 // groupList is a term's postings in one group.
@@ -160,19 +180,10 @@ func (t *term) find(g uint16) (int, bool) {
 	return slices.BinarySearchFunc(t.lists, g, func(l groupList, g uint16) int { return int(l.group) - int(g) })
 }
 
-// listLocked returns the term's list of the group, adding an empty one
-// when there is none.
-func (t *term) listLocked(g uint16) *postings {
-	i, ok := t.find(g)
-	if !ok {
-		t.lists = slices.Insert(t.lists, i, groupList{group: g})
-	}
-	return &t.lists[i].postings
-}
-
 // postings is one term's records in slot order. Records are appended with
 // a new slot, so the order holds without sorting; a removed record stays
-// as a dead entry until the list or the index is compacted.
+// as a dead entry until the list or the index is compacted. The arrays
+// are only appended to: a compaction writes new ones.
 type postings struct {
 	slots []int32
 	tf    []float32 // weighted term frequency
@@ -203,13 +214,15 @@ func (p *postings) positions(i int, buf []uint32) []uint32 {
 // New returns an empty index.
 func New(o Options) *Index {
 	ix := &Index{
-		tok:      o.Tokenizer,
-		k1:       o.K1,
-		b:        o.B,
-		ids:      map[string]int32{},
-		termIDs:  map[string]int32{},
-		vocab:    map[int]*bucket{},
-		groupIDs: map[string]uint16{},
+		tok: o.Tokenizer,
+		k1:  o.K1,
+		b:   o.B,
+		ids: map[string]int32{},
+		w: state{
+			termIDs:  &sync.Map{},
+			vocab:    map[int]bucket{},
+			groupIDs: map[string]uint16{},
+		},
 	}
 	if ix.tok == nil {
 		ix.tok = Tokenize
@@ -220,6 +233,7 @@ func New(o Options) *Index {
 	if ix.b == 0 {
 		ix.b = 0.75
 	}
+	ix.publish()
 	return ix
 }
 
@@ -291,40 +305,52 @@ func (ix *Index) Add(r Record) error {
 		}
 	}
 
-	ix.mu.Lock()
-	defer ix.mu.Unlock()
+	ix.wmu.Lock()
+	defer ix.wmu.Unlock()
+	w := &ix.w
 	old, replacing := ix.ids[r.ID]
-	if _, ok := ix.groupIDs[r.Group]; !ok && len(ix.groupIDs) >= MaxGroups {
+	if _, ok := w.groupIDs[r.Group]; !ok && len(w.groupIDs) >= MaxGroups {
 		// Only the removal of the record replaced, the last of its
 		// group, makes room.
-		if !replacing || ix.groups[ix.docs[old].group].live > 1 {
+		if !replacing || w.groups.at(int(w.docs[old].group)).live > 1 {
 			return fmt.Errorf("bm25: record %q would make more than %d groups", r.ID, MaxGroups)
 		}
 	}
+	defer ix.dirty.Store(true)
 	if replacing {
 		ix.removeLocked(old)
 	}
 	// Looked up after the removal, which frees the group it emptied.
 	gid := ix.groupLocked(r.Group)
-	slot := int32(len(ix.docs))
-	d := doc{id: r.ID, length: length, weights: weights, live: true, group: gid, terms: make([]int32, 0, len(pending))}
+	slot := int32(len(w.docs))
+	d := doc{id: r.ID, length: length, weights: weights, group: gid, terms: make([]int32, 0, len(pending))}
 	for i := range pending {
 		pt := &pending[i]
 		tid := ix.termLocked(pt.text)
-		t := &ix.terms[tid]
+		t := ix.termToWrite(tid)
+		if t.df == 0 {
+			w.liveTerms++
+		}
 		t.df++
-		l := t.listLocked(gid)
+		j, ok := t.find(gid)
+		if !ok {
+			t.lists = slices.Insert(t.lists, j, groupList{group: gid})
+		}
+		l := &t.lists[j].postings
 		l.slots = append(l.slots, slot)
 		l.tf = append(l.tf, pt.tf)
 		l.pos = append(l.pos, pt.enc...)
 		l.ends = append(l.ends, uint32(len(l.pos)))
 		d.terms = append(d.terms, tid)
 	}
-	ix.docs = append(ix.docs, d)
+	w.docs = append(w.docs, d)
+	if int(slot>>6) == w.dead.n {
+		w.dead.push(0, ix.epoch)
+	}
 	ix.ids[r.ID] = slot
-	ix.live++
-	ix.totalLen.add(length)
-	g := &ix.groups[gid]
+	w.live++
+	w.totalLen.add(length)
+	g := w.groups.set(int(gid), ix.epoch)
 	g.live++
 	g.totalLen.add(length)
 	return nil
@@ -332,7 +358,8 @@ func (ix *Index) Add(r Record) error {
 
 // groupLocked returns the id of a group, adding it when it is new.
 func (ix *Index) groupLocked(name string) uint16 {
-	if gid, ok := ix.groupIDs[name]; ok {
+	w := &ix.w
+	if gid, ok := w.groupIDs[name]; ok {
 		return gid
 	}
 	var gid uint16
@@ -340,40 +367,68 @@ func (ix *Index) groupLocked(name string) uint16 {
 		gid = ix.freeGroups[n-1]
 		ix.freeGroups = ix.freeGroups[:n-1]
 	} else {
-		gid = uint16(len(ix.groups))
-		ix.groups = append(ix.groups, group{})
+		gid = uint16(w.groups.push(group{}, ix.epoch))
 	}
-	ix.groups[gid] = group{name: strings.Clone(name)}
-	ix.groupIDs[ix.groups[gid].name] = gid
+	g := w.groups.set(int(gid), ix.epoch)
+	*g = group{name: strings.Clone(name)}
+	ix.groupIDsToWrite()
+	w.groupIDs[g.name] = gid
 	return gid
+}
+
+func (ix *Index) groupIDsToWrite() {
+	if w := &ix.w; w.groupIDsEpoch != ix.epoch {
+		w.groupIDs = maps.Clone(w.groupIDs)
+		w.groupIDsEpoch = ix.epoch
+	}
+}
+
+// termToWrite returns a term of the writer's state to change, with its
+// own copy of its lists.
+func (ix *Index) termToWrite(tid int32) *term {
+	t := ix.w.terms.set(int(tid), ix.epoch)
+	if t.owner != ix.epoch {
+		t.lists = slices.Clone(t.lists)
+		t.owner = ix.epoch
+	}
+	return t
+}
+
+// termID returns the id of a term this state holds or once held.
+func (s *state) termID(text string) (int32, bool) {
+	v, ok := s.termIDs.Load(text)
+	if !ok {
+		return 0, false
+	}
+	tid := v.(int32)
+	return tid, int(tid) < s.terms.n
 }
 
 // Remove drops the record with the given id and reports whether there was
 // one.
 func (ix *Index) Remove(id string) bool {
-	ix.mu.Lock()
-	defer ix.mu.Unlock()
+	ix.wmu.Lock()
+	defer ix.wmu.Unlock()
 	slot, ok := ix.ids[id]
 	if !ok {
 		return false
 	}
 	ix.removeLocked(slot)
+	ix.dirty.Store(true)
 	return true
 }
 
 // Has reports whether a record with the id is indexed.
 func (ix *Index) Has(id string) bool {
-	ix.mu.RLock()
-	defer ix.mu.RUnlock()
+	ix.wmu.Lock()
+	defer ix.wmu.Unlock()
 	_, ok := ix.ids[id]
 	return ok
 }
 
 // Len returns the number of records.
 func (ix *Index) Len() int {
-	ix.mu.RLock()
-	defer ix.mu.RUnlock()
-	return ix.live
+	return ix.read().live
 }
 
 // Stats describes an index.
@@ -389,9 +444,8 @@ type Stats struct {
 
 // Stats returns the index's counts.
 func (ix *Index) Stats() Stats {
-	ix.mu.RLock()
-	defer ix.mu.RUnlock()
-	return Stats{Records: ix.live, Terms: len(ix.termIDs), AvgLength: ix.avgLen()}
+	s := ix.read()
+	return Stats{Records: s.live, Terms: s.liveTerms, AvgLength: s.avgLen()}
 }
 
 // StatsOf is Stats over the records of the groups (nil: every group).
@@ -400,15 +454,14 @@ func (ix *Index) StatsOf(groups []string) Stats {
 	if groups == nil {
 		return ix.Stats()
 	}
-	ix.mu.RLock()
-	defer ix.mu.RUnlock()
-	v := ix.view(groups, make([]bool, len(ix.groups)), nil)
+	s := ix.read()
+	v := s.view(groups, make([]bool, s.groups.n), nil)
 	st := Stats{Records: v.live, AvgLength: v.avg}
 	if v.live == 0 {
 		return st
 	}
-	for i := range ix.terms {
-		if t := &ix.terms[i]; t.used && v.docFreq(t) > 0 {
+	for i := range s.terms.n {
+		if t := s.terms.at(i); t.df > 0 && v.docFreq(t) > 0 {
 			st.Terms++
 		}
 	}
@@ -418,13 +471,12 @@ func (ix *Index) StatsOf(groups []string) Stats {
 // DocFreq returns how many records contain the term (in the tokenizer's
 // form).
 func (ix *Index) DocFreq(term string) int {
-	ix.mu.RLock()
-	defer ix.mu.RUnlock()
-	tid, ok := ix.termIDs[term]
+	s := ix.read()
+	tid, ok := s.termID(term)
 	if !ok {
 		return 0
 	}
-	return ix.terms[tid].df
+	return s.terms.at(int(tid)).df
 }
 
 // DocFreqIn is DocFreq over the records of the groups (nil: every group).
@@ -432,14 +484,13 @@ func (ix *Index) DocFreqIn(term string, groups []string) int {
 	if groups == nil {
 		return ix.DocFreq(term)
 	}
-	ix.mu.RLock()
-	defer ix.mu.RUnlock()
-	tid, ok := ix.termIDs[term]
+	s := ix.read()
+	tid, ok := s.termID(term)
 	if !ok {
 		return 0
 	}
-	v := ix.view(groups, make([]bool, len(ix.groups)), nil)
-	return v.docFreq(&ix.terms[tid])
+	v := s.view(groups, make([]bool, s.groups.n), nil)
+	return v.docFreq(s.terms.at(int(tid)))
 }
 
 // view is the part of the index one search sees: every group, or the
@@ -452,20 +503,21 @@ type view struct {
 }
 
 // view marks the named groups in vis, which must be all false and as long
-// as ix.groups, and sums their statistics. Unknown names are ignored. set
+// as s.groups, and sums their statistics. Unknown names are ignored. set
 // receives the visible ids.
-func (ix *Index) view(groups []string, vis []bool, set []uint16) view {
+func (s *state) view(groups []string, vis []bool, set []uint16) view {
 	v := view{vis: vis, set: set}
 	total := 0.0
 	for _, name := range groups {
-		gid, ok := ix.groupIDs[name]
+		gid, ok := s.groupIDs[name]
 		if !ok || vis[gid] {
 			continue
 		}
 		vis[gid] = true
 		v.set = append(v.set, gid)
-		v.live += ix.groups[gid].live
-		total += ix.groups[gid].totalLen.value()
+		g := s.groups.at(int(gid))
+		v.live += g.live
+		total += g.totalLen.value()
 	}
 	if v.live > 0 {
 		v.avg = total / float64(v.live)
@@ -527,92 +579,88 @@ func (t *term) list(g uint16) *postings {
 	return nil
 }
 
-func (ix *Index) avgLen() float64 {
-	if ix.live == 0 {
+func (s *state) avgLen() float64 {
+	if s.live == 0 {
 		return 0
 	}
-	return ix.totalLen.value() / float64(ix.live)
+	return s.totalLen.value() / float64(s.live)
 }
 
 // termLocked returns the id of a term, adding it to the vocabulary when it
-// is new.
+// is new. A term no record holds keeps its id until a rebuild drops it.
 func (ix *Index) termLocked(text string) int32 {
-	if tid, ok := ix.termIDs[text]; ok {
-		return tid
+	w := &ix.w
+	if v, ok := w.termIDs.Load(text); ok {
+		return v.(int32)
 	}
 	// A tokenizer may return terms that are substrings of the record's
 	// text; the vocabulary keeps its own copy so it does not hold every
 	// record's text alive.
 	text = strings.Clone(text)
-	var tid int32
-	if n := len(ix.freeTerms); n > 0 {
-		tid = ix.freeTerms[n-1]
-		ix.freeTerms = ix.freeTerms[:n-1]
-	} else {
-		tid = int32(len(ix.terms))
-		ix.terms = append(ix.terms, term{})
-	}
-	ix.terms[tid] = term{text: text, runes: utf8.RuneCountInString(text), used: true}
-	ix.termIDs[text] = tid
+	tid := int32(w.terms.push(term{text: text, runes: int32(utf8.RuneCountInString(text)), owner: ix.epoch}, ix.epoch))
+	w.termIDs.Store(text, tid)
 	ix.vocabAdd(tid)
 	return tid
 }
 
 func (ix *Index) removeLocked(slot int32) {
-	d := &ix.docs[slot]
-	d.live = false
+	w := &ix.w
+	e := ix.epoch
+	d := &w.docs[slot]
+	*w.dead.set(int(slot>>6), e) |= 1 << (uint32(slot) & 63)
 	delete(ix.ids, d.id)
-	ix.live--
-	ix.totalLen.add(-d.length)
-	if ix.live == 0 {
-		ix.totalLen = lengthSum{} // no drift carried into the next records
+	w.live--
+	w.totalLen.add(-d.length)
+	if w.live == 0 {
+		w.totalLen = lengthSum{} // no drift carried into the next records
 	}
-	g := &ix.groups[d.group]
+	g := w.groups.set(int(d.group), e)
 	g.live--
 	g.totalLen.add(-d.length)
 	if g.live == 0 {
-		// Every list of the group emptied with its last record below,
+		// Every list of the group empties with its last record below,
 		// so nothing refers to the id any more.
-		delete(ix.groupIDs, g.name)
+		ix.groupIDsToWrite()
+		delete(w.groupIDs, g.name)
 		*g = group{}
 		ix.freeGroups = append(ix.freeGroups, d.group)
 	}
 	for _, tid := range d.terms {
-		t := &ix.terms[tid]
+		t := ix.termToWrite(tid)
 		t.df--
+		if t.df == 0 {
+			w.liveTerms--
+		}
 		i, _ := t.find(d.group)
 		l := &t.lists[i].postings
 		l.dead++
 		switch {
-		case t.df == 0:
-			ix.vocabRemove(tid)
-			delete(ix.termIDs, t.text)
-			ix.terms[tid] = term{}
-			ix.freeTerms = append(ix.freeTerms, tid)
 		case l.docFreq() == 0:
 			t.lists = slices.Delete(t.lists, i, i+1)
 		case l.dead >= 8 && l.dead*2 > len(l.slots):
-			ix.compactList(l, nil)
+			*l = w.compacted(l, nil)
 		}
 	}
-	d.terms = nil
-	d.weights = nil
 	ix.deadSlots++
-	if ix.deadSlots > 1024 && ix.deadSlots > ix.live {
-		ix.renumber()
+	deadTerms := w.terms.n - w.liveTerms
+	switch {
+	case ix.deadSlots > 1024 && ix.deadSlots > w.live:
+		ix.rebuild(deadTerms > 1024 && deadTerms > w.liveTerms)
+	case deadTerms > 1024 && deadTerms > w.liveTerms:
+		ix.rebuild(true)
 	}
 }
 
-// compactList drops a list's dead entries, renaming slots with renum when
-// it is not nil.
-func (ix *Index) compactList(l *postings, renum []int32) {
+// compacted returns a list without its dead entries, renaming slots with
+// renum when it is not nil. It writes new arrays.
+func (s *state) compacted(l *postings, renum []int32) postings {
 	out := postings{
 		slots: make([]int32, 0, l.docFreq()),
 		tf:    make([]float32, 0, l.docFreq()),
 		ends:  make([]uint32, 0, l.docFreq()),
 	}
-	for i, s := range l.slots {
-		if !ix.docs[s].live {
+	for i, slot := range l.slots {
+		if s.isDead(slot) {
 			continue
 		}
 		start := uint32(0)
@@ -620,34 +668,85 @@ func (ix *Index) compactList(l *postings, renum []int32) {
 			start = l.ends[i-1]
 		}
 		if renum != nil {
-			s = renum[s]
+			slot = renum[slot]
 		}
-		out.slots = append(out.slots, s)
+		out.slots = append(out.slots, slot)
 		out.tf = append(out.tf, l.tf[i])
 		out.pos = append(out.pos, l.pos[start:l.ends[i]]...)
 		out.ends = append(out.ends, uint32(len(out.pos)))
 	}
-	*l = out
+	return out
 }
 
-// renumber gives the live records consecutive slots, in their current
-// order, so the per-search arrays stay the size of the index.
-func (ix *Index) renumber() {
-	renum := make([]int32, len(ix.docs))
-	docs := make([]doc, 0, ix.live)
-	for s, d := range ix.docs {
-		if d.live {
+// rebuild gives the live records consecutive slots, in their current
+// order, so the per-search arrays stay the size of the index, and with
+// dropTerms gives the terms some record holds consecutive ids, dropping
+// the others from the vocabulary. It writes a new state; the states
+// searches hold keep theirs.
+func (ix *Index) rebuild(dropTerms bool) {
+	w := &ix.w
+	e := ix.epoch
+	renum := make([]int32, len(w.docs))
+	docs := make([]doc, 0, w.live)
+	for s := range w.docs {
+		if !w.isDead(int32(s)) {
 			renum[s] = int32(len(docs))
-			ix.ids[d.id] = int32(len(docs))
-			docs = append(docs, d)
+			ix.ids[w.docs[s].id] = int32(len(docs))
+			docs = append(docs, w.docs[s])
 		}
 	}
-	for tid := range ix.terms {
-		t := &ix.terms[tid]
+	var terms paged[term]
+	terms.epoch = e
+	compactLists := func(t *term) []groupList {
+		lists := make([]groupList, len(t.lists))
 		for i := range t.lists {
-			ix.compactList(&t.lists[i].postings, renum)
+			lists[i] = groupList{group: t.lists[i].group, postings: w.compacted(&t.lists[i].postings, renum)}
+		}
+		return lists
+	}
+	if dropTerms {
+		termIDs := &sync.Map{}
+		retid := make([]int32, w.terms.n)
+		w.vocab, w.vocabEpoch = map[int]bucket{}, e
+		for tid := range w.terms.n {
+			t := w.terms.at(tid)
+			if t.df == 0 {
+				continue
+			}
+			nt := term{text: t.text, runes: t.runes, df: t.df, lists: compactLists(t), owner: e}
+			retid[tid] = int32(terms.push(nt, e))
+			termIDs.Store(t.text, retid[tid])
+		}
+		// The term ids of a record are the writer's alone: no search
+		// reads them, so they are renamed in place.
+		for i := range docs {
+			for j, tid := range docs[i].terms {
+				docs[i].terms[j] = retid[tid]
+			}
+		}
+		w.terms, w.termIDs = terms, termIDs
+		for tid := range terms.n {
+			ix.vocabAdd(int32(tid))
+		}
+	} else {
+		for tid := range w.terms.n {
+			t := *w.terms.at(tid)
+			t.lists, t.owner = compactLists(&t), e
+			terms.push(t, e)
+		}
+		w.terms = terms
+	}
+	var dead paged[uint64]
+	dead.epoch = e
+	for range (len(docs) + 63) / 64 {
+		dead.push(0, e)
+	}
+	w.docs, w.dead = docs, dead
+	w.liveTerms = 0
+	for tid := range w.terms.n {
+		if w.terms.at(tid).df > 0 {
+			w.liveTerms++
 		}
 	}
-	ix.docs = docs
 	ix.deadSlots = 0
 }
