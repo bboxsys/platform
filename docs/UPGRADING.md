@@ -1,13 +1,14 @@
-# Upgrading to platform v0.40.0
+# Upgrading to platform v0.41.0
 
-This guide is for a product built on platform v0.39.0 that moves to
-platform v0.40.0, `github.com/bboxsys/store` v0.6.0 and `@bboxsys/ui`
-0.40.0: read [v0.40.0](#v0400). It is also for one built on v0.22.x, with
-store v0.3.0 and `@bboxsys/ui` 0.22: read [Before you
-start](#before-you-start) and [v0.39.0](#v0390) first, then v0.40.0.
+This guide is for a product built on platform v0.40.0 that moves to
+platform v0.41.0, `github.com/bboxsys/store` v0.7.0 and `@bboxsys/ui`
+0.41.0: read [v0.41.0](#v0410). One built on v0.39.0 reads
+[v0.40.0](#v0400) first. One built on v0.22.x, with store v0.3.0 and
+`@bboxsys/ui` 0.22, reads [Before you start](#before-you-start) and
+[v0.39.0](#v0390) first, then v0.40.0 and v0.41.0.
 
 Raise the store first, then the platform, then the kit. You can go from
-v0.22.x to v0.40.0 in one step: the releases between them need not be
+v0.22.x to v0.41.0 in one step: the releases between them need not be
 taken one at a time. The newest release comes first below. The earlier
 releases follow, then the kit, then what to look at when something
 breaks.
@@ -17,12 +18,98 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.41.0](#v0410)
 - [v0.40.0](#v0400)
 - [Before you start](#before-you-start)
 - [v0.39.0](#v0390)
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.41.0
+
+v0.41.0 needs store v0.7.0, retires the GET forms of the two sign-in
+authorize routes, keeps the usage totals on disk, and lets keyword
+searches and writes run without waiting for one another. Every exported
+name of v0.40.0 is kept. A product that implements `vector.Bulk` itself
+adds one method (item 3).
+
+```sh
+go get github.com/bboxsys/store@v0.7.0
+go get github.com/bboxsys/platform@v0.41.0
+go mod tidy
+npm install @bboxsys/ui@0.41.0
+```
+
+### What v0.41.0 refuses
+
+| v0.40.0 accepted | v0.41.0 | What to change |
+|---|---|---|
+| `GET /api/v1/oauth/google/authorize` and `GET /api/v1/oidc/{slug}/authorize` (deprecated in v0.40.0) | 410 with a JSON body, with or without `invite_token`; nothing is read; no longer in `admin/openapi.json` | Call `POST` with `{"invite_token", "return_to"}` and navigate to the `url` it answers (`googleAuthorize`, `oidcAuthorize`, `beginSignIn` in `@bboxsys/ui`; v0.40.0 item 8) |
+
+A Login URL an administrator copied from the identity provider tab
+before v0.41.0 (`.../api/v1/oidc/{slug}/authorize`) now shows that 410
+in the browser. Hand out the tab's new Login URL instead: the console's
+sign-in page, `{console}/login?sso={slug}`, which offers "Continue with
+single sign-on" for an enabled connection.
+
+### The first start of v0.41.0
+
+Two stores count their records once at the first start, then never
+again:
+
+- **`ai_usage.db` keeps its usage index on disk.** Each record's
+  transaction also writes its hourly aggregate, its run count and a key
+  under its instance. At the first open by v0.41.0 the store counts every
+  record once (one info line, `ai usage store: records counted into the
+  persisted index`, with counts; about 5 s at 100,000 records, about 45 s
+  at a million) and marks itself with `auv:index`. Until then a summary
+  or a filtered run count waits for it, at most two minutes. Later opens
+  read the aggregates (about 0.15 s for 30 days of a gateway). The store
+  grows by about a third (about 70 bytes a record, plus a few hundred
+  bytes per hour and combination). A record stored one at a time (the
+  NATS collector) commits about 1.5 KB more: about 3 ms instead of 1 ms.
+  Records written by v0.40.0 after v0.41.0 (a downgrade and back) are
+  counted at the next open.
+- **The usage recorder counts its stored records once.** Each
+  instance's `usage.Recorder` (the gateway's and every `ai/instance`
+  store) counts the records it holds into hour totals
+  (`ai_usage_hour:{hour}`, marked by `ai_usage_totals_version`): about
+  2 s at 100,000 records, 15 to 20 s at a million. Later starts read at
+  most the retention window's hour keys, about 20 ms. Going back to
+  v0.40.0 and forward again leaves the records v0.40.0 wrote in between
+  out of the heartbeat totals until they expire.
+
+### Checklist
+
+1. **Store v0.7.0.** `store.Options` gains `ValueLogFileSize`,
+   `MemTableSize` and `NumMemtables` (zero keeps Badger's defaults).
+   `CollectMetrics`' `NumKeys` also counts the store's writes still in
+   memory tables. `Backup` and `BackupCounted` write only the newest
+   version of each live key; backups from earlier versions still load.
+2. **Keyword index: searches and writes no longer wait for each other.**
+   `search/bm25` searches read a published state without a lock. A search
+   answers the index as it was when it began. `SearchOptions.Filter` no
+   longer runs under a lock and may call the index. Term ids are no
+   longer reused at once: a word no record holds stays in the vocabulary,
+   skipped, until a rebuild. `Has` waits for a write in progress. No API
+   change.
+3. **Vector index: a bulk load that stops, and `Normalize`.**
+   `vector.Bulk` gains `FinishContext(ctx) error`: the graph build checks
+   `ctx` between insertions and, once it ends, answers `ctx.Err()` and
+   leaves the index as `BeginBulk` found it. `Finish()` is unchanged. A
+   product that implements `vector.Bulk` itself (it is returned only by
+   `BeginBulk`) adds the method. `vector.Normalize(dst, src)` is the
+   normalization an index applies on insert.
+4. **Usage.** New: `usage.Put`, `usage.HourPrefix`,
+   `usage.TotalsVersionKey`, `(*Recorder).Write`, `(*Recorder).Flush`.
+   The gateway's spend counters are written by the recorder's writer, so
+   a call's end never waits on the store; the spend listing no longer
+   holds up a call's budget check.
+5. **Sign-in.** The console's login page offers single sign-on at
+   `/login?sso={slug}`; the identity provider tab's Login URL links to
+   it. The two GET authorize forms answer 410 (the table above).
+6. **Go.** CI builds with Go 1.27.x. `go.mod`'s `go` line is unchanged.
 
 ## v0.40.0
 

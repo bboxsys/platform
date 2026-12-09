@@ -405,7 +405,10 @@ through `AI().Turn` (`docs/AI.md` section 20).
 
 Route auth tiers (as registered in AddHandlers): unauthenticated --
 openapi.json, `/serviceendpoints/`, `/jwt/v1/accounts/*` (NATS account
-resolver), OAuth authorize/callback/config, invitation lookup and redeem
+resolver), OAuth and OIDC authorize (`POST`, the invitation and `return_to` in
+the body; the GET forms answer 410 since v0.41.0), OAuth callback and
+config,
+invitation lookup and redeem
 (`POST /api/v1/invitations/lookup` and `/redeem`, token in the body; the
 deprecated `GET /{invitation}` and `POST /{invitation}/accept`); Basic --
 `GET /api/v1/login`; Bearer -- roles, apitokens, accounts/me/apitokens
@@ -1886,9 +1889,9 @@ usage.UsageSubjectFor(instance, publicKey) // sys.ai.usage.{instance}.{publicKey
 usage.UsageSubject(instance)               // legacy sys.ai.usage.{instance}: refused by the collectors since v0.40.0
 usage.NewRecorder(usage.RecorderOptions{Instance, Service, Host, Version, Store, Publisher, Local,
     Retention, HeartbeatInterval, Provider, Model, Logger}) (*Recorder, error)  // implements ai.UsageSink
-(*Recorder).Start(); Close(); Records(ctx, since, limit); Totals()   // totals per UTC hour of the records, kept as RecordRun adds them; Start scans the store once without holding up RecordRun; a heartbeat reads no record; RecordRun does not wait on the store: a writer commits the records, several a commit, and Records answers once those recorded before it are stored
+(*Recorder).Start(); Close(); Records(ctx, since, limit); Totals(); Write(puts, done); Flush()   // totals per UTC hour of the records: in memory as RecordRun adds them, and in the store as ai_usage_hour:{hour} (usage.HourPrefix), which the writer updates in each record's transaction and which expire Retention after their hour; Start gets the retention window's hour keys one by one and reads no record; a store without ai_usage_totals_version (usage.TotalsVersionKey, written before v0.41.0) has its records counted into them once, with one line "usage: the stored records counted into the hour totals, once"; a heartbeat reads no record; RecordRun does not wait on the store: a writer commits the records, several a commit, and Records answers once those recorded before it are stored; Write hands a host's own keys (usage.Put) to the same writer, puts read under its commit lock and done called with the outcome; Flush waits for what was queued before it
 AIUsageStore: Runs(q) (records, total); RunsPage(q) (records, more); CountRuns(q); Summary(since, "field[,field...]") (up to 8 of instance, model, account, day, identity, alias, operation, provider, sender; ParseAIUsageGroups); Sessions(q); Instances() (rows only)
-// The store keeps in memory the run counts and the summary's hourly totals, filled by one walk at the open (`ai usage store: index filled`); until then the reads walk.
+// The store keeps the run counts and the summary's hourly totals in memory and on disk, written in each record's transaction (auh:{hour}:{digest}, auc:{expiry hour}:{digest}, aux:{instance digest}:{ULID}, the version key auv:index, rewritten with each transaction so its version marks the newest counted record). The open reads them back (`ai usage store: index filled`, keys and runs) and counts the records stored after that version without an aux key. A store written before v0.41.0 is counted once at its first open (`ai usage store: records counted into the persisted index`, records and counts). RunsPage filtered by an instance reads that instance's keys.
 
 // ai/mcp
 mcp.Handler(get func(*http.Request) ([]ai.Tool, error)) http.Handler  // stateless streamable HTTP
@@ -2130,9 +2133,25 @@ ix.StatsOf([]string{"a"}); ix.DocFreqIn(term, []string{"a"})       // Stats and 
   term, scored at `1/(1+edits)`. `Result.Expanded` lists the words added.
   The vocabulary is bucketed by length with a rune-mask prefilter; a
   lookup over 300,000 words takes well under a millisecond.
-- `Filter` is asked once per matching record, under the read lock, so it
-  must not call the index. Searches run in parallel; `Add` and `Remove`
-  wait for them, and `Add` tokenizes before it takes the lock.
+- `Filter` is asked once per matching record. A search reads the index
+  as it was after the last write that returned before the search began.
+  It takes that state with one atomic load and holds no lock while it
+  runs, so searches never wait for one another and `Add` and `Remove`
+  never wait for a search. Writers wait for one another, and `Add`
+  tokenizes before it takes the writer's lock. The first search after a
+  write publishes the writer's state, waiting at most for a write in
+  progress. The next write copies what it changes: pages of 64 terms,
+  groups or dead-set words, a term's per-group lists, and the maps of
+  group names and vocabulary buckets. A write after a search therefore
+  copies a few KiB per term it touches plus the term directory (8 bytes
+  per 64 terms), and a bulk load with no search between its writes copies
+  nothing. Records, posting arrays and vocabulary buckets are only
+  appended to; a compaction or a rebuild writes new ones.
+  `search/bm25/cow.go` explains this at its top.
+  `TestASearchReadsTheIndexAsItBegan` holds a search across replacements,
+  renumbering and dropped terms and compares it with an index of the
+  records it began with. `BenchmarkBehindACostlySearch` measures a write
+  and a typical search behind a costly one.
 - A record may name a `Group` ("" is a group like any other; at most
   `MaxGroups`, 65535, at once, and `Add` fails past it). A search with
   `Groups` set sees only those groups. The record count, average length,
@@ -2154,8 +2173,12 @@ ix.StatsOf([]string{"a"}); ix.DocFreqIn(term, []string{"a"})       // Stats and 
   bm25.EnglishStopWords)` drops PostgreSQL's English stop words and keeps
   their positions. There is no stemmer beyond plurals.
 - `Stats` and `DocFreq` are exact after every change. A removed record
-  leaves dead postings until its lists are half dead, and slots are
-  renumbered once dead records outnumber live ones. 100,000 records of 50
+  leaves dead postings until its lists are half dead, and slots are renumbered once dead records outnumber live ones. A word
+  no record holds any longer keeps its place in the vocabulary, and
+  searches and spelling variants skip it, until dead words pass 1,024 and
+  outnumber live ones; the index is then rebuilt with new term ids. A
+  rebuild holds the writer's lock while it runs, and a search that arrives
+  after a write it has not seen waits for it. 100,000 records of 50
   words take about a second to index and about 50 MB.
 
 ## 16. Vector search (ai/vector)
@@ -2174,16 +2197,24 @@ err = ix.AddBatch(ids, vecs)          // all or none; a large batch builds the g
 b, err := vector.BeginBulk(ix, n)     // an empty index; n sizes its arrays (0 is fine)
 err = b.Append(id, buf)               // normalizes buf in place and copies it once; buf is yours again
 err = b.Finish()                      // builds the graph once; vector.ErrBulk if the index was written meanwhile
+err = b.FinishContext(ctx)            // Finish that stops between the graph's insertions; ctx.Err(), the index as BeginBulk found it
 ix.Remove(id)                         // a tombstone in the graph until the next rebuild
 hits, err := ix.Search(query, 10, inScope) // []Hit{ID, Score}, best first; filter may be nil
 ix.Len(); ix.Dim(); ix.Stats()        // Kind, Len, Tombstones, Graph, Levels, Rebuilds, Bytes, ...
 err = ix.Save(w, seq)                 // seq: the caller's change-log number the snapshot covers
 ix, seq, err := vector.Load(r, opts)  // errors.Is(err, vector.ErrSnapshot): rebuild from your records
 vector.NewExact(opts)                 // the brute-force scan, and the yardstick for recall
+err = vector.Normalize(dst, src)      // the normalization an index applies on insert; dst may be src
 ```
 
 - Vectors are normalized on insert, so the score is the dot product,
   between -1 and 1. A zero, NaN or infinite vector is refused.
+  `vector.Normalize(dst, src)` is that normalization, for a caller that
+  holds the vectors elsewhere and orders candidates exactly (a rescoring
+  pass after an int8 search): the dot product of two `Normalize`'d
+  vectors is the score a float32 index gives them. A `dst` of another
+  length is `ErrDim`, a vector that cannot be normalized `ErrVector`, and
+  `dst` is untouched then.
 - `HNSW` keeps no graph below `ExactBelow` live vectors and scans, which
   at that size is exact and faster. It builds the graph when the index
   reaches `ExactBelow` and drops it under half of it; negative always
@@ -2209,7 +2240,13 @@ vector.NewExact(opts)                 // the brute-force scan, and the yardstick
   found its id, a `Rebuild`, or another Bulk's `Finish`. This holds even
   when those writes left the index empty again, and the index then keeps
   what those writes left. A `Bulk` dropped without `Finish` changes
-  nothing. `AddBatch` needs every vector held first and makes a
+  nothing. `FinishContext(ctx)` is `Finish` that checks `ctx`
+  before the build and between the graph's insertions; once `ctx` ends it
+  answers `ctx.Err()` and the index stays as `BeginBulk` found it (empty,
+  its write count and its random source unchanged, so a new `BeginBulk`
+  succeeds and a seeded index builds the same graph). The `Bulk` is done
+  after it either way. `Finish()` is `FinishContext(context.Background())`,
+  which costs no check. `AddBatch` needs every vector held first and makes a
   normalized copy of them all; use it for a batch already in memory.
   Never load with one `Add` at a time. `Seed` builds on one goroutine so the same
   writes give the same graph; it is for tests.
@@ -2888,11 +2925,17 @@ monthly_usd = "50"
   static one, then the default. A static budget replaces the default as a
   whole.
 - **Spend.** `budgetCharge` adds a call's cost in micros to
-  `gateway_spend:{identity}:d:{YYYY-MM-DD}` and `...:m:{YYYY-MM}` under one
-  mutex (one process writes the store). An identity's first charge of a
+  `gateway_spend:{identity}:d:{YYYY-MM-DD}` and `...:m:{YYYY-MM}` under the server's lock in memory, reading from the store any counter it
+  does not hold. It then hands their write to the usage recorder's writer
+  (`usage.Recorder.Write`), which commits the newest values with the
+  records it stores, so a call's end never waits on the store's commit.
+  The spend reads, the budget check, the listing (which scans the counters
+  outside the lock) and the balance estimate take a value not yet
+  committed before the store's; one whose write failed stays in memory
+  until the counter's next charge writes it. An identity's first charge of a
   day prunes its daily counters older than 40 days and monthly ones older
   than 13 months. A call made with a gateway key is charged to the
-  key's identity. The same transaction adds the cost to
+  key's identity. The same write adds the cost to
   `gateway_upstream_spend:{upstream}:m:{YYYY-MM}`, the counter of the
   upstream that served the call. It is written also for a caller without
   an identity, and pruned after 13 months. The balance estimate reads that

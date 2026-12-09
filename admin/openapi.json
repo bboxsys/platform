@@ -5760,53 +5760,6 @@
       }
     },
     "/api/v1/oauth/google/authorize": {
-      "get": {
-        "operationId": "oauthAuthorize",
-        "x-ai-read-only": false,
-        "tags": [
-          "OAuth"
-        ],
-        "summary": "Start Google sign-in",
-        "parameters": [
-          {
-            "name": "invite_token",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            },
-            "description": "Ties the flow to an invitation"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "authorization_url": {
-                      "type": "string"
-                    },
-                    "state": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal server error (JSON-shaped body served as text/plain)"
-          },
-          "503": {
-            "description": "OAuth is not enabled (JSON-shaped body served as text/plain)"
-          }
-        },
-        "deprecated": true,
-        "description": "Deprecated: the invitation token rides in the query string. Use POST; this form answers 410 from v0.41.0."
-      },
       "post": {
         "operationId": "oauthStartAuthorize",
         "tags": [
@@ -11867,56 +11820,6 @@
       }
     },
     "/api/v1/oidc/{slug}/authorize": {
-      "get": {
-        "operationId": "oidcAuthorize",
-        "x-ai-read-only": false,
-        "tags": [
-          "Auth"
-        ],
-        "summary": "Start OIDC sign-in",
-        "description": "A browser redirect: 302 to the identity provider's authorize URL for an enabled connection. Deprecated: the invitation token rides in the query string and the browser's history. Use POST; this form answers 410 from v0.41.0.",
-        "parameters": [
-          {
-            "name": "slug",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "The connection's login slug"
-          },
-          {
-            "name": "invite_token",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            },
-            "description": "Ties the flow to an invitation"
-          },
-          {
-            "name": "return_to",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            },
-            "description": "Same-origin path to return to"
-          }
-        ],
-        "responses": {
-          "302": {
-            "description": "Redirect to the identity provider"
-          },
-          "404": {
-            "description": "Unknown or disabled connection"
-          },
-          "500": {
-            "description": "Internal server error (JSON-shaped body served as text/plain)"
-          }
-        },
-        "deprecated": true
-      },
       "post": {
         "operationId": "oidcStartAuthorize",
         "tags": [
