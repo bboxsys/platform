@@ -291,8 +291,8 @@ func copyAnswerHeaders(dst, src http.Header) {
 }
 
 // relay passes a 200 answer to the caller and meters it. A stream
-// (text/event-stream) goes line by line (relayStream). A call that ends
-// without its usage is charged an estimate (estimate.go).
+// (text/event-stream) goes line by line (relayStream). A call that ends,
+// complete or not, without its usage is charged an estimate (estimate.go).
 func (s *Server) relay(w http.ResponseWriter, r *http.Request, c *call, a Alias, resp *http.Response, st *sendState, m meter) {
 	defer resp.Body.Close()
 	defer st.end()
@@ -304,7 +304,9 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request, c *call, a Alias,
 			// The upstream's own cost: its rate prices an estimate of
 			// this alias later.
 			s.rates.note(c.served, cost, t.total())
-		case c.outcome != "" && !m.final():
+		case !m.final() && (c.outcome != "" || m.complete()):
+			// Cut short, or complete without the usage: content went to
+			// the caller either way.
 			t, cost = s.estimate(c, a, t, m.contentBytes())
 			reported, c.estimated = true, true
 		}

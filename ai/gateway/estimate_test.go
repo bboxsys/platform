@@ -200,3 +200,52 @@ func TestACanceledChatWithAPictureIsChargedThePicture(t *testing.T) {
 	require.True(t, rec.Estimated)
 	assert.EqualValues(t, ceilDiv(int64(len(head)+len(tail)), 4)+estimateImageTokens, rec.Usage.InputTokens)
 }
+
+// A messages stream or a chat answer that completes without reporting its
+// usage is estimated, as a call cut short is, and marked so: content was
+// relayed, so it is not recorded as free.
+func TestACompleteAnswerWithoutUsageIsEstimated(t *testing.T) {
+	f, ant, or := passFixture(t)
+	content := strings.Repeat("w", 700)
+	ant.set(func(w http.ResponseWriter, r *http.Request, n int) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{}}\n\n")
+		_, _ = io.WriteString(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+		_, _ = io.WriteString(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\""+content+"\"}}\n\n")
+		_, _ = io.WriteString(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+		_, _ = io.WriteString(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	})
+	body := `{"model":"smart","max_tokens":100,"stream":true,"messages":[{"role":"user","content":"hello"}]}`
+	resp, _ := f.post(t, f.admin, "/v1/messages", body, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	f.waitUsage(t, 1)
+	rec := f.usage.last(t)
+	assert.True(t, rec.Estimated)
+	assert.Empty(t, rec.Error)
+	assert.EqualValues(t, ceilDiv(int64(len(content)), estimateBytesPerToken), rec.Usage.OutputTokens)
+	assert.Positive(t, rec.Usage.InputTokens)
+	assert.Positive(t, rec.Usage.CostMicros)
+
+	or.set(func(w http.ResponseWriter, r *http.Request, n int) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"`+content+`"},"finish_reason":"stop"}]}`)
+	})
+	resp, _ = f.post(t, f.admin, "/v1/chat/completions", `{"model":"fast-cheap","messages":[{"role":"user","content":"hello"}]}`, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	f.waitUsage(t, 2)
+	rec = f.usage.last(t)
+	assert.True(t, rec.Estimated)
+	assert.Positive(t, rec.Usage.InputTokens)
+
+	// A complete answer with its usage is the upstream's own.
+	ant.set(func(w http.ResponseWriter, r *http.Request, n int) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"type":"message","content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":10,"output_tokens":5}}`)
+	})
+	resp, _ = f.post(t, f.admin, "/v1/messages", `{"model":"smart","max_tokens":100,"messages":[{"role":"user","content":"hello"}]}`, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	f.waitUsage(t, 3)
+	rec = f.usage.last(t)
+	assert.False(t, rec.Estimated)
+	assert.EqualValues(t, 5, rec.Usage.OutputTokens)
+}
