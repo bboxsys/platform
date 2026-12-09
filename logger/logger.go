@@ -159,6 +159,13 @@ func (sr *statusRecorder) Flush() {
 	}
 }
 
+// Unwrap gives http.ResponseController the writer underneath, so a handler
+// behind the access log can still set its connection's read and write
+// deadlines.
+func (sr *statusRecorder) Unwrap() http.ResponseWriter {
+	return sr.ResponseWriter
+}
+
 func (sr *statusRecorder) Write(b []byte) (int, error) {
 	if sr.status == 0 {
 		sr.status = http.StatusOK
