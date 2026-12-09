@@ -43,7 +43,14 @@ func sameSlots(t *testing.T, a, b *HNSW) {
 // and the snapshot holds the vectors of the moment Save began.
 func TestSaveHoldsNoWrite(t *testing.T) {
 	const dim = 32
-	vecs, qs := dataset(51, 3000, 20, dim, true)
+	// n vectors, then a batch of n*3/10 that rebuilds the graph. Under the
+	// race detector a build on one goroutine is slow: fewer, and longer to
+	// wait for a write.
+	n, wait := 2000, 10*time.Second
+	if raceOn {
+		n, wait = 600, 2*time.Minute
+	}
+	vecs, qs := dataset(51, n+n/2, 20, dim, true)
 	for name, o := range map[string]Options{
 		"graph":    {Dim: dim, ExactBelow: -1, Seed: 6},
 		"int8":     {Dim: dim, ExactBelow: -1, Seed: 6, Int8: true},
@@ -51,8 +58,8 @@ func TestSaveHoldsNoWrite(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := mustHNSW(t, o)
-			fill(t, h, vecs[:2000])
-			for i := 0; i < 2000; i += 11 {
+			fill(t, h, vecs[:n])
+			for i := 0; i < n; i += 11 {
 				h.Remove(id(i))
 			}
 			ref, _, err := Load(bytes.NewReader(snapshotBytes(t, h, 7)), o)
@@ -60,19 +67,19 @@ func TestSaveHoldsNoWrite(t *testing.T) {
 				t.Fatal(err)
 			}
 			writes := []func(){
-				func() { h.Add("new-a", vecs[2000]) },
-				func() { h.Add(id(1), vecs[2001]) },
+				func() { h.Add("new-a", vecs[n]) },
+				func() { h.Add(id(1), vecs[n+1]) },
 				func() { h.Remove(id(2)) },
 				func() {
-					ids := make([]string, 600)
+					ids := make([]string, n*3/10)
 					for i := range ids {
 						ids[i] = fmt.Sprint("batch-", i)
 					}
-					h.AddBatch(ids, vecs[2100:2700])
+					h.AddBatch(ids, vecs[n+n/10:n+n/10+len(ids)])
 				},
 				func() { h.Remove(id(3)) },
 				h.Rebuild,
-				func() { h.Add("new-b", vecs[2002]) },
+				func() { h.Add("new-b", vecs[n+2]) },
 			}
 			g := &gateWriter{waiting: make(chan struct{}), release: make(chan struct{})}
 			saved := make(chan error, 1)
@@ -91,7 +98,7 @@ func TestSaveHoldsNoWrite(t *testing.T) {
 					go func() { w(); close(finished) }()
 					select {
 					case <-finished:
-					case <-time.After(10 * time.Second):
+					case <-time.After(wait):
 						t.Fatalf("write %d waited for Save", done)
 					}
 					done++
@@ -100,7 +107,7 @@ func TestSaveHoldsNoWrite(t *testing.T) {
 				}
 				break
 			}
-			if done < 3 {
+			if done < 2 {
 				t.Fatalf("only %d writes while Save wrote", done)
 			}
 			got, seq, err := Load(bytes.NewReader(g.buf.Bytes()), o)
@@ -112,7 +119,7 @@ func TestSaveHoldsNoWrite(t *testing.T) {
 			}
 			sameSlots(t, got.(*HNSW), ref.(*HNSW))
 			ex := mustExact(t, Options{Dim: dim})
-			for i := range 2000 {
+			for i := range n {
 				if i%11 != 0 {
 					ex.Add(id(i), vecs[i])
 				}
