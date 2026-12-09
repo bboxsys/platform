@@ -24,6 +24,7 @@ import (
 
 	"github.com/bboxsys/platform/admin/email"
 	"github.com/bboxsys/platform/ai/instance"
+	"github.com/bboxsys/platform/clientip"
 	"github.com/bboxsys/platform/logger"
 	"github.com/bboxsys/platform/pki"
 	"github.com/bboxsys/platform/server"
@@ -2755,29 +2756,10 @@ func getEmailPassword(r *http.Request) (string, string, error) {
 	return pair[0], pair[1], nil
 }
 
-// getClientIP returns the client IP for a request. A multi-hop
-// X-Forwarded-For value ("client, proxy1, proxy2") is parsed by taking the
-// left-most (originating client) entry that parses, rather than failing to
-// parse the whole string. Falls back to the connection RemoteAddr.
+// getClientIP returns the client address of a request: clientip.FromRequest,
+// which believes X-Forwarded-For only from the trusted proxies.
 func getClientIP(r *http.Request) net.IP {
-	if xff := r.Header.Get("x-forwarded-for"); xff != "" {
-		for _, part := range strings.Split(xff, ",") {
-			if ip := net.ParseIP(strings.TrimSpace(part)); ip != nil {
-				return ip
-			}
-		}
-	}
-	if r.RemoteAddr != "" {
-		ip, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil {
-			if parsed := net.ParseIP(r.RemoteAddr); parsed != nil {
-				return parsed
-			}
-			return net.ParseIP("0.0.0.0")
-		}
-		return net.ParseIP(ip)
-	}
-	return net.ParseIP("0.0.0.0")
+	return clientip.FromRequest(r)
 }
 
 // getClientIPs returns both the raw IP and the IPv4 string for a request.

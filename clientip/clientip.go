@@ -4,21 +4,53 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
+	"sync/atomic"
 )
 
-// trustForwardedFor controls whether the X-Forwarded-For header is honored.
-// It must only be enabled when the service sits behind a trusted proxy that
-// sets the header (for example a Cloudflare tunnel); otherwise any client can
-// spoof the header and forge the IP recorded in audit and lockout records.
-// It defaults to true to match the standard reverse-proxy deployment; set it
-// to false with SetTrustForwardedFor for direct-to-origin deployments.
-var trustForwardedFor = true
+// trustedProxies are the networks whose X-Forwarded-For is believed. None
+// by default: the address is the connection's peer.
+var trustedProxies atomic.Pointer[[]netip.Prefix]
 
-// SetTrustForwardedFor configures whether X-Forwarded-For is trusted. Call
-// this at startup based on deployment topology.
-func SetTrustForwardedFor(trust bool) {
-	trustForwardedFor = trust
+// SetTrustedProxies sets, for the whole process, the networks of the proxies
+// in front of its servers. A request whose peer is in one of them is taken
+// from the X-Forwarded-For entries those proxies appended; nil or empty
+// trusts none. Call it at start, before the servers take requests.
+func SetTrustedProxies(prefixes []netip.Prefix) {
+	cleaned := make([]netip.Prefix, 0, len(prefixes))
+	for _, p := range prefixes {
+		if p.IsValid() {
+			cleaned = append(cleaned, netip.PrefixFrom(p.Addr().Unmap(), unmappedBits(p)).Masked())
+		}
+	}
+	trustedProxies.Store(&cleaned)
+}
+
+// unmappedBits is the prefix length of p once an IPv4-mapped address is
+// written as IPv4.
+func unmappedBits(p netip.Prefix) int {
+	if p.Addr().Is4In6() {
+		if b := p.Bits() - 96; b >= 0 {
+			return b
+		}
+		return 0
+	}
+	return p.Bits()
+}
+
+func trusted(a netip.Addr) bool {
+	list := trustedProxies.Load()
+	if list == nil {
+		return false
+	}
+	a = a.Unmap()
+	for _, p := range *list {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
 }
 
 type ClientIP struct {
@@ -36,34 +68,71 @@ func NewClientIP(component string) *ClientIP {
 	return &clientip
 }
 
-// FromRequest returns the client IP for r. When X-Forwarded-For is trusted and
-// present it uses the left-most (original client) entry of the header; a
-// multi-hop value such as "client, proxy1, proxy2" is parsed correctly rather
-// than failing to parse. Otherwise it falls back to the connection's RemoteAddr.
+// FromRequest returns the client address of r: the connection's peer,
+// unless the peer is a trusted proxy (SetTrustedProxies). Then the
+// X-Forwarded-For entries are walked from the right, the trusted ones
+// skipped, and the first one that is not trusted is the client; when every
+// entry is trusted, the left-most is. An entry that is not an address ends
+// the walk at the peer. A request bridged from NATS has no peer address.
 func FromRequest(r *http.Request) net.IP {
-	if trustForwardedFor {
-		if xff := r.Header.Get("x-forwarded-for"); xff != "" {
-			// The left-most entry is the originating client; the rest are
-			// proxies. Trim each candidate and return the first that parses.
-			for _, part := range strings.Split(xff, ",") {
-				if ip := net.ParseIP(strings.TrimSpace(part)); ip != nil {
-					return ip
-				}
-			}
+	peer, ok := peerAddr(r.RemoteAddr)
+	if !ok {
+		return peerFallback(r.RemoteAddr)
+	}
+	if !trusted(peer) {
+		return toIP(peer)
+	}
+	var entries []string
+	for _, v := range r.Header.Values("X-Forwarded-For") {
+		entries = append(entries, strings.Split(v, ",")...)
+	}
+	client := peer
+	for i := len(entries) - 1; i >= 0; i-- {
+		e := strings.TrimSpace(entries[i])
+		if e == "" {
+			continue
+		}
+		a, err := netip.ParseAddr(e)
+		if err != nil {
+			return toIP(peer)
+		}
+		client = a
+		if !trusted(a) {
+			break
 		}
 	}
-	if r.RemoteAddr != "" {
-		ip, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil {
-			// RemoteAddr may already be a bare IP with no port.
-			if parsed := net.ParseIP(r.RemoteAddr); parsed != nil {
-				return parsed
-			}
-			return net.ParseIP("0.0.0.0")
-		}
-		return net.ParseIP(ip)
+	return toIP(client)
+}
+
+// peerAddr parses RemoteAddr, "host:port" or a bare address.
+func peerAddr(remote string) (netip.Addr, bool) {
+	if remote == "" {
+		return netip.Addr{}, false
+	}
+	if ap, err := netip.ParseAddrPort(remote); err == nil {
+		return ap.Addr(), true
+	}
+	if a, err := netip.ParseAddr(remote); err == nil {
+		return a, true
+	}
+	return netip.Addr{}, false
+}
+
+// peerFallback is what FromRequest answered before for a RemoteAddr that is
+// not an address: nil for a host and port that are not one (a request
+// bridged from NATS), 0.0.0.0 for anything else.
+func peerFallback(remote string) net.IP {
+	if remote == "" {
+		return net.ParseIP("0.0.0.0")
+	}
+	if host, _, err := net.SplitHostPort(remote); err == nil {
+		return net.ParseIP(host)
 	}
 	return net.ParseIP("0.0.0.0")
+}
+
+func toIP(a netip.Addr) net.IP {
+	return net.ParseIP(a.WithZone("").String())
 }
 
 // FromRequestIPv4 extracts the IPv4 address from the request as a string.
