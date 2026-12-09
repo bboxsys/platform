@@ -1253,6 +1253,18 @@ func (adminServer *AdminServer) DeleteAccount(w http.ResponseWriter, r *http.Req
 		writeErrorJSON(w, http.StatusConflict, "the "+owned+" account cannot be deleted: the platform depends on it")
 		return
 	}
+	// Only an account on record is deleted: its data is everything under
+	// its ID, so an ID that names no account deletes nothing.
+	exists, err := adminServer.st.AccountExists(accountID)
+	if err != nil {
+		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
+		adminServer.Logger.ErrorE().Err(err).Msg("error reading account")
+		return
+	}
+	if !exists {
+		writeErrorJSON(w, http.StatusNotFound, "account not found")
+		return
+	}
 	// Capture the name before deletion so the notification can carry it.
 	var accountName string
 	if a, err := adminServer.st.GetAccountByID(accountID); err == nil {
@@ -1268,7 +1280,7 @@ func (adminServer *AdminServer) DeleteAccount(w http.ResponseWriter, r *http.Req
 	}
 	adminServer.auth.RemoveTrustedAccount(accountID)
 	adminServer.revokeDeletedAccount(accountID)
-	err := adminServer.st.DeleteAccount(accountID)
+	err = adminServer.st.DeleteAccount(accountID)
 	if err != nil {
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		adminServer.Logger.ErrorE().Err(err).Msg("error deleting account")

@@ -123,3 +123,35 @@ func TestDeleteAccountDataLeavesOtherAccounts(t *testing.T) {
 	assert.ErrorIs(t, st.DeleteAccountData(""), errInvalidScope)
 	assert.ErrorIs(t, st.DeleteAccountData("A:B"), errInvalidScope)
 }
+
+// TestDeleteAccountOfNoAccount: an account's data is everything under its
+// ID, so an ID that names no account answers 404 and deletes nothing, the
+// IDs that are prefixes of unscoped records included.
+func TestDeleteAccountOfNoAccount(t *testing.T) {
+	for _, id := range []string{"account", "operator", "user_email_index"} {
+		t.Run(id, func(t *testing.T) {
+			f := newVaultFixture(t)
+			st := f.as.Store()
+			before, err := st.GetAccounts()
+			require.NoError(t, err)
+			operators, err := st.GetOperators()
+			require.NoError(t, err)
+			_, _, err = st.GetUserByEmail(f.tenantAdmin.user.Email)
+			require.NoError(t, err)
+
+			r := f.as_(f.super, f.adminAccount, "DELETE", "/api/v1/accounts/"+id, nil, t)
+			assert.Equal(t, http.StatusNotFound, r.status, "deleting %q, which is no account", id)
+
+			after, err := st.GetAccounts()
+			require.NoError(t, err)
+			assert.Len(t, *after, len(*before), "account records were deleted")
+			_, err = st.GetAccountByID(f.adminAccount)
+			assert.NoError(t, err, "the admin account's record is gone")
+			ops, err := st.GetOperators()
+			require.NoError(t, err)
+			assert.Len(t, *ops, len(*operators), "operator records were deleted")
+			_, _, err = st.GetUserByEmail(f.tenantAdmin.user.Email)
+			assert.NoError(t, err, "the e-mail index of another account was deleted")
+		})
+	}
+}

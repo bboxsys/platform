@@ -762,6 +762,23 @@ func (s *Store) GetAccountPublicKey(id string) (string, error) {
 	}
 	return kp.PublicKey()
 }
+
+// AccountExists answers whether accountID names an account on record. An
+// ID that could not be one (empty, or holding ':') names none.
+func (s *Store) AccountExists(accountID string) (bool, error) {
+	if accountID == "" || strings.Contains(accountID, ":") {
+		return false, nil
+	}
+	err := s.View(func(tx *store.Tx) error {
+		_, err := tx.Get(accountKeyPrefix + accountID)
+		return err
+	})
+	if errors.Is(err, badger.ErrKeyNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func (s *Store) DeleteAccount(accountID string) error {
 	return s.DeleteOneByKey(fmt.Sprintf("account:%s", accountID))
 }
