@@ -1,4 +1,4 @@
-import { attachmentFilename, createAssistantClient, googleAuthorize, oidcAuthorize, request, requestText, streamEvents, type RequestAuth, type RequestOptions } from '@bboxsys/ui'
+import { attachmentFilename, createAssistantClient, googleAuthorize, oidcAuthorize, request, requestText, streamEvents, usageGroupParam, type RequestAuth, type RequestOptions } from '@bboxsys/ui'
 import { adminBase, useSessionStore } from '@/stores/session'
 import type {
   Account, AccountConfig, AccountStats, Activity, Agent, AgentConfiguration, AgentConfigurationOptions, AICredentialCheck, AIModelsInput, AIModelsResult, AICredentialKind, AIDocument, AIEvent,
@@ -328,8 +328,10 @@ export const aiApi = {
   usage: {
     instances: () => call<AIInstanceSummary[]>('/api/v1/ai/usage/instances'),
     runs: (q: AIUsageRunsQuery = {}) => call<AIUsageRunsPage>('/api/v1/ai/usage/runs', { query: { ...q } }),
-    summary: (since?: string, group?: AIUsageGroupBy) =>
-      call<AIUsageGroup[]>('/api/v1/ai/usage/summary', { query: { since, group } }),
+    // group is one field or up to eight, each once; foldUsageGroups turns
+    // a read grouped by several into the rows of each.
+    summary: (since?: string, group?: AIUsageGroupBy | AIUsageGroupBy[]) =>
+      call<AIUsageGroup[]>('/api/v1/ai/usage/summary', { query: { since, group: group === undefined ? undefined : usageGroupParam(group) } }),
     // Model gateway spend per client session, newest last call first, at
     // most 200.
     sessions: (since?: string, identity?: string) =>

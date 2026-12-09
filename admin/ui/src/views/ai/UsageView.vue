@@ -4,8 +4,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { watchDebounced } from '@vueuse/core'
 import { ActivityIcon, AlertTriangleIcon, ArrowDownToLineIcon, ArrowUpFromLineIcon, CircleDollarSignIcon, DatabaseIcon, RefreshCwIcon, XIcon } from '@lucide/vue'
 import { aiApi } from '@/api/admin'
-import { useAsync, usePolling, errorMessage } from '@bboxsys/ui'
-import type { AIInstanceSummary, AIUsageGroup, AIUsageRecord, AIUsageSession, AIUsageTotals } from '@bboxsys/ui'
+import { foldUsageGroups, sumUsageGroups, useAsync, usePolling, errorMessage } from '@bboxsys/ui'
+import type { AIInstanceSummary, AIUsageGroup, AIUsageGroupBy, AIUsageRecord, AIUsageSession, AIUsageTotals } from '@bboxsys/ui'
 import { fmtDateTime, fmtInt, fmtRelative, shortKey } from '@bboxsys/ui'
 import { AppNotice, DataTable, MetricTile, PageHeader, PageTabs, StatusBadge, TermList, type Column } from '@bboxsys/ui'
 import { Badge } from '@/components/ui/badge'
@@ -31,10 +31,15 @@ function since(): string {
 }
 
 const instances = useAsync(() => aiApi.usage.instances(), [] as AIInstanceSummary[])
-const byInstance = useAsync(() => aiApi.usage.summary(since(), 'instance'), [] as AIUsageGroup[])
-const byModel = useAsync(() => aiApi.usage.summary(since(), 'model'), [] as AIUsageGroup[])
-const byIdentity = useAsync(() => aiApi.usage.summary(since(), 'identity'), [] as AIUsageGroup[])
-const byAlias = useAsync(() => aiApi.usage.summary(since(), 'alias'), [] as AIUsageGroup[])
+// One summary read grouped by every field a tab shows, folded per field on
+// the page: the rows of each tab add up to the same totals as a read
+// grouped by that field alone.
+const GROUP_FIELDS: AIUsageGroupBy[] = ['instance', 'model', 'identity', 'alias']
+const grouped = useAsync(() => aiApi.usage.summary(since(), GROUP_FIELDS), [] as AIUsageGroup[])
+const byModel = computed(() => foldUsageGroups(grouped.data.value, 'model'))
+const byIdentity = computed(() => foldUsageGroups(grouped.data.value, 'identity'))
+const byAlias = computed(() => foldUsageGroups(grouped.data.value, 'alias'))
+const groupsLoading = computed(() => grouped.loading.value && !grouped.data.value.length)
 const sessions = useAsync(() => aiApi.usage.sessions(since()), [] as AIUsageSession[])
 
 // Runs, identities and sessions name identities as stored. One request
@@ -44,7 +49,7 @@ const names = useIdentityNames()
 
 function nameIdentities() {
   return names.resolve([
-    ...byIdentity.data.value.map(g => g.key),
+    ...byIdentity.value.map(g => g.key),
     ...sessions.data.value.map(s => s.identity),
     ...runs.value.map(r => r.user_id),
     // The publishing identity of what arrived over NATS (the collector's
@@ -71,32 +76,15 @@ const tab = computed<Tab>({
 const tabItems = computed(() => [
   { value: 'instances', label: 'Instances', count: instances.data.value.length },
   { value: 'runs', label: 'Runs' },
-  { value: 'models', label: 'Models', count: byModel.data.value.length },
-  { value: 'identities', label: 'Identities', count: byIdentity.data.value.length },
+  { value: 'models', label: 'Models', count: byModel.value.length },
+  { value: 'identities', label: 'Identities', count: byIdentity.value.length },
   { value: 'aliases', label: 'Gateway aliases', count: aliasRows.value.length },
   { value: 'sessions', label: 'Gateway sessions', count: sessions.data.value.length },
 ])
 
 // ---- Tiles ----------------------------------------------------------------
 
-const totals = computed<AIUsageTotals>(() => {
-  const t: AIUsageTotals = {
-    runs: 0, turns: 0, tool_calls: 0, errors: 0,
-    usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, cost_micros: 0 },
-  }
-  for (const g of byInstance.data.value) {
-    t.runs += g.totals.runs
-    t.turns += g.totals.turns
-    t.tool_calls += g.totals.tool_calls
-    t.errors += g.totals.errors
-    t.usage.input_tokens += g.totals.usage.input_tokens
-    t.usage.output_tokens += g.totals.usage.output_tokens
-    t.usage.cache_read_tokens += g.totals.usage.cache_read_tokens
-    t.usage.cache_write_tokens += g.totals.usage.cache_write_tokens
-    t.usage.cost_micros = (t.usage.cost_micros ?? 0) + (g.totals.usage.cost_micros ?? 0)
-  }
-  return t
-})
+const totals = computed<AIUsageTotals>(() => sumUsageGroups(grouped.data.value))
 
 // ---- Instances ------------------------------------------------------------
 
@@ -245,7 +233,7 @@ const identityColumns = groupColumns('Identity').map(c =>
   c.key === 'key' ? { ...c, value: (g: AIUsageGroup) => (g.key ? identityText(g.key) : '(none)') } : c)
 const aliasColumns = groupColumns('Alias')
 // Assistant runs have no alias; the aliases tab shows gateway calls only.
-const aliasRows = computed(() => byAlias.data.value.filter(g => g.key))
+const aliasRows = computed(() => byAlias.value.filter(g => g.key))
 
 const modelColumns: Column<AIUsageGroup>[] = [
   { key: 'key', label: 'Model', sortable: true, value: g => g.key || '(none)' },
@@ -321,7 +309,7 @@ const sessionFacts = computed<Fact[]>(() => {
 
 async function refresh() {
   const work: Promise<unknown>[] = [
-    instances.run(), byInstance.run(), byModel.run(), byIdentity.run(), byAlias.run(), sessions.run(),
+    instances.run(), grouped.run(), sessions.run(),
   ]
   if (tab.value === 'runs' || runsLoaded.value) work.push(reloadRuns())
   await Promise.all(work)
@@ -350,7 +338,7 @@ usePolling(() => { instances.run() }, 30_000, false)
       <MetricTile label="Cost" :value="fmtCost(totals.usage.cost_micros)" :icon="CircleDollarSignIcon" />
       <MetricTile label="Errors" :value="fmtInt(totals.errors)" :icon="AlertTriangleIcon" :rail="totals.errors ? 'bad' : 'default'" />
     </div>
-    <p v-if="byInstance.error.value" class="text-sm text-destructive">{{ byInstance.error.value }}</p>
+    <p v-if="grouped.error.value" class="text-sm text-destructive">{{ grouped.error.value }}</p>
 
     <PageTabs
       :tabs="tabItems" :model-value="tab" label="Usage views"
@@ -468,10 +456,10 @@ usePolling(() => { instances.run() }, 30_000, false)
     <DataTable
       v-else-if="tab === 'identities'"
       :columns="identityColumns"
-      :rows="byIdentity.data.value"
+      :rows="byIdentity"
       :row-key="g => g.key"
-      :loading="byIdentity.loading.value && !byIdentity.data.value.length"
-      :error="byIdentity.error.value"
+      :loading="groupsLoading"
+      :error="grouped.error.value"
       :empty-text="EMPTY"
       search-placeholder="Filter identities..."
       max-height="calc(100dvh - 22rem)"
@@ -494,8 +482,8 @@ usePolling(() => { instances.run() }, 30_000, false)
       :columns="aliasColumns"
       :rows="aliasRows"
       :row-key="g => g.key"
-      :loading="byAlias.loading.value && !byAlias.data.value.length"
-      :error="byAlias.error.value"
+      :loading="groupsLoading"
+      :error="grouped.error.value"
       empty-text="No model gateway call in the last 30 days."
       search-placeholder="Filter aliases..."
       max-height="calc(100dvh - 22rem)"
@@ -547,10 +535,10 @@ usePolling(() => { instances.run() }, 30_000, false)
     <DataTable
       v-else
       :columns="modelColumns"
-      :rows="byModel.data.value"
+      :rows="byModel"
       :row-key="g => g.key"
-      :loading="byModel.loading.value && !byModel.data.value.length"
-      :error="byModel.error.value"
+      :loading="groupsLoading"
+      :error="grouped.error.value"
       :empty-text="EMPTY"
       search-placeholder="Filter models..."
       max-height="calc(100dvh - 22rem)"
