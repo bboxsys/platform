@@ -33,7 +33,6 @@ type runCountShare struct {
 
 // runCounts is the counts. Its methods need AIUsageStore.mu.
 type runCounts struct {
-	ready  bool
 	ids    map[runCombo]int32
 	combos []runCombo
 	live   []int // per combo id
