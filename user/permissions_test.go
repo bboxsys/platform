@@ -283,7 +283,7 @@ func TestAgentSessionPublishSubjects(t *testing.T) {
 // subjects its permissions name; one without stays unrestricted.
 func TestOwnPublishSubjects(t *testing.T) {
 	const pk = "UOWNKEY"
-	want := []string{"sys.log.*." + pk, "sys.ai.usage.*." + pk, "sys.ai.heartbeat.*." + pk, "sys.log.agent"}
+	want := []string{"sys.log.*." + pk, "sys.ai.usage.*." + pk, "sys.ai.heartbeat.*." + pk}
 	if got := OwnPublishSubjects(pk); !slices.Equal(got, want) {
 		t.Fatalf("OwnPublishSubjects = %v, want %v", got, want)
 	}
@@ -321,11 +321,14 @@ func TestOwnPublishSubjects(t *testing.T) {
 	}
 	// An agent logs under its own name alone: sys.log.agent.{key}, never a
 	// service's name.
-	agentWant := []string{AgentLogSubject(pk), "sys.ai.usage.*." + pk, "sys.ai.heartbeat.*." + pk, "sys.log.agent"}
+	agentWant := []string{AgentLogSubject(pk), "sys.ai.usage.*." + pk, "sys.ai.heartbeat.*." + pk}
 	for _, s := range agentWant {
 		if !slices.Contains(out.PublishAllow, s) {
 			t.Fatalf("an agent session lacks %s: %v", s, out.PublishAllow)
 		}
+	}
+	if slices.Contains(out.PublishAllow, "sys.log.agent") {
+		t.Fatalf("an agent session publishes the legacy subject: %v", out.PublishAllow)
 	}
 	if slices.Contains(out.PublishAllow, "sys.log.*."+pk) {
 		t.Fatalf("an agent session logs under any name: %v", out.PublishAllow)

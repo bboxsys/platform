@@ -839,8 +839,8 @@ with JWT claims.
   everything else is denied, so always include the baseline. Every JWT
   with a publish allow list has its `sys.log.*` and `sys.ai.*` subjects
   replaced by `user.OwnPublishSubjects(publicKey)`: `sys.log.*.{pk}`,
-  `sys.ai.usage.*.{pk}`, `sys.ai.heartbeat.*.{pk}`, and in v0.39.0 also
-  `sys.log.agent` (`user.OwnPublishAllow`); an agent's session JWT
+  `sys.ai.usage.*.{pk}` and `sys.ai.heartbeat.*.{pk}`
+  (`user.OwnPublishAllow`; from v0.40.0 no longer `sys.log.agent`); an agent's session JWT
   logs under `sys.log.agent.{pk}` alone (`user.AgentLogSubject`), never a
   service's name. A user's JWT
   (`User.MintToken`, `UserBase.MintUserToken`: sign-in, `UserToken`, the

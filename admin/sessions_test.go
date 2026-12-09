@@ -480,11 +480,11 @@ func TestSessionSubjectsBoundToTheKeyOnNATS(t *testing.T) {
 			return ""
 		}
 	}
-	for _, s := range []string{"sys.log.agent." + a.PublicKey, "sys.ai.usage.model." + a.PublicKey, "sys.ai.heartbeat.model." + a.PublicKey, "sys.log.agent"} {
+	for _, s := range []string{"sys.log.agent." + a.PublicKey, "sys.ai.usage.model." + a.PublicKey, "sys.ai.heartbeat.model." + a.PublicKey} {
 		assert.Empty(t, publish(s), s)
 	}
 	// An agent logs under its own name alone, never a service's.
-	for _, s := range []string{"sys.log.files." + a.PublicKey, "sys.log.admin_server", "sys.log.gateway.UOTHERKEY", "sys.ai.usage.gateway", "sys.ai.usage.gateway.UOTHERKEY"} {
+	for _, s := range []string{"sys.log.agent", "sys.log.files." + a.PublicKey, "sys.log.admin_server", "sys.log.gateway.UOTHERKEY", "sys.ai.usage.gateway", "sys.ai.usage.gateway.UOTHERKEY"} {
 		assert.Contains(t, strings.ToLower(publish(s)), "permissions violation", s)
 	}
 }

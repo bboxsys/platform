@@ -61,9 +61,9 @@ func PermissionsFromClaims(claims *jwt.UserClaims) *NATSPermissions {
 }
 
 // APIMethods are the HTTP methods a service answers over NATS, in the
-// subject scheme api.{service}.{METHOD}.{resource} of package natsapi.
-// Kept here so the user package stays free of that import.
-var APIMethods = []string{"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD"}
+// subject scheme api.{service}.{METHOD}.{resource} of package natsapi: a
+// copy of natsapi.Methods.
+var APIMethods = append([]string(nil), natsapi.Methods...)
 
 // APIPublishSubjects returns the publish subjects that let an identity call
 // the named service's API over NATS with the given methods (all methods
@@ -93,14 +93,12 @@ func BaselinePublishSubjects() []string {
 // with the public key: sys.log.{service}.{publicKey},
 // sys.ai.usage.{instance}.{publicKey} and
 // sys.ai.heartbeat.{instance}.{publicKey} (packages logentry and ai/usage
-// write the same strings). Until v0.40.0 it also returns sys.log.agent,
-// the subject of a brian-agent that has renewed but is not upgraded yet.
+// write the same strings).
 func OwnPublishSubjects(publicKey string) []string {
 	return []string{
 		"sys.log.*." + publicKey,
 		"sys.ai.usage.*." + publicKey,
 		"sys.ai.heartbeat.*." + publicKey,
-		"sys.log.agent",
 	}
 }
 
