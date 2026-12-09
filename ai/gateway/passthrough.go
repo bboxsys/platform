@@ -451,6 +451,9 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request, op, rou
 		s.writeCallError(w, c, c.status, errInvalid, "the request body is not a JSON object")
 		return
 	}
+	if _, ok := s.checkModelKeys(w, c, raw); !ok {
+		return
+	}
 	alias, ok := s.pick(w, c, acc, head.Model, TypeMessages)
 	if !ok {
 		return
@@ -648,6 +651,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		s.writeCallError(w, c, c.status, errInvalid, "the request body is not the expected JSON")
 		return
 	}
+	keys, ok := s.checkModelKeys(w, c, raw)
+	if !ok {
+		return
+	}
 	alias, ok := s.pick(w, c, acc, head.Model, TypeChat)
 	if !ok {
 		return
@@ -655,6 +662,13 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if p, has := req["provider"]; has && !bytes.Equal(bytes.TrimSpace(p), []byte("null")) {
 		c.status, c.outcome = http.StatusBadRequest, "bad_request"
 		s.writeCallError(w, c, c.status, errInvalid, "provider is set by the gateway from the model's data policy")
+		return
+	}
+	if k := routingKey(keys); k != "" && s.sendsPolicy(alias) {
+		// They would choose another model or provider route than the
+		// alias names.
+		c.status, c.outcome = http.StatusBadRequest, "bad_request"
+		s.writeCallError(w, c, c.status, errInvalid, "models and route are set by the gateway from the model's alias")
 		return
 	}
 	c.recorded = true
