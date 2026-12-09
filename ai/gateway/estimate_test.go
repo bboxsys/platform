@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -134,4 +136,67 @@ func TestTheEstimateRateIsNotLoweredByACall(t *testing.T) {
 	call(1)
 	call(3)
 	assert.Equal(t, high, leave(), "an input-heavy call and a small one do not lower the rate")
+}
+
+// A picture inline in a message counts estimateImageTokens in an
+// estimate of the input, not its base64; anywhere else its bytes count.
+func TestPromptBytesCountsAPictureAsTokens(t *testing.T) {
+	image := strings.Repeat("A", 1<<20)
+	pic := int64(estimateImageTokens * estimateBytesPerToken)
+	anthropic := `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + image + `"}}`
+	reversed := `{"source":{"data":"` + image + `","media_type":"image/jpeg","type":"base64"},"type":"image"}`
+	chat := `{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,` + image + `","detail":"high"}}`
+	chatURL := `data:image/jpeg;base64,` + image
+	for _, tc := range []struct {
+		name  string
+		body  string
+		saved int64
+	}{
+		{"messages", `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"what?"},` + anthropic + `]}]}`, int64(len(image)) - pic},
+		{"keys in another order", `{"messages":[{"content":[` + reversed + `],"role":"user"}],"model":"m"}`, int64(len(image)) - pic},
+		{"two pictures", `{"model":"m","messages":[{"role":"user","content":[` + anthropic + `,` + anthropic + `]}]}`, 2 * (int64(len(image)) - pic)},
+		{"in a tool result", `{"model":"m","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[` + anthropic + `]}]}]}`, int64(len(image)) - pic},
+		{"chat", `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"what?"},` + chat + `]}]}`, int64(len(chatURL)) - pic},
+		{"a small picture counts its size", `{"model":"m","messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUJD"}}]}]}`, 0},
+		{"a document", `{"model":"m","messages":[{"role":"user","content":[{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"` + image + `"}}]}]}`, 0},
+		{"not an image's media type", `{"model":"m","messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"text/plain","data":"` + image + `"}}]}]}`, 0},
+		{"a text block", `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"` + image + `","source":{"type":"base64","media_type":"image/png","data":"` + image + `"}}]}]}`, 0},
+		{"in a tool's schema", `{"model":"m","tools":[{"name":"x","input_schema":{"messages":[{"content":[` + anthropic + `]}]}}],"messages":[]}`, 0},
+		{"in the system prompt", `{"model":"m","system":[` + anthropic + `],"messages":[]}`, 0},
+		{"a URL that is not data", `{"model":"m","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/` + image + `"}}]}]}`, 0},
+		{"escaped quotes", `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"a \"}]}\\"},` + anthropic + `]}]}`, int64(len(image)) - pic},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.True(t, json.Valid([]byte(tc.body)))
+			assert.Equal(t, int64(len(tc.body))-tc.saved, promptBytes([]byte(tc.body)))
+		})
+	}
+	deep := strings.Repeat(`{"a":`, 100) + `1` + strings.Repeat(`}`, 100)
+	assert.EqualValues(t, len(deep), promptBytes([]byte(deep)))
+}
+
+// A canceled chat call with a picture inline is charged its input at
+// estimateImageTokens for the picture, not at its base64.
+func TestACanceledChatWithAPictureIsChargedThePicture(t *testing.T) {
+	f, _, or := passFixture(t)
+	f.gw.cfg.Aliases["priced-chat"] = Alias{Type: TypeChat, Upstream: "chat", Model: "vendor/m",
+		Prices: Prices{Input: "3", Output: "15"}}
+	or.set(func(w http.ResponseWriter, r *http.Request, n int) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for i := 0; i < 10; i++ {
+			_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"word%d \"}}]}\n\n", i)
+		}
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	image := strings.Repeat("A", 4<<20)
+	head := `{"model":"priced-chat","stream":true,"messages":[{"role":"user","content":[` +
+		`{"type":"text","text":"what is in this picture?"},` +
+		`{"type":"image_url","image_url":{"url":"`
+	tail := `"}}]}]}`
+	body := head + "data:image/jpeg;base64," + image + tail
+	leaveAfter(t, f, f.admin, "/v1/chat/completions", body, "word9", 1)
+	rec := f.usage.last(t)
+	require.True(t, rec.Estimated)
+	assert.EqualValues(t, ceilDiv(int64(len(head)+len(tail)), 4)+estimateImageTokens, rec.Usage.InputTokens)
 }

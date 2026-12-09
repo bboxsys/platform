@@ -225,7 +225,8 @@ type call struct {
 	// release gives back the caller's slot among its calls in flight
 	// (admit); finish calls it last.
 	release func()
-	// bodyBytes is the size of a chat or messages body, for an estimate.
+	// bodyBytes is the size a chat or messages body counts for in an
+	// estimate (promptBytes).
 	bodyBytes int64
 	// estimated is set when the counts and the cost are an estimate
 	// (estimate.go).

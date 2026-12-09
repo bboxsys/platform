@@ -21,7 +21,8 @@ func ceilDiv(n, d int64) int64 { return (n + d - 1) / d }
 // (canceled, broken, incomplete, malformed, or a drain that ran out) is
 // charged: output tokens are the most the upstream reported or the
 // content relayed at estimateBytesPerToken, input tokens the upstream's
-// when it reported them, else the request body's at the same ratio. The
+// when it reported them, else the request body's at the same ratio, a
+// picture inline counted as estimateImageTokens (promptBytes). The
 // alias's prices price it; an alias without prices is priced at the
 // highest rate its upstream reported for it (rates), and at 0 with none
 // since the start.

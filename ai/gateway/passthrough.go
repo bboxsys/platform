@@ -625,7 +625,7 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request, op, rou
 	if _, ok := s.checkModelKeys(w, c, raw); !ok {
 		return
 	}
-	c.bodyBytes = int64(len(raw))
+	c.bodyBytes = promptBytes(raw)
 	alias, ok := s.pick(w, c, acc, head.Model, TypeMessages)
 	if !ok {
 		return
@@ -869,7 +869,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	c.bodyBytes = int64(len(raw))
+	c.bodyBytes = promptBytes(raw)
 	alias, ok := s.pick(w, c, acc, head.Model, TypeChat)
 	if !ok {
 		return
