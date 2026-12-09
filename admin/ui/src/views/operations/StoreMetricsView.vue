@@ -31,12 +31,16 @@ const totals = computed(() => {
   return { size, keys, ops, disk, stores: rows.length }
 })
 
+// num_keys is the store's estimate from its table index, not a count of
+// live keys (counting them read the whole store at every collection).
+const KEYS_ESTIMATE = 'An estimate from the store\'s table index: superseded and deleted keys count until compaction drops them, and keys still in memory tables count only after a flush.'
+
 const columns: Column<StoreMetricsEntry>[] = [
   { key: 'service', label: 'Service', sortable: true },
   { key: 'store_name', label: 'Store', sortable: true },
   { key: 'hostname', label: 'Host', sortable: true },
-  { key: 'size', label: 'Size', class: 'text-right', sortable: true, value: r => r.metrics.size_total },
-  { key: 'keys', label: 'Keys', class: 'text-right', sortable: true, value: r => r.metrics.num_keys },
+  { key: 'size', label: 'Size', title: 'Bytes the files of the store\'s directory take on disk', class: 'text-right', sortable: true, value: r => r.metrics.size_total },
+  { key: 'keys', label: 'Keys, estimated', title: KEYS_ESTIMATE, class: 'text-right', sortable: true, value: r => r.metrics.num_keys },
   { key: 'tables', label: 'Tables', class: 'text-right', sortable: true, value: r => r.metrics.num_tables },
   { key: 'cache', label: 'Cache hit', class: 'text-right', value: r => {
     const t = r.metrics.block_cache_hits + r.metrics.block_cache_misses
@@ -60,7 +64,7 @@ const columns: Column<StoreMetricsEntry>[] = [
       </Card>
       <Card class="gap-1 py-4">
         <CardHeader class="px-4"><CardDescription>Total size</CardDescription><CardTitle class="text-xl tabular-nums">{{ fmtBytes(totals.size) }}</CardTitle></CardHeader>
-        <CardContent class="px-4 text-xs text-muted-foreground">{{ fmtInt(totals.keys) }} keys</CardContent>
+        <CardContent class="px-4 text-xs text-muted-foreground" :title="KEYS_ESTIMATE">about {{ fmtInt(totals.keys) }} keys</CardContent>
       </Card>
       <Card class="gap-1 py-4">
         <CardHeader class="px-4"><CardDescription>Operations since start</CardDescription><CardTitle class="text-xl tabular-nums">{{ fmtInt(totals.ops) }}</CardTitle></CardHeader>

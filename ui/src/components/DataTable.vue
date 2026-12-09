@@ -10,6 +10,9 @@ import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ui/ta
 export interface Column<T> {
   key: string
   label: string
+  // The header's tooltip: what the column's values are, when the label
+  // alone cannot say it (an estimate, a unit).
+  title?: string
   class?: string
   sortable?: boolean
   value?: (row: T) => string | number | undefined
@@ -321,6 +324,7 @@ const spannedColumns = computed(() =>
               v-for="col in columns"
               :key="col.key"
               :class="[col.class, col.sortable ? 'cursor-pointer select-none hover:text-foreground' : '']"
+              :title="col.title"
               @click="toggleSort(col)"
             >
               <slot :name="`head-${col.key}`" :column="col">
