@@ -55,6 +55,50 @@ func indexHeld(us *AIUsageStore) (strs int, size int64) {
 	return strs, us.index.counts.size() + us.index.hours.size()
 }
 
+// The summary finds records by id over part of the period and by time
+// over the rest, so the collector refuses a record whose id and time are
+// more than a minute apart (0070). One within the minute is counted the
+// same with the index and without it.
+func TestUsageCollectRefusesAnIDThatIsNotItsTime(t *testing.T) {
+	us := newTestAIUsageStore(t)
+	waitForRunCounts(t, us)
+	now := time.Date(2026, 12, 8, 12, 30, 0, 0, time.UTC)
+	us.now = func() time.Time { return now }
+	key := testSenderKey(t)
+	subject := usage.UsageSubjectFor("agent", key)
+
+	// A fresh id, its time three hours and ten minutes ago.
+	late := aiTestRecord(now.Add(-3*time.Hour-10*time.Minute), "agent", "h-late", "acct", "m", 1, "")
+	late.ID = ulid.MustNew(ulid.Timestamp(now.Add(-time.Second)), rand.Reader).String()
+	assert.Equal(t, dropDecode, dropReason(us.handleAIUsageMessage("agents", subject, usageJSON(t, late))))
+
+	// An id of 2020, its time thirty minutes ago.
+	early := aiTestRecord(now.Add(-30*time.Minute), "agent", "h-early", "acct", "m", 1, "")
+	early.ID = ulid.MustNew(ulid.Timestamp(time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)), rand.Reader).String()
+	assert.Equal(t, dropDecode, dropReason(us.handleAIUsageMessage("agents", subject, usageJSON(t, early))))
+
+	// An id 59 seconds after its time, which is three hours and ten
+	// minutes ago, and one 59 seconds before.
+	after := aiTestRecord(now.Add(-3*time.Hour-10*time.Minute), "agent", "h-after", "acct", "m", 1, "")
+	after.ID = ulid.MustNew(ulid.Timestamp(after.At.Add(59*time.Second)), rand.Reader).String()
+	require.NoError(t, us.handleAIUsageMessage("agents", subject, usageJSON(t, after)))
+	before := aiTestRecord(now.Add(-2*time.Hour), "agent", "h-before", "acct", "m", 1, "")
+	before.ID = ulid.MustNew(ulid.Timestamp(before.At.Add(-59*time.Second)), rand.Reader).String()
+	require.NoError(t, us.handleAIUsageMessage("agents", subject, usageJSON(t, before)))
+
+	n, err := us.CountRuns(AIRunQuery{})
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+
+	since := now.Add(-3*time.Hour - 20*time.Minute) // 09:10
+	for _, id := range []string{"agent@h-after", "agent@h-before"} {
+		assert.Equal(t, int64(1), summaryRuns(t, us, since, id), "%s with the index", id)
+		withoutIndex(us, func() {
+			assert.Equal(t, int64(1), summaryRuns(t, us, since, id), "%s without the index", id)
+		})
+	}
+}
+
 // The run counts drop a combination (instance, host, account_id, model)
 // with its strings once its records have expired (0070).
 func TestRunCountsDropExpiredCombinations(t *testing.T) {

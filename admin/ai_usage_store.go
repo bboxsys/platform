@@ -1223,6 +1223,7 @@ const maxCollectedUsageBytes = 8192
 //   - an instance reserved by an in-process Recorder is not taken;
 //   - a record's id is a ULID, and neither it nor its time is more than a
 //     minute ahead of the arrival, nor its time older than the retention;
+//     the id's time is within a minute of the record's time (decode);
 //     a heartbeat is not dated more than a minute ahead;
 //   - source_account is the arrival account and sender the subject's key.
 //
@@ -1289,6 +1290,11 @@ func (s *AIUsageStore) handleAIUsageMessage(accountID, subject string, data []by
 	}
 	if r.At.Before(now.Add(-s.retention)) {
 		return s.gate.drop(accountID, sender, kind, dropOld)
+	}
+	// The reads find a record by its id and count it by its time: the two
+	// must agree.
+	if d := ulid.Time(id.Time()).Sub(r.At); d > collectAhead || d < -collectAhead {
+		return s.gate.drop(accountID, sender, kind, dropDecode)
 	}
 	r.SourceAccount = accountID
 	r.Sender = sender
