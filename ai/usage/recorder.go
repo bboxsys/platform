@@ -369,14 +369,21 @@ type recordCounts struct {
 }
 
 // load builds the buckets from the stored records with one scan, without
-// holding mu. Under mu it takes a bound: an id after every record already
-// stored and before every record stored later, since RecordRun makes its
-// id and writes its record under mu. It then empties the buckets (what
-// they hold is in the store, below the bound), scans the records below
-// the bound, and adds what it found to what RecordRun added meanwhile.
+// holding mu. Under mu it takes a bound: the last id of the current
+// millisecond, after every record already stored, and moves the ids
+// RecordRun makes to the next millisecond, so that every record stored
+// later is after it (RecordRun makes its id and writes its record under
+// mu). It then empties the buckets (what they hold is in the store, below
+// the bound), scans the records below the bound, and adds what it found
+// to what RecordRun added meanwhile.
 func (r *Recorder) load() {
 	r.mu.Lock()
-	bound := RecordPrefix + r.newIDLocked(r.now().UTC())
+	ms := max(ulid.Timestamp(r.now()), r.lastMs)
+	var last ulid.ULID
+	_ = last.SetTime(ms)
+	_ = last.SetEntropy([]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff})
+	bound := RecordPrefix + last.String()
+	r.lastMs = ms + 1
 	before := r.buckets
 	r.buckets = map[int64]*Totals{}
 	r.mu.Unlock()
@@ -385,11 +392,13 @@ func (r *Recorder) load() {
 	err := r.opts.Store.DB.View(func(txn *badger.Txn) error {
 		opts := badger.DefaultIteratorOptions
 		opts.Prefix = []byte(RecordPrefix)
+		// Each value is read once, in place: no copies made ahead.
+		opts.PrefetchValues = false
 		it := txn.NewIterator(opts)
 		defer it.Close()
 		for it.Seek([]byte(RecordPrefix)); it.Valid(); it.Next() {
 			item := it.Item()
-			if string(item.Key()) >= bound {
+			if string(item.Key()) > bound {
 				break
 			}
 			var c recordCounts

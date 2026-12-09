@@ -466,6 +466,8 @@ func (s *AIUsageStore) walk(from, until string, reverse bool, fn func(val []byte
 		opts := badger.DefaultIteratorOptions
 		opts.Prefix = []byte(aiUsageRecordPrefix)
 		opts.Reverse = reverse
+		// Each value is read once, in place: no copies made ahead.
+		opts.PrefetchValues = false
 		it := txn.NewIterator(opts)
 		defer it.Close()
 		start := []byte(from)

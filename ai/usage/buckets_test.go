@@ -137,3 +137,30 @@ func TestRecorderStartCountsEveryRecordOnce(t *testing.T) {
 		t.Errorf("stored %d records, want at least 3010", len(stored))
 	}
 }
+
+// TestRecorderStartCountsARecordOfTheSameMillisecond: a record another
+// Recorder stored in the millisecond Start takes its bound in is counted.
+func TestRecorderStartCountsARecordOfTheSameMillisecond(t *testing.T) {
+	s := newStore(t)
+	at := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	for i := 0; i < 50; i++ {
+		first, err := NewRecorder(RecorderOptions{Instance: "svc", Store: s, Local: &fakeLocal{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		first.now = func() time.Time { return at }
+		first.RecordRun(context.Background(), run(1, ""))
+		first.Close()
+		r, err := NewRecorder(RecorderOptions{Instance: "svc", Store: s, Local: &fakeLocal{}, HeartbeatInterval: time.Hour, Retention: 100 * 365 * 24 * time.Hour})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.now = func() time.Time { return at }
+		r.Start()
+		got := r.Totals().Runs
+		r.Close()
+		if got != int64(i+1) {
+			t.Fatalf("round %d: loaded %d runs, want %d", i, got, i+1)
+		}
+	}
+}

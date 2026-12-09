@@ -205,6 +205,7 @@ func (s *AIUsageStore) fillIndex(ctx context.Context) {
 	counts, hours := newRunCounts(), newUsageHours()
 	opts := badger.DefaultIteratorOptions
 	opts.Prefix = []byte(aiUsageRecordPrefix)
+	opts.PrefetchValues = false
 	it := txn.NewIterator(opts)
 	var err error
 	n := 0
