@@ -35,8 +35,8 @@ func TestVerifySealedCountsEveryKind(t *testing.T) {
 	}
 	const tokenValue = "sk-verify-sealed-token-value"
 	require.NoError(t, st.PutAPIToken(f.tenant, &APIToken{Name: "model", Type: APITokenTypeBearer, Scope: APITokenScopeAccount, Token: tokenValue}))
-	require.NoError(t, st.putTOTP(f.tenant, &totpRecord{UserID: "u1", Secret: "totp-secret-one"}))
-	require.NoError(t, st.putTOTP(f.other, &totpRecord{UserID: "u2", PendingSecret: "totp-secret-two"}))
+	require.NoError(t, st.putTOTP(f.tenant, &totpRecord{UserID: "u1", Secret: sealedTOTP(t, st, f.tenant, "u1", "totp-secret-one")}))
+	require.NoError(t, st.putTOTP(f.other, &totpRecord{UserID: "u2", PendingSecret: sealedTOTP(t, st, f.other, "u2", "totp-secret-two")}))
 	require.NoError(t, st.PutOIDCConnection(f.other, user.NewOIDCConnection(f.other, "other", "https://idp.example.com", "client", "oidc-secret-value", "https://admin.example.com/cb")))
 	require.NoError(t, st.PutScoped(f.other, totpPrefix, "broken", "not a record"))
 

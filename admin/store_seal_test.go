@@ -77,7 +77,8 @@ func unsealToLegacy(t *testing.T, st *Store, inClear func(sealKind) bool) {
 				if err != nil {
 					return "", err
 				}
-				if inClear(f.kind) {
+				// TOTP secrets are bytes and were never kept in clear.
+				if inClear(f.kind) && f.kind != sealTOTP {
 					return plain, nil
 				}
 				return sealLegacy(t, st.secrets, plain), nil
@@ -101,6 +102,14 @@ func unsealToLegacy(t *testing.T, st *Store, inClear func(sealKind) bool) {
 	}))
 }
 
+// sealedTOTP seals a TOTP secret as the enrolment does.
+func sealedTOTP(t *testing.T, st *Store, account, userID, secret string) string {
+	t.Helper()
+	sealed, err := st.secrets.seal(secret, totpSealContext(account, userID))
+	require.NoError(t, err)
+	return sealed
+}
+
 // fillEveryKind writes a record of every row of the contract's table of
 // sealed values, through the store's own writes.
 func fillEveryKind(t *testing.T, st *Store) (account string) {
@@ -118,7 +127,10 @@ func fillEveryKind(t *testing.T, st *Store) (account string) {
 	require.NoError(t, st.PutAPIToken(acct.ID, &APIToken{Name: "model", Type: APITokenTypeBearer, Scope: APITokenScopeAccount, Token: "made-up-api-key"}))
 	require.NoError(t, st.putSealed(store.ScopedKey(acct.ID, secretVersionPrefix, versionKey("db", 1)),
 		&secretVersionRecord{Name: "db", Version: 1, Sealed: `{"password":"made-up-vault-value"}`}))
-	require.NoError(t, st.putTOTP(acct.ID, &totpRecord{UserID: u.ID, Secret: "made-up-totp-1", PendingSecret: "made-up-totp-2"}))
+	// TOTP secrets are random bytes, not text.
+	require.NoError(t, st.putTOTP(acct.ID, &totpRecord{UserID: u.ID,
+		Secret:        sealedTOTP(t, st, acct.ID, u.ID, "\xff\x00made-up-totp-1\x80"),
+		PendingSecret: sealedTOTP(t, st, acct.ID, u.ID, "made-up-totp-2")}))
 	require.NoError(t, st.PutOIDCConnection(acct.ID, user.NewOIDCConnection(acct.ID, "acme", "https://idp.example.com", "client", "made-up-client-secret", "https://admin.example.com/cb")))
 	return acct.ID
 }
@@ -172,6 +184,11 @@ func TestStartSealsEveryKind(t *testing.T) {
 			tok, err := st.GetAccountAPIToken(account, "model")
 			require.NoError(t, err)
 			assert.Equal(t, "made-up-api-key", tok.Token)
+			rec, err := st.getTOTP(account, u.ID)
+			require.NoError(t, err)
+			secret, err := st.openTOTPSecret(account, u.ID, rec.Secret)
+			require.NoError(t, err)
+			assert.Equal(t, []byte("\xff\x00made-up-totp-1\x80"), secret, "the bytes survive the pass")
 
 			// A second start re-seals nothing.
 			st = reopenStore(t, location, st)

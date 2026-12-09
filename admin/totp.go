@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bboxsys/store"
 	"github.com/dgraph-io/badger/v4"
 	"github.com/gorilla/mux"
 	"rsc.io/qr"
@@ -61,8 +62,10 @@ var (
 )
 
 // totpRecord is a user's TOTP state as the store keeps it, under
-// {accountID}:totp:{userID}. Both secrets are sealed at rest under the
-// record (label totp); in memory they are the secret's bytes.
+// {accountID}:totp:{userID}. Both secrets are sealed under the record
+// (label totp) and stay sealed in memory: the secret is bytes, not text, so
+// it never goes through JSON in clear. An enrolment moves the pending value
+// into Secret within the record.
 type totpRecord struct {
 	UserID     string    `json:"user_id"`
 	Secret     string    `json:"secret,omitempty"`
@@ -148,7 +151,7 @@ var totpBase32 = base32.StdEncoding.WithPadding(base32.NoPadding)
 
 func (s *Store) getTOTP(accountID, userID string) (*totpRecord, error) {
 	var rec totpRecord
-	if err := s.getScopedSealed(accountID, totpPrefix, userID, &rec); err != nil {
+	if err := s.GetScoped(accountID, totpPrefix, userID, &rec); err != nil {
 		if errors.Is(err, badger.ErrKeyNotFound) {
 			return nil, nil
 		}
@@ -158,18 +161,37 @@ func (s *Store) getTOTP(accountID, userID string) (*totpRecord, error) {
 }
 
 func (s *Store) putTOTP(accountID string, rec *totpRecord) error {
-	return s.putScopedSealed(accountID, totpPrefix, rec.UserID, rec)
+	return s.PutScoped(accountID, totpPrefix, rec.UserID, rec)
+}
+
+// totpSealContext is what a user's TOTP secrets are sealed for.
+func totpSealContext(accountID, userID string) sealContext {
+	return sealContext{Key: store.ScopedKey(accountID, totpPrefix, userID), Label: "totp"}
+}
+
+// openTOTPSecret opens a sealed secret of the user's record into its bytes.
+// A value in clear, enc1, or sealed for another record is an error.
+func (s *Store) openTOTPSecret(accountID, userID, sealed string) ([]byte, error) {
+	if sealed == "" {
+		return nil, errors.New("totp: no secret")
+	}
+	plain, err := s.secrets.open(sealed, totpSealContext(accountID, userID))
+	if err != nil {
+		s.logSealFailure(store.ScopedKey(accountID, totpPrefix, userID), 1)
+		return nil, err
+	}
+	return []byte(plain), nil
 }
 
 func (s *Store) deleteTOTP(accountID, userID string) error {
 	return s.DeleteScoped(accountID, totpPrefix, userID)
 }
 
-// checkTOTPCode verifies code against the secret (opened by getTOTP), applying the
+// checkTOTPCode verifies code against the sealed secret, applying the
 // lockout and the used step, and writes the record back. The caller
 // holds totpState.mu. On success it sets rec.LastStep and clears the
 // failures; the caller may change rec further and write it again.
-func (adminServer *AdminServer) checkTOTPCode(accountID string, rec *totpRecord, secret, code string, after int64) error {
+func (adminServer *AdminServer) checkTOTPCode(accountID string, rec *totpRecord, sealed, code string, after int64) error {
 	now := adminServer.totp.clock()
 	if now.Before(rec.LockedUntil) {
 		return ErrTOTPRateLimited
@@ -187,10 +209,10 @@ func (adminServer *AdminServer) checkTOTPCode(accountID string, rec *totpRecord,
 	rec.Failures = kept
 	ok := false
 	if normal, valid := normalTOTPCode(code); valid {
-		if secret == "" {
-			return errors.New("totp: no secret")
+		key, err := adminServer.st.openTOTPSecret(accountID, rec.UserID, sealed)
+		if err != nil {
+			return err
 		}
-		key := []byte(secret)
 		var step int64
 		if step, ok = totpMatch(key, normal, now, after); ok {
 			rec.LastStep = step
@@ -359,6 +381,11 @@ func (adminServer *AdminServer) StartMyTOTP(w http.ResponseWriter, r *http.Reque
 		writeErrorJSON(w, http.StatusInternalServerError, "the secret could not be made")
 		return
 	}
+	sealed, err := adminServer.st.secrets.seal(string(key), totpSealContext(c.Account, rec.UserID))
+	if err != nil {
+		writeErrorJSON(w, http.StatusInternalServerError, "the secret could not be sealed")
+		return
+	}
 	secret := totpBase32.EncodeToString(key)
 	uri := totpURI(adminServer.totpIssuer(), u.Email, secret)
 	code, err := qr.Encode(uri, qr.M)
@@ -368,8 +395,7 @@ func (adminServer *AdminServer) StartMyTOTP(w http.ResponseWriter, r *http.Reque
 	}
 	code.Scale = 6
 	now := adminServer.totp.clock()
-	// putTOTP seals it under the record.
-	rec.PendingSecret = string(key)
+	rec.PendingSecret = sealed
 	rec.PendingExpiresAt = now.Add(TOTPEnrolmentLifetime).UTC()
 	if err := adminServer.st.putTOTP(c.Account, rec); err != nil {
 		writeErrorJSON(w, http.StatusInternalServerError, "two-factor state could not be written")
