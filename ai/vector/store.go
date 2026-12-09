@@ -95,6 +95,30 @@ func (s *store) i8At(slot uint32) []int8 {
 	return s.i8[slot>>chunkBits][off : off+s.dim : off+s.dim]
 }
 
+// same reports whether the slot holds what set(slot, v) would write. For
+// int8 v is quantized into buf, which has the store's dimension.
+func (s *store) same(slot uint32, v []float32, buf []int8) bool {
+	if !s.q8 {
+		cur := s.f32At(slot)
+		for i, x := range v {
+			if cur[i] != x {
+				return false
+			}
+		}
+		return true
+	}
+	if quantize(buf, v) != s.scale[slot] {
+		return false
+	}
+	cur := s.i8At(slot)
+	for i, x := range buf {
+		if cur[i] != x {
+			return false
+		}
+	}
+	return true
+}
+
 // vector returns the slot's vector as float32 (dequantized for int8).
 func (s *store) vector(slot uint32) []float32 {
 	if !s.q8 {

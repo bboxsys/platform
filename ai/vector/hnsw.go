@@ -39,6 +39,7 @@ type HNSW struct {
 	rng      *rand.Rand
 	rebuilds int
 	rate     atomic.Uint64 // float64 bits: vectors a walk compares per ef/share
+	qbuf     []int8        // the writer's: a vector quantized to compare
 }
 
 var _ Index = (*HNSW)(nil)
@@ -98,6 +99,12 @@ func (h *HNSW) AddBatch(ids []string, vecs [][]float32) error {
 	}
 	h.wmu.Lock()
 	defer h.wmu.Unlock()
+	if h.g != nil {
+		ids, vs = h.changed(ids, vs)
+	}
+	if len(vs) == 0 {
+		return nil
+	}
 	if h.g != nil && len(vs) >= h.s.live()/4 {
 		c := h.s.compact()
 		for i, v := range vs {
@@ -125,8 +132,52 @@ func (h *HNSW) AddBatch(ids []string, vecs [][]float32) error {
 	return nil
 }
 
-// add stores one normalized vector. The caller holds wmu.
+// changed drops from a batch the vectors that would change nothing: an
+// id the batch names once, which holds the same vector already. An id
+// named more than once is applied in order, as before. The caller holds
+// wmu.
+func (h *HNSW) changed(ids []string, vs [][]float32) ([]string, [][]float32) {
+	times := make(map[string]int, len(ids))
+	for _, id := range ids {
+		times[id]++
+	}
+	var keepIDs []string
+	var keepVs [][]float32
+	for i, id := range ids {
+		skip := times[id] == 1 && h.unchanged(id, vs[i])
+		if skip && keepIDs == nil {
+			keepIDs = append(make([]string, 0, len(ids)), ids[:i]...)
+			keepVs = append(make([][]float32, 0, len(ids)), vs[:i]...)
+		}
+		if !skip && keepIDs != nil {
+			keepIDs = append(keepIDs, id)
+			keepVs = append(keepVs, vs[i])
+		}
+	}
+	if keepIDs == nil {
+		return ids, vs
+	}
+	return keepIDs, keepVs
+}
+
+// unchanged reports whether id holds v already. The caller holds wmu.
+func (h *HNSW) unchanged(id string, v []float32) bool {
+	slot, ok := h.s.slots[id]
+	if !ok {
+		return false
+	}
+	if h.o.Int8 && h.qbuf == nil {
+		h.qbuf = make([]int8, h.o.Dim)
+	}
+	return h.s.same(slot, v, h.qbuf)
+}
+
+// add stores one normalized vector. A vector the id holds already
+// changes nothing, so it leaves no tombstone. The caller holds wmu.
 func (h *HNSW) add(id string, v []float32) {
+	if h.unchanged(id, v) {
+		return
+	}
 	old, replacing := h.s.slots[id]
 	if h.g == nil {
 		h.mu.Lock()
