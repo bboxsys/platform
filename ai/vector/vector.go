@@ -164,6 +164,21 @@ func (o Options) withDefaults() (Options, error) {
 	return o, nil
 }
 
+// Normalize writes src at unit length into dst, as an index does with a
+// vector it is given: the same arithmetic, so the dot product of two
+// Normalize'd vectors is the score a float32 index gives the pair. It is
+// for a caller that holds the vectors elsewhere and orders candidates
+// exactly, a rescoring pass after an int8 search. dst may be src. A dst
+// of another length than src is refused with ErrDim, a src of zero
+// length or with a component that is not finite with ErrVector; dst is
+// left as it was then.
+func Normalize(dst, src []float32) error {
+	if len(dst) != len(src) {
+		return fmt.Errorf("%w: %d into %d", ErrDim, len(src), len(dst))
+	}
+	return normalizeInto(dst, src, len(src))
+}
+
 // normalized returns a unit-length copy of v.
 func normalized(v []float32, dim int) ([]float32, error) {
 	out := make([]float32, dim)
