@@ -3,6 +3,7 @@ package user
 import (
 	"strings"
 
+	"github.com/bboxsys/platform/natsapi"
 	"github.com/nats-io/jwt/v2"
 )
 
@@ -185,11 +186,13 @@ func UserSessionPermissions(p *NATSPermissions) *NATSPermissions {
 
 // ReadOnlyAPIPermissions returns permissions that let an identity read
 // (GET and HEAD) the named services over NATS and nothing else, on top of
-// the baseline subjects.
+// the baseline subjects, with each service's cancel subject so that a read
+// the caller leaves ends on the service too.
 func ReadOnlyAPIPermissions(services ...string) *NATSPermissions {
 	allow := BaselinePublishSubjects()
 	for _, s := range services {
 		allow = append(allow, APIPublishSubjects(s, "GET", "HEAD")...)
+		allow = append(allow, natsapi.CancelSubject(s))
 	}
 	return &NATSPermissions{PublishAllow: allow}
 }
@@ -200,15 +203,17 @@ func ReadOnlyAPIPermissions(services ...string) *NATSPermissions {
 // admin API subjects an agent's own routes need
 // (docs/AGENT_PAIRING_AND_SECRETS.md): GET agents (agents/me/secrets,
 // agents/me/config), POST agents (agents/renew) and GET secrets
-// (secrets/{name}/value). A natsapi subject carries only the first path
-// segment, so these also reach GET and POST /api/v1/agents, which the
-// admin's wrappers close to agents.
+// (secrets/{name}/value), and the admin's cancel subject, so that a call
+// the agent leaves ends on the admin too. A natsapi subject carries only
+// the first path segment, so these also reach GET and POST /api/v1/agents,
+// which the admin's wrappers close to agents.
 var (
 	AgentSessionSubscribeSubjects = []string{"secrets.rotated.>", "_INBOX.>"}
 	AgentSessionPublishSubjects   = append(BaselinePublishSubjects(),
 		"api.admin_service.GET.agents",
 		"api.admin_service.POST.agents",
 		"api.admin_service.GET.secrets",
+		natsapi.CancelSubject("admin_service"),
 	)
 )
 

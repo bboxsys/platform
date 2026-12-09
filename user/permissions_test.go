@@ -62,6 +62,8 @@ func TestReadOnlyAPIPermissions(t *testing.T) {
 		"api.admin_service.HEAD.>": true,
 		"api.media_service.GET.>":  true,
 		"api.media_service.HEAD.>": true,
+		"api.admin_service.CANCEL": true,
+		"api.media_service.CANCEL": true,
 	}
 	if len(p.PublishAllow) != len(want) {
 		t.Fatalf("allow %v", p.PublishAllow)
@@ -265,6 +267,7 @@ func TestAgentSessionPublishSubjects(t *testing.T) {
 		"api.admin_service.GET.agents",
 		"api.admin_service.POST.agents",
 		"api.admin_service.GET.secrets",
+		"api.admin_service.CANCEL",
 	)
 	if !slices.Equal(AgentSessionPublishSubjects, want) {
 		t.Fatalf("AgentSessionPublishSubjects = %v, want %v", AgentSessionPublishSubjects, want)
