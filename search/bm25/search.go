@@ -117,10 +117,13 @@ var scratchPool = sync.Pool{New: func() any { return &scratch{} }}
 func getScratch(n int) *scratch {
 	s := scratchPool.Get().(*scratch)
 	if cap(s.score) < n {
-		s.score = make([]float64, n)
-		s.mask = make([]uint64, n)
-		s.excl = make([]bool, n)
-		s.filt = make([]int8, n)
+		// Room for a quarter more: every record added takes a new slot,
+		// and a set sized exactly would be made again after each write.
+		c := n + n/4
+		s.score = make([]float64, c)
+		s.mask = make([]uint64, c)
+		s.excl = make([]bool, c)
+		s.filt = make([]int8, c)
 	}
 	s.score, s.mask, s.excl, s.filt = s.score[:n], s.mask[:n], s.excl[:n], s.filt[:n]
 	return s
