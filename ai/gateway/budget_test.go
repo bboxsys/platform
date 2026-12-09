@@ -215,6 +215,7 @@ func TestBudgetPrunesOldCounters(t *testing.T) {
 	f.gw.budgetChargeAt(c, "", 1, time.Date(2025, 9, 15, 0, 0, 0, 0, time.UTC))  // 15 months back
 	f.gw.budgetChargeAt(c, "", 1, time.Date(2025, 11, 15, 0, 0, 0, 0, time.UTC)) // 13 months back
 	f.gw.budgetChargeAt(c, "", 1, now)
+	f.gw.rec.Flush()
 
 	var keys []string
 	require.NoError(t, f.gw.st.View(func(tx *store.Tx) error {

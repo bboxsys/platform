@@ -120,6 +120,17 @@ func (t *Totals) remove(r Record) {
 		CacheWriteTokens: -u.CacheWriteTokens, CostMicros: -u.CostMicros, ThinkingTokens: -u.ThinkingTokens})
 }
 
+// unmerge takes o from t.
+func (t *Totals) unmerge(o Totals) {
+	t.Runs -= o.Runs
+	t.Turns -= o.Turns
+	t.ToolCalls -= o.ToolCalls
+	t.Errors -= o.Errors
+	u := o.Usage
+	t.Usage.Add(ai.Usage{InputTokens: -u.InputTokens, OutputTokens: -u.OutputTokens, CacheReadTokens: -u.CacheReadTokens,
+		CacheWriteTokens: -u.CacheWriteTokens, CostMicros: -u.CostMicros, ThinkingTokens: -u.ThinkingTokens})
+}
+
 // merge adds o to t.
 func (t *Totals) merge(o Totals) {
 	t.Runs += o.Runs
