@@ -86,6 +86,20 @@ What this means for you:
 - It cannot be undone. An earlier version finds no stored JWT to hand out
   and the revocations stay in the account JWTs. To go back, restore the
   backup you took before the first start.
+- In a process where the admin server starts before the controller it
+  hosts, the first start logs `no system account connection; account
+  claims push queued`, one warning per account. The account JWTs are
+  queued, not lost: `AdminServer.StartCollectors` pushes them once its
+  system-account connection is up, and a controller that starts after
+  the admin server reads the account JWTs from the resolver anyway. The
+  warning is harmless there.
+- A process that does not run `StartCollectors` has nothing that pushes
+  the queue. A later revocation on NATS (a deleted identity, a user's
+  revoked sessions) is queued the same way, so it reaches a running
+  controller only when the controller fetches the account again. Open a
+  connection in the system account and call
+  `adminServer.PushAccountClaims(nc)` once it is up, then again every
+  minute or so: accounts whose push fails stay queued for the next call.
 
 ### Checklist
 
@@ -165,9 +179,16 @@ Also:
 - `user.UserBase.MintToken(kp, ttl)` mints a JWT with an expiry from a
   record's key, roles and permissions, if you mint your own.
 
-Test: run the process past a renewal with a short lifetime in a test, or
-check that its connection survives a day; read the renewal's log line
-(account, service, outcome).
+Test: `admin.ServiceJWTLifetime` and `admin.HostJWTLifetime` are
+constants and the renewal's timing is not exported, so a product cannot
+run a renewal with a short lifetime in its own tests; the platform's
+tests cover the renewal itself. Test what is yours: that every client is
+attached to a session (`Attach`), that `Credentials().Expires` is set,
+and that every session is closed before the admin server. In a running
+process, look for the `service session renewal` line with
+`outcome=renewed` (it names the account and the service) about 12 hours
+after the start, at half the lifetime, and check that the connections
+still work after the first day.
 
 #### 2. The role wrappers let through users on record only
 
@@ -228,6 +249,73 @@ Code that checks a token itself with `user.ValidateUserToken`, outside
 `Auth.Bearer`, gets none of these checks.
 Put the request through `Auth.Bearer` instead, so a revoked session is
 refused there too.
+
+Every `Auth` of the process, not only the admin's. In the process that
+hosts the admin server, each `Auth` your own services make with
+`client.NewAuth` follows revocations only when it has the identity store:
+`AuthConfig{Identities: adminServer.Store()}` (or `Store`), or
+`auth.SetStore(adminServer.Store())`. Without it that service keeps
+accepting a revoked token, or one whose identity was deleted, until the
+token expires. The store belongs to that one `Auth`: an `Auth` made later
+with `NewAuth` and put in its place (by your code or a package you call)
+has none. Check each `Auth` your routes use once everything has started,
+not only the one you configured.
+
+**Minted tokens carry no `IssuerAccount`.** Before v0.39.0 a sign-in
+token (`user.NewUserToken`) set the `IssuerAccount` claim to the account
+that signed it. The tokens the admin server mints now (sign-in, service
+credentials, `UserBase.MintToken`, `UserBase.IssueToken`) leave it empty.
+Code that read the account from `claims.IssuerAccount` gets an empty
+string. Take the account from the verified issuer (`claims.Issuer`: the
+account's public key, which signed the token), or from the request's
+context after `Auth.Bearer` (`client.AccountIDFromContext`). The roles
+are in the token's tags (`claims.Tags`), as before, as of when it was
+minted. The `User` and `Roles` fields of `user.UserClaims` are never
+written into a token and are empty after `user.DecodeUserClaims`, in
+v0.22 as now. Code that needs who the caller is or their current roles
+reads the identity record (`GetUserByPublicKey(account, claims.Subject)`).
+
+**A token in a query string.** A browser cannot set headers on a
+WebSocket, so a client sends its token as a query parameter. That
+request cannot simply go through `Auth.Bearer`: `Bearer` reads the
+`Authorization` header, and the ID middleware takes the account from the
+`X-Blackbox-AccountID` header, the path or `?accountID=`, never from the
+token. Check such a token as the bearer check does, with the account
+taken from the verified issuer:
+
+```go
+// queryToken checks ?token= the way Auth.Bearer checks a bearer.
+// auth is the service's *client.Auth; ids its identity store.
+func queryToken(r *http.Request, auth *client.Auth, ids client.IdentityLookup) (*user.UserClaims, error) {
+    token := r.URL.Query().Get("token")
+    claims, err := user.DecodeUserClaims(token) // verifies the signature
+    if err != nil {
+        return nil, err
+    }
+    account := claims.Issuer
+    if !auth.IsPublicKeyTrusted(account) {
+        return nil, errors.New("account not trusted")
+    }
+    if claims, err = user.ValidateUserToken(token, account); err != nil { // issuer and lifetime
+        return nil, err
+    }
+    if claims.Expires == 0 {
+        return nil, errors.New("token has no expiry")
+    }
+    id, err := ids.GetUserByPublicKey(account, claims.Subject)
+    if err != nil || id == nil || id.PublicKey == "" || id.PublicKey != claims.Subject {
+        return nil, errors.New("no identity on record")
+    }
+    if claims.IssuedAt < id.TokensValidAfter {
+        return nil, errors.New("token issued before the identity's sessions were revoked")
+    }
+    return claims, nil
+}
+```
+
+Answer every refusal with the same 401, and log neither the token nor
+the query string. The check runs when the socket opens: a revoke does
+not close a socket that is already open.
 
 Test: sign in, call `POST /api/v1/users/me/revoke-sessions`, and see the
 old token answer 401 while a new sign-in works.
@@ -385,7 +473,10 @@ id replaces it. A server that writes a request line of its own beside
 
 - Every server `server.NewServer` makes sets `MaxHeaderBytes`
   (`server.MaxHeaderBytes`, 64 KiB): a larger header block is answered
-  431. A product's own `http.Server` should set the same.
+  431. A product's own `http.Server` should set the same. The 431 shows
+  over HTTP/1.1; over HTTP/2 the client may see no status at all (the
+  stream is reset, and curl prints `000`), so test it with HTTP/1.1
+  (`curl --http1.1`).
 - Every answer under `/api/`, `/v1/` and `/mcp` carries
   `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`
   (`server.APIHeaders`). A handler that sets its own `Cache-Control`
@@ -413,6 +504,12 @@ origin (a font host, a CDN, map tiles) breaks under it: ship those files
 with the app (see [The kit](#the-kit)), or, for an app that must load
 images from other origins, send a policy of its own built the same way
 with those origins added to `img-src`, rather than `ConsoleHeaders`.
+
+`ConsolePolicy` allows scripts from the page's own origin alone
+(`script-src 'self'`), so it blocks inline scripts. A documentation site
+built with the kit's Starlight helpers (`@bboxsys/ui/starlight`,
+`docsSite`) has inline scripts in its pages: serve it outside
+`ConsoleHeaders`, or with a policy of its own that allows them.
 
 #### 12. The controller's monitoring listener binds 127.0.0.1
 
@@ -448,6 +545,21 @@ of some groups; an index holds at most `bm25.MaxGroups` (65,535).
   `agent` package (`agent.Execute`, `register` or `pair`). A host still on
   the stored JWT from before the upgrade is refused 24 hours and a minute
   after the first start; register it again.
+- The `agent` package's command (`agent.NewCommand`, or `agent.Execute`)
+  can replace a product's own register-and-run commands around
+  `host.Agent` as they are. Its `register` takes the same flags
+  (`--account-id`, `--admin-server-url`, `--token`) and posts to the same
+  route; its `run` sets up `host.Agent` as such a loop did
+  (`ApplyPfConfigs`, then `StartWith`) and renews the JWT. With
+  `agent.Options.ConfigDir` unset, the configuration file is the
+  platform's default path (the `config` package's `DefaultUserConfigDir`,
+  or `DefaultServiceConfigDir` with `--as-service`, and
+  `DefaultAgentConfigFilename`), so a product that overrides those
+  package defaults keeps its file; with `ConfigDir` set it is
+  `{ConfigDir}/{Name}.json`. `register` verifies the admin server's
+  certificate against the system roots and `--ca-file`: a command that
+  skipped verification before needs the certificate authority of an
+  admin server on an internal PKI given with `--ca-file`.
 - A renewal by bearer (`POST /api/v1/agents/renew`) carries a fresh proof
   of the agent's seed as its body, over HTTPS and NATS. The v0.39.0 admin
   ignores it; a later release requires it. Upgrade agents (the `agent`
@@ -476,8 +588,12 @@ a user with no record. `PutUser` is for creation. Neither lowers
 
 - Start once on a copy of your data. Find the line that reports the
   cleared tokens, then sign in again.
-- Run your service past one renewal of each `ServiceSession`, or check the
+- Look for each `ServiceSession`'s `service session renewal` line with
+  `outcome=renewed` about 12 hours after the start, and check the
   connections after a day.
+- Call each of your own services with a revoked token: every `Auth` in
+  the admin server's process answers 401.
+- Check an oversized header with HTTP/1.1, which shows the 431.
 - Call each role-wrapped route as a user, a service and an agent.
 - Revoke your sessions and see the old token refused.
 - Open the Logs page and find your services' entries, with sender.
@@ -671,6 +787,11 @@ the font comes with the app and no font host is asked at run time.
   serve) rather than from a font host.
 - An app that does not import `theme.css` gets no font from the kit:
   import `@fontsource-variable/geist` in its own stylesheet.
+- A stylesheet a host has the admin console inject (`HostBranding.CSS`,
+  the `branding_css` metadata) should be the brand's token block alone.
+  One that imports the kit's `theme.css` now also names the Geist font
+  files, by relative URL, which resolve against the console's origin:
+  serve those files from the console's origin too, or they fail to load.
 
 ### Fonts and a Content-Security-Policy
 
@@ -712,6 +833,11 @@ another origin shows it blocked in the browser's console.
 | Log entries are cut and marked `truncated`, or a `collectors: dropped` line | An entry over 16 KiB, or a sender over its rate | Log less per entry or less often |
 | `GET /api/v1/logs` answers 400 | `limit` is over 1,000 | Page with `limit` at most 1,000 |
 | 431 Request Header Fields Too Large | The header block is over 64 KiB | Send smaller headers (cookies, long tokens) |
+| No status at all (curl `000`) for a request with very large headers | Over HTTP/2 the oversized header block resets the stream | Test with HTTP/1.1, which answers 431 |
+| An empty account read from a token | Minted tokens carry no `IssuerAccount` | Take the account from the verified issuer ([item 3](#3-the-bearer-check-asks-the-identity-store)) |
+| A revoked token still works on one of your own services | That service's `Auth` has no identity store | Give it the admin store ([item 3](#3-the-bearer-check-asks-the-identity-store)) |
+| `no system account connection; account claims push queued` at the first start | The admin server started before the controller | Nothing, with the collectors running; otherwise push the claims yourself ([The first start](#the-first-start)) |
+| A documentation site's scripts are blocked by the Content-Security-Policy | `ConsolePolicy` refuses inline scripts | Serve the site outside `ConsoleHeaders`, or with a policy of its own ([item 11](#11-response-headers)) |
 | The NATS monitoring pages do not answer from another machine | The listener binds 127.0.0.1 | Set `MonitorHost` and `SetMonitoringHost`, or use the admin's proxy |
 | A chart in rendered text shows as an `echarts` code block | Charts are drawn only where `charts` is set | Set `:charts="true"` where the text is your app's own ([Charts](#charts-only-in-assistant-replies)) |
 | Rendered text lost its layout, colours or images | The sanitizer removed classes, styles or remote images | Style from the parent; serve images from your origin |
