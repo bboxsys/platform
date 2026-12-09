@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -577,6 +576,10 @@ type LogBucket struct {
 // LogSummaryFields are the fields GetLogSummary groups by.
 var LogSummaryFields = []string{"service", "host", "level", "component", "message", "account"}
 
+// errUnknownSummaryField is GetLogSummary's error for a field not in
+// LogSummaryFields; it does not repeat the field it was given.
+var errUnknownSummaryField = errors.New("unknown field: use one of " + strings.Join(LogSummaryFields, ", "))
+
 // GetLogSummary counts the entries matching query grouped by one field,
 // largest group first (ties by key), at most limit groups when limit is
 // positive. It is the one-call answer to "which messages are most
@@ -600,7 +603,7 @@ func (ls *LogStore) GetLogSummary(query *LogQuery, by string, limit int) ([]LogB
 		return ""
 	}
 	if !slices.Contains(LogSummaryFields, by) {
-		return nil, fmt.Errorf("unknown field %q: use one of %s", by, strings.Join(LogSummaryFields, ", "))
+		return nil, errUnknownSummaryField
 	}
 	counts := map[string]int{}
 	_, err := ls.walk(query, func(e *logEntryHead, _ []byte) (bool, error) {

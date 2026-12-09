@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"testing"
 	"time"
@@ -197,7 +198,12 @@ func TestGetLogsSummary(t *testing.T) {
 	decodeJSON(t, rec, &out)
 	require.Equal(t, []LogBucket{{Key: "error", Count: 2}}, out.Buckets, "indices 7..9: 7 and 9 are error")
 
-	rec = get("?by=color")
-	require.Equal(t, http.StatusBadRequest, rec.Code)
-	require.Contains(t, rec.Body.String(), "by: unknown field")
+	for _, by := range []string{"color", `se"nder`, `a\b`} {
+		rec = get("?by=" + url.QueryEscape(by))
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		var body map[string]string
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), "the answer is JSON: %s", rec.Body.String())
+		require.Equal(t, "by: unknown field: use one of service, host, level, component, message, account", body["error"])
+		require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+	}
 }

@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -195,8 +196,8 @@ func (adminServer *AdminServer) GetLogsSummary(w http.ResponseWriter, r *http.Re
 	}
 	buckets, err := adminServer.logStore.GetLogSummary(query, by, limit)
 	if err != nil {
-		if strings.HasPrefix(err.Error(), "unknown field") {
-			http.Error(w, fmt.Sprintf(`{"error":"by: %s"}`, err), http.StatusBadRequest)
+		if errors.Is(err, errUnknownSummaryField) {
+			writeErrorJSON(w, http.StatusBadRequest, "by: "+err.Error())
 			return
 		}
 		adminServer.Logger.ErrorE().Err(err).Msg("get logs summary: error")
