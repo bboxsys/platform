@@ -16,6 +16,15 @@ import (
 // runCombo is the fields AIRunQuery filters on, as a record has them.
 type runCombo struct{ instance, host, account, model string }
 
+// runOverflow is the combination that counts the records of a new
+// combination over the counts' bound (runCounts.add): it matches no
+// filter, so a filtered count walks while it holds a record.
+var runOverflow = runCombo{usageOverflow, usageOverflow, usageOverflow, usageOverflow}
+
+func (c runCombo) bytes() int64 {
+	return int64(len(c.instance) + len(c.host) + len(c.account) + len(c.model))
+}
+
 func (c runCombo) matches(q AIRunQuery) bool {
 	return (q.Instance == "" || q.Instance == c.instance) && (q.Host == "" || q.Host == c.host) &&
 		(q.AccountID == "" || q.AccountID == c.account) && (q.Model == "" || q.Model == c.model)
@@ -36,6 +45,10 @@ type runCounts struct {
 	ids    map[runCombo]int32
 	combos []runCombo
 	live   []int // per combo id
+	// owners is the sender that made each combination; senderBytes what
+	// each sender's combinations cost, as size estimates it.
+	owners      []string
+	senderBytes map[string]int64
 	// minutes are the ledger's minutes (Unix seconds / 60 of the expiry),
 	// ascending; ledger holds each one's shares.
 	minutes []int64
@@ -63,7 +76,7 @@ func (c *runCounts) size() int64 {
 }
 
 func newRunCounts() *runCounts {
-	return &runCounts{ids: map[runCombo]int32{}, ledger: map[int64][]runCountShare{}}
+	return &runCounts{ids: map[runCombo]int32{}, ledger: map[int64][]runCountShare{}, senderBytes: map[string]int64{}}
 }
 
 // expiryMinute is the ledger minute of a record that expires at the given
@@ -75,15 +88,27 @@ func expiryMinute(expiresAt uint64) int64 {
 	return int64(expiresAt) / 60
 }
 
-// add counts n records of combo that expire in minute.
-func (c *runCounts) add(combo runCombo, minute int64, n int) {
+// add counts n records of combo, from sender, that expire in minute. A
+// combination it does not hold yet is counted under runOverflow instead
+// when full is set or the sender's combinations already cost share bytes
+// (share 0: no share).
+func (c *runCounts) add(combo runCombo, sender string, minute int64, n int, full bool, share int64) {
 	id, ok := c.ids[combo]
+	if !ok && combo != runOverflow {
+		cost := runComboCost + combo.bytes()
+		if full || (share > 0 && c.senderBytes[sender]+cost > share) {
+			combo, sender = runOverflow, ""
+			id, ok = c.ids[combo]
+		}
+	}
 	if !ok {
 		id = int32(len(c.combos))
 		c.ids[combo] = id
 		c.combos = append(c.combos, combo)
 		c.live = append(c.live, 0)
-		c.strBytes += int64(len(combo.instance) + len(combo.host) + len(combo.account) + len(combo.model))
+		c.owners = append(c.owners, sender)
+		c.strBytes += combo.bytes()
+		c.senderBytes[sender] += runComboCost + combo.bytes()
 	} else if c.live[id] == 0 {
 		c.dead--
 	}
@@ -106,13 +131,21 @@ func (c *runCounts) add(combo runCombo, minute int64, n int) {
 	c.shares++
 }
 
-// merge adds o's counts to c.
+// merge adds o's counts to c, with no bound: o was bounded as it was
+// filled.
 func (c *runCounts) merge(o *runCounts) {
 	for _, m := range o.minutes {
 		for _, sh := range o.ledger[m] {
-			c.add(o.combos[sh.combo], m, sh.n)
+			c.add(o.combos[sh.combo], o.owners[sh.combo], m, sh.n, false, 0)
 		}
 	}
+}
+
+// overflowing reports whether a record counted under runOverflow is still
+// held: a count with a filter is not exact while one is.
+func (c *runCounts) overflowing() bool {
+	id, ok := c.ids[runOverflow]
+	return ok && c.live[id] > 0
 }
 
 // expire drops the minutes whose records have all expired at the Unix
@@ -149,7 +182,9 @@ func (c *runCounts) compact() {
 	ids := make(map[runCombo]int32, len(c.combos)-c.dead)
 	combos := make([]runCombo, 0, len(c.combos)-c.dead)
 	live := make([]int, 0, len(c.combos)-c.dead)
+	owners := make([]string, 0, len(c.combos)-c.dead)
 	c.strBytes = 0
+	c.senderBytes = map[string]int64{}
 	for id, combo := range c.combos {
 		if c.live[id] == 0 {
 			remap[id] = -1
@@ -159,14 +194,16 @@ func (c *runCounts) compact() {
 		ids[combo] = int32(len(combos))
 		combos = append(combos, combo)
 		live = append(live, c.live[id])
-		c.strBytes += int64(len(combo.instance) + len(combo.host) + len(combo.account) + len(combo.model))
+		owners = append(owners, c.owners[id])
+		c.strBytes += combo.bytes()
+		c.senderBytes[c.owners[id]] += runComboCost + combo.bytes()
 	}
 	for _, shares := range c.ledger {
 		for i := range shares {
 			shares[i].combo = remap[shares[i].combo]
 		}
 	}
-	c.ids, c.combos, c.live, c.dead = ids, combos, live, 0
+	c.ids, c.combos, c.live, c.owners, c.dead = ids, combos, live, owners, 0
 }
 
 // count is how many held records match q.

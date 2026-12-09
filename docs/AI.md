@@ -842,10 +842,13 @@ Every instance reports what it spends; nothing has to be turned on.
   row are written in one transaction: one synced commit per record or
   batch. The run counts and the summary's hourly totals are kept in
   memory, filled by one walk at the open. Each write drops what has
-  expired from them. They are bounded at about 64 MiB as estimated: past
-  that they are dropped, with one warn line `ai usage store: the index
-  outgrew its limit`, and the reads walk the records until the store is
-  opened again.
+  expired from them. They are bounded at about 64 MiB as estimated, and
+  the combinations of one sender (a publisher's key) at an eighth of
+  that; the host's own records, of no sender, take no share. A record
+  whose new combination would pass a bound is counted under a
+  combination whose every value is `(other)`, with a warn line at most
+  once an hour: the totals add up and the index is never dropped. While
+  such a record is held, a run count with a filter walks the records.
   At open, the store deletes instance rows dated more than a minute ahead.
 - **Model gateway.** The gateway (`ai/gateway`) is an instance too
   (`gateway`, service `gateway_server`): one record per call it relays,

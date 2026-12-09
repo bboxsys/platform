@@ -131,9 +131,10 @@ func TestRunCountsDropExpiredCombinations(t *testing.T) {
 }
 
 // What the indexes hold is bounded (0070): a publisher that writes new
-// values into every record, within its rate, makes the store drop them
-// once they pass the limit, and the reads walk the records and answer the
-// same.
+// values into every record, within its rate, fills its own share of the
+// limit and no more. Its records past the share are counted under
+// usageOverflow, the index stays on for every reader, the totals add up,
+// and another sender's new values are still counted as themselves.
 func TestUsageIndexIsBounded(t *testing.T) {
 	const limit = 4 << 20
 	dir := t.TempDir() + "/ai_usage.db"
@@ -143,7 +144,7 @@ func TestUsageIndexIsBounded(t *testing.T) {
 	start := time.Now().UTC()
 	clock := &fakeClock{t: start}
 	us.now = clock.now
-	key := testSenderKey(t)
+	key, other := testSenderKey(t), testSenderKey(t)
 	rnd := func(n int) string {
 		b := make([]byte, n/2)
 		_, _ = rand.Read(b)
@@ -168,49 +169,64 @@ func TestUsageIndexIsBounded(t *testing.T) {
 		_, size := indexHeld(us)
 		maxSize = max(maxSize, size)
 	}
-	strs, size := indexHeld(us)
-	t.Logf("%d records; the index held at most %d bytes as estimated; now %d bytes of strings", n, maxSize, strs)
-	assert.LessOrEqual(t, maxSize, int64(limit+16<<10), "never more than the limit and one record")
-	assert.Zero(t, size, "dropped past the limit")
-	assert.Zero(t, strs)
+	_, size := indexHeld(us)
+	t.Logf("%d records; the index held at most %d bytes as estimated", n, maxSize)
+	assert.LessOrEqual(t, maxSize, int64(2*limit/usageSenderShares+32<<10), "one sender's share of each index, and one record")
+
+	// Another sender's record, an hour later, is counted as itself.
+	clock.add(time.Hour)
+	at := clock.now()
+	honest := usage.Record{ID: ulid.MustNew(ulid.Timestamp(at), rand.Reader).String(), Instance: "agent", Host: "honest", At: at,
+		RunRecord: ai.RunRecord{AccountID: "acct", Model: "m", Turns: 1}}
+	require.NoError(t, us.handleAIUsageMessage("agents", usage.UsageSubjectFor("agent", other), usageJSON(t, honest)))
 	us.mu.Lock()
-	off := us.index.off
+	ready := us.index.ready
 	us.mu.Unlock()
-	assert.True(t, off)
+	assert.True(t, ready, "the index stays on")
+	_, after := indexHeld(us)
+	assert.Less(t, after-size, int64(8<<10), "the honest record adds its own combination")
 
-	// The reads walk, and agree with what was stored.
-	total, err := us.CountRuns(AIRunQuery{})
-	require.NoError(t, err)
-	assert.Equal(t, n, total)
-	groups, err := us.Summary(start.Add(-time.Hour), AIUsageGroupInstance)
-	require.NoError(t, err)
-	var runs int64
-	for _, g := range groups {
-		runs += g.Totals.Runs
+	check := func(us *AIUsageStore) {
+		t.Helper()
+		total, err := us.CountRuns(AIRunQuery{})
+		require.NoError(t, err)
+		assert.Equal(t, n+1, total)
+		kept, err := us.CountRuns(AIRunQuery{Host: "honest"})
+		require.NoError(t, err)
+		assert.Equal(t, 1, kept, "a filtered count is exact")
+		groups, err := us.Summary(start.Add(-time.Hour), AIUsageGroupSender+","+AIUsageGroupInstance)
+		require.NoError(t, err)
+		var runs int64
+		bySender := map[string]int64{}
+		for _, g := range groups {
+			runs += g.Totals.Runs
+			bySender[g.Values[AIUsageGroupSender]] += g.Totals.Runs
+		}
+		assert.Equal(t, int64(n+1), runs, "the totals add up")
+		assert.EqualValues(t, 1, bySender[other], "the other sender's record is its own")
+		assert.Positive(t, bySender[usageOverflow], "the flood past its share is counted under %s", usageOverflow)
 	}
-	assert.Equal(t, int64(n), runs)
-
+	check(us)
 	require.NoError(t, us.Close())
 
-	// A store opened on these records does not fill past the limit either.
+	// A store opened on these records fills within the bounds too, and
+	// answers the same.
 	us, err = newAIUsageStore(dir, 0, nil, limit)
 	require.NoError(t, err)
 	defer us.Close()
-	require.Eventually(t, func() bool {
-		us.mu.Lock()
-		defer us.mu.Unlock()
-		return us.index.off
-	}, 10*time.Second, 5*time.Millisecond)
+	us.now = clock.now
 	select {
 	case <-us.fillDone:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the fill did not end")
 	}
+	us.mu.Lock()
+	ready = us.index.ready
+	us.mu.Unlock()
+	assert.True(t, ready)
 	_, size = indexHeld(us)
-	assert.Zero(t, size)
-	total, err = us.CountRuns(AIRunQuery{})
-	require.NoError(t, err)
-	assert.Equal(t, n, total)
+	assert.LessOrEqual(t, size, int64(2*limit/usageSenderShares+32<<10))
+	check(us)
 }
 
 // Records with the few values honest use gives stay well within the
@@ -229,9 +245,10 @@ func TestUsageIndexKeepsHonestUse(t *testing.T) {
 	_, size := indexHeld(us)
 	t.Logf("2,000 records over 33 hours: %d bytes as estimated", size)
 	us.mu.Lock()
-	off, ready := us.index.off, us.index.ready
+	ready := us.index.ready
+	overflowing := us.index.counts.overflowing()
 	us.mu.Unlock()
-	assert.False(t, off)
+	assert.False(t, overflowing)
 	assert.True(t, ready)
 	assert.Less(t, size, int64(usageIndexMaxBytes/50))
 }

@@ -3,7 +3,6 @@ package admin
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"math"
 	"time"
 
@@ -20,13 +19,26 @@ import (
 //
 // What they hold grows with the distinct values the records carry, which
 // a publisher chooses, so it is bounded: every write drops what has
-// expired, and past usageIndexMaxBytes, as estimated, the indexes are
-// dropped and the reads walk the records until the store is opened again.
+// expired; a sender's new combinations take at most a share of
+// usageIndexMaxBytes, as estimated (the host's own records, of no sender,
+// take none), and all of them together at most the whole. A record whose combination would pass either bound is counted
+// under the combination usageOverflow, whose every value is that string:
+// the totals still add up, and the index is never dropped. A count with a
+// filter walks the records while one counted so is held.
 
 // usageIndexMaxBytes is the most memory the indexes may hold. A million
 // records of a gateway with 8 aliases and 5 identities over 30 days take
 // about a third of it.
 const usageIndexMaxBytes = 64 << 20
+
+// usageSenderShares is how many senders' worth of new combinations the
+// indexes hold: one sender's take at most 1/usageSenderShares of the
+// limit.
+const usageSenderShares = 8
+
+// usageOverflow is every value of the combination that counts the records
+// over the index's bounds.
+const usageOverflow = "(other)"
 
 // What one combination of an hour, one string and one hour cost in
 // memory, as size estimates it: the combination's key, its totals, and
@@ -41,6 +53,15 @@ const (
 // comes from the hour.
 type usageCombo struct {
 	instance, model, account, identity, alias, operation, provider, sender string
+}
+
+// hourOverflow is the summary's combination of the records over a bound.
+var hourOverflow = usageCombo{usageOverflow, usageOverflow, usageOverflow, usageOverflow,
+	usageOverflow, usageOverflow, usageOverflow, usageOverflow}
+
+func (c usageCombo) bytes() int64 {
+	return int64(len(c.instance) + len(c.model) + len(c.account) + len(c.identity) +
+		len(c.alias) + len(c.operation) + len(c.provider) + len(c.sender))
 }
 
 func comboOf(r usage.Record) usageCombo {
@@ -99,10 +120,14 @@ type usageHours struct {
 	// aggs counts the combinations of every hour, strBytes the bytes of
 	// the strings intern holds. They size the index (size).
 	aggs, strBytes int64
+	// senderBytes is what each sender's combinations cost, as size
+	// estimates it, their strings counted whole.
+	senderBytes map[string]int64
 }
 
 func newUsageHours() *usageHours {
-	return &usageHours{hours: map[int64]map[usageCombo]*usageAgg{}, intern: map[string]string{}, prunedBefore: math.MinInt64}
+	return &usageHours{hours: map[int64]map[usageCombo]*usageAgg{}, intern: map[string]string{},
+		prunedBefore: math.MinInt64, senderBytes: map[string]int64{}}
 }
 
 func (h *usageHours) str(s string) string {
@@ -127,22 +152,32 @@ func hourOf(t time.Time) int64 {
 	return u / 3600
 }
 
-// add counts r, unless its hour was pruned.
-func (h *usageHours) add(r usage.Record) {
+// add counts r, unless its hour was pruned. A combination the hour does
+// not hold yet is counted under hourOverflow instead when full is set or
+// the sender's combinations already cost share bytes (share 0: no share).
+func (h *usageHours) add(r usage.Record, full bool, share int64) {
 	hr := hourOf(r.At)
 	if hr < h.prunedBefore {
 		return
 	}
 	c := comboOf(r)
-	c = usageCombo{h.str(c.instance), h.str(c.model), h.str(c.account), h.str(c.identity),
-		h.str(c.alias), h.str(c.operation), h.str(c.provider), h.str(c.sender)}
 	m := h.hours[hr]
 	if m == nil {
 		m = map[usageCombo]*usageAgg{}
 		h.hours[hr] = m
 	}
 	a := m[c]
+	if a == nil && c != hourOverflow {
+		cost := usageAggCost + c.bytes()
+		if full || (share > 0 && h.senderBytes[c.sender]+cost > share) {
+			c = hourOverflow
+			a = m[c]
+		}
+	}
 	if a == nil {
+		h.senderBytes[c.sender] += usageAggCost + c.bytes()
+		c = usageCombo{h.str(c.instance), h.str(c.model), h.str(c.account), h.str(c.identity),
+			h.str(c.alias), h.str(c.operation), h.str(c.provider), h.str(c.sender)}
 		a = &usageAgg{first: r.At, last: r.At}
 		m[c] = a
 		h.aggs++
@@ -182,6 +217,7 @@ func (h *usageHours) merge(o *usageHours) {
 				cp := *a
 				hm[c] = &cp
 				h.aggs++
+				h.senderBytes[c.sender] += usageAggCost + c.bytes()
 			}
 		}
 	}
@@ -215,10 +251,12 @@ func (h *usageHours) prune(before int64) {
 		return
 	}
 	h.intern = map[string]string{}
+	h.senderBytes = map[string]int64{}
 	h.aggs, h.strBytes = 0, 0
 	for _, m := range h.hours {
 		h.aggs += int64(len(m))
 		for c := range m {
+			h.senderBytes[c.sender] += usageAggCost + c.bytes()
 			for _, v := range []string{c.instance, c.model, c.account, c.identity, c.alias, c.operation, c.provider, c.sender} {
 				if _, ok := h.intern[v]; !ok {
 					h.intern[v] = v
@@ -236,9 +274,11 @@ type usageIndex struct {
 	hours  *usageHours
 	// filling is set from the start of the fill's transaction: PutRecord
 	// adds to the indexes from then on. ready is set once the fill has
-	// added what it found. off is set once they have held more than
-	// AIUsageStore.indexLimit: they are dropped and stay empty.
-	filling, ready, off bool
+	// added what it found.
+	filling, ready bool
+	// overflowLogged is when the last line about a record counted under
+	// usageOverflow was written.
+	overflowLogged time.Time
 }
 
 func newUsageIndex() usageIndex {
@@ -248,13 +288,35 @@ func newUsageIndex() usageIndex {
 // indexStored adds a record PutRecord just stored, with the expiry its TTL
 // gave it, once it has dropped what has expired; the caller holds s.mu.
 func (s *AIUsageStore) indexStored(r usage.Record, expiresAt int64) {
-	if s.index.off || (!s.index.filling && !s.index.ready) {
+	if !s.index.filling && !s.index.ready {
 		return
 	}
 	s.dropExpired(s.now())
-	s.index.counts.add(runCombo{r.Instance, r.Host, r.AccountID, r.Model}, expiryMinute(uint64(max(expiresAt, 1))), 1)
-	s.index.hours.add(r)
-	s.indexOver(0)
+	addBounded(s.index.counts, s.index.hours, r, expiryMinute(uint64(max(expiresAt, 1))), s.indexLimit)
+	s.noteOverflow()
+}
+
+// addBounded adds r to counts and hours, within limit: the two together,
+// and a sender's combinations in each a share of it. A record of no sender
+// is the host's own, from a Recorder in its process, and takes no share.
+func addBounded(counts *runCounts, hours *usageHours, r usage.Record, minute, limit int64) {
+	full := counts.size()+hours.size() >= limit
+	share := int64(0)
+	if r.Sender != "" {
+		share = limit / usageSenderShares
+	}
+	counts.add(runCombo{r.Instance, r.Host, r.AccountID, r.Model}, r.Sender, minute, 1, full, share)
+	hours.add(r, full, share)
+}
+
+// noteOverflow writes, at most once an hour, that records are counted
+// under usageOverflow; the caller holds s.mu.
+func (s *AIUsageStore) noteOverflow() {
+	if s.log == nil || !s.index.counts.overflowing() || s.now().Sub(s.index.overflowLogged) < time.Hour {
+		return
+	}
+	s.index.overflowLogged = s.now()
+	s.log.WarnE().Int64("limit_bytes", s.indexLimit).Msg("ai usage store: records over the index's bounds are counted under " + usageOverflow)
 }
 
 // dropExpired drops from the indexes the counts of the records expired at
@@ -264,24 +326,6 @@ func (s *AIUsageStore) dropExpired(now time.Time) {
 	s.index.counts.expire(now.Unix())
 	s.index.hours.prune(s.exactFrom(now) - 1)
 }
-
-// indexOver reports whether the indexes, with extra bytes more, hold more
-// than s.indexLimit, and then drops them for good: the reads walk the
-// records. The caller holds s.mu.
-func (s *AIUsageStore) indexOver(extra int64) bool {
-	if s.index.counts.size()+s.index.hours.size()+extra <= s.indexLimit {
-		return false
-	}
-	s.index = newUsageIndex()
-	s.index.off = true
-	if s.log != nil {
-		s.log.WarnE().Int64("limit_bytes", s.indexLimit).Msg("ai usage store: the index outgrew its limit; the reads walk the records")
-	}
-	return true
-}
-
-// errIndexFull ends a fill whose own indexes outgrew the limit.
-var errIndexFull = errors.New("ai usage store: index over its limit")
 
 // fillIndex fills the indexes with one walk of the stored records, without
 // holding s.mu over it: under s.mu it opens the read transaction and marks
@@ -311,36 +355,24 @@ func (s *AIUsageStore) fillIndex(ctx context.Context) {
 		if item.Value(func(v []byte) error { return json.Unmarshal(v, &r) }) != nil {
 			continue
 		}
-		counts.add(runCombo{r.Instance, r.Host, r.AccountID, r.Model}, expiryMinute(item.ExpiresAt()), 1)
-		hours.add(r)
+		addBounded(counts, hours, r, expiryMinute(item.ExpiresAt()), s.indexLimit)
 		n++
-		if n%256 == 0 && counts.size()+hours.size() > s.indexLimit {
-			err = errIndexFull
-			break
-		}
 	}
 	it.Close()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.index.off {
-		return
-	}
-	if errors.Is(err, errIndexFull) {
-		s.indexOver(s.indexLimit + 1)
-		return
-	}
 	if err != nil {
 		s.index = newUsageIndex()
 		return
 	}
-	if s.indexOver(counts.size() + hours.size()) {
-		return
-	}
-	// What has expired goes at the next write or read.
+	// What has expired goes at the next write or read. What PutRecord
+	// added during the fill was bounded on its own; the two together may
+	// pass the limit by that much.
 	s.index.counts.merge(counts)
 	s.index.hours.merge(hours)
 	s.index.ready = true
+	s.noteOverflow()
 	if s.log != nil {
 		s.log.InfoE().Int("records", n).Msg("ai usage store: index filled")
 	}
@@ -355,6 +387,10 @@ func (s *AIUsageStore) countedRuns(q AIRunQuery) (int, bool) {
 		return 0, false
 	}
 	s.dropExpired(s.now())
+	if (q.Instance != "" || q.Host != "" || q.AccountID != "" || q.Model != "") && s.index.counts.overflowing() {
+		// The records counted under usageOverflow match no filter.
+		return 0, false
+	}
 	return s.index.counts.count(q), true
 }
 
