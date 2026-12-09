@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -381,8 +382,11 @@ func cloudChatModel(up *upstream, model string) string {
 
 // cloudMessages builds a messages call for a cloud: the Anthropic body
 // less model (and on Bedrock less stream, which the URL says), with the
-// cloud's anthropic_version.
-func cloudMessages(up *upstream, a Alias, raw []byte, stream bool) (*outbound, *callError) {
+// cloud's anthropic_version. No request header goes to a cloud: the betas
+// of the caller's anthropic-beta headers go into the body's anthropic_beta
+// (cloudBody), and a top-level cache_control is moved onto the last
+// content block.
+func cloudMessages(up *upstream, a Alias, raw []byte, stream bool, betas []string) (*outbound, *callError) {
 	hdr := http.Header{}
 	var target string
 	var body []byte
@@ -390,7 +394,7 @@ func cloudMessages(up *upstream, a Alias, raw []byte, stream bool) (*outbound, *
 	switch up.cfg.Kind {
 	case KindBedrock:
 		target = bedrockModelURL(up, a.Model, stream)
-		body, err = editTopLevel(raw, []string{"model", "stream", "anthropic_version"}, "anthropic_version", bedrockAnthropicVersion)
+		body, err = cloudBody(raw, []string{"model", "stream"}, bedrockAnthropicVersion, betas)
 		if stream {
 			hdr.Set("X-Amzn-Bedrock-Accept", "application/json")
 		} else {
@@ -402,7 +406,10 @@ func cloudMessages(up *upstream, a Alias, raw []byte, stream bool) (*outbound, *
 			method = ":streamRawPredict"
 		}
 		target = vertexModelURL(up, "anthropic", a.Model, method)
-		body, err = editTopLevel(raw, []string{"model", "anthropic_version"}, "anthropic_version", vertexAnthropicVersion)
+		body, err = cloudBody(raw, []string{"model"}, vertexAnthropicVersion, betas)
+	}
+	if errors.Is(err, errBetaShape) {
+		return nil, &callError{status: http.StatusBadRequest, kind: "bad_request", msg: "anthropic_beta must be an array of strings"}
 	}
 	if err != nil {
 		return nil, &callError{status: http.StatusBadRequest, kind: "bad_request"}
@@ -410,17 +417,52 @@ func cloudMessages(up *upstream, a Alias, raw []byte, stream bool) (*outbound, *
 	return &outbound{url: target, body: body, hdr: hdr}, nil
 }
 
-// editTopLevel drops top-level keys of a JSON object and sets one string
-// key last. Every other value keeps its bytes.
-func editTopLevel(raw []byte, drop []string, key, value string) ([]byte, error) {
+// headerBetas are the values of the anthropic-beta headers, split at
+// commas and trimmed, without empty values or repeats, in their order.
+func headerBetas(h http.Header) []string {
+	var out []string
+	for _, v := range h.Values("Anthropic-Beta") {
+		for _, b := range strings.Split(v, ",") {
+			out = appendBeta(out, strings.TrimSpace(b))
+		}
+	}
+	return out
+}
+
+// appendBeta appends a beta unless it is empty or already there.
+func appendBeta(list []string, b string) []string {
+	if b == "" || slices.Contains(list, b) {
+		return list
+	}
+	return append(list, b)
+}
+
+var errBetaShape = errors.New("anthropic_beta is not an array of strings")
+
+// cloudBody is a messages body as a cloud takes it. The top-level keys in
+// drop and anthropic_version go; anthropic_beta, when the body or betas
+// carry any, is the body's values then the headers' not already there;
+// anthropic_version is set last. A top-level cache_control is removed and
+// put on the last content block of the last message when that block has
+// none (a string content first becomes one text block): the clouds take
+// the breakpoint on a block. Every other value keeps its bytes. A body
+// anthropic_beta that is not an array of strings is errBetaShape.
+func cloudBody(raw []byte, drop []string, version string, betas []string) ([]byte, error) {
+	type field struct {
+		key string
+		val json.RawMessage
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	tok, err := dec.Token()
 	if err != nil || tok != json.Delim('{') {
 		return nil, errors.New("not a JSON object")
 	}
-	var out bytes.Buffer
-	out.WriteByte('{')
-	n := 0
+	var (
+		fields       []field
+		bodyBetas    []string
+		hasBetas     bool
+		cacheControl json.RawMessage
+	)
 	for dec.More() {
 		kt, err := dec.Token()
 		if err != nil {
@@ -431,35 +473,108 @@ func editTopLevel(raw []byte, drop []string, key, value string) ([]byte, error) 
 		if err := dec.Decode(&v); err != nil {
 			return nil, err
 		}
-		skip := k == key
-		for _, d := range drop {
-			skip = skip || k == d
+		switch {
+		case k == "anthropic_version" || slices.Contains(drop, k):
+		case k == "anthropic_beta":
+			var list []string
+			if json.Unmarshal(v, &list) != nil || list == nil {
+				return nil, errBetaShape
+			}
+			hasBetas = true
+			for _, b := range list {
+				bodyBetas = appendBeta(bodyBetas, b)
+			}
+		case k == "cache_control":
+			cacheControl = v
+		default:
+			fields = append(fields, field{k, v})
 		}
-		if skip {
-			continue
-		}
-		if n > 0 {
-			out.WriteByte(',')
-		}
-		kb, _ := json.Marshal(k)
-		out.Write(kb)
-		out.WriteByte(':')
-		out.Write(v)
-		n++
 	}
 	if _, err := dec.Token(); err != nil {
 		return nil, err
 	}
-	if n > 0 {
-		out.WriteByte(',')
+	if cacheControl != nil && !bytes.Equal(bytes.TrimSpace(cacheControl), []byte("null")) {
+		for i := range fields {
+			if fields[i].key == "messages" {
+				if moved, ok := cacheOnLastBlock(fields[i].val, cacheControl); ok {
+					fields[i].val = moved
+				}
+			}
+		}
 	}
-	kb, _ := json.Marshal(key)
-	vb, _ := json.Marshal(value)
-	out.Write(kb)
-	out.WriteByte(':')
-	out.Write(vb)
+	for _, b := range betas {
+		bodyBetas = appendBeta(bodyBetas, b)
+	}
+	if hasBetas || len(bodyBetas) > 0 {
+		if bodyBetas == nil {
+			bodyBetas = []string{}
+		}
+		v, _ := json.Marshal(bodyBetas)
+		fields = append(fields, field{"anthropic_beta", v})
+	}
+	v, _ := json.Marshal(version)
+	fields = append(fields, field{"anthropic_version", v})
+	var out bytes.Buffer
+	out.WriteByte('{')
+	for i, f := range fields {
+		if i > 0 {
+			out.WriteByte(',')
+		}
+		kb, _ := json.Marshal(f.key)
+		out.Write(kb)
+		out.WriteByte(':')
+		out.Write(f.val)
+	}
 	out.WriteByte('}')
 	return out.Bytes(), nil
+}
+
+// cacheOnLastBlock puts a cache_control object on the last content block
+// of the last message, unless that block has one; a string content becomes
+// one text block first. ok is false when there is no block to put it on.
+func cacheOnLastBlock(messages, cacheControl json.RawMessage) (json.RawMessage, bool) {
+	var msgs []json.RawMessage
+	if json.Unmarshal(messages, &msgs) != nil || len(msgs) == 0 {
+		return nil, false
+	}
+	var last map[string]json.RawMessage
+	if json.Unmarshal(msgs[len(msgs)-1], &last) != nil || last == nil {
+		return nil, false
+	}
+	var blocks []map[string]json.RawMessage
+	var text string
+	switch content := bytes.TrimSpace(last["content"]); {
+	case json.Unmarshal(content, &text) == nil && len(content) > 0 && content[0] == '"':
+		blocks = []map[string]json.RawMessage{{"type": json.RawMessage(`"text"`), "text": content}}
+	case json.Unmarshal(content, &blocks) == nil && len(blocks) > 0 && blocks[len(blocks)-1] != nil:
+		if _, has := blocks[len(blocks)-1]["cache_control"]; has {
+			return messages, true
+		}
+	default:
+		return nil, false
+	}
+	blocks[len(blocks)-1]["cache_control"] = cacheControl
+	var err error
+	if last["content"], err = marshalRaw(blocks); err != nil {
+		return nil, false
+	}
+	if msgs[len(msgs)-1], err = marshalRaw(last); err != nil {
+		return nil, false
+	}
+	out, err := marshalRaw(msgs)
+	return out, err == nil
+}
+
+// marshalRaw encodes v without escaping HTML, so that the values it holds
+// keep their text.
+func marshalRaw(v any) (json.RawMessage, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
 }
 
 // anthropicErrorOf is the error answer of a cloud in Anthropic's shape,

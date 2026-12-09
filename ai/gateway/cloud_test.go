@@ -1075,14 +1075,14 @@ func TestCloudCredentialParsing(t *testing.T) {
 	}
 }
 
-func TestEditTopLevel(t *testing.T) {
-	out, err := editTopLevel([]byte(`{"model":"m", "stream" :true,"system":[{"a": 1}],"anthropic_version":"old","x":null}`), []string{"model", "stream"}, "anthropic_version", "new")
+func TestCloudBody(t *testing.T) {
+	out, err := cloudBody([]byte(`{"model":"m", "stream" :true,"system":[{"a": 1}],"anthropic_version":"old","x":null}`), []string{"model", "stream"}, "new", nil)
 	require.NoError(t, err)
 	assert.Equal(t, `{"system":[{"a": 1}],"x":null,"anthropic_version":"new"}`, string(out), "values keep their bytes")
-	out, err = editTopLevel([]byte(`{"model":"m"}`), []string{"model"}, "k", "v")
+	out, err = cloudBody([]byte(`{"model":"m"}`), []string{"model"}, "v", nil)
 	require.NoError(t, err)
-	assert.Equal(t, `{"k":"v"}`, string(out))
-	_, err = editTopLevel([]byte(`[1]`), nil, "k", "v")
+	assert.Equal(t, `{"anthropic_version":"v"}`, string(out))
+	_, err = cloudBody([]byte(`[1]`), nil, "v", nil)
 	assert.Error(t, err)
 	assert.Equal(t, "cohere.embed-v4%3A0", awsEscape("cohere.embed-v4:0"))
 	assert.Equal(t, "arn%3Aaws%3Abedrock%3Aus-east-1%3A123%3Aapplication-inference-profile%2Fabc", awsEscape("arn:aws:bedrock:us-east-1:123:application-inference-profile/abc"))

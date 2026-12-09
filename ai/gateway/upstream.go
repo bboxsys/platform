@@ -306,6 +306,9 @@ func (u *upstreamUsage) costMicros() int64 {
 type callError struct {
 	status int
 	kind   string
+	// msg, when set, is what the caller is told; it names keys, never
+	// values.
+	msg string
 }
 
 func (e *callError) Error() string { return "gateway: upstream call failed: " + e.kind }

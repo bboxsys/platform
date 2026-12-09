@@ -630,7 +630,7 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request, op, rou
 	c.recorded = op != ai.OperationCountTokens
 	build := func(name string, a Alias, up *upstream) (*outbound, *callError) {
 		if cloudKind(up.cfg.Kind) {
-			return cloudMessages(up, a, raw, head.Stream)
+			return cloudMessages(up, a, raw, head.Stream, headerBetas(r.Header))
 		}
 		if a.Model == head.Model {
 			return &outbound{url: up.base + route, body: raw, hdr: hdr}, nil

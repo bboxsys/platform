@@ -342,6 +342,8 @@ func policy(a Alias) map[string]any {
 func (s *Server) failCall(w http.ResponseWriter, c *call, e *callError) {
 	c.status, c.outcome = e.status, e.kind
 	switch {
+	case e.msg != "" && e.status == http.StatusBadRequest:
+		s.writeCallError(w, c, e.status, errInvalid, e.msg)
 	case e.status == http.StatusServiceUnavailable && e.kind == OutcomeUnreachable:
 		s.writeCallError(w, c, e.status, errUnavailable, "the upstream of this model is not available (unreachable)")
 	case e.status == http.StatusServiceUnavailable:
