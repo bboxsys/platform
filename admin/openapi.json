@@ -1483,6 +1483,11 @@
             "type": "integer",
             "format": "int64",
             "description": "Cost in millionths of a US dollar, when the provider reports one (the model gateway reads OpenRouter's usage.cost). Absent means unknown."
+          },
+          "thinking_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The part of output_tokens the model spent thinking, when the provider reports it; included in output_tokens, never added to it. Absent means none reported."
           }
         }
       },
@@ -1934,6 +1939,10 @@
           "usage": {
             "$ref": "#/components/schemas/AIUsage"
           },
+          "estimated": {
+            "type": "boolean",
+            "description": "Set when the usage, or part of it, was estimated rather than reported by the provider (a stream that ended without its usage). Absent means reported."
+          },
           "stop_reason": {
             "type": "string"
           },
@@ -1959,7 +1968,7 @@
           },
           "sender": {
             "type": "string",
-            "description": "Public key of the publishing identity, from the subject, set by the collector; absent for in-process records and the legacy subjects"
+            "description": "Public key of the publishing identity, from the subject, set by the collector; absent for in-process records"
           }
         }
       },
@@ -2024,10 +2033,28 @@
         "type": "object",
         "properties": {
           "key": {
-            "type": "string"
+            "type": "string",
+            "description": "The group's values joined with | in the order the fields were asked; for one field, the value"
+          },
+          "values": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Each field asked and the group's value"
           },
           "totals": {
             "$ref": "#/components/schemas/AIUsageTotals"
+          },
+          "first_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Time of the group's earliest record"
+          },
+          "last_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Time of the group's latest record"
           }
         }
       },
@@ -2980,6 +3007,32 @@
             "type": "string"
           }
         }
+      },
+      "AuthorizeRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "invite_token": {
+            "type": "string",
+            "description": "The invitation the sign-in redeems, if any. Never in a URL."
+          },
+          "return_to": {
+            "type": "string",
+            "description": "Same-origin path to return to after the sign-in; anything else is /"
+          }
+        }
+      },
+      "AuthorizeResponse": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The identity provider's authorize URL; the console navigates to it"
+          }
+        }
       }
     }
   },
@@ -2987,6 +3040,7 @@
     "/serviceendpoints/": {
       "get": {
         "operationId": "bootstrapServiceEndpoints",
+        "x-ai-read-only": false,
         "tags": [
           "Auth"
         ],
@@ -3009,6 +3063,7 @@
     "/api/v1/login": {
       "get": {
         "operationId": "login",
+        "x-ai-read-only": false,
         "tags": [
           "Auth"
         ],
@@ -3048,6 +3103,7 @@
     "/api/v1/logout": {
       "get": {
         "operationId": "logout",
+        "x-ai-read-only": false,
         "tags": [
           "Auth"
         ],
@@ -3081,6 +3137,7 @@
     "/api/v1/noop": {
       "get": {
         "operationId": "noop",
+        "x-ai-read-only": false,
         "tags": [
           "Auth"
         ],
@@ -3429,7 +3486,7 @@
           "Accounts"
         ],
         "summary": "Delete an account",
-        "description": "Super admin only (ADMIN account). Deletes the account and everything scoped to it, unless the platform depends on it (409). The X-Blackbox-AccountID header still carries the caller's own account.",
+        "description": "Super admin only (ADMIN account). Deletes the account with everything scoped to it, its users' e-mail and OAuth index entries and its invitations; its tokens are refused at once and every JWT it signed is revoked on NATS. The system, admin and nodes accounts answer 409. An ID that names no account answers 404 and deletes nothing. The X-Blackbox-AccountID header still carries the caller's own account.",
         "security": [
           {
             "bearerAuth": []
@@ -3452,6 +3509,9 @@
         "responses": {
           "204": {
             "description": "Deleted"
+          },
+          "404": {
+            "description": "No account has this ID; nothing is deleted"
           },
           "409": {
             "description": "The account is one the platform depends on (the system account, the admin account, the hub's nodes account) and cannot be deleted"
@@ -5680,6 +5740,7 @@
     "/api/v1/oauth/config": {
       "get": {
         "operationId": "getOAuthConfig",
+        "x-ai-read-only": false,
         "tags": [
           "OAuth"
         ],
@@ -5701,6 +5762,7 @@
     "/api/v1/oauth/google/authorize": {
       "get": {
         "operationId": "oauthAuthorize",
+        "x-ai-read-only": false,
         "tags": [
           "OAuth"
         ],
@@ -5740,6 +5802,47 @@
           },
           "503": {
             "description": "OAuth is not enabled (JSON-shaped body served as text/plain)"
+          }
+        },
+        "deprecated": true,
+        "description": "Deprecated: the invitation token rides in the query string. Use POST; this form answers 410 from v0.41.0."
+      },
+      "post": {
+        "operationId": "oauthStartAuthorize",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Start Google sign-in",
+        "description": "Unauthenticated. The invitation token, if any, and the return path are in the body, at most 4 KiB (an empty body is an empty request); the answer is the URL to navigate to.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthorizeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK (Cache-Control: no-store)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not the expected JSON, or is over 4 KiB"
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "OAuth is not enabled"
           }
         }
       }
@@ -5878,6 +5981,7 @@
     "/api/v1/invitations": {
       "get": {
         "operationId": "listInvitations",
+        "x-ai-read-only": false,
         "tags": [
           "Invitations"
         ],
@@ -7039,6 +7143,7 @@
     "/api/v1/ai/status": {
       "get": {
         "operationId": "getAIStatus",
+        "x-ai-read-only": false,
         "tags": [
           "AI"
         ],
@@ -7074,6 +7179,7 @@
     "/api/v1/ai/sessions": {
       "get": {
         "operationId": "listAISessions",
+        "x-ai-read-only": false,
         "tags": [
           "AI"
         ],
@@ -7195,6 +7301,7 @@
     "/api/v1/ai/sessions/{id}": {
       "get": {
         "operationId": "getAISession",
+        "x-ai-read-only": false,
         "tags": [
           "AI"
         ],
@@ -7584,6 +7691,7 @@
     "/api/v1/ai/documents/search": {
       "get": {
         "operationId": "searchAIDocuments",
+        "x-ai-read-only": false,
         "tags": [
           "AI"
         ],
@@ -7782,6 +7890,7 @@
     "/api/v1/ai/usage/instances": {
       "get": {
         "operationId": "getAIUsageInstances",
+        "x-ai-read-only": false,
         "tags": [
           "AI"
         ],
@@ -7829,11 +7938,12 @@
     "/api/v1/ai/usage/runs": {
       "get": {
         "operationId": "getAIUsageRuns",
+        "x-ai-read-only": false,
         "tags": [
           "AI"
         ],
         "summary": "Collected AI runs",
-        "description": "Super admin only (ADMIN account). Run records reported by every AI instance, newest first, with the total matching the filters.",
+        "description": "Super admin only (ADMIN account). Run records reported by every AI instance, newest first: one page, whether another record matching the filters follows it (more), and the number matching the filters (total).",
         "security": [
           {
             "bearerAuth": []
@@ -7912,6 +8022,7 @@
                   "type": "object",
                   "required": [
                     "records",
+                    "more",
                     "total"
                   ],
                   "properties": {
@@ -7921,8 +8032,13 @@
                         "$ref": "#/components/schemas/AIUsageRecord"
                       }
                     },
+                    "more": {
+                      "type": "boolean",
+                      "description": "Whether another record matching the filters follows this page"
+                    },
                     "total": {
-                      "type": "integer"
+                      "type": "integer",
+                      "description": "Records matching the filters; may count for up to a minute records that have just expired"
                     }
                   }
                 }
@@ -7947,11 +8063,12 @@
     "/api/v1/ai/usage/summary": {
       "get": {
         "operationId": "getAIUsageSummary",
+        "x-ai-read-only": false,
         "tags": [
           "AI"
         ],
         "summary": "AI usage totals by group",
-        "description": "Super admin only (ADMIN account). Totals of the runs since a time, grouped by instance ({instance}@{host}), model, account, UTC day (YYYY-MM-DD), identity (the caller: user_id; a record that arrived over NATS counts apart, under {source_account}/{sender}/{user_id}, since the identity it names is its publisher's word) or alias (the model gateway alias). Days sort ascending, other groups by runs descending. Totals carry the cost the runs reported (usage.cost_micros).",
+        "description": "Super admin only (ADMIN account). Totals of the runs since a time, grouped by one field or a comma-separated list of up to 8, each at most once: instance ({instance}@{host}), model, account (the account a record arrived from over NATS, else the run's account), day (UTC, YYYY-MM-DD), identity (the caller: user_id; a record that arrived over NATS counts apart, under {source_account}/{sender}/{user_id}, since the identity it names is its publisher's word), alias (the model gateway alias), operation (the gateway operation), provider (the provider or the gateway's upstream) or sender (the public key a record arrived under over NATS). A group's key is its values joined with | in the order asked; values maps each field asked to its value; first_at and last_at are its earliest and latest record. Days sort ascending when day is the only field, other groupings by runs descending. Totals carry the cost (usage.cost_micros) and the thinking tokens the runs reported.",
         "security": [
           {
             "bearerAuth": []
@@ -7975,18 +8092,11 @@
             "name": "group",
             "in": "query",
             "required": false,
-            "description": "Grouping (default instance); account is the account a record arrived from over NATS, else the run's account",
+            "description": "One field or up to 8 comma-separated, each at most once: instance, model, account, day, identity, alias, operation, provider, sender (default instance). Anything else is a 400.",
             "schema": {
               "type": "string",
-              "enum": [
-                "instance",
-                "model",
-                "account",
-                "day",
-                "identity",
-                "alias"
-              ],
-              "default": "instance"
+              "default": "instance",
+              "example": "day,instance,provider"
             }
           }
         ],
@@ -8025,6 +8135,7 @@
     "/api/v1/ai/usage/sessions": {
       "get": {
         "operationId": "getAIUsageSessions",
+        "x-ai-read-only": false,
         "tags": [
           "AI"
         ],
@@ -8106,6 +8217,7 @@
     "/api/v1/ai/gateway/upstreams": {
       "get": {
         "operationId": "listGatewayUpstreams",
+        "x-ai-read-only": false,
         "tags": [
           "AI"
         ],
@@ -8168,6 +8280,7 @@
     "/api/v1/ai/gateway/aliases": {
       "get": {
         "operationId": "listGatewayAliases",
+        "x-ai-read-only": false,
         "tags": [
           "AI"
         ],
@@ -8230,6 +8343,7 @@
     "/api/v1/ai/gateway/grants": {
       "get": {
         "operationId": "listGatewayGrants",
+        "x-ai-read-only": false,
         "tags": [
           "AI"
         ],
@@ -8418,6 +8532,7 @@
     "/api/v1/ai/gateway/keys": {
       "get": {
         "operationId": "listGatewayKeys",
+        "x-ai-read-only": false,
         "tags": [
           "AI"
         ],
@@ -8587,6 +8702,7 @@
     "/api/v1/ai/gateway/spend": {
       "get": {
         "operationId": "listGatewaySpend",
+        "x-ai-read-only": false,
         "tags": [
           "AI"
         ],
@@ -9030,7 +9146,7 @@
           "Auth"
         ],
         "summary": "Renew an agent's JWT",
-        "description": "With the agent's JWT as bearer, or without one with RenewProof (paired hosts only; at within five minutes; each proof once). X-Blackbox-AccountID is required either way.",
+        "description": "A paired host renews with RenewProof as the body (at within five minutes, each proof once): with its JWT as bearer, the bearer must authenticate and name the proof's public_key; without a bearer (a JWT that has expired) the proof alone renews. A renewal by bearer alone is refused (v0.40.0). A kubernetes agent never renews: it signs in again. X-Blackbox-AccountID is required either way; a refusal is 401 {\"error\": \"renewal refused\"}.",
         "security": [
           {
             "bearerAuth": []
@@ -9887,6 +10003,7 @@
     "/api/v1/secrets/{name}/value": {
       "get": {
         "operationId": "getSecretValue",
+        "x-ai-read-only": false,
         "tags": [
           "Auth"
         ],
@@ -10838,6 +10955,7 @@
     "/api/v1/telegram": {
       "get": {
         "operationId": "getTelegram",
+        "x-ai-read-only": false,
         "tags": [
           "Auth"
         ],
@@ -11017,6 +11135,7 @@
     "/api/v1/telegram/links": {
       "get": {
         "operationId": "listTelegramLinks",
+        "x-ai-read-only": false,
         "tags": [
           "Auth"
         ],
@@ -11175,6 +11294,7 @@
     "/api/v1/users/me/totp": {
       "get": {
         "operationId": "getMyTOTP",
+        "x-ai-read-only": false,
         "tags": [
           "Auth"
         ],
@@ -11530,6 +11650,7 @@
     "/api/v1/oidc/config": {
       "get": {
         "operationId": "getOIDCConfig",
+        "x-ai-read-only": false,
         "tags": [
           "Auth"
         ],
@@ -11583,6 +11704,7 @@
     "/api/v1/oidc/connection": {
       "get": {
         "operationId": "getOIDCConnection",
+        "x-ai-read-only": false,
         "tags": [
           "Auth"
         ],
@@ -11747,11 +11869,12 @@
     "/api/v1/oidc/{slug}/authorize": {
       "get": {
         "operationId": "oidcAuthorize",
+        "x-ai-read-only": false,
         "tags": [
           "Auth"
         ],
         "summary": "Start OIDC sign-in",
-        "description": "A browser redirect: 302 to the identity provider's authorize URL for an enabled connection.",
+        "description": "A browser redirect: 302 to the identity provider's authorize URL for an enabled connection. Deprecated: the invitation token rides in the query string and the browser's history. Use POST; this form answers 410 from v0.41.0.",
         "parameters": [
           {
             "name": "slug",
@@ -11791,12 +11914,64 @@
           "500": {
             "description": "Internal server error (JSON-shaped body served as text/plain)"
           }
+        },
+        "deprecated": true
+      },
+      "post": {
+        "operationId": "oidcStartAuthorize",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Start OIDC sign-in",
+        "description": "Unauthenticated. The invitation token, if any, and the return path are in the body, at most 4 KiB (an empty body is an empty request); the answer is the identity provider's authorize URL for an enabled connection, to navigate to.",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The connection's login slug"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthorizeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK (Cache-Control: no-store)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not the expected JSON, or is over 4 KiB"
+          },
+          "404": {
+            "description": "Unknown or disabled connection"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
         }
       }
     },
     "/api/v1/oidc/{slug}/callback": {
       "get": {
         "operationId": "oidcCallback",
+        "x-ai-read-only": false,
         "tags": [
           "Auth"
         ],
@@ -11912,6 +12087,7 @@
     "/api/v1/ai/services": {
       "get": {
         "operationId": "listAIServices",
+        "x-ai-read-only": false,
         "tags": [
           "AI"
         ],
@@ -12214,11 +12390,12 @@
     "/api/v1/invitations/{invitation}": {
       "get": {
         "operationId": "getInvitation",
+        "x-ai-read-only": false,
         "tags": [
           "Invitations"
         ],
         "summary": "Public invitation details",
-        "description": "Deprecated: the token is in the path. Answers as POST /api/v1/invitations/lookup with the header Deprecation: true; from v0.40.0 it answers 410.",
+        "description": "Retired: answers 410 {\"error\": \"moved to POST /api/v1/invitations/lookup\"} and reads nothing.",
         "parameters": [
           {
             "name": "invitation",
@@ -12231,21 +12408,15 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "OK",
+          "410": {
+            "description": "Retired in v0.40.0: the token moved out of the path",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PublicInvitation"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
-          },
-          "400": {
-            "description": "Bad request (JSON-shaped body served as text/plain)"
-          },
-          "404": {
-            "description": "Not found (JSON-shaped body served as text/plain)"
           }
         },
         "deprecated": true
@@ -12311,7 +12482,7 @@
           "Invitations"
         ],
         "summary": "Accept an invitation",
-        "description": "Deprecated: the token is in the path. Answers as POST /api/v1/invitations/redeem with the header Deprecation: true; from v0.40.0 it answers 410.",
+        "description": "Retired: answers 410 {\"error\": \"moved to POST /api/v1/invitations/redeem\"}; neither the token nor the body is read.",
         "parameters": [
           {
             "name": "invitation",
@@ -12323,38 +12494,16 @@
             "description": "The invitation's token"
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/InvitationAcceptRequest"
-              }
-            }
-          }
-        },
         "responses": {
-          "200": {
-            "description": "OK",
+          "410": {
+            "description": "Retired in v0.40.0: the token moved out of the path",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/LoginResponse"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
-          },
-          "400": {
-            "description": "Bad request (JSON-shaped body served as text/plain)"
-          },
-          "404": {
-            "description": "Not found (JSON-shaped body served as text/plain)"
-          },
-          "409": {
-            "description": "User already exists in this account (JSON-shaped body served as text/plain)"
-          },
-          "500": {
-            "description": "Internal server error (JSON-shaped body served as text/plain)"
           }
         },
         "deprecated": true
