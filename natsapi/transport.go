@@ -86,6 +86,14 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	ctx := req.Context()
+	// A request whose context already ended is not sent, as net/http
+	// sends none.
+	if err := ctx.Err(); err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
 
 	header := nats.Header{}
 	for key, values := range req.Header {
