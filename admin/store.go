@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1329,8 +1330,18 @@ func (s *Store) ValidateUserPassword(accountID, userID, password string) (bool, 
 	return user.ValidatePassword(up.PasswordHash, password), nil
 }
 
-// DeleteAccountData deletes all account-scoped data when deleting an account
+// accountIndexPrefixes are the unscoped indexes whose entries name an
+// account: e-mail addresses, OAuth subjects and invitation tokens.
+var accountIndexPrefixes = []string{"user_email_index:", "oauth_index:", "invitation_index:"}
+
+// DeleteAccountData deletes everything of an account but its record: every
+// record scoped to it ({accountID}:...), the entries of the e-mail, OAuth,
+// invitation and OIDC slug indexes that name it, and its users' Telegram
+// links and link codes. The account record itself is DeleteAccount's.
 func (s *Store) DeleteAccountData(accountID string) error {
+	if _, err := scopedRecordPrefix(accountID, "user"); err != nil {
+		return err
+	}
 	// Remove the global OIDC slug index before dropping the scoped connection,
 	// otherwise it would be orphaned. Guarded inside DeleteOIDCConnection.
 	if _, err := s.GetOIDCConnectionByAccount(accountID); err == nil {
@@ -1338,20 +1349,47 @@ func (s *Store) DeleteAccountData(accountID string) error {
 			return fmt.Errorf("failed to delete oidc connection: %v", delErr)
 		}
 	}
-	prefixes := []string{
-		"user", "userPassword", "agent", "service",
-		"apitoken", "invitation", "oauth", "activity", "oidcconn",
-		secretPrefix, secretVersionPrefix, secretGrantPrefix, secretAuditPrefix,
-		pairingPrefix, lastSeenPrefix, totpPrefix, legacyJWTPrefix,
-	}
 	if err := s.deleteTelegramOf(accountID, ""); err != nil {
 		return fmt.Errorf("failed to delete telegram links: %v", err)
 	}
-	for _, prefix := range prefixes {
-		err := s.DeleteScopedByPrefix(accountID, prefix)
-		if err != nil {
-			return fmt.Errorf("failed to delete %s data: %v", prefix, err)
+	// Index entries name the account in their value; one that does not
+	// parse is left alone.
+	var stale []string
+	err := s.View(func(tx *store.Tx) error {
+		for _, prefix := range accountIndexPrefixes {
+			err := tx.Scan(store.ScanOptions{Prefix: prefix}, func(key string, value []byte) error {
+				var idx struct {
+					AccountID string `json:"account_id"`
+				}
+				if json.Unmarshal(value, &idx) == nil && idx.AccountID == accountID {
+					stale = append(stale, key)
+				}
+				return nil
+			})
+			if err != nil {
+				return err
+			}
 		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("failed to read the account's index entries: %v", err)
+	}
+	for start := 0; start < len(stale); start += sealPassBatch {
+		batch := stale[start:min(start+sealPassBatch, len(stale))]
+		if err := s.Update(func(tx *store.Tx) error {
+			for _, key := range batch {
+				if err := tx.Delete(key); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("failed to delete the account's index entries: %v", err)
+		}
+	}
+	if err := s.DeleteByPrefix(accountID + ":"); err != nil {
+		return fmt.Errorf("failed to delete the account's records: %v", err)
 	}
 	return nil
 }

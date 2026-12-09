@@ -72,7 +72,16 @@ func (adminServer *AdminServer) PushAccountClaims(nc *nats.Conn) error {
 	var errs []error
 	pending := adminServer.claimUpdates[:0]
 	for _, accountID := range adminServer.claimUpdates {
-		if err := pushAccountClaims(nc, adminServer.st, accountID); err != nil {
+		var err error
+		if token, deleted := adminServer.deletedClaims[accountID]; deleted {
+			err = pushClaimsToken(nc, accountID, token)
+			if err == nil {
+				delete(adminServer.deletedClaims, accountID)
+			}
+		} else {
+			err = pushAccountClaims(nc, adminServer.st, accountID)
+		}
+		if err != nil {
 			errs = append(errs, err)
 			pending = append(pending, accountID)
 			continue
@@ -145,7 +154,12 @@ func pushAccountClaims(nc *nats.Conn, st *Store, accountID string) error {
 	if err != nil {
 		return fmt.Errorf("account %s: %w", accountID, err)
 	}
-	msg, err := nc.Request(fmt.Sprintf(accountClaimsUpdateSubject, accountID), []byte(account.Token), accountClaimsUpdateTimeout)
+	return pushClaimsToken(nc, accountID, account.Token)
+}
+
+// pushClaimsToken sends an account JWT to the NATS servers.
+func pushClaimsToken(nc *nats.Conn, accountID, token string) error {
+	msg, err := nc.Request(fmt.Sprintf(accountClaimsUpdateSubject, accountID), []byte(token), accountClaimsUpdateTimeout)
 	if err != nil {
 		return fmt.Errorf("account %s: %w", accountID, err)
 	}

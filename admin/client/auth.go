@@ -95,6 +95,20 @@ func (auth *Auth) AddTrustedAccount(id string) {
 	auth.trustedAccounts = append(auth.trustedAccounts, id)
 }
 
+// RemoveTrustedAccount stops trusting the account's tokens at once: a
+// bearer it issued is refused from the next request on.
+func (auth *Auth) RemoveTrustedAccount(id string) {
+	auth.mu.Lock()
+	defer auth.mu.Unlock()
+	kept := make([]string, 0, len(auth.trustedAccounts))
+	for _, key := range auth.trustedAccounts {
+		if key != id {
+			kept = append(kept, key)
+		}
+	}
+	auth.trustedAccounts = kept
+}
+
 // SetStore attaches an admin Store handle to the auth middleware so
 // RequireRole can look up users by their NATS public key and check
 // their roles. Used by services that share a process with the admin

@@ -83,7 +83,11 @@ type AdminServer struct {
 	assistants                *AssistantGateway
 	// claimUpdates are the accounts migrateAccountsJetStream signed again
 	// that PushAccountClaims has not yet sent to the controller.
-	claimUpdates   []string
+	claimUpdates []string
+	// deletedClaims are the last JWTs of deleted accounts, revoking every
+	// user, whose push is queued: their records are gone, so the push
+	// takes the JWT from here.
+	deletedClaims  map[string]string
 	claimUpdatesMu sync.Mutex
 	// Agent pairing, sign-in and secrets (managed_agents.go, pairing.go,
 	// secrets_vault.go).
@@ -1246,6 +1250,16 @@ func (adminServer *AdminServer) DeleteAccount(w http.ResponseWriter, r *http.Req
 	if a, err := adminServer.st.GetAccountByID(accountID); err == nil {
 		accountName = a.Name
 	}
+	// Its data and indexes go first, then the trust in its tokens, then
+	// every JWT it signed is revoked on NATS, and only then its record,
+	// which the revocation is signed into.
+	if err := adminServer.st.DeleteAccountData(accountID); err != nil {
+		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
+		adminServer.Logger.ErrorE().Err(err).Str("accountID", accountID).Msg("error deleting account data")
+		return
+	}
+	adminServer.auth.RemoveTrustedAccount(accountID)
+	adminServer.revokeDeletedAccount(accountID)
 	err := adminServer.st.DeleteAccount(accountID)
 	if err != nil {
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)

@@ -289,6 +289,32 @@ func (adminServer *AdminServer) revokeKeys(accountID string, publicKeys []string
 	return nil
 }
 
+// revokeDeletedAccount revokes every JWT the account signed (jwt.All, now)
+// and pushes the account's JWT, before its record is deleted. When the push
+// is queued, the JWT is kept in deletedClaims, which the queue pushes once
+// the record is gone. A failure is logged: the account's bearers already
+// fail on HTTP, which no longer trusts it.
+func (adminServer *AdminServer) revokeDeletedAccount(accountID string) {
+	if err := adminServer.revokeKeys(accountID, []string{jwt.All}, time.Now()); err != nil {
+		adminServer.Logger.ErrorE().Err(err).Str("accountID", accountID).Msg("revoke: writing the deleted account's revocation failed")
+		return
+	}
+	adminServer.claimUpdatesMu.Lock()
+	defer adminServer.claimUpdatesMu.Unlock()
+	if !slices.Contains(adminServer.claimUpdates, accountID) {
+		return
+	}
+	account, err := adminServer.st.GetAccountByID(accountID)
+	if err != nil {
+		adminServer.Logger.ErrorE().Err(err).Str("accountID", accountID).Msg("revoke: the deleted account's queued JWT could not be kept")
+		return
+	}
+	if adminServer.deletedClaims == nil {
+		adminServer.deletedClaims = map[string]string{}
+	}
+	adminServer.deletedClaims[accountID] = account.Token
+}
+
 // pruneRevocations drops the account's revocations made before cutoff: the
 // JWTs they stop have expired. It keeps jwt.All, and the key of every
 // identity that held a stored token before v0.39.0 (LegacyJWTKeys): a JWT
