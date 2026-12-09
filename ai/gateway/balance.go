@@ -3,17 +3,21 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/bboxsys/platform/ai/usage"
 	"github.com/bboxsys/store"
+	"github.com/dgraph-io/badger/v4"
+	"github.com/oklog/ulid/v2"
 )
 
 // Balance sources.
@@ -22,8 +26,8 @@ const (
 	// upstream's own key: the key's credit limit and what is left of it.
 	BalanceOpenRouter = "openrouter"
 	// BalanceEstimate is the upstream's monthly_limit_usd less the cost
-	// the gateway recorded for it this UTC month. Only calls through this
-	// gateway count, so it is an estimate.
+	// the gateway recorded for it this UTC month (its month counter). Only
+	// calls through this gateway count, so it is an estimate.
 	BalanceEstimate = "estimate"
 )
 
@@ -75,7 +79,7 @@ func isOpenRouter(u *upstream) bool {
 
 // balance answers an upstream's balance, or nil when there is no way to
 // know one: OpenRouter's from its API (cached for balanceTTL), anything
-// else with monthly_limit_usd as an estimate from the usage records.
+// else with monthly_limit_usd as an estimate from its month counter.
 func (s *Server) balance(ctx context.Context, up *upstream) *Balance {
 	switch {
 	case up.nats:
@@ -173,24 +177,16 @@ func finite(v *float64) *float64 {
 }
 
 // estimateBalance is monthly_limit_usd less the cost recorded for the
-// upstream since the start of the UTC month.
+// upstream in the current UTC month: its month counter, read alone.
 func (s *Server) estimateBalance(up *upstream) *Balance {
 	limit, _ := ParseUSD(up.cfg.MonthlyLimitUSD)
 	now := time.Now().UTC()
-	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
-	var used int64
 	b := &Balance{Source: BalanceEstimate, Period: "month", CheckedAt: now}
+	var used int64
 	err := s.st.View(func(tx *store.Tx) error {
-		return tx.Scan(store.ScanOptions{Prefix: usage.RecordPrefix}, func(_ string, v []byte) error {
-			var rec usage.Record
-			if json.Unmarshal(v, &rec) != nil {
-				return nil
-			}
-			if rec.Provider == up.name && !rec.Started.Before(start) {
-				used += rec.Usage.CostMicros
-			}
-			return nil
-		})
+		var err error
+		used, err = readCounter(tx, upstreamMonthKey(up.name, now))
+		return err
 	})
 	if err != nil {
 		b.Error = "usage_read"
@@ -201,4 +197,120 @@ func (s *Server) estimateBalance(up *upstream) *Balance {
 	r := l - u
 	b.LimitUSD, b.UsedUSD, b.RemainingUSD = &l, u, &r
 	return b
+}
+
+// Upstream spend counters: millionths of a US dollar per upstream and UTC
+// month (gateway_upstream_spend:{upstream}:m:{YYYY-MM}), a decimal
+// integer, written with the caller's counters (budgetChargeAt) and read by
+// estimateBalance. They are kept keepMonths months.
+const (
+	upstreamSpendPrefix = "gateway_upstream_spend:"
+	// upstreamSpendSeeded marks a store whose counters were seeded from the
+	// usage records (seedUpstreamSpend); its value is the time.
+	upstreamSpendSeeded = "gateway_upstream_spend_seeded"
+)
+
+func upstreamMonthKey(upstream string, t time.Time) string {
+	return upstreamSpendPrefix + upstream + ":m:" + t.Format(monthLayout)
+}
+
+// addUpstreamSpend adds a cost to the upstream's counter of the month of
+// now. The first charge of a month prunes the upstream's counters older
+// than keepMonths.
+func addUpstreamSpend(tx *store.Tx, upstream string, costMicros int64, now time.Time) error {
+	key := upstreamMonthKey(upstream, now)
+	raw, err := tx.Get(key)
+	newMonth := errors.Is(err, badger.ErrKeyNotFound)
+	if err != nil && !newMonth {
+		return err
+	}
+	var m int64
+	if !newMonth {
+		if m, err = strconv.ParseInt(string(raw), 10, 64); err != nil {
+			return err
+		}
+	}
+	if err := tx.Put(key, []byte(strconv.FormatInt(m+costMicros, 10))); err != nil {
+		return err
+	}
+	if !newMonth {
+		return nil
+	}
+	prefix := upstreamSpendPrefix + upstream + ":m:"
+	y, mo, _ := now.Date()
+	var old []string
+	err = tx.Scan(store.ScanOptions{Prefix: prefix, End: prefix + time.Date(y, mo-keepMonths, 1, 0, 0, 0, 0, time.UTC).Format(monthLayout), KeysOnly: true}, func(key string, _ []byte) error {
+		old = append(old, key)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, k := range old {
+		if err := tx.Delete(k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// seedUpstreamSpend writes, once per store, each upstream's counter of the
+// current UTC month from the usage records of that month: the counters
+// start with the version that writes them, and the month's earlier calls
+// are in the records alone. The scan seeks to the month's first record id
+// (ULIDs sort by time). The marker is written last, so a seed that fails
+// is tried again at the next start.
+func (s *Server) seedUpstreamSpend(now time.Time) error {
+	now = now.UTC()
+	var seeded bool
+	if err := s.st.View(func(tx *store.Tx) error {
+		_, err := tx.Get(upstreamSpendSeeded)
+		switch {
+		case err == nil:
+			seeded = true
+		case !errors.Is(err, badger.ErrKeyNotFound):
+			return err
+		}
+		return nil
+	}); err != nil || seeded {
+		return err
+	}
+	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	var first ulid.ULID
+	if err := first.SetTime(ulid.Timestamp(start)); err != nil {
+		return err
+	}
+	sums := map[string]int64{}
+	records := 0
+	err := s.st.View(func(tx *store.Tx) error {
+		return tx.Scan(store.ScanOptions{Prefix: usage.RecordPrefix, Start: usage.RecordPrefix + first.String()}, func(_ string, v []byte) error {
+			var rec usage.Record
+			if json.Unmarshal(v, &rec) != nil {
+				return nil
+			}
+			records++
+			if rec.Usage.CostMicros > 0 && !rec.Started.Before(start) && namePattern.MatchString(rec.Provider) {
+				sums[rec.Provider] += rec.Usage.CostMicros
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return err
+	}
+	spendMu.Lock()
+	defer spendMu.Unlock()
+	err = s.st.Update(func(tx *store.Tx) error {
+		for name, micros := range sums {
+			if err := tx.Put(upstreamMonthKey(name, now), []byte(strconv.FormatInt(micros, 10))); err != nil {
+				return err
+			}
+		}
+		return tx.Put(upstreamSpendSeeded, []byte(now.Format(time.RFC3339)))
+	})
+	if err != nil {
+		return err
+	}
+	s.Logger.InfoE().Int("records", records).Int("upstreams", len(sums)).Msg("gateway: upstream month counters seeded from the usage records")
+	return nil
 }

@@ -57,7 +57,7 @@ func TestBudgetDefaultAndGrant(t *testing.T) {
 	b, src, _ = f.gw.budgetOf(f.user.identity)
 	assert.Equal(t, Budget{}, b)
 	assert.Equal(t, BudgetFromGrant, src)
-	f.gw.budgetChargeAt(Caller{Identity: f.user.identity}, 50_000_000, time.Now())
+	f.gw.budgetChargeAt(Caller{Identity: f.user.identity}, "", 50_000_000, time.Now())
 	over, _, _ := f.gw.budgetCheck(Caller{Identity: f.user.identity})
 	assert.False(t, over)
 
@@ -80,7 +80,7 @@ func TestBudgetNoDefault(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, Budget{}, b)
 	assert.Equal(t, "", src)
-	f.gw.budgetCharge(Caller{Identity: f.user.identity}, 1_000_000_000)
+	f.gw.budgetCharge(Caller{Identity: f.user.identity}, "", 1_000_000_000)
 	over, _, _ := f.gw.budgetCheck(Caller{Identity: f.user.identity})
 	assert.False(t, over)
 }
@@ -121,10 +121,10 @@ func TestBudgetCheck(t *testing.T) {
 	now := at("2026-12-06T10:00:00Z")
 	over, _, _ := f.gw.budgetCheckAt(c, now)
 	assert.False(t, over)
-	f.gw.budgetChargeAt(c, 999_999, now)
+	f.gw.budgetChargeAt(c, "", 999_999, now)
 	over, _, _ = f.gw.budgetCheckAt(c, now)
 	assert.False(t, over, "under the daily limit by a millionth")
-	f.gw.budgetChargeAt(c, 1, now)
+	f.gw.budgetChargeAt(c, "", 1, now)
 	over, period, retry := f.gw.budgetCheckAt(c, now)
 	assert.True(t, over, "at the daily limit")
 	assert.Equal(t, "daily", period)
@@ -148,7 +148,7 @@ func TestBudgetCheck(t *testing.T) {
 	// The month: 5 dollars over several days. A spent month wins over a
 	// spent day and lasts to the first of the next month, UTC.
 	for _, day := range []string{"2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"} {
-		f.gw.budgetChargeAt(c, 1_000_000, at(day+"T12:00:00Z"))
+		f.gw.budgetChargeAt(c, "", 1_000_000, at(day+"T12:00:00Z"))
 	}
 	over, period, retry = f.gw.budgetCheckAt(c, at("2026-12-10T12:00:00Z"))
 	assert.True(t, over)
@@ -168,7 +168,7 @@ func TestBudgetCheck(t *testing.T) {
 
 	// Only a daily or only a monthly limit.
 	f2 := newFixture(t, withBudget("", "1"))
-	f2.gw.budgetChargeAt(c, 1_000_000, now)
+	f2.gw.budgetChargeAt(c, "", 1_000_000, now)
 	over, period, _ = f2.gw.budgetCheckAt(c, now)
 	assert.True(t, over)
 	assert.Equal(t, "monthly", period)
@@ -180,8 +180,8 @@ func TestBudgetCharge(t *testing.T) {
 	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
 
 	// Nothing for a cost of 0 or less.
-	f.gw.budgetChargeAt(c, 0, now)
-	f.gw.budgetChargeAt(c, -5, now)
+	f.gw.budgetChargeAt(c, "", 0, now)
+	f.gw.budgetChargeAt(c, "", -5, now)
 	day, month, err := f.gw.spendOf(c.Identity, now)
 	require.NoError(t, err)
 	assert.Zero(t, day)
@@ -194,7 +194,7 @@ func TestBudgetCharge(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 10 {
-				f.gw.budgetChargeAt(c, 3, now)
+				f.gw.budgetChargeAt(c, "", 3, now)
 			}
 		}()
 	}
@@ -210,11 +210,11 @@ func TestBudgetPrunesOldCounters(t *testing.T) {
 	c := Caller{Identity: f.user.identity}
 	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
 	for _, back := range []int{50, 41, 39, 1} {
-		f.gw.budgetChargeAt(c, 1, now.AddDate(0, 0, -back))
+		f.gw.budgetChargeAt(c, "", 1, now.AddDate(0, 0, -back))
 	}
-	f.gw.budgetChargeAt(c, 1, time.Date(2025, 9, 15, 0, 0, 0, 0, time.UTC))  // 15 months back
-	f.gw.budgetChargeAt(c, 1, time.Date(2025, 11, 15, 0, 0, 0, 0, time.UTC)) // 13 months back
-	f.gw.budgetChargeAt(c, 1, now)
+	f.gw.budgetChargeAt(c, "", 1, time.Date(2025, 9, 15, 0, 0, 0, 0, time.UTC))  // 15 months back
+	f.gw.budgetChargeAt(c, "", 1, time.Date(2025, 11, 15, 0, 0, 0, 0, time.UTC)) // 13 months back
+	f.gw.budgetChargeAt(c, "", 1, now)
 
 	var keys []string
 	require.NoError(t, f.gw.st.View(func(tx *store.Tx) error {
@@ -233,8 +233,8 @@ func TestBudgetPrunesOldCounters(t *testing.T) {
 func TestSpendListing(t *testing.T) {
 	f := newFixture(t, withBudget("1", ""))
 	now := time.Now().UTC()
-	f.gw.budgetChargeAt(Caller{Identity: f.user.identity}, 250_000, now)
-	f.gw.budgetChargeAt(Caller{Identity: f.agent.identity}, 1_000, now)
+	f.gw.budgetChargeAt(Caller{Identity: f.user.identity}, "", 250_000, now)
+	f.gw.budgetChargeAt(Caller{Identity: f.agent.identity}, "", 1_000, now)
 	// A budget on a grant lists the identity without spend.
 	r := f.do(t, f.admin, "PUT", "/api/v1/gateway/grants/"+f.nobody.identity, GrantInput{Aliases: []string{"embed"}, Budget: &Budget{MonthlyUSD: "3"}}, true)
 	require.Equal(t, http.StatusOK, r.status, r.body)
@@ -339,7 +339,7 @@ func TestStaticGrantBudget(t *testing.T) {
 	assert.Equal(t, BudgetFromStatic, spend[0].BudgetSource)
 
 	// Spent, its calls are refused with the spent budget's answer.
-	f.gw.budgetChargeAt(Caller{Identity: agent}, 1_500_000, time.Now())
+	f.gw.budgetChargeAt(Caller{Identity: agent}, "", 1_500_000, time.Now())
 	r := f.do(t, f.agent, "POST", "/v1/rerank", map[string]any{"model": "rerank", "query": "q", "documents": []string{"a"}}, true)
 	assert.Equal(t, http.StatusTooManyRequests, r.status, r.body)
 

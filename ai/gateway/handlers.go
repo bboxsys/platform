@@ -279,7 +279,7 @@ func (s *Server) finish(r *http.Request, c *call) {
 		return
 	}
 	if c.cost > 0 {
-		s.budgetCharge(c.caller, c.cost)
+		s.budgetCharge(c.caller, c.upstream.name, c.cost)
 	}
 	alias := c.alias
 	if c.served != "" {

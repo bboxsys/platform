@@ -172,19 +172,30 @@ func (s *Server) budgetCheckAt(c Caller, now time.Time) (over bool, period strin
 var spendMu sync.Mutex
 
 // budgetCharge adds a call's cost to the caller's spend in the current
-// day and month. A cost of 0 or less changes nothing.
-func (s *Server) budgetCharge(c Caller, costMicros int64) {
-	s.budgetChargeAt(c, costMicros, time.Now())
+// day and month, and to the upstream's spend in the current month
+// (balance.go). A cost of 0 or less changes nothing.
+func (s *Server) budgetCharge(c Caller, upstream string, costMicros int64) {
+	s.budgetChargeAt(c, upstream, costMicros, time.Now())
 }
 
-func (s *Server) budgetChargeAt(c Caller, costMicros int64, now time.Time) {
-	if costMicros <= 0 || c.Identity == "" {
+// budgetChargeAt writes the counters in one transaction: the caller's when
+// it has an identity, the upstream's when one is named.
+func (s *Server) budgetChargeAt(c Caller, upstream string, costMicros int64, now time.Time) {
+	if costMicros <= 0 || (c.Identity == "" && upstream == "") {
 		return
 	}
 	now = now.UTC()
 	spendMu.Lock()
 	defer spendMu.Unlock()
 	err := s.st.Update(func(tx *store.Tx) error {
+		if upstream != "" {
+			if err := addUpstreamSpend(tx, upstream, costMicros, now); err != nil {
+				return err
+			}
+		}
+		if c.Identity == "" {
+			return nil
+		}
 		dk, mk := dayKey(c.Identity, now), monthKey(c.Identity, now)
 		day, err := tx.Get(dk)
 		newDay := errors.Is(err, badger.ErrKeyNotFound)
@@ -213,7 +224,7 @@ func (s *Server) budgetChargeAt(c Caller, costMicros int64, now time.Time) {
 		return nil
 	})
 	if err != nil {
-		s.Logger.ErrorE().Err(err).Str("identity", c.Identity).Msg("gateway: recording spend")
+		s.Logger.ErrorE().Err(err).Str("identity", c.Identity).Str("upstream", upstream).Msg("gateway: recording spend")
 	}
 }
 

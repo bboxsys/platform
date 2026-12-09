@@ -213,7 +213,8 @@ func NewServer(o Options) (*Server, error) {
 		Instance: UsageInstance,
 		Service:  ServiceName,
 		Store:    st,
-		// A month's estimate (balance.go) reads the month's records.
+		// The month counters (balance.go) are seeded once from the month's
+		// records; the records are kept 35 days.
 		Retention: 35 * 24 * time.Hour,
 		Publisher: o.UsagePublisher,
 		Local:     o.UsageLocal,
@@ -236,6 +237,11 @@ func NewServer(o Options) (*Server, error) {
 	}
 	s.putLastState = s.writeLastState
 	s.now = time.Now
+	if err := s.seedUpstreamSpend(time.Now()); err != nil {
+		// The estimates read the counters written from now on; the seed is
+		// tried again at the next start.
+		s.Logger.ErrorE().Err(err).Msg("gateway: seeding the upstream month counters")
+	}
 	for name, u := range o.Config.Upstreams {
 		s.upstreams[name] = newUpstream(name, u, o.HTTPClient, s.natsConn)
 	}
