@@ -75,9 +75,9 @@ func TestOpenAPIDocumentsRoutes(t *testing.T) {
 		"PUT /api/v1/secrets/{name}/grants/{identity}", "DELETE /api/v1/secrets/{name}/grants/{identity}",
 		"GET /api/v1/nodes/pairing-tokens", "POST /api/v1/nodes/pairing-tokens", "DELETE /api/v1/nodes/pairing-tokens/{id}",
 		"GET /api/v1/nodes", "GET /api/v1/nodes/{name}", "DELETE /api/v1/nodes/{name}", "POST /api/v1/nodes/pair",
-		// The assistant's routes (0016).
+		// The assistant's routes.
 		"POST /api/v1/ai/credentials/models", "PATCH /api/v1/ai/sessions/{id}", "GET /api/v1/ai/services",
-		// Credentials files and the invitation token in the body (0019, 0045).
+		// Credentials files and the invitation token in the body.
 		"POST /api/v1/users/me/credentials", "POST /api/v1/services/{id}/credentials",
 		"POST /api/v1/invitations/lookup", "POST /api/v1/invitations/redeem",
 		"GET /api/v1/invitations/{invitation}", "POST /api/v1/invitations/{invitation}/accept", "DELETE /api/v1/invitations/{invitation}",
@@ -109,7 +109,7 @@ func TestAssistantNeverHandlesAgentCredentials(t *testing.T) {
 	}
 }
 
-// TestDeniedReadsAreMarkedNotReadOnly (0096): every GET or HEAD of the
+// TestDeniedReadsAreMarkedNotReadOnly: every GET or HEAD of the
 // document that the assistant is never offered, by a path of
 // aiDeniedRoutes or by the aiDeniedTag, carries x-ai-read-only: false, so
 // a client that runs only reads (the console's API page, a generated

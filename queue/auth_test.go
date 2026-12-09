@@ -57,7 +57,7 @@ func token(t *testing.T, account nkeys.KeyPair, subject string, expires time.Tim
 	return tok
 }
 
-// TestQueueRoutesFollowRevocation (0124): a QueueServer built with
+// TestQueueRoutesFollowRevocation: a QueueServer built with
 // WithIdentities keeps that Auth when Start mounts its routes, so the queue
 // API refuses a token issued before its identity's sessions were revoked,
 // a token without an expiry and a token whose identity is not on record;

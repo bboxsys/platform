@@ -36,7 +36,7 @@ func fakeIdP(as *AdminServer, issuer string) {
 	as.oidc.mu.Unlock()
 }
 
-// TestAuthorizeTakesTheInvitationInTheBody (0120): the POST authorize
+// TestAuthorizeTakesTheInvitationInTheBody: the POST authorize
 // routes of Google and of an OIDC connection take the invitation token
 // and the return path in the body, bind them to the state and answer the
 // identity provider's URL, which holds no invitation token; the GET forms
@@ -170,7 +170,7 @@ var queryTokenReaders = map[string]bool{
 	"OIDCAuthorize":        true,
 }
 
-// TestNoRouteTakesAnInvitationTokenInTheURL (0120, 0045): no route but the
+// TestNoRouteTakesAnInvitationTokenInTheURL: no route but the
 // retired ones (which answer 410) has a token in its path, and no handler
 // but the deprecated GET authorize forms reads one from the query string.
 func TestNoRouteTakesAnInvitationTokenInTheURL(t *testing.T) {

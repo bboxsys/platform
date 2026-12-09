@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestInstanceCachesTheConversation (0116): with CacheConversation, the
+// TestInstanceCachesTheConversation: with CacheConversation, the
 // Anthropic providers an instance builds, its default factory's and the
 // model gateway's, send the top-level cache_control; without it neither
 // does.

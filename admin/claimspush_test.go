@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestClaimsPushWithoutCollectors (0124): a process without collectors
+// TestClaimsPushWithoutCollectors: a process without collectors
 // has the admin push queued account claims on its own system connection:
 // what was queued before it opens, a revocation at once while it is up,
 // and after a refused open, at the next try.

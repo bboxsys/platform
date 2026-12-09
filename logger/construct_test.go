@@ -11,7 +11,7 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// TestNewLoggerWritesNothing (0108): building a logger writes no line, at
+// TestNewLoggerWritesNothing: building a logger writes no line, at
 // whatever level, so a package-level logger built before the level is set
 // leaves the console alone.
 func TestNewLoggerWritesNothing(t *testing.T) {
@@ -39,7 +39,7 @@ func TestNewLoggerWritesNothing(t *testing.T) {
 	}
 }
 
-// TestStatusRecorderUnwraps (0032): behind LogRequest's writer,
+// TestStatusRecorderUnwraps: behind LogRequest's writer,
 // http.ResponseController still reaches the connection's deadlines and
 // the underlying writer's Flush.
 func TestStatusRecorderUnwraps(t *testing.T) {

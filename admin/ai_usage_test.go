@@ -474,7 +474,7 @@ func TestAIUsageStoreTotalsBetweenHeartbeats(t *testing.T) {
 	}
 }
 
-// TestAIUsageSummaryGroupsByUpToEightFields (0070): a summary groups by a
+// TestAIUsageSummaryGroupsByUpToEightFields: a summary groups by a
 // list of fields, keys its groups by their values joined with "|" in the
 // order asked, and gives each group its values and its first and last
 // time.
@@ -518,7 +518,7 @@ func TestAIUsageSummaryGroupsByUpToEightFields(t *testing.T) {
 	}
 }
 
-// TestAIUsageReadsSeekToSince (0070): a summary and the sessions read the
+// TestAIUsageReadsSeekToSince: a summary and the sessions read the
 // records from since on, and still count a record whose id is dated a
 // little before its time.
 func TestAIUsageReadsSeekToSince(t *testing.T) {
@@ -544,7 +544,7 @@ func TestAIUsageReadsSeekToSince(t *testing.T) {
 	assert.EqualValues(t, 2, sessions[0].Calls)
 }
 
-// TestAIUsageRunsPageWalksFromTheNewest (0070): a page stops once it has
+// TestAIUsageRunsPageWalksFromTheNewest: a page stops once it has
 // one match past it, says whether one follows, and the filters match the
 // stored fields exactly, whatever another field holds.
 func TestAIUsageRunsPageWalksFromTheNewest(t *testing.T) {
@@ -586,7 +586,7 @@ func TestAIUsageRunsPageWalksFromTheNewest(t *testing.T) {
 	assert.False(t, more)
 }
 
-// TestAIUsageInstancesReadTheRowsAlone (0070): a row without a heartbeat
+// TestAIUsageInstancesReadTheRowsAlone: a row without a heartbeat
 // keeps the totals of its records as they arrive, and one written before
 // v0.40.0 gets them once, at the open.
 func TestAIUsageInstancesReadTheRowsAlone(t *testing.T) {
@@ -622,7 +622,7 @@ func TestAIUsageInstancesReadTheRowsAlone(t *testing.T) {
 	assert.True(t, row.RecordTotals)
 }
 
-// TestAIUsageKeepsThinkingAndEstimated (0089, 0034): the new record
+// TestAIUsageKeepsThinkingAndEstimated: the new record
 // fields are stored, answered and summed as they are.
 func TestAIUsageKeepsThinkingAndEstimated(t *testing.T) {
 	us := newTestAIUsageStore(t)
@@ -650,7 +650,7 @@ func TestAIUsageKeepsThinkingAndEstimated(t *testing.T) {
 	assert.NotContains(t, string(data), "estimated", "omitted when false")
 }
 
-// TestAIUsageStoreSyncsEachCommit (0059): ai_usage.db is one of the stores
+// TestAIUsageStoreSyncsEachCommit: ai_usage.db is one of the stores
 // a backup holds, and syncs each commit.
 func TestAIUsageStoreSyncsEachCommit(t *testing.T) {
 	us := newTestAIUsageStore(t)

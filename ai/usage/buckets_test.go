@@ -27,7 +27,7 @@ func (c *testClock) add(d time.Duration) {
 	c.mu.Unlock()
 }
 
-// TestRecorderTotalsDropTheHoursPastRetention (0069): the totals are kept
+// TestRecorderTotalsDropTheHoursPastRetention: the totals are kept
 // per hour, and an hour whose records are all older than the retention
 // leaves them, without a read of the store.
 func TestRecorderTotalsDropTheHoursPastRetention(t *testing.T) {
@@ -58,7 +58,7 @@ func TestRecorderTotalsDropTheHoursPastRetention(t *testing.T) {
 	}
 }
 
-// TestRecorderHeartbeatReadsNoRecord (0069): once started, the totals come
+// TestRecorderHeartbeatReadsNoRecord: once started, the totals come
 // from the buckets alone; a heartbeat does not read the store again.
 func TestRecorderHeartbeatReadsNoRecord(t *testing.T) {
 	s := newStore(t)
@@ -89,7 +89,7 @@ func TestRecorderHeartbeatReadsNoRecord(t *testing.T) {
 	}
 }
 
-// TestRecorderStartCountsEveryRecordOnce (0069): Start's scan runs while
+// TestRecorderStartCountsEveryRecordOnce: Start's scan runs while
 // runs are recorded, and every record the store holds is counted once,
 // the ones recorded before Start and during its scan included.
 func TestRecorderStartCountsEveryRecordOnce(t *testing.T) {
@@ -169,7 +169,7 @@ func TestRecorderStartCountsARecordOfTheSameMillisecond(t *testing.T) {
 	}
 }
 
-// TestRecordRunDoesNotWaitOnTheStore (0069): RecordRun returns while the
+// TestRecordRunDoesNotWaitOnTheStore: RecordRun returns while the
 // store's commit has not happened (a synced store waits on the disk), and
 // the totals count the run at once; Records answers it once it is stored,
 // and a run that cannot be stored leaves the totals.

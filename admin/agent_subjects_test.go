@@ -76,7 +76,7 @@ func TestAgentSessionSubjectsOnNATS(t *testing.T) {
 	}
 }
 
-// TestUserJWTPublishesNoLogOrUsage (0022): a user's JWT, from a sign-in or
+// TestUserJWTPublishesNoLogOrUsage: a user's JWT, from a sign-in or
 // its credentials file, has no publish allow list, so the log and usage
 // subjects are denied to it: it cannot publish a log line or a usage record
 // under any key, its own or another identity's. Its other subjects stay

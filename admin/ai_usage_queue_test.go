@@ -17,7 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A Recorder with the store as its Local queues its records (0069); every
+// A Recorder with the store as its Local queues its records; every
 // read of the store answers with the records queued before it.
 func TestQueuedRecordsAreReadAfterTheyAreStored(t *testing.T) {
 	us := newTestAIUsageStore(t)
@@ -110,7 +110,7 @@ func TestStoreRecordsKeepsEachOutcome(t *testing.T) {
 // Disk-bound: run with AI_USAGE_SYNC_TIMING=1 on a host whose disk
 // honours fsync. With the admin's store as its Local, RecordRun, on the
 // gateway's request path, does not wait for a synced commit of
-// ai_usage.db, nor for the collector's writes (0069 with 0059).
+// ai_usage.db, nor for the collector's writes.
 func TestRecordRunDoesNotWaitForTheUsageStore(t *testing.T) {
 	if os.Getenv("AI_USAGE_SYNC_TIMING") == "" {
 		t.Skip("AI_USAGE_SYNC_TIMING not set")

@@ -20,7 +20,7 @@ func waitForRunCounts(t *testing.T, us *AIUsageStore) {
 	}, 10*time.Second, 5*time.Millisecond)
 }
 
-// TestRunCountsMatchTheWalk (0070): the runs route's total comes from the
+// TestRunCountsMatchTheWalk: the runs route's total comes from the
 // counts the store keeps, filled at the open while records keep coming,
 // and they agree with a walk of the records for every filter.
 func TestRunCountsMatchTheWalk(t *testing.T) {
@@ -67,7 +67,7 @@ func TestRunCountsMatchTheWalk(t *testing.T) {
 	assert.Equal(t, 3300, n)
 }
 
-// TestRunCountsExpireWithTheRecords (0070): a count leaves once the minute
+// TestRunCountsExpireWithTheRecords: a count leaves once the minute
 // its records expire in has ended.
 func TestRunCountsExpireWithTheRecords(t *testing.T) {
 	us, err := NewAIUsageStore(t.TempDir()+"/ai_usage.db", time.Hour, nil)
@@ -134,7 +134,7 @@ func walkedSummary(t *testing.T, us *AIUsageStore, since time.Time, group string
 	return got
 }
 
-// TestSummaryFromTheIndexMatchesTheWalk (0070): the summary's whole hours
+// TestSummaryFromTheIndexMatchesTheWalk: the summary's whole hours
 // come from the index, filled at the open while records keep coming, the
 // rest from a walk; for every grouping and every since, the answer is the
 // walk's.

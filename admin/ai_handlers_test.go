@@ -478,10 +478,10 @@ func TestAIToolSetExcludesSensitiveRoutes(t *testing.T) {
 	for _, name := range []string{"admin_get_service_credentials", "admin_login", "admin_logout", "admin_create_user_token",
 		"admin_oauth_authorize", "admin_oauth_callback", "admin_get_invitation", "admin_accept_invitation", "admin_noop",
 		"admin_bootstrap_service_endpoints", "admin_mcp", "admin_send_ai_message",
-		// Every route that answers an identity's seed (0019).
+		// Every route that answers an identity's seed.
 		"admin_generate_agent_configuration", "admin_pair_agent", "admin_sign_in_agent", "admin_renew_agent",
 		"admin_pair_node", "admin_create_my_credentials", "admin_create_service_credentials",
-		// Their answers carry invitation tokens (0053), and no route under
+		// Their answers carry invitation tokens, and no route under
 		// /api/v1/invitations is a tool.
 		"admin_list_invitations", "admin_create_invitation",
 		"admin_lookup_invitation", "admin_redeem_invitation", "admin_revoke_invitation"} {

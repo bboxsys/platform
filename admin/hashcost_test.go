@@ -15,7 +15,7 @@ import (
 // before TestMain lowers it.
 var productPasswordHashCost = user.PasswordHashCost
 
-// TestMain hashes the tests' passwords at bcrypt.MinCost (0121): at the
+// TestMain hashes the tests' passwords at bcrypt.MinCost: at the
 // product's cost the race detector spends most of the package's time in
 // bcrypt.
 func TestMain(m *testing.M) {

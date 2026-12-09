@@ -349,7 +349,7 @@ func ping(t *testing.T, a *host.Agent, ch chan *nats.Msg, subject string) error 
 	}
 }
 
-// TestAgentRenewsItsJWT (0123): a host.Agent started from a registered
+// TestAgentRenewsItsJWT: a host.Agent started from a registered
 // configuration with jwt_expires_at renews its JWT at the admin server at
 // half of its remaining lifetime, each time with its bearer and a proof of
 // its seed, and its NATS connection outlives every JWT it was opened with.
@@ -450,7 +450,7 @@ func (f *renewFixture) setDown(down bool) {
 	f.mu.Unlock()
 }
 
-// TestAgentReconnectsAfterAnOutagePastExpiry (0123): when the admin cannot
+// TestAgentReconnectsAfterAnOutagePastExpiry: when the admin cannot
 // be reached until well after the JWT has expired, the server's refusals
 // of the expired JWT do not close the connection for good: the renewal
 // that succeeds afterwards brings it back.

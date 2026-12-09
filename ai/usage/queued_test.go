@@ -25,7 +25,7 @@ func (q *queuedLocal) QueueRecord(r Record) {
 }
 
 // A Local that can queue is handed each record through QueueRecord, never
-// PutRecord, so that RecordRun does not wait for its write (0069).
+// PutRecord, so that RecordRun does not wait for its write.
 func TestRecordRunQueuesToAQueuedLocal(t *testing.T) {
 	local := &queuedLocal{}
 	r, err := NewRecorder(RecorderOptions{Instance: "gateway", Store: newStore(t), Local: local})

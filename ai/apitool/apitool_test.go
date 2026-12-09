@@ -540,7 +540,7 @@ func TestReadOnlyOverrides(t *testing.T) {
 	}
 }
 
-// TestPathParameterStaysOneSegment (0026): a path parameter that is empty,
+// TestPathParameterStaysOneSegment: a path parameter that is empty,
 // holds a slash or a backslash, or is a dot segment is refused before any
 // dispatch, by Execute and by Describe alike; other values are escaped into
 // one segment.

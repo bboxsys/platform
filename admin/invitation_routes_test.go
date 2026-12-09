@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestInvitationTokenStaysOutOfTheLog (0045): lookup, redeem and revoke
+// TestInvitationTokenStaysOutOfTheLog: lookup, redeem and revoke
 // answer as they should, both retired routes answer 410 and change
 // nothing, and no log entry holds an invitation's token.
 func TestInvitationTokenStaysOutOfTheLog(t *testing.T) {

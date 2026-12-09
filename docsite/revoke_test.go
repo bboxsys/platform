@@ -48,7 +48,7 @@ func getWith(h http.Handler, cookie *http.Cookie, path string) int {
 	return rec.Code
 }
 
-// TestHandlerFollowsRevocation (0124): with Users, the default Validate
+// TestHandlerFollowsRevocation: with Users, the default Validate
 // refuses a token without an expiry, one whose identity is gone and one
 // issued before the identity's TokensValidAfter, and a session opened
 // before a revocation ends at the next request.

@@ -57,7 +57,7 @@ func indexHeld(us *AIUsageStore) (strs int, size int64) {
 
 // The summary finds records by id over part of the period and by time
 // over the rest, so the collector refuses a record whose id and time are
-// more than a minute apart (0070). One within the minute is counted the
+// more than a minute apart. One within the minute is counted the
 // same with the index and without it.
 func TestUsageCollectRefusesAnIDThatIsNotItsTime(t *testing.T) {
 	us := newTestAIUsageStore(t)
@@ -100,7 +100,7 @@ func TestUsageCollectRefusesAnIDThatIsNotItsTime(t *testing.T) {
 }
 
 // The run counts drop a combination (instance, host, account_id, model)
-// with its strings once its records have expired (0070).
+// with its strings once its records have expired.
 func TestRunCountsDropExpiredCombinations(t *testing.T) {
 	us, err := NewAIUsageStore(t.TempDir()+"/ai_usage.db", time.Hour, nil)
 	require.NoError(t, err)
@@ -130,7 +130,7 @@ func TestRunCountsDropExpiredCombinations(t *testing.T) {
 	assert.Equal(t, 1, combos, "the combinations of the expired records are gone")
 }
 
-// What the indexes hold is bounded (0070): a publisher that writes new
+// What the indexes hold is bounded: a publisher that writes new
 // values into every record, within its rate, fills its own share of the
 // limit and no more. Its records past the share are counted under
 // usageOverflow, the index stays on for every reader, the totals add up,
@@ -255,7 +255,7 @@ func TestUsageIndexKeepsHonestUse(t *testing.T) {
 
 // The hours of the summary's index are dropped as records are written, not
 // only by a summary read: a hub whose Usage page nobody opens keeps no
-// hour past the retention (0070).
+// hour past the retention.
 func TestUsageIndexHoursGoWithoutARead(t *testing.T) {
 	us, err := NewAIUsageStore(t.TempDir()+"/ai_usage.db", time.Hour, nil)
 	require.NoError(t, err)

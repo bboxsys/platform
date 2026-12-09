@@ -214,7 +214,7 @@ func TestClearStoredTokensCounts(t *testing.T) {
 	assert.Contains(t, line, `"services":1`)
 }
 
-// TestDeletedIdentitiesAreRefused (0018, done when 1): after a delete,
+// TestDeletedIdentitiesAreRefused: after a delete,
 // every token of the identity reads 401, writes included, and the
 // identity's key is in its account's revocations.
 func TestDeletedIdentitiesAreRefused(t *testing.T) {
@@ -628,7 +628,7 @@ func TestRevokeSessionsNeverTools(t *testing.T) {
 	assert.True(t, include("GET", "/api/v1/users/a:b@example.com"), "the neighbour stays a tool")
 }
 
-// TestNewServiceSessionByID (0124): a by-ID session renews at half of a
+// TestNewServiceSessionByID: a by-ID session renews at half of a
 // lifetime SetLifetimesForTest shortened, never makes an account, and
 // after its account is deleted renews nothing and brings nothing back.
 func TestNewServiceSessionByID(t *testing.T) {

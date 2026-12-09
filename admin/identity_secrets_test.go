@@ -68,7 +68,7 @@ func secretsIn(v any, at, caller string) []string {
 	return found
 }
 
-// TestIdentityRoutesAnswerNoSecrets (0019): every GET under /api/v1, the
+// TestIdentityRoutesAnswerNoSecrets: every GET under /api/v1, the
 // three creates, the sign-in and the redemption of an invitation answer no
 // seed and no JWT but the caller's own, as a super administrator, a tenant's
 // administrator and a member.

@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestAPITokenUpdateNeedsTheSecretToMoveIt (0015): an update that changes
+// TestAPITokenUpdateNeedsTheSecretToMoveIt: an update that changes
 // where a stored secret is sent must carry the secret.
 func TestAPITokenUpdateNeedsTheSecretToMoveIt(t *testing.T) {
 	as := newTestAdminServer(t, t.TempDir()+"/admin.db")

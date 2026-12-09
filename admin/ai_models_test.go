@@ -45,7 +45,7 @@ func (k *keyRecorder) take() []string {
 	return out
 }
 
-// TestListModelsKeepsASavedKeyToItsEndpoint (0016): a saved key is sent
+// TestListModelsKeepsASavedKeyToItsEndpoint: a saved key is sent
 // only to the credential's own endpoint and provider.
 func TestListModelsKeepsASavedKeyToItsEndpoint(t *testing.T) {
 	as := newTestAdminServer(t, t.TempDir()+"/admin.db")

@@ -85,7 +85,7 @@ func TestRevocationOfAnExpiryLessJWTOutlivesThePrune(t *testing.T) {
 	require.NotContains(t, claims.Revocations, freshKey, "an ordinary revocation older than the longest lifetime goes")
 }
 
-// TestLegacyJWTsAreRevokedAfterTheClearing (0018): the JWTs handed out
+// TestLegacyJWTsAreRevokedAfterTheClearing: the JWTs handed out
 // before v0.39.0, stored tokens and credentials files with no expiry, stop
 // connecting to NATS. A user's and a service's are revoked at the first
 // start; an agent's once its paired JWT has had time to renew, so a paired

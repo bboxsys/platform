@@ -385,7 +385,7 @@ func TestCollectGateMakesNoBucketOverTheAccountRate(t *testing.T) {
 	assert.Empty(t, g.accounts)
 }
 
-// TestCollectBoundsTheWork (0022): a message over its sender's rate is
+// TestCollectBoundsTheWork: a message over its sender's rate is
 // dropped before it is decoded, and an entry whose fields hold more values
 // than maxCollectedLogValues, or nest deeper than maxCollectedLogDepth, is
 // dropped rather than cut.

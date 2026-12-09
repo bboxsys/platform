@@ -42,7 +42,7 @@ func TestAdminUIDoesNotShadowAPIRoutes(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), "console.log")
 }
 
-// TestTheAdminConsoleCarriesItsHeaders (0052): the console's document has
+// TestTheAdminConsoleCarriesItsHeaders: the console's document has
 // the policy, with every https and wss origin of the endpoint map in
 // connect-src, and the frame refusal; its bootstrap routes and the API
 // answers are nosniff and no-store.
