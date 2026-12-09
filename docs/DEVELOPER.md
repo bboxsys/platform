@@ -1837,7 +1837,7 @@ ai.StaticCredentials{ModelCredential, EmbeddingCredential *Credential; MCPServer
 
 // ai/anthropic
 anthropic.New(cred ai.Credential, anthropic.Options{Effort, MaxTokens, Fallbacks, DisableCompaction, CacheConversation, HTTPClient, GatewayToken, Logger})
-    // CacheConversation: a top-level cache_control beside the system breakpoint, off by default; the gateway moves it onto the last block on bedrock and vertex
+    // CacheConversation: a top-level cache_control beside the system breakpoint, off by default; the gateway moves it onto the last block on bedrock and vertex; a step that adds more than 18 blocks (many parallel tool calls) also gets a breakpoint on the last block of the message the previous call ended with, three in all, so the next call still finds the earlier conversation within the cache's 20-block lookback
 anthropic.Factory(opts) ai.ProviderFactory          // default model claude-opus-5-5, effort medium, 16000 tokens
     // GatewayToken func(ctx) (string, error): a client of the model gateway's POST /v1/messages; cred.Endpoint the /v1 base,
     // cred.Model the alias, the token as Authorization: Bearer on every request; no API key, no environment credentials

@@ -55,7 +55,10 @@ type Options struct {
 	// call of a turn reads the conversation so far from the cache rather
 	// than only the system prompt and tools. Off by default. Through the
 	// model gateway to Bedrock or Vertex the gateway moves it onto the last
-	// content block.
+	// content block. When the step since the previous call adds more blocks
+	// than the cache looks back over (conversationLookback), a third
+	// breakpoint marks where the previous call ended, so the next call
+	// still reads it.
 	CacheConversation bool
 	// HTTPClient replaces the SDK's default transport, for tests and proxies.
 	HTTPClient *http.Client
@@ -366,6 +369,7 @@ func (p *Provider) params(in ai.TurnInput) (anthropic.BetaMessageNewParams, erro
 	}
 	if p.opts.CacheConversation {
 		params.CacheControl = anthropic.NewBetaCacheControlEphemeralParam()
+		markPreviousCall(params.Messages)
 	}
 	if !p.opts.DisableCompaction {
 		params.Betas = append(params.Betas, anthropic.AnthropicBetaCompact2026_01_12)
@@ -382,6 +386,43 @@ func (p *Provider) params(in ai.TurnInput) (anthropic.BetaMessageNewParams, erro
 		params.Fallbacks = anthropic.BetaFallbacksParamUnion{OfDefault: constant.ValueOf[constant.Default]()}
 	}
 	return params, nil
+}
+
+// conversationLookback is the most blocks a step may add after the
+// previous call's last block before that block gets a breakpoint of its
+// own: the cache looks back 20 blocks from a breakpoint for an earlier
+// one, and a little is kept in hand.
+const conversationLookback = 18
+
+// markPreviousCall puts a breakpoint on the last block of the message the
+// previous call of the turn ended with (the one before the last assistant
+// message) when more than conversationLookback blocks follow it: the
+// top-level breakpoint then sits too far from it for the cache to find,
+// as after a reply of many parallel tool calls and their results. It
+// marks nothing when the history holds no such message, or when that
+// block cannot carry a breakpoint.
+func markPreviousCall(messages []anthropic.BetaMessageParam) {
+	last := -1
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == anthropic.BetaMessageParamRoleAssistant {
+			last = i
+			break
+		}
+	}
+	if last < 1 {
+		return
+	}
+	after := 0
+	for _, m := range messages[last:] {
+		after += len(m.Content)
+	}
+	prev := messages[last-1].Content
+	if after <= conversationLookback || len(prev) == 0 {
+		return
+	}
+	if cc := prev[len(prev)-1].GetCacheControl(); cc != nil {
+		*cc = anthropic.NewBetaCacheControlEphemeralParam()
+	}
 }
 
 // history decodes the session's native content back into request messages.

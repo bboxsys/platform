@@ -3,6 +3,7 @@ package anthropic
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -498,5 +499,91 @@ func TestParamsCacheTheConversation(t *testing.T) {
 	}
 	if dig(t, body["system"].([]any)[0], "cache_control", "type") != "ephemeral" {
 		t.Errorf("system breakpoint kept: %v", body["system"])
+	}
+}
+
+// TestParamsMarkTheCallBeforeALongStep: with CacheConversation, a step that
+// adds more blocks than the cache looks back over (a reply of 12 parallel
+// tool calls, a thinking and a text block, and the 12 results) gets a
+// breakpoint on the last block of the message the previous call ended
+// with, three breakpoints in all; a short step keeps two (0116).
+func TestParamsMarkTheCallBeforeALongStep(t *testing.T) {
+	cred := ai.Credential{Bearer: "key-1", Endpoint: "http://127.0.0.1:1", Model: "claude-sonnet-5-5"}
+	user := ai.Message{Role: ai.RoleUser, Content: json.RawMessage(`[{"type":"text","text":"look these up"}]`)}
+	step := func(calls int) []ai.Message {
+		reply := []string{`{"type":"thinking","thinking":"t","signature":"s"}`, `{"type":"text","text":"on it"}`}
+		var results []string
+		for i := 0; i < calls; i++ {
+			id := fmt.Sprintf("toolu_%02d", i)
+			reply = append(reply, `{"type":"tool_use","id":"`+id+`","name":"search","input":{}}`)
+			results = append(results, `{"type":"tool_result","tool_use_id":"`+id+`","content":"r"}`)
+		}
+		return []ai.Message{
+			{Role: ai.RoleAssistant, Content: json.RawMessage("[" + strings.Join(reply, ",") + "]")},
+			{Role: ai.RoleUser, Content: json.RawMessage("[" + strings.Join(results, ",") + "]")},
+		}
+	}
+	// breakpoints answers the message and block of every breakpoint in the
+	// messages, and whether the top level has one.
+	breakpoints := func(o Options, msgs []ai.Message) ([][2]int, bool) {
+		t.Helper()
+		p, err := New(cred, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		params, err := p.params(ai.TurnInput{System: "be brief", Messages: msgs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			CacheControl json.RawMessage `json:"cache_control"`
+			Messages     []struct {
+				Content []map[string]json.RawMessage `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatal(err)
+		}
+		var at [][2]int
+		for i, m := range body.Messages {
+			for j, b := range m.Content {
+				if _, ok := b["cache_control"]; ok {
+					at = append(at, [2]int{i, j})
+				}
+			}
+		}
+		return at, len(body.CacheControl) > 0
+	}
+
+	long := append([]ai.Message{user}, step(12)...)
+	at, top := breakpoints(Options{CacheConversation: true}, long)
+	if !top || len(at) != 1 || at[0] != [2]int{0, 0} {
+		t.Errorf("after a step of 26 blocks: breakpoints %v, top-level %v; want the user message's block and the top level", at, top)
+	}
+
+	// Later steps of the turn add 3 blocks each: no breakpoint but the top.
+	short := append(long, step(1)...)
+	if at, top := breakpoints(Options{CacheConversation: true}, short); !top || len(at) != 0 {
+		t.Errorf("after a step of 3 blocks: breakpoints %v, top-level %v", at, top)
+	}
+	// The line: 18 blocks after the previous call's end keep two
+	// breakpoints, 19 add the third.
+	if at, _ := breakpoints(Options{CacheConversation: true}, append([]ai.Message{user}, step(8)...)); len(at) != 0 {
+		t.Errorf("after a step of 18 blocks: breakpoints %v", at)
+	}
+	if at, _ := breakpoints(Options{CacheConversation: true}, append([]ai.Message{user}, step(8)[0], ai.Message{Role: ai.RoleUser, Content: json.RawMessage(`[` + strings.Repeat(`{"type":"text","text":"r"},`, 8) + `{"type":"text","text":"r"}]`)})); len(at) != 1 {
+		t.Errorf("after a step of 19 blocks: breakpoints %v", at)
+	}
+	// Without CacheConversation nothing is marked.
+	if at, top := breakpoints(Options{}, long); top || len(at) != 0 {
+		t.Errorf("without CacheConversation: breakpoints %v, top-level %v", at, top)
+	}
+	// The first call of a turn has no assistant message: nothing to mark.
+	if at, _ := breakpoints(Options{CacheConversation: true}, []ai.Message{user}); len(at) != 0 {
+		t.Errorf("first call: breakpoints %v", at)
 	}
 }
