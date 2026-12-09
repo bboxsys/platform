@@ -155,6 +155,8 @@ func NewAIUsageStore(location string, retention time.Duration, l *logger.Logger)
 		Location:    location,
 		Application: "blackbox",
 		Component:   "ai_usage_store",
+		// What a backup holds is synced at each commit.
+		SyncWrites: true,
 	})
 	if err != nil {
 		return nil, err

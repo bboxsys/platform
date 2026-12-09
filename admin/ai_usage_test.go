@@ -649,3 +649,10 @@ func TestAIUsageKeepsThinkingAndEstimated(t *testing.T) {
 	assert.NotContains(t, string(data), "thinking_tokens", "omitted when 0")
 	assert.NotContains(t, string(data), "estimated", "omitted when false")
 }
+
+// TestAIUsageStoreSyncsEachCommit (0059): ai_usage.db is one of the stores
+// a backup holds, and syncs each commit.
+func TestAIUsageStoreSyncsEachCommit(t *testing.T) {
+	us := newTestAIUsageStore(t)
+	assert.True(t, us.Store.DB.Opts().SyncWrites)
+}
