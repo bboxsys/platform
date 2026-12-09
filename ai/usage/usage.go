@@ -3,9 +3,10 @@
 // service, a host agent) gets it by default through package ai/instance.
 //
 // An instance keeps its own records in its own store for a retention
-// period, publishes each one over NATS on UsageSubject(instance), and
-// publishes a Heartbeat with running totals every HeartbeatInterval on
-// HeartbeatSubject(instance). Records that could not be published wait in
+// period, publishes each one over NATS on UsageSubjectFor(instance, key),
+// and publishes a Heartbeat with running totals every HeartbeatInterval
+// on HeartbeatSubjectFor(instance, key), where key is the publisher's
+// public key. Records that could not be published wait in
 // an outbox in the store and are retried on the next heartbeat; the
 // collector stores records by ID, so a retry never counts twice. Without a
 // NATS connection everything still works and stays local.
@@ -36,30 +37,31 @@ const (
 	OfflineAfter = 3
 )
 
-// UsageSubject is the legacy subject of an instance's records, for a
-// publisher without a public key.
+// UsageSubject is the legacy subject of an instance's records, without
+// the publisher's key. The collector refuses it since v0.40.0; it is kept
+// for tests that check so.
 func UsageSubject(instance string) string { return SubjectPrefix + ".usage." + instance }
 
-// HeartbeatSubject is the legacy subject of an instance's heartbeats, for
-// a publisher without a public key.
+// HeartbeatSubject is the legacy subject of an instance's heartbeats,
+// without the publisher's key. The collector refuses it since v0.40.0.
 func HeartbeatSubject(instance string) string { return SubjectPrefix + ".heartbeat." + instance }
 
 // UsageSubjectFor is where an instance whose publisher has the given
 // public key publishes each Record: sys.ai.usage.{instance}.{publicKey}.
-// An empty key gives the legacy subject.
+// An empty key gives "": a publisher without a key publishes nothing.
 func UsageSubjectFor(instance, publicKey string) string {
 	if publicKey == "" {
-		return UsageSubject(instance)
+		return ""
 	}
 	return UsageSubject(instance) + "." + publicKey
 }
 
 // HeartbeatSubjectFor is where an instance whose publisher has the given
 // public key publishes its Heartbeat: sys.ai.heartbeat.{instance}.{publicKey}.
-// An empty key gives the legacy subject.
+// An empty key gives "": a publisher without a key publishes nothing.
 func HeartbeatSubjectFor(instance, publicKey string) string {
 	if publicKey == "" {
-		return HeartbeatSubject(instance)
+		return ""
 	}
 	return HeartbeatSubject(instance) + "." + publicKey
 }
@@ -80,8 +82,8 @@ type Record struct {
 	// collector, not by the instance.
 	SourceAccount string `json:"source_account,omitempty"`
 	// Sender is the public key the record's subject names, set by the
-	// collector; "" for a record that came in process or on the legacy
-	// subject.
+	// collector; "" for a record that came in process (or, before v0.40.0,
+	// on a subject without the key).
 	Sender string `json:"sender,omitempty"`
 }
 
@@ -130,10 +132,11 @@ type Heartbeat struct {
 }
 
 // Publisher sends bytes on a NATS subject. *messenger.Client satisfies it.
-// A Publisher that also has a PublicKey() string method answering a
-// non-empty key (as *messenger.Client does) publishes on the per-key
-// subjects, UsageSubjectFor and HeartbeatSubjectFor; any other on the
-// legacy ones.
+// A Publisher is used only when it also has a PublicKey() string method
+// answering a non-empty key (as *messenger.Client does), and publishes on
+// the per-key subjects, UsageSubjectFor and HeartbeatSubjectFor. Any other
+// is not used: the collector refuses a subject without the key, so the
+// Recorder keeps its records as it does without a Publisher.
 type Publisher interface {
 	PublishRaw(subject string, data []byte) error
 }

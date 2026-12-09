@@ -338,10 +338,11 @@ func (l *Logger) AttachHook(hook zerolog.Hook) *Logger {
 // capture writer is part of the MultiLevelWriter created in NewLogger, so it
 // survives SetLevel and needs no re-attach when the level changes.
 //
-// When pub has a public key (a PublicKey() string method, as
-// *messenger.Client has, answering non-empty), entries go on
-// sys.log.{service}.{publicKey}, the subject the collector binds to the
-// sender; otherwise on the legacy sys.log.{service}.
+// Entries go on sys.log.{service}.{publicKey}, the subject the collector
+// binds to the sender, where publicKey is what pub's PublicKey() string
+// method answers (as *messenger.Client has). A pub without the method, or
+// whose key is empty, publishes nothing: the collector refuses a subject
+// without the key, and the lines stay on the console.
 func (l *Logger) AttachPublisher(pub NATSPublisher, service string, maxPerSec int64) *Logger {
 	if l.capture != nil {
 		l.capture.attach(pub, service, maxPerSec)

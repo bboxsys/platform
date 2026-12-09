@@ -36,8 +36,8 @@ func TestSubjectsFor(t *testing.T) {
 	for _, c := range []struct{ got, want string }{
 		{UsageSubjectFor("svc", "UKEY"), "sys.ai.usage.svc.UKEY"},
 		{HeartbeatSubjectFor("svc", "UKEY"), "sys.ai.heartbeat.svc.UKEY"},
-		{UsageSubjectFor("svc", ""), "sys.ai.usage.svc"},
-		{HeartbeatSubjectFor("svc", ""), "sys.ai.heartbeat.svc"},
+		{UsageSubjectFor("svc", ""), ""},
+		{HeartbeatSubjectFor("svc", ""), ""},
 	} {
 		if c.got != c.want {
 			t.Errorf("subject %q, want %q", c.got, c.want)
@@ -95,4 +95,32 @@ func TestRecorderReservesItsInstanceWithLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 	r2.Close()
+}
+
+// plainPublisher has no public key.
+type plainPublisher struct{ keyedPublisher }
+
+func (p *plainPublisher) PublicKey() string { return "" }
+
+// TestRecorderWithoutAKeyPublishesNothing: the collector refuses a subject
+// without the publisher's key, so a Publisher without one is not used and
+// the records wait in the outbox, as they do without a Publisher.
+func TestRecorderWithoutAKeyPublishesNothing(t *testing.T) {
+	pub := &plainPublisher{}
+	s := newStore(t)
+	r, err := NewRecorder(RecorderOptions{Instance: "svc", Store: s, Publisher: pub, HeartbeatInterval: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Start()
+	r.RecordRun(context.Background(), ai.RunRecord{Model: "m"})
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pub.got(); len(got) != 0 {
+		t.Errorf("published on %v, want nothing", got)
+	}
+	if n := len(outbox(t, s)); n != 1 {
+		t.Errorf("outbox holds %d records, want 1", n)
+	}
 }

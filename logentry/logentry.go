@@ -22,7 +22,8 @@ type LogEntry struct {
 	Fields    map[string]interface{} `json:"fields,omitempty"`   // structured fields from the log call site
 	// Account and Sender are set by the collector that stores the entry:
 	// the account it arrived in and the public key its subject names
-	// ("" for the legacy subject). A publisher's own values are discarded.
+	// ("" for an entry stored before v0.40.0 from a subject without the
+	// key). A publisher's own values are discarded.
 	Account string `json:"account,omitempty"`
 	Sender  string `json:"sender,omitempty"`
 	// Truncated is set by the collector when it cut the entry to
@@ -49,24 +50,26 @@ func localHostname() string {
 
 // NATSSubjectPrefix is the base subject for log publishing.
 // Full subject: sys.log.{service}.{publicKey}, where publicKey is the
-// publishing identity's; sys.log.{service} is the legacy form.
+// publishing identity's. The collector refuses the legacy form without
+// the key, sys.log.{service}.
 const NATSSubjectPrefix = "sys.log"
 
 // NATSSubjectWildcard matches all service log subjects.
 const NATSSubjectWildcard = "sys.log.>"
 
-// NATSSubject returns the legacy NATS subject for a given service name,
-// for a publisher without a public key.
+// NATSSubject returns the legacy NATS subject for a given service name.
+// The collector refuses it since v0.40.0; it is kept for tests that check
+// so.
 func NATSSubject(service string) string {
 	return NATSSubjectPrefix + "." + service
 }
 
 // NATSSubjectFor returns the subject a publisher whose identity has the
 // given public key publishes a service's entries on. An empty key gives
-// the legacy subject.
+// "": a publisher without a key publishes nothing.
 func NATSSubjectFor(service, publicKey string) string {
 	if publicKey == "" {
-		return NATSSubject(service)
+		return ""
 	}
 	return NATSSubjectPrefix + "." + service + "." + publicKey
 }

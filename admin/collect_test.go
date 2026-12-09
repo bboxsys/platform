@@ -74,6 +74,7 @@ func TestCollectRefusesAServiceTheSubjectDoesNotName(t *testing.T) {
 	for _, subject := range []string{
 		"sys.log.agent." + key,               // another service than the entry's
 		"sys.log.agent",                      // the same, on the legacy subject
+		"sys.log.admin_server",               // the legacy subject, refused since v0.40.0
 		"sys.log.admin_server.not-a-key",     // a last token that is no user key
 		"sys.log.admin_server." + key + ".x", // a token too many
 		"sys.log",                            // no service
@@ -86,11 +87,9 @@ func TestCollectRefusesAServiceTheSubjectDoesNotName(t *testing.T) {
 	assert.Empty(t, allEntries(t, ls))
 
 	require.NoError(t, ls.Collect("ACCT", "sys.log.admin_server."+key, entryJSON(t, e)))
-	require.NoError(t, ls.Collect("ACCT", "sys.log.admin_server", entryJSON(t, e)), "the legacy subject is accepted in v0.39.0")
 	got := allEntries(t, ls)
-	require.Len(t, got, 2)
+	require.Len(t, got, 1)
 	assert.Equal(t, key, got[0].Sender)
-	assert.Equal(t, "", got[1].Sender, "the legacy subject names no sender")
 }
 
 func TestCollectStampsTheEntry(t *testing.T) {
@@ -306,7 +305,7 @@ func TestCollectReportsDrops(t *testing.T) {
 		_ = ls.Collect("ACCT", "sys.log.svc."+key, entryJSON(t, &logentry.LogEntry{Service: "svc", Message: secret}))
 	}
 	_ = ls.Collect("ACCT", "sys.log.other."+key, entryJSON(t, &logentry.LogEntry{Service: "svc", Message: secret}))
-	_ = ls.Collect("TENANT", "sys.log.svc", []byte("{"+secret))
+	_ = ls.Collect("TENANT", "sys.log.svc."+key, []byte("{"+secret))
 	ls.gate.report(l, clock.now())
 
 	var lines []map[string]interface{}
@@ -378,7 +377,7 @@ func TestCollectGateMakesNoBucketOverTheAccountRate(t *testing.T) {
 	g := newCollectGate(logCollectLimits)
 	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	for i := 0; i < 5000; i++ {
-		g.allow("ACCT", legacySender(fmt.Sprintf("svc%d", i)), now)
+		g.allow("ACCT", fmt.Sprintf("sender%d", i), now)
 	}
 	assert.Equal(t, 1000, len(g.senders), "a sender bucket only while the account has a token")
 	g.report(nil, now.Add(time.Minute))

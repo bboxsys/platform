@@ -43,9 +43,9 @@ func TestUsageCollectDropsForgedRecords(t *testing.T) {
 	key := testSenderKey(t)
 	forged := aiTestRecord(now, gateway.UsageInstance, host, "admin-account", "m", 5_000_000, "")
 	forged.Usage.CostMicros = 999_000_000
-	for _, subject := range []string{usage.UsageSubject(gateway.UsageInstance), usage.UsageSubjectFor(gateway.UsageInstance, key)} {
-		assert.Equal(t, dropReserved, dropReason(us.handleAIUsageMessage("agents", subject, usageJSON(t, forged))), subject)
-	}
+	assert.Equal(t, dropReserved, dropReason(us.handleAIUsageMessage("agents", usage.UsageSubjectFor(gateway.UsageInstance, key), usageJSON(t, forged))))
+	assert.Equal(t, dropSubject, dropReason(us.handleAIUsageMessage("agents", usage.UsageSubject(gateway.UsageInstance), usageJSON(t, forged))),
+		"the legacy subject is refused since v0.40.0")
 	assert.Equal(t, dropSubject, dropReason(us.handleAIUsageMessage("agents", usage.UsageSubjectFor("anything", key), usageJSON(t, forged))),
 		"a subject that names another instance than the record's")
 	hb := usage.Heartbeat{Instance: gateway.UsageInstance, Host: host, At: now.AddDate(10, 0, 0), IntervalSeconds: 60, Totals: usage.Totals{Runs: 1}}
@@ -118,10 +118,10 @@ func TestUsageCollectChecksTimeSizeAndSubject(t *testing.T) {
 	// keeps the publisher's ULID as its key.
 	ok.SourceAccount, ok.Sender = "spoofed", "spoofed"
 	require.NoError(t, us.handleAIUsageMessage("acct", subject, usageJSON(t, ok)))
-	require.NoError(t, us.handleAIUsageMessage("acct", "sys.ai.usage.agent", usageJSON(t, aiTestRecord(now, "agent", "h2", "acct", "m", 1, ""))), "the legacy subject is accepted in v0.39.0")
+	assert.Equal(t, dropSubject, dropReason(us.handleAIUsageMessage("acct", "sys.ai.usage.agent", usageJSON(t, aiTestRecord(now, "agent", "h2", "acct", "m", 1, "")))), "the legacy subject is refused since v0.40.0")
 	runs, total, err := us.Runs(AIRunQuery{})
 	require.NoError(t, err)
-	require.Equal(t, 2, total)
+	require.Equal(t, 1, total)
 	var keyed usage.Record
 	for _, r := range runs {
 		if r.ID == ok.ID {
@@ -132,7 +132,7 @@ func TestUsageCollectChecksTimeSizeAndSubject(t *testing.T) {
 	assert.Equal(t, key, keyed.Sender)
 	ins, err = us.Instances()
 	require.NoError(t, err)
-	require.Len(t, ins, 2)
+	require.Len(t, ins, 1)
 	for _, in := range ins {
 		if in.Host == "h1" {
 			assert.Equal(t, key, in.Sender)
@@ -153,7 +153,7 @@ func TestUsageCollectKeepsAnOnlineInstanceToItsSender(t *testing.T) {
 	require.NoError(t, beat(owner, 2))
 	clock.add(time.Second)
 	assert.Equal(t, dropSender, dropReason(beat(other, 1)), "another sender while the row is online")
-	assert.Equal(t, dropSender, dropReason(beat("", 1)), "a legacy heartbeat while a sender holds the row")
+	assert.Equal(t, dropSubject, dropReason(beat("", 1)), "a heartbeat without the key, refused since v0.40.0")
 	// A record from another sender is refused too: stored, it would name
 	// the row's account under the other key.
 	r := aiTestRecord(clock.now(), "agent", "h1", "acct", "m", 1, "")

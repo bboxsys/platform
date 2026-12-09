@@ -61,7 +61,8 @@ type AIInstanceSummary struct {
 	Model         string `json:"model,omitempty"`
 	SourceAccount string `json:"source_account,omitempty"`
 	// Sender is the public key of the last accepted message's subject;
-	// "" for an instance that reports in process or on a legacy subject.
+	// "" for an instance that reports in process (or, before v0.40.0, on a
+	// subject without the key).
 	Sender          string       `json:"sender,omitempty"`
 	StartedAt       time.Time    `json:"started_at"`
 	LastSeen        time.Time    `json:"last_seen"`
@@ -713,8 +714,7 @@ const maxCollectedUsageBytes = 8192
 // handleAIUsageMessage stores one message from usage.SubjectWildcard that
 // arrived in the given account, as the hub decides it:
 //
-//   - the subject is sys.ai.{usage|heartbeat}.{instance}.{publicKey} or,
-//     while legacy subjects are accepted, without the key (sender ""),
+//   - the subject is sys.ai.{usage|heartbeat}.{instance}.{publicKey},
 //     and its instance is the message's;
 //   - the message is at most 8,192 bytes and decodes;
 //   - per sender at most 50 messages a second (a burst of 1,000), per
@@ -743,12 +743,8 @@ func (s *AIUsageStore) handleAIUsageMessage(accountID, subject string, data []by
 		return s.gate.drop(accountID, sender, kind, dropSize)
 	}
 	// The rate before the decode, as the log collector does.
-	bucket := sender
-	if bucket == "" {
-		bucket = legacySender(instance)
-	}
 	now := s.now()
-	if !s.gate.allow(accountID, bucket, now) {
+	if !s.gate.allow(accountID, sender, now) {
 		return s.gate.drop(accountID, sender, kind, dropRate)
 	}
 	var r usage.Record

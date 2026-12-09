@@ -125,6 +125,13 @@ func NewRecorder(o RecorderOptions) (*Recorder, error) {
 	key := ""
 	if o.Publisher != nil {
 		key = publisherKey(o.Publisher)
+		if key == "" {
+			// No key, no subject the collector takes.
+			o.Publisher = nil
+			if o.Logger != nil {
+				o.Logger.WarnE().Str("instance", o.Instance).Msg("usage: the publisher has no public key; records are kept and not published")
+			}
+		}
 	}
 	r := &Recorder{
 		opts:             o,

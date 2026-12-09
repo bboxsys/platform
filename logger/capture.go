@@ -37,8 +37,8 @@ type captureWriter struct {
 // publisherRef wraps a NATSPublisher so it can be stored in an atomic.Pointer.
 type publisherRef struct {
 	pub NATSPublisher
-	// subject is where pub publishes: the per-key subject when pub has a
-	// public key, the legacy one otherwise.
+	// subject is where pub publishes: the per-key subject of pub's public
+	// key. A publisher without a key is not stored.
 	subject string
 }
 
@@ -64,7 +64,14 @@ func (cw *captureWriter) attach(pub NATSPublisher, service string, maxPerSec int
 	cw.service = service
 	cw.maxPerSec.Store(maxPerSec)
 	cw.windowStart.Store(time.Now().UnixNano())
-	cw.publisher.Store(&publisherRef{pub: pub, subject: subjectFor(pub, service)})
+	subject := subjectFor(pub, service)
+	if subject == "" {
+		// No key, no subject the collector takes: the lines stay on the
+		// console alone.
+		cw.publisher.Store(nil)
+		return
+	}
+	cw.publisher.Store(&publisherRef{pub: pub, subject: subject})
 }
 
 // Write implements io.Writer. It parses one zerolog JSON event, builds a

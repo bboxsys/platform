@@ -24,12 +24,13 @@ type keyedPublisher interface {
 }
 
 // subjectFor is the subject pub publishes service's entries on: the
-// per-key subject when pub has a public key, the legacy one otherwise.
+// per-key subject when pub has a public key, and "" otherwise, when pub
+// publishes nothing (the collector refuses a subject without the key).
 func subjectFor(pub NATSPublisher, service string) string {
 	if k, ok := pub.(keyedPublisher); ok {
 		return logentry.NATSSubjectFor(service, k.PublicKey())
 	}
-	return logentry.NATSSubject(service)
+	return ""
 }
 
 // NATSHook is a zerolog Hook that publishes log events to NATS.
@@ -76,8 +77,8 @@ func NewNATSHook(opts *NATSHookOptions) *NATSHook {
 
 // Run implements zerolog.Hook. It is called for every log event.
 func (h *NATSHook) Run(e *zerolog.Event, level zerolog.Level, msg string) {
-	// Don't publish if no publisher or not connected
-	if h.publisher == nil || !h.publisher.IsConnected() {
+	// Don't publish if no publisher, no subject or not connected
+	if h.publisher == nil || h.subject == "" || !h.publisher.IsConnected() {
 		return
 	}
 
