@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -251,9 +252,14 @@ func (s *Store) findSealed(prefix string, match func(raw []byte) bool, v any) er
 }
 
 // fieldIs answers a match for findSealed: the record's top-level string
-// field name equals value.
+// field name equals value. A record that does not hold value as JSON writes
+// it is passed over without being decoded.
 func fieldIs(name, value string) func(raw []byte) bool {
+	encoded, _ := json.Marshal(value)
 	return func(raw []byte) bool {
+		if !bytes.Contains(raw, encoded) {
+			return false
+		}
 		var m map[string]json.RawMessage
 		if json.Unmarshal(raw, &m) != nil {
 			return false
