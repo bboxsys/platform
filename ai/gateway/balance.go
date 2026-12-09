@@ -284,7 +284,14 @@ func (s *Server) seedUpstreamSpend(now time.Time) error {
 	records := 0
 	err := s.st.View(func(tx *store.Tx) error {
 		return tx.Scan(store.ScanOptions{Prefix: usage.RecordPrefix, Start: usage.RecordPrefix + first.String()}, func(_ string, v []byte) error {
-			var rec usage.Record
+			// The three fields of a usage.Record the counter needs.
+			var rec struct {
+				Provider string    `json:"provider"`
+				Started  time.Time `json:"started"`
+				Usage    struct {
+					CostMicros int64 `json:"cost_micros"`
+				} `json:"usage"`
+			}
 			if json.Unmarshal(v, &rec) != nil {
 				return nil
 			}
