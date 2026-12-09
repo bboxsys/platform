@@ -225,6 +225,11 @@ type call struct {
 	// release gives back the caller's slot among its calls in flight
 	// (admit); finish calls it last.
 	release func()
+	// bodyBytes is the size of a chat or messages body, for an estimate.
+	bodyBytes int64
+	// estimated is set when the counts and the cost are an estimate
+	// (estimate.go).
+	estimated bool
 }
 
 // finish writes the call's log line and, for a call that reached the
@@ -250,6 +255,9 @@ func (s *Server) finish(r *http.Request, c *call) {
 		Int64("costMicros", c.cost)
 	if c.counts.Output > 0 {
 		ev = ev.Int64("outputTokens", c.counts.Output)
+	}
+	if c.estimated {
+		ev = ev.Bool("estimated", true)
 	}
 	if c.served != "" && c.served != c.alias {
 		ev = ev.Str("served", c.served).Str("fallbackAfter", c.fellBack)
@@ -292,6 +300,7 @@ func (s *Server) finish(r *http.Request, c *call) {
 		Operation:  c.operation,
 		Credential: c.upstream.cfg.Credential,
 		Usage:      u,
+		Estimated:  c.estimated,
 		Error:      c.outcome,
 		Started:    c.start,
 		Duration:   latency,
