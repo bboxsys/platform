@@ -277,8 +277,10 @@ func (r *Recorder) RecordRun(_ context.Context, run ai.RunRecord) {
 // the keys to write, and then done with the commit's outcome; both run on
 // the writer's goroutine (on the caller's after Close) and must not call
 // the Recorder. A host that writes the newest value of a key from puts
-// may queue a write per change: each commit carries the value of its
-// time. Flush waits for the writes queued before it.
+// may queue a write per change: puts is called with the commit's lock
+// held, so each commit carries the value of its time, and a later commit
+// a newer value, after Close too. Flush waits for the writes queued
+// before it.
 func (r *Recorder) Write(puts func() []Put, done func(error)) {
 	r.mu.Lock()
 	r.seq++
@@ -335,16 +337,12 @@ func (r *Recorder) writeLoop() {
 // and the host's writes, in one transaction when they fit and one by one
 // otherwise. A record that cannot be stored leaves its bucket. Each
 // leaves inFlight, under commitMu with the commit, and a host's write
-// then hears its outcome.
+// then hears its outcome. A host's puts are called under commitMu.
 func (r *Recorder) writeRecords(batch []queuedRecord) {
 	failed := make([]bool, len(batch))
 	values := make([][]byte, len(batch))
-	puts := make([][]Put, len(batch))
 	for i, q := range batch {
 		if q.write != nil {
-			if q.write.puts != nil {
-				puts[i] = q.write.puts()
-			}
 			continue
 		}
 		v, err := json.Marshal(q.rec)
@@ -359,6 +357,16 @@ func (r *Recorder) writeRecords(batch []queuedRecord) {
 	}
 	errs := make([]error, len(batch))
 	r.commitMu.Lock()
+	// The host's puts are read under commitMu, so that the commits carry
+	// their values in the order they were read: after Close, writes run on
+	// their callers' goroutines, and a value read before another commit
+	// would otherwise be committed after it.
+	puts := make([][]Put, len(batch))
+	for i, q := range batch {
+		if q.write != nil && q.write.puts != nil {
+			puts[i] = q.write.puts()
+		}
+	}
 	all := make([]int, 0, len(batch))
 	for i := range batch {
 		if !failed[i] {
