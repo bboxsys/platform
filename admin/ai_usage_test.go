@@ -218,10 +218,20 @@ func TestAIUsageMessages(t *testing.T) {
 	require.NoError(t, pub.Publish(usage.HeartbeatSubjectFor("agent", key), hb))
 	require.NoError(t, pub.Flush())
 
+	// The heartbeat and the records are stored by different handlers: wait
+	// for both, then make sure the second copy of the record never lands.
 	require.Eventually(t, func() bool {
 		inst, err := us.Instances()
-		return err == nil && len(inst) == 1 && inst[0].Version == "v2"
+		if err != nil || len(inst) != 1 || inst[0].Version != "v2" {
+			return false
+		}
+		_, total, err := us.Runs(AIRunQuery{})
+		return err == nil && total >= 1
 	}, 5*time.Second, 20*time.Millisecond)
+	assert.Never(t, func() bool {
+		_, total, err := us.Runs(AIRunQuery{})
+		return err != nil || total != 1
+	}, 300*time.Millisecond, 20*time.Millisecond, "a record published twice is stored once")
 	runs, total, err := us.Runs(AIRunQuery{})
 	require.NoError(t, err)
 	require.Equal(t, 1, total, "a record published twice is stored once")
