@@ -72,3 +72,36 @@ func BenchmarkSearchAfterAdd(b *testing.B) {
 		})
 	}
 }
+
+// A search that matches every record keeps its candidates in the pooled
+// scratch: it allocates the hits, not a list the size of the matches.
+func TestWideSearchReusesCandidates(t *testing.T) {
+	if raceOn {
+		t.Skip("sync.Pool drops items at random under the race detector")
+	}
+	const n = 20000
+	ix := New(Options{})
+	for i := range n {
+		mustAdd(t, ix, fmt.Sprint("r", i), fmt.Sprintf("common word%d", i%500))
+	}
+	q := ix.Parse("common word7")
+	o := SearchOptions{Limit: 50}
+	if got := ix.Search(q, o); got.Total != n || len(got.Hits) != 50 {
+		t.Fatalf("total %d, hits %d", got.Total, len(got.Hits))
+	}
+	if got := ix.Search(q, SearchOptions{}); len(got.Hits) != n {
+		t.Fatalf("hits %d without a limit", len(got.Hits))
+	}
+	// 24 bytes a match would be 480 KB here.
+	per := testing.AllocsPerRun(20, func() { ix.Search(q, o) })
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	const runs = 20
+	for range runs {
+		ix.Search(q, o)
+	}
+	runtime.ReadMemStats(&after)
+	if bytes := (after.TotalAlloc - before.TotalAlloc) / runs; bytes > 32<<10 {
+		t.Errorf("%d bytes and %.0f allocations a search, want under 32 KiB", bytes, per)
+	}
+}
