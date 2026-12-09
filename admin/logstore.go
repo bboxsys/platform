@@ -938,10 +938,17 @@ func cleanControl(s string) string {
 	return b.String()
 }
 
+// invalidUTF8Enc is how many bytes encoding/json writes for one byte that
+// is not UTF-8: "\ufffd" (6) up to Go 1.26, U+FFFD itself (3) from Go 1.27.
+var invalidUTF8Enc = func() int {
+	b, _ := json.Marshal("\xff")
+	return len(b) - 2
+}()
+
 // cutJSON cuts s, at a UTF-8 boundary, to the longest start that
 // encoding/json writes in at most n bytes, quotes aside. It counts six
-// bytes for every character json may write as \u escape, so the cut is
-// never over n.
+// bytes for every character json writes as a \u escape, and a byte that is
+// not UTF-8 as the running encoder writes it, so the cut is never over n.
 func cutJSON(s string, n int) string {
 	size := 0
 	for i := 0; i < len(s); {
@@ -955,8 +962,10 @@ func cutJSON(s string, n int) string {
 		case c >= utf8.RuneSelf:
 			r, rw := utf8.DecodeRuneInString(s[i:])
 			w, enc = rw, rw
-			if r == utf8.RuneError && rw == 1 || r == '\u2028' || r == '\u2029' {
+			if r == '\u2028' || r == '\u2029' {
 				enc = 6
+			} else if r == utf8.RuneError && rw == 1 {
+				enc = invalidUTF8Enc
 			}
 		}
 		if size+enc > n {
