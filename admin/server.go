@@ -434,8 +434,12 @@ func NewAdminServer(options *server.ServerOptions) (*AdminServer, error) {
 	}
 	s, err := server.NewServer(options)
 	if err != nil {
+		_ = st.Close()
 		return &AdminServer{}, err
 	}
+	// Reads of sealed values that do not open are logged where the
+	// server's lines go.
+	st.log = s.Logger
 	adminServer := &AdminServer{
 		Server:                    s,
 		st:                        st,

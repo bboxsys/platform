@@ -78,21 +78,24 @@ func TestSecretBoxRoundTrip(t *testing.T) {
 	}
 	box, err := newSecretBox(key)
 	require.NoError(t, err)
+	at := sealContext{Key: "ACCT:apitoken:UOWNER:ci", Label: "token"}
 
-	sealed, err := box.seal(testSecret)
+	sealed, err := box.seal(testSecret, at)
 	require.NoError(t, err)
 	assert.True(t, strings.HasPrefix(sealed, sealedPrefix))
 	assert.NotContains(t, sealed, testSecret)
 
-	plain, err := box.open(sealed)
+	plain, err := box.open(sealed, at)
 	require.NoError(t, err)
 	assert.Equal(t, testSecret, plain)
 
-	// Legacy plaintext and empty values pass through.
-	plain, err = box.open("plain-legacy")
+	// A value in clear is refused; the start pass alone passes it through.
+	_, err = box.open("plain-legacy", at)
+	assert.ErrorIs(t, err, errNotSealed)
+	plain, err = box.openLegacy("plain-legacy")
 	require.NoError(t, err)
 	assert.Equal(t, "plain-legacy", plain)
-	sealed, err = box.seal("")
+	sealed, err = box.seal("", at)
 	require.NoError(t, err)
 	assert.Equal(t, "", sealed)
 
@@ -100,16 +103,16 @@ func TestSecretBoxRoundTrip(t *testing.T) {
 	key[0] ^= 0xff
 	other, err := newSecretBox(key)
 	require.NoError(t, err)
-	_, err = other.open(mustSeal(t, box, testSecret))
+	_, err = other.open(mustSeal(t, box, testSecret, at), at)
 	assert.Error(t, err)
 
 	_, err = newSecretBox([]byte("short"))
 	assert.ErrorIs(t, err, errSecretsKeyLength)
 }
 
-func mustSeal(t *testing.T, box *secretBox, v string) string {
+func mustSeal(t *testing.T, box *secretBox, v string, at sealContext) string {
 	t.Helper()
-	s, err := box.seal(v)
+	s, err := box.seal(v, at)
 	require.NoError(t, err)
 	return s
 }
@@ -156,12 +159,18 @@ func TestStoreAPITokenSealedAtRest(t *testing.T) {
 }
 
 func TestStoreAPITokenLegacyPlaintextRecord(t *testing.T) {
-	st := newTestStore(t)
+	location := t.TempDir()
+	st := reopenStore(t, location, nil)
 	_, account := bootstrapAccount(t, st, "acct")
 	// A record written before scope and sealing existed: no scope key, plain
-	// secret, keyed {userID}:{name}.
+	// secret, keyed {userID}:{name}. A sealed store refuses it until the
+	// start pass of a store without the marker seals it.
 	legacy := map[string]any{"name": "old", "type": "custom", "id": "", "token": testSecret, "user_id": "UOWNER"}
 	require.NoError(t, st.PutScoped(account.ID, "apitoken", "UOWNER:old", legacy))
+	_, err := st.GetAPIToken(account.ID, "UOWNER", "old")
+	require.ErrorIs(t, err, errNotSealed)
+	require.NoError(t, st.DeleteOneByKey(sealVersionKey))
+	st = reopenStore(t, location, st)
 
 	got, err := st.GetAPIToken(account.ID, "UOWNER", "old")
 	require.NoError(t, err)

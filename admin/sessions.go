@@ -501,7 +501,7 @@ func (s *Store) ClearStoredTokens() (StoredTokenCounts, error) {
 				continue
 			}
 			u.Token = ""
-			if err := s.PutScoped(account.ID, "user", u.ID, u); err != nil {
+			if err := s.PutUser(account.ID, u); err != nil {
 				return n, err
 			}
 			n.Users++

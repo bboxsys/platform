@@ -4,17 +4,23 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 
+	"github.com/bboxsys/platform/logger"
 	"github.com/bboxsys/platform/user"
 	"github.com/bboxsys/store"
+	"github.com/dgraph-io/badger/v4"
 	"github.com/nats-io/nkeys"
 )
 
 type Store struct {
 	*store.Store
 	secrets *secretBox
+	// log writes the start pass's line and the reads of sealed values
+	// that do not open. NewAdminServer replaces it with the server's.
+	log *logger.Logger
 	// agentNames serializes the writes that keep agent names unique in
 	// an account.
 	agentNames sync.Mutex
@@ -28,11 +34,16 @@ type AdminStoreOptions struct {
 	Location    string `json:"location"`
 	Application string `json:"application"`
 	Component   string `json:"component"`
-	// SecretsKey is the 32-byte AES key that seals stored secrets (API token
-	// values). When nil, the key is read from SecretsKeyFile, which defaults
-	// to secrets.key beside the store directory and is generated on first use.
+	// SecretsKey is the 32-byte AES key that seals the store's seeds and
+	// secrets. When nil, the key is read from SecretsKeyFile, which defaults
+	// to secrets.key beside the store directory. The file is generated only
+	// for a store that holds no sealed value; otherwise a missing file fails
+	// NewStore.
 	SecretsKey     []byte `json:"-"`
 	SecretsKeyFile string `json:"secrets_key_file"`
+	// Logger writes the line of the start pass; nil is a logger of
+	// Application and Component.
+	Logger *logger.Logger `json:"-"`
 }
 
 // Secondary index types for cross-account lookups
@@ -59,7 +70,12 @@ type OIDCSlugIndex struct {
 	AccountID string `json:"account_id"`
 }
 
+// NewStore opens the admin store and its seal. A store without the
+// seal_version marker is sealed at rest first (sealAtRest), before anything
+// else can read it; a store with it must open with the key.
 func NewStore(options *AdminStoreOptions) (*Store, error) {
+	// TODO(0059): open admin.db with the store's SyncWrites once store
+	// v0.6.0 has the option.
 	s, err := store.NewStore(&store.Options{
 		Location:    options.Location,
 		Application: options.Application,
@@ -68,24 +84,49 @@ func NewStore(options *AdminStoreOptions) (*Store, error) {
 	if err != nil {
 		return &Store{}, err
 	}
+	fail := func(err error) (*Store, error) {
+		_ = s.Close()
+		return &Store{}, err
+	}
+	st := &Store{Store: s, log: options.Logger}
+	if st.log == nil {
+		st.log = logger.NewLogger(options.Application, options.Component)
+	}
+	state, err := st.readSealState()
+	if err != nil {
+		return fail(err)
+	}
 	key := options.SecretsKey
 	if key == nil {
 		path := options.SecretsKeyFile
 		if path == "" {
 			path = defaultSecretsKeyPath(options.Location)
 		}
-		key, err = loadOrCreateSecretsKey(path)
+		key, err = readSecretsKeyFile(path)
+		switch {
+		case errors.Is(err, os.ErrNotExist) && (state.version > 0 || state.sealed):
+			return fail(errSealNoKey)
+		case errors.Is(err, os.ErrNotExist):
+			key, err = createSecretsKey(path)
+		}
 		if err != nil {
-			_ = s.Close()
-			return &Store{}, fmt.Errorf("secrets key: %w", err)
+			return fail(fmt.Errorf("secrets key: %w", err))
 		}
 	}
 	box, err := newSecretBox(key)
 	if err != nil {
-		_ = s.Close()
-		return &Store{}, err
+		return fail(err)
 	}
-	return &Store{Store: s, secrets: box}, nil
+	st.secrets = box
+	if state.version > 0 {
+		err = st.checkSealedStore(state.version)
+	} else {
+		err = st.sealAtRest()
+	}
+	if err != nil {
+		return fail(err)
+	}
+	return st, nil
 }
 
 // ///////////////////////////////////////////////////////////////////////////////////////
@@ -164,7 +205,13 @@ func (s *Store) UpdateUser(accountID, userID string, change func(*user.User) err
 	s.users.Lock()
 	defer s.users.Unlock()
 	var u user.User
-	if err := s.GetScoped(accountID, "user", userID, &u); err != nil || u.ID == "" || u.ID != userID {
+	key, err := scopedRecordKey(accountID, "user", userID)
+	if err != nil {
+		return nil, ErrUserNotFound
+	}
+	if err := s.getSealed(key, &u); err != nil && !errors.Is(err, badger.ErrKeyNotFound) {
+		return nil, err
+	} else if err != nil || u.ID == "" || u.ID != userID {
 		return nil, ErrUserNotFound
 	}
 	notBefore := u.TokensValidAfter
@@ -181,9 +228,13 @@ func (s *Store) UpdateUser(accountID, userID string, change func(*user.User) err
 // putUserLocked writes the user and its e-mail index. The caller holds
 // s.users.
 func (s *Store) putUserLocked(accountID string, u *user.User) error {
-	// Store user in account scope: {accountID}:user:{userID}
-	err := s.PutScoped(accountID, "user", u.ID, u)
+	// Store user in account scope: {accountID}:user:{userID}, its seed
+	// and token sealed.
+	key, err := scopedRecordKey(accountID, "user", u.ID)
 	if err != nil {
+		return err
+	}
+	if err := s.putSealed(key, u); err != nil {
 		return err
 	}
 	// Maintain email index for cross-account login lookup
@@ -194,15 +245,15 @@ func (s *Store) putUserLocked(accountID string, u *user.User) error {
 // GetUsers returns all users for an account
 func (s *Store) GetUsers(accountID string) (*[]user.User, error) {
 	users := make([]user.User, 0)
-	err := s.ListScoped(accountID, "user", &users)
+	err := listScopedSealed(s, accountID, "user", &users)
 	return &users, err
 }
 
 // GetUsersStream streams users for an account
 func (s *Store) GetUsersStream(w io.Writer, wg *sync.WaitGroup, accountID string) {
-	s.GetScopedStream(w, wg, accountID, &store.Query{
+	s.GetScopedStreamProjected(w, wg, accountID, &store.Query{
 		Prefix: "user",
-	})
+	}, stripFields("seed", "token"))
 }
 
 // GetUserByEmail looks up a user by email using the global index
@@ -216,7 +267,7 @@ func (s *Store) GetUserByEmail(email string) (*user.User, string, error) {
 	}
 	// Fetch user from account scope
 	var u user.User
-	err = s.GetScoped(index.AccountID, "user", index.UserID, &u)
+	err = s.getScopedSealed(index.AccountID, "user", index.UserID, &u)
 	if err != nil {
 		return nil, "", err
 	}
@@ -226,7 +277,7 @@ func (s *Store) GetUserByEmail(email string) (*user.User, string, error) {
 // GetUserByID returns a user by ID within an account
 func (s *Store) GetUserByID(accountID, userID string) (*user.User, error) {
 	var u user.User
-	err := s.GetScoped(accountID, "user", userID, &u)
+	err := s.getScopedSealed(accountID, "user", userID, &u)
 	return &u, err
 }
 
@@ -240,18 +291,17 @@ func (s *Store) GetUserByID(accountID, userID string) (*user.User, error) {
 // the fallback escalates nothing by itself.
 func (s *Store) GetUserByPublicKey(accountID, publicKey string) (*user.User, error) {
 	var u user.User
-	filters := make([]store.Filter, 0)
-	filters = append(filters, store.Filter{Path: "publicKey", Value: publicKey})
-	err := s.GetScopedByFilter(accountID, "user", &filters, &u)
+	match := fieldIs("publicKey", publicKey)
+	err := s.findScopedSealed(accountID, "user", match, &u)
 	if err == nil && u.PublicKey == publicKey {
 		return &u, nil
 	}
 	var agent user.Agent
-	if aerr := s.GetScopedByFilter(accountID, "agent", &filters, &agent); aerr == nil && agent.PublicKey == publicKey {
+	if aerr := s.findScopedSealed(accountID, "agent", match, &agent); aerr == nil && agent.PublicKey == publicKey {
 		return &user.User{UserBase: agent.UserBase, FirstName: agent.Hostname}, nil
 	}
 	var service user.Service
-	if serr := s.GetScopedByFilter(accountID, "service", &filters, &service); serr == nil && service.PublicKey == publicKey {
+	if serr := s.findScopedSealed(accountID, "service", match, &service); serr == nil && service.PublicKey == publicKey {
 		return &user.User{UserBase: service.UserBase, FirstName: service.Name}, nil
 	}
 	// No identity has the key: the user lookup's result is returned as
@@ -345,9 +395,7 @@ func (s *Store) IdentitiesByPublicKey(accountID string, publicKeys []string) (ma
 // GetUserByName returns a user by name within an account
 func (s *Store) GetUserByName(accountID, name string) (*user.User, error) {
 	var u user.User
-	filters := make([]store.Filter, 0)
-	filters = append(filters, store.Filter{Path: "name", Value: name})
-	err := s.GetScopedByFilter(accountID, "user", &filters, &u)
+	err := s.findScopedSealed(accountID, "user", fieldIs("name", name), &u)
 	return &u, err
 }
 
@@ -412,27 +460,27 @@ func (s *Store) NewAgent(userConfig *user.UserConfig) (*user.Agent, error) {
 
 // PutAgent stores an agent with account scoping
 func (s *Store) PutAgent(accountID string, agent *user.Agent) error {
-	return s.PutScoped(accountID, "agent", agent.HostID, agent)
+	return s.putScopedSealed(accountID, "agent", agent.HostID, agent)
 }
 
 // GetAgents returns all agents for an account
 func (s *Store) GetAgents(accountID string) (*[]user.Agent, error) {
 	agents := make([]user.Agent, 0)
-	err := s.ListScoped(accountID, "agent", &agents)
+	err := listScopedSealed(s, accountID, "agent", &agents)
 	return &agents, err
 }
 
 // GetAgentsStream streams agents for an account
 func (s *Store) GetAgentsStream(w io.Writer, wg *sync.WaitGroup, accountID string) {
-	s.GetScopedStream(w, wg, accountID, &store.Query{
+	s.GetScopedStreamProjected(w, wg, accountID, &store.Query{
 		Prefix: "agent",
-	})
+	}, stripFields("seed", "token"))
 }
 
 // GetAgentByHostID returns an agent by host ID within an account
 func (s *Store) GetAgentByHostID(accountID, hostID string) (*user.Agent, error) {
 	var agent user.Agent
-	err := s.GetScoped(accountID, "agent", hostID, &agent)
+	err := s.getScopedSealed(accountID, "agent", hostID, &agent)
 	if err != nil {
 		return &user.Agent{}, err
 	}
@@ -473,36 +521,34 @@ func (s *Store) DeleteService(accountID, id string) error {
 }
 
 func (s *Store) PutService(accountID string, service *user.Service) error {
-	return s.PutScoped(accountID, "service", service.ID, service)
+	return s.putScopedSealed(accountID, "service", service.ID, service)
 }
 
 // GetServices returns all services for an account
 func (s *Store) GetServices(accountID string) (*[]user.Service, error) {
 	services := make([]user.Service, 0)
-	err := s.ListScoped(accountID, "service", &services)
+	err := listScopedSealed(s, accountID, "service", &services)
 	return &services, err
 }
 
 // GetServicesStream streams services for an account
 func (s *Store) GetServicesStream(w io.Writer, wg *sync.WaitGroup, accountID string) {
-	s.GetScopedStream(w, wg, accountID, &store.Query{
+	s.GetScopedStreamProjected(w, wg, accountID, &store.Query{
 		Prefix: "service",
-	})
+	}, stripFields("seed", "token"))
 }
 
 // GetServiceByID returns a service by ID within an account
 func (s *Store) GetServiceByID(accountID, serviceID string) (*user.Service, error) {
 	var service user.Service
-	err := s.GetScoped(accountID, "service", serviceID, &service)
+	err := s.getScopedSealed(accountID, "service", serviceID, &service)
 	return &service, err
 }
 
 // GetServiceByName returns a service by name within an account
 func (s *Store) GetServiceByName(accountID, name string) (*user.Service, error) {
 	var service user.Service
-	filters := make([]store.Filter, 0)
-	filters = append(filters, store.Filter{Path: "name", Value: name})
-	err := s.GetScopedByFilter(accountID, "service", &filters, &service)
+	err := s.findScopedSealed(accountID, "service", fieldIs("name", name), &service)
 	return &service, err
 }
 
@@ -538,21 +584,21 @@ func (s *Store) NewOperator(operatorConfig user.OperatorConfig) (user.Operator, 
 	return operator, nil
 }
 func (s *Store) PutOperator(operator user.Operator) error {
-	return s.PutOne(fmt.Sprintf("%s:%s", "operator", operator.ID), operator)
+	return s.putSealed(operatorKeyPrefix+operator.ID, operator)
 }
 func (s *Store) GetOperators() (*[]user.Operator, error) {
 	operators := make([]user.Operator, 0)
-	err := s.Get("operator", &operators)
+	err := listSealed(s, operatorKeyPrefix, &operators)
 	return &operators, err
 }
 func (s *Store) GetOperatorsStream(w io.Writer, wg *sync.WaitGroup) {
-	s.GetStream(w, wg, &store.Query{
+	s.GetStreamProjected(w, wg, &store.Query{
 		Prefix: "operator",
-	})
+	}, stripFields("seed"))
 }
 func (s *Store) GetOperatorByID(id string) (user.Operator, error) {
 	var o user.Operator
-	err := s.GetOne(fmt.Sprintf("operator:%s", id), &o)
+	err := s.getSealed(operatorKeyPrefix+id, &o)
 	return o, err
 }
 func (s *Store) GetOperatorKeyPair(id string) (nkeys.KeyPair, error) {
@@ -572,9 +618,7 @@ func (s *Store) GetOperatorPublicKey(id string) (string, error) {
 }
 func (s *Store) GetOperatorByName(name string) (user.Operator, error) {
 	var operator user.Operator
-	filters := make([]store.Filter, 0)
-	filters = append(filters, store.Filter{Path: "name", Value: name})
-	err := s.GetOneByFilter("operator", &filters, &operator)
+	err := s.findSealed(operatorKeyPrefix, fieldIs("name", name), &operator)
 	return operator, err
 }
 
@@ -680,28 +724,26 @@ func (s *Store) EnableAccountsJetStream(operatorID, systemAccountID string) ([]u
 }
 
 func (s *Store) PutAccount(account user.Account) error {
-	return s.PutOne(fmt.Sprintf("%s:%s", "account", account.ID), account)
+	return s.putSealed(accountKeyPrefix+account.ID, account)
 }
 func (s *Store) GetAccounts() (*[]user.Account, error) {
 	accounts := make([]user.Account, 0)
-	err := s.Get("account", &accounts)
+	err := listSealed(s, accountKeyPrefix, &accounts)
 	return &accounts, err
 }
 func (s *Store) GetAccountsStream(w io.Writer, wg *sync.WaitGroup) {
-	s.GetStream(w, wg, &store.Query{
+	s.GetStreamProjected(w, wg, &store.Query{
 		Prefix: "account",
-	})
+	}, stripFields("seed"))
 }
 func (s *Store) GetAccountByID(id string) (user.Account, error) {
 	var a user.Account
-	err := s.GetOne(fmt.Sprintf("account:%s", id), &a)
+	err := s.getSealed(accountKeyPrefix+id, &a)
 	return a, err
 }
 func (s *Store) GetAccountByName(name string) (user.Account, error) {
 	var a user.Account
-	filters := make([]store.Filter, 0)
-	filters = append(filters, store.Filter{Path: "name", Value: name})
-	err := s.GetOneByFilter("account", &filters, &a)
+	err := s.findSealed(accountKeyPrefix, fieldIs("name", name), &a)
 	return a, err
 }
 func (s *Store) GetAccountKeyPair(id string) (nkeys.KeyPair, error) {
@@ -814,34 +856,17 @@ func (s *Store) PutAPIToken(accountID string, token *APIToken) error {
 	if err != nil {
 		return err
 	}
-	stored := *token
-	stored.Token, err = s.secrets.seal(token.Token)
-	if err != nil {
-		return err
-	}
-	return s.PutScoped(accountID, "apitoken", key, &stored)
+	return s.putScopedSealed(accountID, "apitoken", key, token)
 }
 
 // getAPITokenByKey reads one record, opens the secret, and normalizes it.
 func (s *Store) getAPITokenByKey(accountID, key string) (*APIToken, error) {
 	var token APIToken
-	if err := s.GetScoped(accountID, "apitoken", key, &token); err != nil {
+	if err := s.getScopedSealed(accountID, "apitoken", key, &token); err != nil {
 		return nil, err
 	}
-	if err := s.openAPIToken(&token); err != nil {
-		return nil, err
-	}
-	return &token, nil
-}
-
-func (s *Store) openAPIToken(token *APIToken) error {
-	plain, err := s.secrets.open(token.Token)
-	if err != nil {
-		return fmt.Errorf("api token %s: %w", token.Name, err)
-	}
-	token.Token = plain
 	token.Normalize()
-	return nil
+	return &token, nil
 }
 
 // GetAPIToken retrieves a user-scoped token by owner and name.
@@ -874,16 +899,12 @@ func (s *Store) GetAPITokenVisibleTo(accountID, userID, name string) (*APIToken,
 // A record whose secret cannot be opened (for example, sealed under a lost
 // key) is skipped rather than failing the whole list.
 func (s *Store) listAPITokens(accountID string) ([]APIToken, error) {
-	all := make([]APIToken, 0)
-	if err := s.ListScoped(accountID, "apitoken", &all); err != nil {
+	tokens := make([]APIToken, 0)
+	if err := listScopedSealed(s, accountID, "apitoken", &tokens); err != nil {
 		return nil, err
 	}
-	tokens := make([]APIToken, 0, len(all))
-	for i := range all {
-		if err := s.openAPIToken(&all[i]); err != nil {
-			continue
-		}
-		tokens = append(tokens, all[i])
+	for i := range tokens {
+		tokens[i].Normalize()
 	}
 	return tokens, nil
 }
@@ -1074,7 +1095,7 @@ func oidcSlugIndexKey(slug string) string {
 // error if none is configured.
 func (s *Store) GetOIDCConnectionByAccount(accountID string) (*user.OIDCConnection, error) {
 	var conn user.OIDCConnection
-	err := s.GetScoped(accountID, "oidcconn", oidcConnectionKey, &conn)
+	err := s.getScopedSealed(accountID, "oidcconn", oidcConnectionKey, &conn)
 	if err != nil {
 		return nil, err
 	}
@@ -1114,7 +1135,7 @@ func (s *Store) PutOIDCConnection(accountID string, conn *user.OIDCConnection) e
 		}
 	}
 
-	if err := s.PutScoped(accountID, "oidcconn", oidcConnectionKey, conn); err != nil {
+	if err := s.putScopedSealed(accountID, "oidcconn", oidcConnectionKey, conn); err != nil {
 		return err
 	}
 	return s.PutOne(oidcSlugIndexKey(conn.Slug), &OIDCSlugIndex{AccountID: accountID})
