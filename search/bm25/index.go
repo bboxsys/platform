@@ -97,6 +97,7 @@ type Index struct {
 	w          state            // the writer's state
 	epoch      uint64           // what the writer made since cur was published
 	ids        map[string]int32 // live record id -> slot
+	termIDs    map[string]int32 // w.termIDs as a plain map, for the writer's lookups
 	deadSlots  int
 	freeGroups []uint16
 }
@@ -214,10 +215,11 @@ func (p *postings) positions(i int, buf []uint32) []uint32 {
 // New returns an empty index.
 func New(o Options) *Index {
 	ix := &Index{
-		tok: o.Tokenizer,
-		k1:  o.K1,
-		b:   o.B,
-		ids: map[string]int32{},
+		tok:     o.Tokenizer,
+		k1:      o.K1,
+		b:       o.B,
+		ids:     map[string]int32{},
+		termIDs: map[string]int32{},
 		w: state{
 			termIDs:  &sync.Map{},
 			vocab:    map[int]bucket{},
@@ -590,8 +592,8 @@ func (s *state) avgLen() float64 {
 // is new. A term no record holds keeps its id until a rebuild drops it.
 func (ix *Index) termLocked(text string) int32 {
 	w := &ix.w
-	if v, ok := w.termIDs.Load(text); ok {
-		return v.(int32)
+	if tid, ok := ix.termIDs[text]; ok {
+		return tid
 	}
 	// A tokenizer may return terms that are substrings of the record's
 	// text; the vocabulary keeps its own copy so it does not hold every
@@ -599,6 +601,7 @@ func (ix *Index) termLocked(text string) int32 {
 	text = strings.Clone(text)
 	tid := int32(w.terms.push(term{text: text, runes: int32(utf8.RuneCountInString(text)), owner: ix.epoch}, ix.epoch))
 	w.termIDs.Store(text, tid)
+	ix.termIDs[text] = tid
 	ix.vocabAdd(tid)
 	return tid
 }
@@ -706,6 +709,7 @@ func (ix *Index) rebuild(dropTerms bool) {
 	}
 	if dropTerms {
 		termIDs := &sync.Map{}
+		ix.termIDs = make(map[string]int32, w.liveTerms)
 		retid := make([]int32, w.terms.n)
 		w.vocab, w.vocabEpoch = map[int]bucket{}, e
 		for tid := range w.terms.n {
@@ -716,6 +720,7 @@ func (ix *Index) rebuild(dropTerms bool) {
 			nt := term{text: t.text, runes: t.runes, df: t.df, lists: compactLists(t), owner: e}
 			retid[tid] = int32(terms.push(nt, e))
 			termIDs.Store(t.text, retid[tid])
+			ix.termIDs[t.text] = retid[tid]
 		}
 		// The term ids of a record are the writer's alone: no search
 		// reads them, so they are renamed in place.

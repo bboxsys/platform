@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -11,7 +12,7 @@ import (
 // BenchmarkBehindACostlySearch is the case of Brian's ixbench -mode
 // phrases at 100,000 records: a costly search of four phrases of frequent
 // words and many frequent words joined by or, then, while it runs, one
-// write and one typical search. It reports how long the costly search
+// write and, while the write may wait, one typical search. It reports how long the costly search
 // takes alone, how long the write and the typical search take while it
 // runs, and the typical search alone.
 func BenchmarkBehindACostlySearch(b *testing.B) {
@@ -58,19 +59,19 @@ func BenchmarkBehindACostlySearch(b *testing.B) {
 	var write, behind time.Duration
 	n := 0
 	for b.Loop() {
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			ix.Search(costly, o)
-		}()
+		var wg sync.WaitGroup
+		wg.Go(func() { ix.Search(costly, o) })
 		time.Sleep(alone / 5)
+		wg.Go(func() {
+			start := time.Now()
+			ix.Add(Record{ID: fmt.Sprint("new", n), Fields: recs[n%len(recs)].Fields})
+			write += time.Since(start)
+		})
+		time.Sleep(alone / 10)
 		start := time.Now()
-		ix.Add(Record{ID: fmt.Sprint("new", n), Fields: recs[n%len(recs)].Fields})
-		write += time.Since(start)
-		start = time.Now()
 		ix.Search(typical, o)
 		behind += time.Since(start)
-		<-done
+		wg.Wait()
 		n++
 	}
 	b.ReportMetric(ms(alone), "costly-ms")
