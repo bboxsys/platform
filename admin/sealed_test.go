@@ -127,12 +127,50 @@ func TestVerifySealedCountsEveryKind(t *testing.T) {
 	assert.Equal(t, 1, got.Seeds.Plain)
 	assert.Equal(t, 2, got.Clear(), "the seed in clear and the enc1 token")
 
-	// Without the marker (a store from before v0.40.0) only the vault's
-	// versions and the two-factor secrets in clear are Clear.
+	// Without the marker, a store that holds enc2 values is no store from
+	// before v0.40.0: its values in clear and enc1 are Clear as in a
+	// sealed one.
 	require.NoError(t, copied.DeleteOneByKey(sealVersionKey))
 	got, err = VerifySealed(copied, key)
 	require.NoError(t, err)
 	assert.Equal(t, 0, got.SealVersion)
+	assert.Equal(t, 2, got.Clear(), "the seed in clear and the enc1 token, with no marker")
+
+	// A store from before v0.40.0 (no marker, no enc2 value): only the
+	// vault's versions and the two-factor secrets in clear are Clear.
+	require.NoError(t, copied.DeleteOneByKey(tenantVersion))
+	legacyRewrites := map[string][]byte{}
+	require.NoError(t, copied.View(func(tx *store.Tx) error {
+		return tx.Scan(store.ScanOptions{}, func(k string, value []byte) error {
+			out, err := mapSealedFields(k, value, func(f sealedField, v string) (string, error) {
+				if sealFormat(v) != sealedPrefix {
+					return v, nil
+				}
+				plain, err := box.open(v, sealContext{Key: k, Label: f.label})
+				if err != nil {
+					return "", err
+				}
+				return sealLegacy(t, box, plain), nil
+			})
+			if err == nil && string(out) != string(value) {
+				legacyRewrites[k] = out
+			}
+			return nil
+		})
+	}))
+	require.NoError(t, copied.Update(func(tx *store.Tx) error {
+		for k, v := range legacyRewrites {
+			if err := tx.Put(k, v); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	got, err = VerifySealed(copied, key)
+	require.NoError(t, err)
+	assert.Equal(t, 0, got.SealVersion)
+	assert.Equal(t, got.Sealed(), got.APITokens.Legacy+got.SecretVersions.Legacy+got.TOTPSecrets.Legacy+
+		got.Seeds.Legacy+got.IdentityTokens.Legacy+got.OIDCSecrets.Legacy, "no enc2 value is left")
 	assert.Equal(t, 0, got.Clear())
 	var version map[string]any
 	raw, err = copied.GetOneRaw(tenantVersion2)

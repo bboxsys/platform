@@ -102,9 +102,16 @@ func (r SealedReport) Failed() int {
 // store sealed at rest (SealVersion 2) that is every value in clear or
 // enc1, of every kind. In a store from before v0.40.0 (no marker) it is
 // the vault's versions and the two-factor secrets in clear only: such a
-// store holds seeds in clear and enc1 values by design.
+// store holds seeds in clear and enc1 values by design. A store without the
+// marker that holds any value sealed in a format after enc1 is not one from
+// before v0.40.0, and is counted as a sealed one: only a start pass cut
+// short leaves such a value without the marker, and no backup holds one.
 func (r SealedReport) Clear() int {
-	if r.SealVersion >= sealVersion {
+	legacy := 0
+	for _, c := range r.counts() {
+		legacy += c.Legacy
+	}
+	if r.SealVersion >= sealVersion || r.Sealed() > legacy {
 		n := 0
 		for _, c := range r.counts() {
 			n += c.Plain + c.Legacy

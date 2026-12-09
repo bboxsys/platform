@@ -163,13 +163,15 @@ func TestStoreAPITokenLegacyPlaintextRecord(t *testing.T) {
 	st := reopenStore(t, location, nil)
 	_, account := bootstrapAccount(t, st, "acct")
 	// A record written before scope and sealing existed: no scope key, plain
-	// secret, keyed {userID}:{name}. A sealed store refuses it until the
-	// start pass of a store without the marker seals it.
+	// secret, keyed {userID}:{name}. A sealed store refuses it; the start
+	// pass of a store as v0.39.0 left it seals it.
 	legacy := map[string]any{"name": "old", "type": "custom", "id": "", "token": testSecret, "user_id": "UOWNER"}
 	require.NoError(t, st.PutScoped(account.ID, "apitoken", "UOWNER:old", legacy))
 	_, err := st.GetAPIToken(account.ID, "UOWNER", "old")
 	require.ErrorIs(t, err, errNotSealed)
-	require.NoError(t, st.DeleteOneByKey(sealVersionKey))
+	require.NoError(t, st.DeleteScoped(account.ID, "apitoken", "UOWNER:old"))
+	unsealToLegacy(t, st, func(sealKind) bool { return false })
+	require.NoError(t, st.PutScoped(account.ID, "apitoken", "UOWNER:old", legacy))
 	st = reopenStore(t, location, st)
 
 	got, err := st.GetAPIToken(account.ID, "UOWNER", "old")

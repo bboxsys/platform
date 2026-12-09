@@ -17,6 +17,22 @@ const sealVersionKey = "seal_version"
 // sealVersion is the version this platform writes and reads.
 const sealVersion = 2
 
+// sealStartedKey is the unscoped record the start pass writes before its
+// first enc2 value and deletes with the marker's write: a store without the
+// marker holds enc2 values only while it is there. Its value is sealed for
+// itself, so only the key's holder writes one.
+const sealStartedKey = "seal_started"
+
+// sealStartedRecord is sealStartedKey's value: Check is sealStartedCheck
+// sealed for sealStartedKey and the label "marker".
+type sealStartedRecord struct {
+	Check string `json:"check"`
+}
+
+const sealStartedCheck = "started"
+
+var sealStartedContext = sealContext{Key: sealStartedKey, Label: "marker"}
+
 // sealPassBatch is how many records one transaction of the start pass
 // writes at most.
 const sealPassBatch = 1000
@@ -33,6 +49,10 @@ var (
 	errSealWrongKey = errors.New("secrets key: the key does not open this store")
 	// errSealNoKey is a store that holds sealed values with no key file.
 	errSealNoKey = errors.New("secrets key: the file is not there and the store holds sealed values")
+	// errSealUnmarked is a store that holds enc2 values with neither the
+	// marker nor a pass of its own under way: one this platform did not
+	// leave so.
+	errSealUnmarked = errors.New("admin store: sealed values without the seal marker")
 )
 
 // sealState is what NewStore needs to know before it reads or makes a key:
@@ -108,18 +128,41 @@ func (s *Store) checkSealedStore(version int) error {
 	return nil
 }
 
+// readSealStarted answers whether the store holds a seal_started record
+// that opens with the key; one that does not open is errSealWrongKey.
+func (s *Store) readSealStarted() (bool, error) {
+	var rec sealStartedRecord
+	err := s.View(func(tx *store.Tx) error { return tx.GetJSON(sealStartedKey, &rec) })
+	if errors.Is(err, badger.ErrKeyNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("admin store: the seal pass's record does not read: %w", err)
+	}
+	if v, err := s.secrets.open(rec.Check, sealStartedContext); err != nil || v != sealStartedCheck {
+		return false, errSealWrongKey
+	}
+	return true, nil
+}
+
 // sealAtRest is the one-time pass of a store without the marker: every
 // value of a sealed field, in clear or enc1, is sealed again as enc2 under
 // its record, at most sealPassBatch records a transaction, and then the
 // marker is written. A value that does not open with the key fails it
-// before anything is written, with the counts per kind. An enc2 value that
-// opens (a pass cut short) stays as it is.
+// before anything is written, with the counts per kind. The pass writes
+// seal_started before its first batch and deletes it with the marker; an
+// enc2 value that opens stays as it is when seal_started is there (a pass
+// cut short), and fails the pass when it is not.
 func (s *Store) sealAtRest() error {
 	started := time.Now()
+	resuming, err := s.readSealStarted()
+	if err != nil {
+		return err
+	}
 	var failed, resealed sealCounts
-	unreadable := 0
+	unreadable, current := 0, 0
 	var keys []string
-	err := s.View(func(tx *store.Tx) error {
+	err = s.View(func(tx *store.Tx) error {
 		return tx.Scan(store.ScanOptions{}, func(key string, value []byte) error {
 			if sealedFieldsOf(key) == nil {
 				return nil
@@ -133,6 +176,8 @@ func (s *Store) sealAtRest() error {
 				if sealFormat(v) != sealedPrefix {
 					resealed[f.kind]++
 					rewrite = true
+				} else {
+					current++
 				}
 				return v, nil
 			})
@@ -151,6 +196,22 @@ func (s *Store) sealAtRest() error {
 	}
 	if failed.total() > 0 {
 		return fmt.Errorf("secrets key: %d values do not open with the key (%s)", failed.total(), failed)
+	}
+	if current > 0 && !resuming {
+		return errSealUnmarked
+	}
+	if !resuming {
+		check, err := s.secrets.seal(sealStartedCheck, sealStartedContext)
+		if err != nil {
+			return err
+		}
+		rec, err := json.Marshal(sealStartedRecord{Check: check})
+		if err != nil {
+			return err
+		}
+		if err := s.Update(func(tx *store.Tx) error { return tx.Put(sealStartedKey, rec) }); err != nil {
+			return fmt.Errorf("admin store: the seal pass could not start: %w", err)
+		}
 	}
 	for start := 0; start < len(keys); start += sealPassBatch {
 		batch := keys[start:min(start+sealPassBatch, len(keys))]
@@ -184,7 +245,12 @@ func (s *Store) sealAtRest() error {
 	if err != nil {
 		return err
 	}
-	if err := s.Update(func(tx *store.Tx) error { return tx.Put(sealVersionKey, marker) }); err != nil {
+	if err := s.Update(func(tx *store.Tx) error {
+		if err := tx.Put(sealVersionKey, marker); err != nil {
+			return err
+		}
+		return tx.Delete(sealStartedKey)
+	}); err != nil {
 		return fmt.Errorf("admin store: the seal version could not be written: %w", err)
 	}
 	if s.log != nil {
