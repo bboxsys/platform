@@ -1,7 +1,9 @@
 package vector
 
 import (
+	"maps"
 	"math"
+	"slices"
 )
 
 // Vectors live in chunks of chunkSize slots, so growing the index never
@@ -208,6 +210,24 @@ func (s *store) compact() *store {
 		} else {
 			copy(c.f32At(ns), s.f32At(u))
 		}
+	}
+	return c
+}
+
+// clone returns a copy of the store that shares no memory with it.
+func (s *store) clone() *store {
+	c := &store{
+		dim: s.dim, q8: s.q8, ndead: s.ndead,
+		ids:   slices.Clone(s.ids),
+		dead:  slices.Clone(s.dead),
+		slots: maps.Clone(s.slots),
+		scale: slices.Clone(s.scale),
+	}
+	for _, ch := range s.f32 {
+		c.f32 = append(c.f32, slices.Clone(ch))
+	}
+	for _, ch := range s.i8 {
+		c.i8 = append(c.i8, slices.Clone(ch))
 	}
 	return c
 }

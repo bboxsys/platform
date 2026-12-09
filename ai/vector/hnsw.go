@@ -4,6 +4,7 @@ import (
 	"io"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"sync/atomic"
 )
@@ -405,9 +406,28 @@ func (h *HNSW) Stats() Stats {
 }
 
 // Save writes a snapshot of the index, graph included, so Load needs no
-// rebuild. Searches go on meanwhile; writes wait.
+// rebuild. Searches go on meanwhile, and writes wait only while a piece
+// is copied, never for the disk: the ids, vectors and tombstones are
+// those of the moment Save began, and the links of a later piece may show
+// a write made since, less any link to a vector added after that moment.
 func (h *HNSW) Save(w io.Writer, seq uint64) error {
 	h.wmu.Lock()
-	defer h.wmu.Unlock()
-	return save(w, kindHNSW, h.o, seq, h.s, h.g)
+	s, g := h.s, h.g
+	if g == nil {
+		// Without a graph a write changes vectors in place, so the store is
+		// copied; it holds fewer than ExactBelow vectors.
+		c := s.clone()
+		h.wmu.Unlock()
+		return save(w, kindHNSW, h.o, seq, saveView{s: *c, n: c.n(), ndead: c.ndead})
+	}
+	// With a graph a write appends a slot or marks one dead and never
+	// changes the vector of a slot, so the slots below n can be read
+	// without the lock once their tombstones are copied.
+	v := saveView{
+		s: *s, n: s.n(), ndead: s.ndead, g: g, entry: g.entry, top: g.top,
+		lock: h.wmu.Lock, unlock: h.wmu.Unlock,
+	}
+	v.s.dead = slices.Clone(s.dead)
+	h.wmu.Unlock()
+	return save(w, kindHNSW, h.o, seq, v)
 }

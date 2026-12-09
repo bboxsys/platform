@@ -108,7 +108,7 @@ func (e *Exact) Stats() Stats {
 func (e *Exact) Save(w io.Writer, seq uint64) error {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return save(w, kindExact, e.o, seq, e.s, nil)
+	return save(w, kindExact, e.o, seq, saveView{s: *e.s, n: e.s.n()})
 }
 
 // scan compares q with every live slot that filter allows.
