@@ -70,7 +70,7 @@ func TestAFallbackAsStrictPasses(t *testing.T) {
 	// allows it too.
 	cfg.Aliases["c"] = Alias{Type: TypeChat, Upstream: "or", Model: "m", DataCollection: DataCollectionAllow, Fallback: "d"}
 	cfg.Aliases["d"] = Alias{Type: TypeChat, Upstream: "or", Model: "m", DataCollection: DataCollectionAllow}
-	// An alias whose upstream sends no policy: brian init's messages pair.
+	// An alias whose upstream sends no policy: a typical messages pair.
 	cfg.Aliases["claude-opus-5-5"] = Alias{Type: TypeMessages, Upstream: "anthropic", Model: "claude-opus-5-5", Fallback: "claude-sonnet-5-5"}
 	cfg.Aliases["claude-sonnet-5-5"] = Alias{Type: TypeMessages, Upstream: "anthropic", Model: "claude-sonnet-5-5"}
 	cfg.Aliases["e"] = Alias{Type: TypeChat, Upstream: "plain", Model: "m", Fallback: "c"}

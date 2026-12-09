@@ -65,7 +65,7 @@ func TestBulkEmptyFinish(t *testing.T) {
 	}
 }
 
-// After a bulk load, the same vectors written again (Brian's start, then
+// After a bulk load, the same vectors written again (a product's start, then
 // the first apply of every document) leave no tombstone and set off no
 // rebuild, one at a time or as a batch, through Add and AddBatch.
 func TestBulkThenUnchanged(t *testing.T) {

@@ -1,4 +1,4 @@
-// Brian's issue 0120: the OIDC callback's fragment on the admin console's
+// The OIDC callback's fragment on the admin console's
 // OAuth callback page. A session is taken only when this tab started the
 // sign-in that the nonce in return_to names.
 import { beforeEach, describe, expect, it } from 'vitest'

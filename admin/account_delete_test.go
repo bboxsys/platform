@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestDeleteAccountLeavesNothing (issue 0097): a deleted account's tokens
+// TestDeleteAccountLeavesNothing: a deleted account's tokens
 // are refused at once, nothing of it is left in the store (its records,
 // its users' e-mail and OAuth index entries, its invitations' index), its
 // users' addresses are free again, and every JWT it signed is revoked on

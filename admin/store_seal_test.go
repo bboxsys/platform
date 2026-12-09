@@ -268,7 +268,7 @@ func TestNewStoreNeedsItsKey(t *testing.T) {
 	require.NoError(t, plain.Close())
 }
 
-// TestSealedStoreRefusesClearAndMoved: the moves of issue 0057, written
+// TestSealedStoreRefusesClearAndMoved: a value moved to another record, or a clear one, written
 // with PutScoped as a writer of the store or of a backup would, answer an
 // error and no value through the secret and credential reads.
 func TestSealedStoreRefusesClearAndMoved(t *testing.T) {

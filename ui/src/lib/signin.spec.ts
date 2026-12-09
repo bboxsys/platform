@@ -127,7 +127,7 @@ describe('readSignInFragment', () => {
   })
 })
 
-// Brian's issue 0120: no route takes an invitation token in its path or
+// No route takes an invitation token in its path or
 // query string. The admin console's source names invite_token only as a
 // body field of the authorize routes (through this module), never as a
 // query parameter or in a URL.

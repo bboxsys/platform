@@ -191,7 +191,7 @@ func TestVerifySealedCountsEveryKind(t *testing.T) {
 	f.noLeak(t, []string{vaultSecretValue, tokenValue, "totp-secret-one", "totp-secret-two", "oidc-secret-value"})
 }
 
-// TestBackupCopyHoldsNoKeyInClear (issue 0039): a backup of a running admin
+// TestBackupCopyHoldsNoKeyInClear: a backup of a running admin
 // store, loaded into a plain store, holds every value of a sealed field as
 // enc2 alone, no string that decodes as a seed or is a user JWT, and
 // nothing a bearer can be signed with without the key.
