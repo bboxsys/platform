@@ -251,6 +251,9 @@ export const oauthApi = {
   // Whether the account has an enabled OIDC connection, and its slug.
   oidcConfig: (accountId: string) =>
     request<OIDCPublicConfig>(`${adminBase()}/api/v1/oidc/config`, { query: { account_id: accountId } }),
+  // Whether the connection named by its login slug is enabled.
+  oidcConfigBySlug: (slug: string) =>
+    request<OIDCPublicConfig>(`${adminBase()}/api/v1/oidc/config`, { query: { slug } }),
   oidc: (slug: string, body: SignInAuthorizeRequest = {}) => oidcAuthorize(adminBase(), slug, body),
   callback: (code: string, state: string) =>
     request<LoginResponse | OAuthNewUserResponse>(`${adminBase()}/api/v1/oauth/google/callback`, { method: 'POST', json: { code, state } }),
