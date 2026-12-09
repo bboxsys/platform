@@ -55,7 +55,6 @@ func NewLogger(application string, component string) *Logger {
 		Logger()
 	logger := &Logger{capture: cw}
 	logger.logger.Store(&l)
-	logger.Debug("constructed a logger")
 	return logger
 }
 
