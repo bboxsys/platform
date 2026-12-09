@@ -23,11 +23,19 @@ var routesNotDocumented = map[string]bool{
 	"GET /api/v1/openapi.json": true,
 }
 
+// routesRetired are routed only to answer 410 and are not in openapi.json:
+// the GET authorize forms, retired in platform v0.41.0 for their POST.
+var routesRetired = map[string]bool{
+	"GET /api/v1/oauth/google/authorize": true,
+	"GET /api/v1/oidc/{slug}/authorize":  true,
+}
+
 // TestOpenAPIDocumentsRoutes checks the router's /api/v1 routes, with the
 // assistant's (StartAI) and the assistant gateway's
 // (MountAssistantGateway), against admin/openapi.json: every route outside
-// routesNotDocumented is documented, and the agent and secret routes are
-// both routed and documented.
+// routesNotDocumented and routesRetired is documented, a retired one is
+// routed and not documented, and the agent and secret routes are both
+// routed and documented.
 func TestOpenAPIDocumentsRoutes(t *testing.T) {
 	adminServer := newTestAdminServer(t, t.TempDir()+"/admin.db")
 	t.Cleanup(adminServer.Close)
@@ -61,9 +69,13 @@ func TestOpenAPIDocumentsRoutes(t *testing.T) {
 		return nil
 	}))
 	for r := range routed {
-		if !routesNotDocumented[r] {
+		if !routesNotDocumented[r] && !routesRetired[r] {
 			assert.True(t, documented[r], "%s is routed but not in openapi.json", r)
 		}
+	}
+	for r := range routesRetired {
+		assert.True(t, routed[r], "%s is not routed: it answers 410", r)
+		assert.False(t, documented[r], "%s is retired and still in openapi.json", r)
 	}
 	for _, r := range []string{
 		"GET /api/v1/managed-agents",
@@ -80,6 +92,7 @@ func TestOpenAPIDocumentsRoutes(t *testing.T) {
 		// Credentials files and the invitation token in the body.
 		"POST /api/v1/users/me/credentials", "POST /api/v1/services/{id}/credentials",
 		"POST /api/v1/invitations/lookup", "POST /api/v1/invitations/redeem",
+		"POST /api/v1/oauth/google/authorize", "POST /api/v1/oidc/{slug}/authorize",
 		"GET /api/v1/invitations/{invitation}", "POST /api/v1/invitations/{invitation}/accept", "DELETE /api/v1/invitations/{invitation}",
 	} {
 		assert.True(t, routed[r], "%s is not routed", r)

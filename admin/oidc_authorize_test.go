@@ -40,7 +40,7 @@ func fakeIdP(as *AdminServer, issuer string) {
 // routes of Google and of an OIDC connection take the invitation token
 // and the return path in the body, bind them to the state and answer the
 // identity provider's URL, which holds no invitation token; the GET forms
-// still work in this release and say they are deprecated.
+// are retired and answer 410, whatever their query.
 func TestAuthorizeTakesTheInvitationInTheBody(t *testing.T) {
 	f := newVaultFixture(t)
 	const issuer = "https://idp.example.com"
@@ -54,6 +54,11 @@ func TestAuthorizeTakesTheInvitationInTheBody(t *testing.T) {
 		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 		rr := httptest.NewRecorder()
 		f.as.Srv.Handler.ServeHTTP(rr, r)
+		return rr
+	}
+	get := func(path string) *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		f.as.Srv.Handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
 		return rr
 	}
 	// started reads the answer's URL and the state it carries.
@@ -106,17 +111,21 @@ func TestAuthorizeTakesTheInvitationInTheBody(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, rr.Code)
 		assert.JSONEq(t, `{"error":"unknown or disabled oidc connection"}`, rr.Body.String())
 
-		// The GET form, until v0.41.0.
-		r := httptest.NewRequest(http.MethodGet, "/api/v1/oidc/acme/authorize?invite_token="+invite, nil)
-		rr = httptest.NewRecorder()
-		f.as.Srv.Handler.ServeHTTP(rr, r)
-		assert.Equal(t, http.StatusFound, rr.Code)
-		assert.Equal(t, "true", rr.Header().Get("Deprecation"))
+		// The GET form is retired: 410 for a known connection or not,
+		// with an invitation or without, and no redirect.
+		for _, path := range []string{"/api/v1/oidc/acme/authorize?invite_token=" + invite + "&return_to=/invite/done",
+			"/api/v1/oidc/acme/authorize", "/api/v1/oidc/nobody/authorize?invite_token=" + invite} {
+			rr = get(path)
+			assert.Equal(t, http.StatusGone, rr.Code, path)
+			assert.JSONEq(t, `{"error":"moved to POST /api/v1/oidc/{slug}/authorize"}`, rr.Body.String(), path)
+			assert.Empty(t, rr.Header().Get("Location"), path)
+		}
 	})
 
 	t.Run("google", func(t *testing.T) {
 		rr := post("/api/v1/oauth/google/authorize", `{"invite_token":"`+invite+`"}`)
 		assert.Equal(t, http.StatusServiceUnavailable, rr.Code, "not enabled")
+		assert.Equal(t, http.StatusGone, get("/api/v1/oauth/google/authorize?invite_token="+invite).Code, "retired, enabled or not")
 
 		f.as.oauthConfig = &OAuthConfig{Enabled: true, GoogleClientID: "google-client", GoogleClientSecret: "google-secret", RedirectURI: "https://console.example.com/oauth/callback"}
 		u, st := started(post("/api/v1/oauth/google/authorize", `{"invite_token":"`+invite+`","return_to":"/welcome"}`))
@@ -126,11 +135,12 @@ func TestAuthorizeTakesTheInvitationInTheBody(t *testing.T) {
 		assert.Equal(t, f.adminAccount, st.AccountID)
 		assert.Equal(t, http.StatusBadRequest, post("/api/v1/oauth/google/authorize", `[`).Code)
 
-		r := httptest.NewRequest(http.MethodGet, "/api/v1/oauth/google/authorize", nil)
-		rr = httptest.NewRecorder()
-		f.as.Srv.Handler.ServeHTTP(rr, r)
-		assert.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-		assert.Equal(t, "true", rr.Header().Get("Deprecation"))
+		// The GET form is retired: 410, with an invitation or without.
+		for _, path := range []string{"/api/v1/oauth/google/authorize?invite_token=" + invite, "/api/v1/oauth/google/authorize"} {
+			rr = get(path)
+			assert.Equal(t, http.StatusGone, rr.Code, path)
+			assert.JSONEq(t, `{"error":"moved to POST /api/v1/oauth/google/authorize"}`, rr.Body.String(), path)
+		}
 	})
 
 	t.Run("callback", func(t *testing.T) {
@@ -162,17 +172,18 @@ func TestAuthorizeTakesTheInvitationInTheBody(t *testing.T) {
 	f.noLeak(t, []string{invite})
 }
 
-// queryTokenReaders are the handlers that still read an invitation token
-// from the query string: the deprecated GET authorize forms, which answer
-// 410 from v0.41.0. Do not add to it.
-var queryTokenReaders = map[string]bool{
-	"OAuthGoogleAuthorize": true,
-	"OIDCAuthorize":        true,
+// retiredAuthorizeForms are the GET authorize routes, which took the
+// invitation token in the query string until platform v0.41.0 and now
+// answer 410 whatever it holds.
+var retiredAuthorizeForms = []string{
+	"/api/v1/oauth/google/authorize",
+	"/api/v1/oidc/{slug}/authorize",
 }
 
 // TestNoRouteTakesAnInvitationTokenInTheURL: no route but the
-// retired ones (which answer 410) has a token in its path, and no handler
-// but the deprecated GET authorize forms reads one from the query string.
+// retired ones (which answer 410) has a token in its path, the retired GET
+// authorize forms answer 410 with a token in the query, and no handler
+// reads an invitation token from a query string.
 func TestNoRouteTakesAnInvitationTokenInTheURL(t *testing.T) {
 	as := newTestAdminServer(t, t.TempDir()+"/admin.db")
 	t.Cleanup(as.Close)
@@ -209,7 +220,13 @@ func TestNoRouteTakesAnInvitationTokenInTheURL(t *testing.T) {
 		return nil
 	}))
 
-	// The handlers that read "invite_token" or "token" from a query.
+	for _, tpl := range retiredAuthorizeForms {
+		rr := httptest.NewRecorder()
+		as.Srv.Handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, strings.ReplaceAll(tpl, "{slug}", "made-up")+"?invite_token=made-up-token", nil))
+		assert.Equal(t, http.StatusGone, rr.Code, "GET %s", tpl)
+	}
+
+	// The handlers that read "invite_token" or "invitation" from a query.
 	files, err := filepath.Glob("*.go")
 	require.NoError(t, err)
 	fset := token.NewFileSet()
@@ -253,11 +270,11 @@ func TestNoRouteTakesAnInvitationTokenInTheURL(t *testing.T) {
 				key := strings.ToLower(strings.Trim(lit.Value, "\"`"))
 				if strings.Contains(key, "invite") || strings.Contains(key, "invitation") {
 					found[fn.Name.Name] = true
-					assert.True(t, queryTokenReaders[fn.Name.Name], "%s (%s) reads %s from the query string", fn.Name.Name, name, key)
+					t.Errorf("%s (%s) reads %s from the query string", fn.Name.Name, name, key)
 				}
 				return true
 			})
 		}
 	}
-	assert.Equal(t, queryTokenReaders, found, "the deprecated readers are the only ones, and are still there until v0.41.0")
+	assert.Empty(t, found, "no handler reads an invitation from the query string")
 }

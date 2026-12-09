@@ -3347,33 +3347,11 @@ func (adminServer *AdminServer) OAuthGoogleAuthorizePost(w http.ResponseWriter, 
 
 // GET /api/v1/oauth/google/authorize
 //
-// DEPRECATED: the invitation token rides in the query string. Use POST
-// /api/v1/oauth/google/authorize, which takes it in the body; this form
-// answers 410 from platform v0.41.0. Google is modeled as a preconfigured
-// OIDC connection; the shim delegates to the unified OIDC flow.
+// Retired in platform v0.41.0: 410, naming POST
+// /api/v1/oauth/google/authorize, which takes the invitation in the body.
+// It reads nothing: no query parameter, no configuration.
 func (adminServer *AdminServer) OAuthGoogleAuthorize(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Deprecation", "true")
-
-	conn := adminServer.googleConnection()
-	if conn == nil {
-		http.Error(w, "OAuth is not enabled", http.StatusServiceUnavailable)
-		return
-	}
-
-	inviteToken := r.URL.Query().Get("invite_token")
-
-	url, state, err := adminServer.oidc.AuthorizationURL(r.Context(), conn, inviteToken, "")
-	if err != nil {
-		adminServer.Logger.ErrorE().Err(err).Msg("oauth(google) authorize")
-		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
-		return
-	}
-
-	json.NewEncoder(w).Encode(map[string]string{
-		"authorization_url": url,
-		"state":             state,
-	})
+	writeErrorJSON(w, http.StatusGone, "moved to POST /api/v1/oauth/google/authorize")
 }
 
 // POST /api/v1/oauth/google/callback
@@ -3821,30 +3799,12 @@ func (adminServer *AdminServer) OIDCAuthorizePost(w http.ResponseWriter, r *http
 }
 
 // GET /api/v1/oidc/{slug}/authorize
-// Resolves the connection by slug and 302-redirects to the IdP authorize URL.
 //
-// DEPRECATED: the invitation token rides in the query string, and the
-// browser's history keeps it. Use POST /api/v1/oidc/{slug}/authorize; this
-// form answers 410 from platform v0.41.0.
+// Retired in platform v0.41.0: 410, naming POST
+// /api/v1/oidc/{slug}/authorize, which takes the invitation in the body.
+// It reads nothing: no query parameter, no connection.
 func (adminServer *AdminServer) OIDCAuthorize(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Deprecation", "true")
-	slug := mux.Vars(r)["slug"]
-	conn, err := adminServer.st.GetOIDCConnectionBySlug(slug)
-	if err != nil || conn == nil || !conn.Enabled {
-		http.Error(w, "unknown or disabled oidc connection", http.StatusNotFound)
-		return
-	}
-
-	inviteToken := r.URL.Query().Get("invite_token")
-	returnTo := r.URL.Query().Get("return_to")
-
-	url, _, err := adminServer.oidc.AuthorizationURL(r.Context(), conn, inviteToken, returnTo)
-	if err != nil {
-		adminServer.Logger.ErrorE().Str("slug", slug).Err(err).Msg("oidc authorize")
-		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
-		return
-	}
-	http.Redirect(w, r, url, http.StatusFound)
+	writeErrorJSON(w, http.StatusGone, "moved to POST /api/v1/oidc/{slug}/authorize")
 }
 
 // GET /api/v1/oidc/{slug}/callback
