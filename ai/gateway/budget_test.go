@@ -299,3 +299,59 @@ func TestSpendListing(t *testing.T) {
 	assert.Len(t, page.Items, 1)
 	assert.Equal(t, http.StatusUnauthorized, f.do(t, identity{}, "GET", "/api/v1/gateway/spend", nil, false).status)
 }
+
+func TestStaticGrantBudget(t *testing.T) {
+	var agent string
+	f := newFixture(t, withBudget("10", "100"), func(o *Options) {
+		for id := range o.Grants {
+			agent = id
+		}
+		o.GrantBudgets = map[string]Budget{agent: {DailyUSD: "1.50", MonthlyUSD: " 30 "}}
+	})
+	require.Equal(t, f.agent.identity, agent)
+
+	// The static grant's budget replaces the default as a whole.
+	b, src, err := f.gw.budgetOf(agent)
+	require.NoError(t, err)
+	assert.Equal(t, Budget{DailyUSD: "1.5", MonthlyUSD: "30"}, b)
+	assert.Equal(t, BudgetFromStatic, src)
+	_, src, _ = f.gw.budgetOf(f.user.identity)
+	assert.Equal(t, BudgetFromDefault, src, "other identities keep the default")
+
+	// The grants list shows it on the static grant.
+	var grants []GrantInfo
+	f.do(t, f.admin, "GET", "/api/v1/gateway/grants", nil, true).decode(t, &grants)
+	var found bool
+	for _, g := range grants {
+		if g.Identity == agent && g.Static {
+			found = true
+			require.NotNil(t, g.Budget)
+			assert.Equal(t, Budget{DailyUSD: "1.5", MonthlyUSD: "30"}, *g.Budget)
+		}
+	}
+	assert.True(t, found)
+
+	// The spend list names it before any spend, with its source.
+	var spend []SpendInfo
+	f.do(t, f.admin, "GET", "/api/v1/gateway/spend", nil, true).decode(t, &spend)
+	require.Len(t, spend, 1)
+	assert.Equal(t, agent, spend[0].Identity)
+	assert.Equal(t, BudgetFromStatic, spend[0].BudgetSource)
+
+	// Spent, its calls are refused with the spent budget's answer.
+	f.gw.budgetChargeAt(Caller{Identity: agent}, 1_500_000, time.Now())
+	r := f.do(t, f.agent, "POST", "/v1/rerank", map[string]any{"model": "rerank", "query": "q", "documents": []string{"a"}}, true)
+	assert.Equal(t, http.StatusTooManyRequests, r.status, r.body)
+
+	// A stored grant's budget still comes first.
+	require.NoError(t, f.gw.putGrant(Grant{Identity: agent, Aliases: []string{"rerank"}, Budget: &Budget{DailyUSD: "5"}}))
+	_, src, _ = f.gw.budgetOf(agent)
+	assert.Equal(t, BudgetFromGrant, src)
+
+	// Amounts are checked when the server is built, and the error names
+	// the key, not the amount.
+	_, err = NewServer(Options{Server: f.gw.opts.Server, StorePath: t.TempDir(), GrantBudgets: map[string]Budget{agent: {DailyUSD: "1e3"}}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "budget.daily_usd")
+	assert.NotContains(t, err.Error(), "1e3")
+}

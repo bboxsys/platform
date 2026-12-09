@@ -82,8 +82,9 @@ type GrantInfo struct {
 	Identity string   `json:"identity"`
 	Aliases  []string `json:"aliases"`
 	Static   bool     `json:"static"`
-	// Budget is the stored grant's budget; absent when the identity has
-	// the configuration's default. A static grant has none.
+	// Budget is the grant's budget: a stored grant's own, or the one the
+	// host gave a static grant (Options.GrantBudgets). Absent when the
+	// grant sets none.
 	Budget    *Budget `json:"budget,omitempty"`
 	UpdatedBy string  `json:"updated_by,omitempty"`
 	UpdatedAt string  `json:"updated_at,omitempty"`
@@ -229,7 +230,11 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]GrantInfo, 0, len(stored)+len(s.static))
 	for identity, aliases := range s.static {
-		out = append(out, GrantInfo{Identity: identity, Aliases: aliases, Static: true})
+		info := GrantInfo{Identity: identity, Aliases: aliases, Static: true}
+		if b, ok := s.staticBudgets[identity]; ok {
+			info.Budget = &b
+		}
+		out = append(out, info)
 	}
 	for _, g := range stored {
 		aliases := g.Aliases

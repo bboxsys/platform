@@ -32,6 +32,9 @@ const (
 const (
 	// BudgetFromGrant is a budget set on the identity's stored grant.
 	BudgetFromGrant = "grant"
+	// BudgetFromStatic is the budget the host gave the identity's static
+	// grant (Options.GrantBudgets).
+	BudgetFromStatic = "static"
 	// BudgetFromDefault is the configuration's default budget.
 	BudgetFromDefault = "default"
 )
@@ -48,8 +51,8 @@ type SpendInfo struct {
 	MonthlyMicros int64 `json:"monthly_micros"`
 	// Budget is the identity's budget; empty limits are none.
 	Budget Budget `json:"budget"`
-	// BudgetSource is BudgetFromGrant, BudgetFromDefault, or empty when the
-	// identity has no budget.
+	// BudgetSource is BudgetFromGrant, BudgetFromStatic, BudgetFromDefault,
+	// or empty when the identity has no budget.
 	BudgetSource string `json:"budget_source"`
 }
 
@@ -85,7 +88,8 @@ func cleanBudget(b *Budget) (out *Budget, field string, err error) {
 }
 
 // budgetOf is an identity's budget and where it comes from: its stored
-// grant's budget when it sets one, else the configuration's default.
+// grant's budget when it sets one, else its static grant's
+// (Options.GrantBudgets), else the configuration's default.
 func (s *Server) budgetOf(identity string) (Budget, string, error) {
 	g, err := s.getGrant(identity)
 	switch {
@@ -93,6 +97,9 @@ func (s *Server) budgetOf(identity string) (Budget, string, error) {
 		return *g.Budget, BudgetFromGrant, nil
 	case err != nil && !errors.Is(err, errGrantNotFound):
 		return Budget{}, "", err
+	}
+	if b, ok := s.staticBudgets[identity]; ok {
+		return b, BudgetFromStatic, nil
 	}
 	if d, m := s.cfg.Budget.Limits(); d > 0 || m > 0 {
 		return s.cfg.Budget, BudgetFromDefault, nil
@@ -236,8 +243,8 @@ func pruneSpend(tx *store.Tx, identity string, now time.Time) error {
 	return nil
 }
 
-// spendIdentities are the identities with spend in the month of now or a
-// budget on their stored grant.
+// spendIdentities are the identities with spend in the month of now, a
+// budget on their stored grant, or a budget on their static grant.
 func (s *Server) spendIdentities(now time.Time) ([]string, error) {
 	seen := map[string]bool{}
 	suffix := ":m:" + now.Format(monthLayout)
@@ -266,6 +273,9 @@ func (s *Server) spendIdentities(now time.Time) ([]string, error) {
 			seen[g.Identity] = true
 		}
 	}
+	for identity := range s.staticBudgets {
+		seen[identity] = true
+	}
 	return sortedKeys(seen), nil
 }
 
@@ -286,7 +296,7 @@ func (s *Server) addBudgetRoutes(handle routeHandle) {
 
 // Spend is what GET /api/v1/gateway/spend answers an administrator of the
 // gateway's account: every identity with spend in the UTC month of now or
-// a budget on its stored grant, with its spend in the UTC day and month of
+// a budget on its stored or static grant, with its spend in the UTC day and month of
 // now, its effective budget and the budget's source, sorted by identity.
 // For a host that reports spend itself (a chat bot's /spend).
 func (s *Server) Spend(now time.Time) ([]SpendInfo, error) {
@@ -345,9 +355,9 @@ func budgetOperations() []apicontract.Operation {
 			Path: adminBase + "/spend", ID: "listGatewaySpend",
 			Summary: "List spend against budgets",
 			Description: "Administrators of the gateway's account see every identity with spend this month or a budget on its " +
-				"grant; anyone else sees their own. Spend is in millionths of a US dollar for the current UTC day and month; " +
-				"budget is the identity's grant budget (budget_source grant), else the configuration's default (default), " +
-				"else none (empty).",
+				"grant, stored or static; anyone else sees their own. Spend is in millionths of a US dollar for the current UTC " +
+				"day and month; budget is the identity's stored grant budget (budget_source grant), else the budget the host " +
+				"gave its static grant (static), else the configuration's default (default), else none (empty).",
 			Parameters:     apicontract.Paging(),
 			ResponseSchema: apicontract.Schema[[]SpendInfo](),
 		},
