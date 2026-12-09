@@ -145,7 +145,8 @@ type Server struct {
 	staticBudgets map[string]Budget
 	// inflight bounds each identity's calls in flight (order.go).
 	inflight *inflight
-	// rates are the last reported costs per token, by alias (estimate.go).
+	// rates are the highest reported costs per token, by alias
+	// (estimate.go).
 	rates aliasRates
 
 	mu      sync.Mutex

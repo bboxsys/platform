@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -73,4 +74,64 @@ func TestABedrockStreamLeftAtItsEndIsDrained(t *testing.T) {
 	assert.Equal(t, OutcomeCanceled, rec.Error)
 	require.Eventually(t, canceled.Load, 3*time.Second, 10*time.Millisecond, "the upstream request is canceled")
 	assert.Less(t, sent.Load(), int64(400))
+}
+
+// An alias without prices is estimated at the highest rate a whole call
+// of it reported: a call that reports a lower rate, an input-heavy one or
+// a small one, does not lower what the next estimate is priced at, and a
+// call of fewer than minRateTokens tokens sets no rate.
+func TestTheEstimateRateIsNotLoweredByACall(t *testing.T) {
+	f, _, or := passFixture(t)
+	f.gw.cfg.Aliases["or-free"] = Alias{Type: TypeChat, Upstream: "chat", Model: "vendor/m"}
+	// mode 0: the stream that is left; 1: an input-heavy whole call; 2:
+	// an output-heavy whole call; 3: a small call at a high rate. Input
+	// $3/M, output $15/M.
+	var mode atomic.Int32
+	whole := map[int32]string{
+		1: `"prompt_tokens":100000,"completion_tokens":1,"cost":0.300015`,
+		2: `"prompt_tokens":1,"completion_tokens":100000,"cost":1.500003`,
+		3: `"prompt_tokens":10,"completion_tokens":10,"cost":0.02`,
+	}
+	or.set(func(w http.ResponseWriter, r *http.Request, n int) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		m := mode.Load()
+		if m == 0 {
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\""+strings.Repeat("x", 40000)+"\"}}]}\n\n")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+		_, _ = io.WriteString(w, "data: {\"choices\":[],\"usage\":{"+whole[m]+"}}\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	})
+	body := `{"model":"or-free","stream":true,"messages":[{"role":"user","content":"hello"}]}`
+	records := 0
+	call := func(m int32) {
+		mode.Store(m)
+		resp, _ := f.post(t, f.admin, "/v1/chat/completions", body, nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		records++
+		f.waitUsage(t, records)
+	}
+	leave := func() int64 {
+		mode.Store(0)
+		records++
+		leaveAfter(t, f, f.admin, "/v1/chat/completions", body, "xxxx", records)
+		rec := f.usage.last(t)
+		require.True(t, rec.Estimated)
+		return rec.Usage.CostMicros
+	}
+	tokens := 10000 + ceilDiv(int64(len(body)), 4)
+
+	call(3)
+	assert.Zero(t, leave(), "a small call sets no rate")
+	call(1)
+	assert.InDelta(t, 3*tokens, leave(), 2, "the input-heavy rate")
+	call(2)
+	high := leave()
+	assert.InDelta(t, 15*tokens, high, 2, "the output-heavy rate")
+	call(1)
+	call(3)
+	assert.Equal(t, high, leave(), "an input-heavy call and a small one do not lower the rate")
 }
