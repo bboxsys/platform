@@ -32,7 +32,9 @@ import (
 //     the record's expiry: RunsPage filtered by an instance reads that
 //     range, and the key says the record is counted in the two above;
 //   - auv:index is the version of the three, written once every record
-//     has its aux key.
+//     has its aux key, and again in each transaction that stores records
+//     while that holds: a later record without an aux key was stored by
+//     an older version (indexCurrent).
 //
 // A digest is the first 16 bytes of a SHA-256 of the values, so no value a
 // publisher chooses is part of a key. The combinations are those the
@@ -175,6 +177,10 @@ type txIndex struct {
 	bytes      int64
 	cost       int64
 	senderCost map[string]int64
+	// mark is set while the index is current: flush writes the version
+	// key again, so that its version stays that of the newest record
+	// (indexCurrent).
+	mark bool
 	// runs are the run combinations this transaction charged: the counts
 	// in memory hold a combination once, whatever its expiry hours.
 	runs map[runCombo]bool
@@ -205,8 +211,12 @@ type pendingCount struct {
 func (s *AIUsageStore) newTxIndex(tx *store.Tx) *txIndex {
 	now := s.now()
 	s.dropExpired(now)
-	return &txIndex{s: s, tx: tx, now: now, hours: map[hourSlot]*pendingHour{}, counts: map[countSlot]*pendingCount{},
-		senderCost: map[string]int64{}, runs: map[runCombo]bool{}}
+	x := &txIndex{s: s, tx: tx, now: now, hours: map[hourSlot]*pendingHour{}, counts: map[countSlot]*pendingCount{},
+		senderCost: map[string]int64{}, runs: map[runCombo]bool{}, mark: s.byInstance.Load()}
+	if x.mark {
+		x.entries, x.bytes = 1, s.Store.EntrySize(aiUsageVersionKey, len(aiUsageIndexVersion))
+	}
+	return x
 }
 
 // The room an aggregate's value is given before it is written: the
@@ -405,6 +415,9 @@ func (x *txIndex) flush() error {
 			return err
 		}
 	}
+	if x.mark && len(x.aux) > 0 {
+		return x.tx.Put(aiUsageVersionKey, []byte(aiUsageIndexVersion))
+	}
 	return nil
 }
 
@@ -523,12 +536,15 @@ func loadIndexes(ctx context.Context, txn *badger.Txn, counts *runCounts, hours 
 }
 
 // indexCurrent reports whether every record is counted in the persisted
-// indexes: the version key is this version's, and the newest record has
-// its aux key, which a version before v0.41.0 that wrote records since
-// does not write.
-func (s *AIUsageStore) indexCurrent() (bool, error) {
-	current := false
-	err := s.Store.DB.View(func(txn *badger.Txn) error {
+// indexes, and the version of the store from which the fill counts the
+// records otherwise (0: every record). The version key is written at the
+// end of a count and in every transaction that stores records while the
+// index is current, so every record of a version up to the key's has its
+// aux key. A later record without one was stored by a version before
+// v0.41.0 (a downgrade and back), wherever its id sorts.
+func (s *AIUsageStore) indexCurrent() (current bool, since uint64, err error) {
+	checked := 0
+	err = s.Store.DB.View(func(txn *badger.Txn) error {
 		item, err := txn.Get([]byte(aiUsageVersionKey))
 		if errors.Is(err, badger.ErrKeyNotFound) {
 			return nil
@@ -536,37 +552,49 @@ func (s *AIUsageStore) indexCurrent() (bool, error) {
 		if err != nil {
 			return err
 		}
+		ours := false
 		if err := item.Value(func(v []byte) error {
-			current = string(v) == aiUsageIndexVersion
+			ours = string(v) == aiUsageIndexVersion
 			return nil
-		}); err != nil || !current {
+		}); err != nil || !ours {
 			return err
 		}
+		since = item.Version()
 		opts := badger.DefaultIteratorOptions
 		opts.Prefix = []byte(aiUsageRecordPrefix)
-		opts.Reverse = true
 		opts.PrefetchValues = false
+		opts.SinceTs = since
 		it := txn.NewIterator(opts)
 		defer it.Close()
-		it.Seek([]byte(aiUsageRecordPrefix + "~"))
-		if !it.Valid() {
-			return nil
+		for it.Rewind(); it.Valid(); it.Next() {
+			id := string(it.Item().Key()[len(aiUsageRecordPrefix):])
+			var r struct {
+				Instance string `json:"instance"`
+			}
+			if it.Item().Value(func(v []byte) error { return json.Unmarshal(v, &r) }) != nil || r.Instance == "" {
+				// The count passes over it as well.
+				continue
+			}
+			checked++
+			_, err := txn.Get([]byte(instanceRange(r.Instance) + id))
+			if errors.Is(err, badger.ErrKeyNotFound) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
 		}
-		id := string(it.Item().Key()[len(aiUsageRecordPrefix):])
-		var r struct {
-			Instance string `json:"instance"`
-		}
-		if it.Item().Value(func(v []byte) error { return json.Unmarshal(v, &r) }) != nil {
-			return nil
-		}
-		_, err = txn.Get([]byte(instanceRange(r.Instance) + id))
-		if errors.Is(err, badger.ErrKeyNotFound) {
-			current = false
-			return nil
-		}
-		return err
+		current = true
+		return nil
 	})
-	return current, err
+	if err == nil && current && checked > 0 {
+		// The records after the key all have theirs: the next open need
+		// not look at them again.
+		err = s.Store.Update(func(tx *store.Tx) error {
+			return tx.Put(aiUsageVersionKey, []byte(aiUsageIndexVersion))
+		})
+	}
+	return current, since, err
 }
 
 // fewRuns reports whether an instance holds at most an eighth of the
@@ -590,14 +618,16 @@ type storedRecord struct {
 	expiresAt uint64
 }
 
-// countStoredRecords counts the records of txn that have no aux key in the
-// persisted indexes and in the indexes in memory, in batches under s.mu,
-// and then writes the version key. It answers how many records it read
-// and how many it counted.
-func (s *AIUsageStore) countStoredRecords(ctx context.Context, txn *badger.Txn) (read, counted int, err error) {
+// countStoredRecords counts the records of txn of a version after since
+// (every record when 0) that have no aux key in the persisted indexes and
+// in the indexes in memory, in batches under s.mu, and then writes the
+// version key. It answers how many records it read and how many it
+// counted.
+func (s *AIUsageStore) countStoredRecords(ctx context.Context, txn *badger.Txn, since uint64) (read, counted int, err error) {
 	opts := badger.DefaultIteratorOptions
 	opts.Prefix = []byte(aiUsageRecordPrefix)
 	opts.PrefetchValues = false
+	opts.SinceTs = since
 	it := txn.NewIterator(opts)
 	defer it.Close()
 	batch := make([]storedRecord, 0, aiUsageCountBatch)

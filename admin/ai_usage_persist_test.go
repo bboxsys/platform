@@ -362,3 +362,79 @@ func TestUsageCountChargesACombinationOnce(t *testing.T) {
 	require.False(t, refOverflowing, "stored one at a time, the ten combinations fit the share")
 	assert.False(t, overflowing, "counted from an older store, the same records go under the overflow")
 }
+
+// A downgrade and back where the older version stored only records whose
+// ids sort before the newest record this version stored (a record dated up
+// to collectAhead ahead, then a short run of the older version, or an
+// agent's late records): every record after the version key's version
+// without an aux key is counted at the next open.
+func TestUsageRecordsOfADowngradeAreCountedWhereverTheySort(t *testing.T) {
+	dir := t.TempDir() + "/ai_usage.db"
+	now := time.Now().UTC()
+	hook := &messageHook{}
+	us := openUsageStore(t, dir, 0, hook)
+	// This version's newest record, dated 30 s ahead (the collector takes
+	// up to collectAhead).
+	require.NoError(t, us.PutRecord(aiTestRecord(now.Add(30*time.Second), "gateway", "h", "acct", "m", 1, "")))
+	for i := 1; i <= 20; i++ {
+		require.NoError(t, us.PutRecord(aiTestRecord(now.Add(-time.Duration(i)*time.Minute), "gateway", "h", "acct", "m", 1, "")))
+	}
+	require.NoError(t, us.Close())
+
+	// The older version stores three records of an agent, dated now.
+	var late []usage.Record
+	for i := 0; i < 3; i++ {
+		late = append(late, aiTestRecord(now.Add(time.Duration(i)*time.Second), "agent", "h2", "acct", "m", 1, ""))
+	}
+	writeOldRecords(t, dir, late, DefaultAIUsageRetention)
+
+	us = openUsageStore(t, dir, 0, hook)
+	defer us.Close()
+	keys, err := us.countRecordKeys()
+	require.NoError(t, err)
+	require.Equal(t, 24, keys)
+	n, err := us.CountRuns(AIRunQuery{})
+	require.NoError(t, err)
+	assert.Equal(t, keys, n, "every stored record is counted")
+	n, err = us.CountRuns(AIRunQuery{Instance: "agent"})
+	require.NoError(t, err)
+	assert.Equal(t, 3, n, "the agent's records are counted")
+	page, _, err := us.RunsPage(AIRunQuery{Instance: "agent"})
+	require.NoError(t, err)
+	assert.Len(t, page, 3, "the agent's page lists its records")
+}
+
+// Records stored while an older store is counted are counted once, in
+// memory and on disk, and the next open agrees with the walk.
+func TestUsageWritesDuringTheCountOfAnOlderStore(t *testing.T) {
+	dir := t.TempDir() + "/ai_usage.db"
+	now := time.Now().UTC()
+	old := usageRecords(now.Add(-2*time.Hour), 6000, 1)
+	writeOldRecords(t, dir, old, DefaultAIUsageRetention)
+	hook := &messageHook{}
+	us, err := NewAIUsageStore(dir, 0, nil)
+	require.NoError(t, err)
+	fresh := usageRecords(now, 600, 1)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for _, r := range fresh[:300] {
+			assert.NoError(t, us.PutRecord(r))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for _, r := range fresh[300:] {
+			us.QueueRecord(r)
+		}
+	}()
+	wg.Wait()
+	<-us.fillDone
+	assertIndexMatchesTheWalk(t, us, now, 6600)
+	require.NoError(t, us.Close())
+	us = openUsageStore(t, dir, 0, hook)
+	defer us.Close()
+	assert.Equal(t, 0, hook.count(countedLine))
+	assertIndexMatchesTheWalk(t, us, now, 6600)
+}

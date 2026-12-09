@@ -327,7 +327,7 @@ func (s *AIUsageStore) fillIndex(ctx context.Context) {
 	}
 	read, counted := 0, 0
 	if err == nil && !s.byInstance.Load() {
-		read, counted, err = s.countStoredRecords(ctx, txn)
+		read, counted, err = s.countStoredRecords(ctx, txn, s.countSince)
 		if err == nil {
 			s.byInstance.Store(true)
 			if s.log != nil {

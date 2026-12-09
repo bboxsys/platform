@@ -162,6 +162,10 @@ type AIUsageStore struct {
 	// indexes and has its aux key (ai_usage_persist.go): RunsPage filtered
 	// by an instance then reads that instance's keys.
 	byInstance atomic.Bool
+	// countSince is the version of the store after which the fill counts
+	// the records without an aux key, when byInstance is not set at open
+	// (0: every record).
+	countSince uint64
 
 	// queue holds the records of in-process Recorders that QueueRecord
 	// took and no write has stored yet, under qmu. queueWriting is set
@@ -231,12 +235,13 @@ func newAIUsageStore(location string, retention time.Duration, l *logger.Logger,
 		_ = st.Close()
 		return nil, err
 	}
-	current, err := s.indexCurrent()
+	current, since, err := s.indexCurrent()
 	if err != nil {
 		_ = st.Close()
 		return nil, err
 	}
 	s.byInstance.Store(current)
+	s.countSince = since
 	if l != nil {
 		l.InfoE().Int("removed", removed).Int("counted", counted).Bool("index_current", current).Msg("ai usage store opened")
 	}
