@@ -236,8 +236,11 @@ console and `@bboxsys/ui` call the POST (`googleAuthorize`,
 `oidcAuthorize`, `beginSignIn`). A product console that links to
 `GET /api/v1/oidc/{slug}/authorize?invite_token=...` or calls the GET
 Google route moves to the POST before v0.41.0. An OIDC callback returns
-to `return_to` with the session in the fragment; `takeSignInFragment`
-reads it ([the kit's guide](../ui/docs/DEVELOPER.md#sign-in-through-an-identity-provider)).
+to `return_to` with the session in the fragment, or with
+`#oidc_error=sign_in_failed` and no reason; `takeSignInFragment` reads
+it. A `return_to` is kept only as a path with a single leading `/` and
+an optional query, with no backslash, whitespace, control character or
+fragment; anything else returns to `/` ([the kit's guide](../ui/docs/DEVELOPER.md#sign-in-through-an-identity-provider)).
 
 #### 9. Logs and AI usage reads
 

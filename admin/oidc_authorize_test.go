@@ -85,6 +85,18 @@ func TestAuthorizeTakesTheInvitationInTheBody(t *testing.T) {
 		assert.Equal(t, "/", st.RedirectURI)
 		_, st = started(post("/api/v1/oidc/acme/authorize", `{"return_to":"//elsewhere.example.com"}`))
 		assert.Equal(t, "/", st.RedirectURI, "same origin only")
+		// Browsers drop tabs and line breaks from a URL and read a
+		// backslash as a slash: none of these may leave the origin.
+		for _, rt := range []string{"/\t/elsewhere.example.com/x", "/\n/elsewhere.example.com", "/\r\n/elsewhere.example.com",
+			"/\\elsewhere.example.com", "/a\\b", "/ /elsewhere.example.com", "/%2F/elsewhere.example.com", "/x\u0000y",
+			"https://elsewhere.example.com/", "/x#y", "\t//elsewhere.example.com"} {
+			body, err := json.Marshal(map[string]string{"return_to": rt})
+			require.NoError(t, err)
+			_, st = started(post("/api/v1/oidc/acme/authorize", string(body)))
+			assert.Equal(t, "/", st.RedirectURI, "%q", rt)
+		}
+		_, st = started(post("/api/v1/oidc/acme/authorize", `{"return_to":"/invite/done?step=2"}`))
+		assert.Equal(t, "/invite/done?step=2", st.RedirectURI)
 
 		rr := post("/api/v1/oidc/acme/authorize", `{"invite_token":`)
 		assert.Equal(t, http.StatusBadRequest, rr.Code)
@@ -119,6 +131,32 @@ func TestAuthorizeTakesTheInvitationInTheBody(t *testing.T) {
 		f.as.Srv.Handler.ServeHTTP(rr, r)
 		assert.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 		assert.Equal(t, "true", rr.Header().Get("Deprecation"))
+	})
+
+	t.Run("callback", func(t *testing.T) {
+		idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, `{"error":"invalid_grant","error_description":"made-up-provider-text"}`, http.StatusBadRequest)
+		}))
+		t.Cleanup(idp.Close)
+		fakeIdP(f.as, idp.URL)
+		conn := user.NewOIDCConnection(f.tenant, "callback", idp.URL, "client-id", "client-secret", "https://console.example.com/api/v1/oidc/callback/callback")
+		require.NoError(t, f.as.Store().PutOIDCConnection(f.tenant, conn))
+		callback := func(state string) string {
+			r := httptest.NewRequest(http.MethodGet, "/api/v1/oidc/callback/callback?code=made-up-code&state="+url.QueryEscape(state), nil)
+			rr := httptest.NewRecorder()
+			f.as.Srv.Handler.ServeHTTP(rr, r)
+			require.Equal(t, http.StatusFound, rr.Code, rr.Body.String())
+			return rr.Header().Get("Location")
+		}
+		body, err := json.Marshal(map[string]string{"return_to": "/\t/elsewhere.example.com/x"})
+		require.NoError(t, err)
+		u, _ := started(post("/api/v1/oidc/callback/authorize", string(body)))
+		loc := callback(u.Query().Get("state"))
+		assert.Equal(t, "/#oidc_error=sign_in_failed", loc, "the reason stays out of the fragment")
+
+		// A state stored before this release is held to the same rule.
+		require.NoError(t, f.as.Store().PutOAuthState(user.NewOIDCState("made-up-old-state", f.tenant, "nonce", "/\t/elsewhere.example.com/x", "")))
+		assert.Equal(t, "/#oidc_error=sign_in_failed", callback("made-up-old-state"))
 	})
 
 	f.noLeak(t, []string{invite})

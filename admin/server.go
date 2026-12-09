@@ -15,7 +15,6 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -3872,13 +3871,15 @@ func (adminServer *AdminServer) OIDCCallback(w http.ResponseWriter, r *http.Requ
 	// so we can redirect errors back to the SPA too.
 	returnTo := "/"
 	if sr, srErr := adminServer.st.GetOAuthState(state); srErr == nil && sr.RedirectURI != "" {
-		returnTo = sr.RedirectURI
+		returnTo = safeReturnTo(sr.RedirectURI)
 	}
 
 	response, _, err := adminServer.runOIDCLogin(r, conn, code, state)
 	if err != nil {
 		adminServer.Logger.ErrorE().Str("slug", slug).Err(err).Msg("oidc callback")
-		http.Redirect(w, r, returnTo+"#oidc_error="+urlQueryEscape(err.Error()), http.StatusFound)
+		// The fragment says only that the sign-in failed: the reason, which
+		// can carry the provider's answer, goes to the log.
+		http.Redirect(w, r, returnTo+"#oidc_error=sign_in_failed", http.StatusFound)
 		return
 	}
 
@@ -3899,11 +3900,6 @@ func encodeSessionFragment(resp *SessionResponse) (string, error) {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(b), nil
-}
-
-// urlQueryEscape escapes an error string for safe inclusion in a URL fragment.
-func urlQueryEscape(s string) string {
-	return url.QueryEscape(s)
 }
 
 // GET /api/v1/oidc/config

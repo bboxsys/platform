@@ -7,8 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
@@ -146,16 +150,31 @@ func (p *OIDCProvider) AuthorizationURL(ctx context.Context, conn *user.OIDCConn
 }
 
 // safeReturnTo constrains the post-login redirect to a same-origin relative
-// path, defending against open-redirect. Anything else falls back to "/".
+// path: a path that begins with a single '/' and an optional query, with no
+// scheme, host, fragment, backslash, whitespace or control character
+// anywhere (browsers drop tabs and line breaks from a URL before they read
+// it). The answer is rebuilt from the parsed path and query. Anything else
+// falls back to "/".
 func safeReturnTo(returnTo string) string {
-	if len(returnTo) < 1 || returnTo[0] != '/' {
+	if !strings.HasPrefix(returnTo, "/") || strings.HasPrefix(returnTo, "//") {
 		return "/"
 	}
-	// Reject protocol-relative ("//host") and back-slash tricks.
-	if len(returnTo) >= 2 && (returnTo[1] == '/' || returnTo[1] == '\\') {
+	for _, c := range returnTo {
+		if c == '\\' || unicode.IsSpace(c) || unicode.IsControl(c) || c == utf8.RuneError {
+			return "/"
+		}
+	}
+	u, err := url.Parse(returnTo)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.Opaque != "" || u.User != nil || u.Fragment != "" ||
+		!strings.HasPrefix(u.Path, "/") || strings.HasPrefix(u.Path, "//") {
 		return "/"
 	}
-	return returnTo
+	out := url.URL{Path: u.Path, RawPath: u.RawPath, RawQuery: u.RawQuery}
+	rebuilt := out.String()
+	if !strings.HasPrefix(rebuilt, "/") || strings.HasPrefix(rebuilt, "//") {
+		return "/"
+	}
+	return rebuilt
 }
 
 // ExchangeAndVerify consumes the single-use state, exchanges the authorization
