@@ -482,27 +482,18 @@ func TestSignInAndRenew(t *testing.T) {
 	f.as.SetSignInVerifier(fakeVerifier{account: f.tenant, name: "plain"})
 	assert.Equal(t, http.StatusUnauthorized, f.do(t, "", "", "POST", "/api/v1/agents/signin", body).status, "an unmanaged agent does not sign in")
 
-	// The session JWT is a bearer: it renews and reads granted secrets.
-	r = f.do(t, ac.JWT, f.tenant, "POST", "/api/v1/agents/renew", nil)
-	require.Equal(t, http.StatusOK, r.status, string(r.body))
-	var renewed RenewResponse
-	r.decode(t, &renewed)
-	assert.NotEmpty(t, renewed.JWT)
-	assert.WithinDuration(t, time.Now().Add(KubernetesJWTLifetime), renewed.JWTExpiresAt, time.Minute)
-	podJWT := renewed.JWT
+	// The session JWT is a bearer: it reads granted secrets. It does not
+	// renew, with or without a proof of the seed: the pod signs in again.
+	podJWT := ac.JWT
 	r = f.do(t, podJWT, f.tenant, "GET", "/api/v1/secrets/db/value", nil)
 	require.Equal(t, http.StatusOK, r.status, string(r.body))
+	assert.Equal(t, http.StatusUnauthorized, f.do(t, podJWT, f.tenant, "POST", "/api/v1/agents/renew", nil).status)
+	assert.Equal(t, http.StatusUnauthorized, f.do(t, podJWT, f.tenant, "POST", "/api/v1/agents/renew", renewProofOf(t, ac.Seed, pod.PublicKey, time.Now())).status)
 
 	// Proof of the seed renews a paired host, not a kubernetes agent.
 	host, _ := f.agentToken(t, f.tenant, "host-1")
-	proof := func(seed, pk string, at time.Time) RenewProof {
-		kp, err := nkeys.FromSeed([]byte(seed))
-		require.NoError(t, err)
-		ts := at.UTC().Format(time.RFC3339)
-		sig, err := kp.Sign(RenewProofMessage(pk, ts))
-		require.NoError(t, err)
-		return RenewProof{PublicKey: pk, At: ts, Signature: base64.RawURLEncoding.EncodeToString(sig)}
-	}
+	proof := func(seed, pk string, at time.Time) RenewProof { return renewProofOf(t, seed, pk, at) }
+	var renewed RenewResponse
 	p := proof(host.Seed, host.PublicKey, time.Now())
 	r = f.do(t, "", f.tenant, "POST", "/api/v1/agents/renew", p)
 	require.Equal(t, http.StatusOK, r.status, string(r.body))
@@ -517,16 +508,95 @@ func TestSignInAndRenew(t *testing.T) {
 	assert.Equal(t, errRenewalRefused, errorBody(t, r))
 	assert.Equal(t, http.StatusUnauthorized, f.do(t, "", f.tenant, "POST", "/api/v1/agents/renew", proof(host.Seed, host.PublicKey, time.Now().Add(-10*time.Minute))).status)
 	assert.Equal(t, http.StatusUnauthorized, f.do(t, "", "", "POST", "/api/v1/agents/renew", proof(host.Seed, host.PublicKey, time.Now().Add(time.Second))).status, "the account header is needed")
-	assert.Equal(t, http.StatusUnauthorized, f.do(t, "", f.tenant, "POST", "/api/v1/agents/renew", proof(ac.Seed, pod.PublicKey, time.Now())).status)
+	assert.Equal(t, http.StatusUnauthorized, f.do(t, "", f.tenant, "POST", "/api/v1/agents/renew", proof(ac.Seed, pod.PublicKey, time.Now().Add(3*time.Second))).status)
 	other, _ := f.agentToken(t, f.tenant, "host-2")
 	forged := proof(other.Seed, host.PublicKey, time.Now().Add(2*time.Second))
 	assert.Equal(t, http.StatusUnauthorized, f.do(t, "", f.tenant, "POST", "/api/v1/agents/renew", forged).status)
 
 	// A deleted agent's bearer stops at once.
 	require.NoError(t, f.as.DeleteManagedAgent(f.tenant, "pod"))
-	assert.Equal(t, http.StatusUnauthorized, f.do(t, podJWT, f.tenant, "POST", "/api/v1/agents/renew", nil).status)
 	assert.Equal(t, http.StatusUnauthorized, f.do(t, podJWT, f.tenant, "GET", "/api/v1/agents/me/secrets", nil).status)
 	f.noLeak(t, []string{"good-credential", vaultSecretValue})
+}
+
+// renewProofOf is the RenewProof an agent sends: the seed's signature of
+// renew:{pk}:{at}.
+func renewProofOf(t *testing.T, seed, pk string, at time.Time) RenewProof {
+	t.Helper()
+	kp, err := nkeys.FromSeed([]byte(seed))
+	require.NoError(t, err)
+	ts := at.UTC().Format(time.RFC3339Nano)
+	sig, err := kp.Sign(RenewProofMessage(pk, ts))
+	require.NoError(t, err)
+	return RenewProof{PublicKey: pk, At: ts, Signature: base64.RawURLEncoding.EncodeToString(sig)}
+}
+
+// TestRenewBearerAloneRefused: a host's bearer renews only beside a valid
+// proof of its own seed, and five renewals chained by bearer alone renew
+// nothing.
+func TestRenewBearerAloneRefused(t *testing.T) {
+	f := newVaultFixture(t)
+	host, bearer := f.agentToken(t, f.tenant, "host-1")
+	other, _ := f.agentToken(t, f.tenant, "host-2")
+
+	token := bearer
+	ok := 0
+	for range 5 {
+		r := f.do(t, token, f.tenant, "POST", "/api/v1/agents/renew", nil)
+		if r.status == http.StatusOK {
+			ok++
+			var renewed RenewResponse
+			r.decode(t, &renewed)
+			token = renewed.JWT
+			continue
+		}
+		assert.Equal(t, http.StatusUnauthorized, r.status)
+		assert.Equal(t, errRenewalRefused, errorBody(t, r))
+	}
+	assert.Zero(t, ok, "renewals by bearer alone")
+
+	refused := map[string]any{
+		"an empty object":               map[string]any{},
+		"another agent's proof":         renewProofOf(t, other.Seed, other.PublicKey, time.Now()),
+		"a proof signed by another key": renewProofOf(t, other.Seed, host.PublicKey, time.Now()),
+		"an old proof":                  renewProofOf(t, host.Seed, host.PublicKey, time.Now().Add(-10*time.Minute)),
+	}
+	for name, body := range refused {
+		assert.Equal(t, http.StatusUnauthorized, f.do(t, bearer, f.tenant, "POST", "/api/v1/agents/renew", body).status, name)
+	}
+	assert.Equal(t, http.StatusUnauthorized, f.do(t, "not-a-jwt", f.tenant, "POST", "/api/v1/agents/renew", renewProofOf(t, host.Seed, host.PublicKey, time.Now())).status, "a bearer that does not authenticate")
+
+	// With its proof the bearer renews, five times in a row; a proof is
+	// used once.
+	token = bearer
+	for i := range 5 {
+		p := renewProofOf(t, host.Seed, host.PublicKey, time.Now())
+		r := f.do(t, token, f.tenant, "POST", "/api/v1/agents/renew", p)
+		require.Equal(t, http.StatusOK, r.status, "renewal %d: %s", i+1, r.body)
+		var renewed RenewResponse
+		r.decode(t, &renewed)
+		claims, err := jwt.DecodeUserClaims(renewed.JWT)
+		require.NoError(t, err)
+		assert.Equal(t, host.PublicKey, claims.Subject)
+		token = renewed.JWT
+		assert.Equal(t, http.StatusUnauthorized, f.do(t, token, f.tenant, "POST", "/api/v1/agents/renew", p).status, "replay %d", i+1)
+	}
+}
+
+// TestOlderAgentFallsBackToProof: an agent before v0.17.0 renews by bearer
+// alone, is refused, and renews with the proof alone over HTTPS, as its
+// client does on a 401.
+func TestOlderAgentFallsBackToProof(t *testing.T) {
+	f := newVaultFixture(t)
+	host, bearer := f.agentToken(t, f.tenant, "host-1")
+
+	r := f.do(t, bearer, f.tenant, "POST", "/api/v1/agents/renew", nil)
+	require.Equal(t, http.StatusUnauthorized, r.status)
+	r = f.do(t, "", f.tenant, "POST", "/api/v1/agents/renew", renewProofOf(t, host.Seed, host.PublicKey, time.Now()))
+	require.Equal(t, http.StatusOK, r.status, string(r.body))
+	var renewed RenewResponse
+	r.decode(t, &renewed)
+	assert.WithinDuration(t, time.Now().Add(HostJWTLifetime), renewed.JWTExpiresAt, time.Minute)
 }
 
 // ---- Secrets ----------------------------------------------------------------

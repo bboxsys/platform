@@ -451,8 +451,11 @@ type RenewResponse struct {
 	JWTExpiresAt time.Time `json:"jwt_expires_at"`
 }
 
-// RenewAgent serves POST /api/v1/agents/renew: with the agent's JWT as
-// bearer, or without one with proof of a paired host's seed.
+// RenewAgent serves POST /api/v1/agents/renew for a paired host, with a
+// RenewProof of its seed as the body. With the agent's JWT as bearer the
+// bearer must also authenticate and name the proof's key; without one (a
+// JWT that has expired) the proof alone renews. A kubernetes agent never
+// renews: it signs in again.
 func (adminServer *AdminServer) RenewAgent(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Authorization") != "" {
 		adminServer.auth.Bearer(adminServer.renewWithBearer)(w, r)
@@ -461,18 +464,38 @@ func (adminServer *AdminServer) RenewAgent(w http.ResponseWriter, r *http.Reques
 	adminServer.renewWithProof(w, r)
 }
 
+// renewRefusal answers a refused renewal with its one error and logs the
+// reason, never the body.
+func (adminServer *AdminServer) renewRefusal(w http.ResponseWriter, account, reason string) {
+	adminServer.Logger.InfoE().Str("accountID", account).Str("outcome", "refused").Str("reason", reason).Msg("agent renewal")
+	writeErrorJSON(w, http.StatusUnauthorized, errRenewalRefused)
+}
+
 func (adminServer *AdminServer) renewWithBearer(w http.ResponseWriter, r *http.Request) {
 	account := AccountIDFromContext(r.Context())
 	agent, err := adminServer.st.GetAgentByPublicKey(account, UserIDFromContext(r.Context()))
 	if err != nil {
-		writeErrorJSON(w, http.StatusUnauthorized, errRenewalRefused)
+		adminServer.renewRefusal(w, account, "agent")
 		return
 	}
-	adminServer.renewFor(w, account, agent, "bearer")
+	if agent.Kind == AgentKindKubernetes {
+		adminServer.renewRefusal(w, account, "kind")
+		return
+	}
+	in, ok := readRenewProof(w, r)
+	if !ok || in.PublicKey != agent.PublicKey {
+		adminServer.renewRefusal(w, account, "proof")
+		return
+	}
+	if reason := adminServer.checkRenewProof(in); reason != "" {
+		adminServer.renewRefusal(w, account, reason)
+		return
+	}
+	adminServer.renewFor(w, account, agent, "bearer and proof")
 }
 
-// RenewProof is the body of a renewal without a bearer: the nkey signature
-// of "renew:{public_key}:{at}", base64url.
+// RenewProof is the body of a renewal: the nkey signature of
+// "renew:{public_key}:{at}", base64url.
 type RenewProof struct {
 	PublicKey string `json:"public_key"`
 	At        string `json:"at"`
@@ -484,46 +507,65 @@ func RenewProofMessage(publicKey, at string) []byte {
 	return []byte("renew:" + publicKey + ":" + at)
 }
 
+// readRenewProof decodes the body as a RenewProof; an empty or malformed
+// body is no proof.
+func readRenewProof(w http.ResponseWriter, r *http.Request) (RenewProof, bool) {
+	var in RenewProof
+	if r.Body == nil {
+		return in, false
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, agentRequestLimit)).Decode(&in); err != nil {
+		return in, false
+	}
+	return in, in.PublicKey != ""
+}
+
+// checkRenewProof verifies a proof's time and signature, and that it is used
+// for the first time (spending it). It answers the reason of a refusal, or
+// "". Call it once the agent has been found.
+func (adminServer *AdminServer) checkRenewProof(in RenewProof) string {
+	at, err := time.Parse(time.RFC3339, in.At)
+	if err != nil {
+		return "at"
+	}
+	if d := time.Since(at); d > renewProofWindow || d < -renewProofWindow {
+		return "at"
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(in.Signature, "="))
+	if err != nil {
+		return "signature"
+	}
+	pub, err := nkeys.FromPublicKey(in.PublicKey)
+	if err != nil || pub.Verify(RenewProofMessage(in.PublicKey, in.At), sig) != nil {
+		return "signature"
+	}
+	if !adminServer.firstProof(in.PublicKey + ":" + in.At) {
+		return "replay"
+	}
+	return ""
+}
+
 func (adminServer *AdminServer) renewWithProof(w http.ResponseWriter, r *http.Request) {
 	var in RenewProof
 	if !decodeJSONBody(w, r, agentRequestLimit, &in) {
 		return
 	}
 	account := AccountIDFromContext(r.Context())
-	refuse := func(reason string) {
-		adminServer.Logger.InfoE().Str("accountID", account).Str("outcome", "refused").Str("reason", reason).Msg("agent renewal")
-		writeErrorJSON(w, http.StatusUnauthorized, errRenewalRefused)
-	}
 	if account == "" {
-		refuse("account")
-		return
-	}
-	at, err := time.Parse(time.RFC3339, in.At)
-	if err != nil {
-		refuse("at")
-		return
-	}
-	if d := time.Since(at); d > renewProofWindow || d < -renewProofWindow {
-		refuse("at")
-		return
-	}
-	sig, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(in.Signature, "="))
-	if err != nil {
-		refuse("signature")
-		return
-	}
-	pub, err := nkeys.FromPublicKey(in.PublicKey)
-	if err != nil || pub.Verify(RenewProofMessage(in.PublicKey, in.At), sig) != nil {
-		refuse("signature")
+		adminServer.renewRefusal(w, account, "account")
 		return
 	}
 	agent, err := adminServer.st.GetAgentByPublicKey(account, in.PublicKey)
-	if err != nil || agent.Kind == AgentKindKubernetes {
-		refuse("agent")
+	if err != nil {
+		adminServer.renewRefusal(w, account, "agent")
 		return
 	}
-	if !adminServer.firstProof(in.PublicKey + ":" + in.At) {
-		refuse("replay")
+	if agent.Kind == AgentKindKubernetes {
+		adminServer.renewRefusal(w, account, "kind")
+		return
+	}
+	if reason := adminServer.checkRenewProof(in); reason != "" {
+		adminServer.renewRefusal(w, account, reason)
 		return
 	}
 	adminServer.renewFor(w, account, agent, "proof")

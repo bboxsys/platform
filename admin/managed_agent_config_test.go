@@ -202,23 +202,26 @@ func TestManagedAgentPermissions(t *testing.T) {
 	claims, _ := jwt.DecodeUserClaims(ac.JWT)
 	assert.Equal(t, []string{"api.admin_service.DELETE.>"}, []string(claims.Permissions.Pub.Deny), "deny lists are kept")
 
-	// So does a renewal.
-	r = f.do(t, ac.JWT, f.tenant, "POST", "/api/v1/agents/renew", nil)
-	require.Equal(t, http.StatusOK, r.status, string(r.body))
-	var renewed RenewResponse
-	r.decode(t, &renewed)
-	checkClaims(renewed.JWT, append(session(), "api.brian.>"), []string{"jobs.>", "agents.config." + st.PublicKey})
+	// A kubernetes agent does not renew: it signs in again.
+	assert.Equal(t, http.StatusUnauthorized, f.do(t, ac.JWT, f.tenant, "POST", "/api/v1/agents/renew", nil).status)
+	signIn := func() string {
+		t.Helper()
+		r := f.do(t, "", "", "POST", "/api/v1/agents/signin", map[string]any{"kind": "kubernetes", "credential": "good-credential"})
+		require.Equal(t, http.StatusOK, r.status, string(r.body))
+		var again user.AgentConfiguration
+		r.decode(t, &again)
+		return again.JWT
+	}
+	checkClaims(signIn(), append(session(), "api.brian.>"), []string{"jobs.>", "agents.config." + st.PublicKey})
 
-	// A change takes effect at the next renewal; the identity is kept.
+	// A change takes effect at the next sign-in; the identity is kept.
 	st2, err := f.as.ApplyManagedAgent(ManagedAgent{AccountID: f.tenant, Name: "pod", ManagedBy: by, Kind: AgentKindKubernetes,
 		Permissions: &user.NATSPermissions{PublishAllow: []string{"api.knowledge_server.>"}}})
 	require.NoError(t, err)
 	assert.Equal(t, st.PublicKey, st2.PublicKey)
-	r = f.do(t, renewed.JWT, f.tenant, "POST", "/api/v1/agents/renew", nil)
-	require.Equal(t, http.StatusOK, r.status, string(r.body))
-	r.decode(t, &renewed)
-	checkClaims(renewed.JWT, append(session(), "api.knowledge_server.>"), nil)
-	claims, _ = jwt.DecodeUserClaims(renewed.JWT)
+	token := signIn()
+	checkClaims(token, append(session(), "api.knowledge_server.>"), nil)
+	claims, _ = jwt.DecodeUserClaims(token)
 	assert.NotContains(t, claims.Permissions.Pub.Allow, "api.brian.>")
 	assert.Empty(t, claims.Permissions.Sub.Allow, "an empty subscribe allow list stays unrestricted")
 
@@ -226,10 +229,7 @@ func TestManagedAgentPermissions(t *testing.T) {
 	st3, err := f.as.ApplyManagedAgent(ManagedAgent{AccountID: f.tenant, Name: "pod", ManagedBy: by, Kind: AgentKindKubernetes})
 	require.NoError(t, err)
 	assert.Nil(t, st3.Permissions)
-	r = f.do(t, renewed.JWT, f.tenant, "POST", "/api/v1/agents/renew", nil)
-	require.Equal(t, http.StatusOK, r.status, string(r.body))
-	r.decode(t, &renewed)
-	claims, _ = jwt.DecodeUserClaims(renewed.JWT)
+	claims, _ = jwt.DecodeUserClaims(signIn())
 	assert.Empty(t, claims.Permissions.Pub.Allow)
 	assert.Empty(t, claims.Permissions.Sub.Allow)
 	stored, err := f.as.Store().GetAgentByName(f.tenant, "pod")
