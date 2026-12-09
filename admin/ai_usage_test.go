@@ -167,7 +167,8 @@ func TestAIUsageStore(t *testing.T) {
 		byAccount, err := us.Summary(time.Time{}, AIUsageGroupAccount)
 		require.NoError(t, err)
 		require.Len(t, byAccount, 2)
-		assert.Equal(t, AIUsageGroup{Key: "acct-b", Totals: byAccount[0].Totals}, byAccount[0])
+		assert.Equal(t, AIUsageGroup{Key: "acct-b", Values: map[string]string{"account": "acct-b"}, Totals: byAccount[0].Totals,
+			FirstAt: day2, LastAt: now.Add(-time.Minute)}, byAccount[0])
 		assert.Equal(t, int64(3), byAccount[0].Totals.Runs)
 
 		byDay, err := us.Summary(time.Time{}, AIUsageGroupDay)
@@ -281,12 +282,36 @@ func TestAIUsageHandlers(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	var runs struct {
 		Records []usage.Record `json:"records"`
+		More    bool           `json:"more"`
 		Total   int            `json:"total"`
 	}
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &runs))
 	assert.Equal(t, 2, runs.Total)
+	assert.True(t, runs.More, "another m1 follows the page")
 	require.Len(t, runs.Records, 1)
 	assert.Equal(t, "m1", runs.Records[0].Model)
+	rr = do(adminAccountID, superAdmin, "/api/v1/ai/usage/runs?model=m1&limit=1&offset=1")
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	runs.More = true
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &runs))
+	assert.False(t, runs.More, "the last m1")
+	assert.Equal(t, 2, runs.Total)
+
+	rr = do(adminAccountID, superAdmin, "/api/v1/ai/usage/summary?group=model,day")
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var multi []AIUsageGroup
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &multi))
+	require.NotEmpty(t, multi)
+	assert.Equal(t, "m1|"+multi[0].Values["day"], multi[0].Key)
+	for _, g := range []string{"model,model", "model,", "", "instance,model,account,day,identity,alias,operation,provider,sender", "model,color"} {
+		rr = do(adminAccountID, superAdmin, "/api/v1/ai/usage/summary?group="+g)
+		if g == "" {
+			assert.Equal(t, http.StatusOK, rr.Code, "an empty group is the default")
+			continue
+		}
+		assert.Equal(t, http.StatusBadRequest, rr.Code, "group=%s", g)
+		assert.Contains(t, rr.Body.String(), "group must be", "group=%s", g)
+	}
 
 	rr = do(adminAccountID, superAdmin, "/api/v1/ai/usage/summary?group=model")
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
@@ -447,4 +472,180 @@ func TestAIUsageStoreTotalsBetweenHeartbeats(t *testing.T) {
 	if inst[0].Totals.Runs != 6 {
 		t.Fatalf("stale heartbeat rolled totals back to %+v", inst[0].Totals)
 	}
+}
+
+// TestAIUsageSummaryGroupsByUpToEightFields (0070): a summary groups by a
+// list of fields, keys its groups by their values joined with "|" in the
+// order asked, and gives each group its values and its first and last
+// time.
+func TestAIUsageSummaryGroupsByUpToEightFields(t *testing.T) {
+	us := newTestAIUsageStore(t)
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	us.now = func() time.Time { return now }
+	put := func(at time.Time, alias, op, provider, sender string) {
+		r := aiTestRecord(at, gateway.UsageInstance, "h1", "acct", "m", 10, "")
+		r.Alias, r.Operation, r.Provider, r.Sender, r.UserID = alias, op, provider, sender, "id-1"
+		require.NoError(t, us.PutRecord(r))
+	}
+	put(now.Add(-3*time.Hour), "sonnet", ai.OperationMessages, "anthropic", "")
+	put(now.Add(-2*time.Hour), "sonnet", ai.OperationMessages, "anthropic", "")
+	put(now.Add(-time.Hour), "embed", ai.OperationEmbeddings, "local", "")
+
+	got, err := us.Summary(time.Time{}, "alias,operation,provider,sender")
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	assert.Equal(t, "sonnet|messages|anthropic|", got[0].Key, "most runs first")
+	assert.Equal(t, map[string]string{"alias": "sonnet", "operation": "messages", "provider": "anthropic", "sender": ""}, got[0].Values)
+	assert.EqualValues(t, 2, got[0].Totals.Runs)
+	assert.True(t, got[0].FirstAt.Equal(now.Add(-3*time.Hour)) && got[0].LastAt.Equal(now.Add(-2*time.Hour)), "%v %v", got[0].FirstAt, got[0].LastAt)
+	assert.Equal(t, "embed|embeddings|local|", got[1].Key)
+
+	all, err := us.Summary(time.Time{}, "instance,identity,account,alias,operation,model,provider,sender")
+	require.NoError(t, err)
+	var runs int64
+	for _, g := range all {
+		runs += g.Totals.Runs
+	}
+	assert.EqualValues(t, 3, runs, "the lines add up to the records")
+
+	days, err := us.Summary(time.Time{}, "day,alias")
+	require.NoError(t, err)
+	assert.Equal(t, "2026-12-08|sonnet", days[0].Key, "with more than day, by runs")
+
+	for _, bad := range []string{"alias,alias", "alias,", "colour", "instance,model,account,day,identity,alias,operation,provider,sender"} {
+		_, err := us.Summary(time.Time{}, bad)
+		assert.ErrorIs(t, err, errAIUsageGroup, bad)
+	}
+}
+
+// TestAIUsageReadsSeekToSince (0070): a summary and the sessions read the
+// records from since on, and still count a record whose id is dated a
+// little before its time.
+func TestAIUsageReadsSeekToSince(t *testing.T) {
+	us := newTestAIUsageStore(t)
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	us.now = func() time.Time { return now }
+	since := now.Add(-time.Hour)
+	old := aiTestRecord(since.Add(-time.Second), gateway.UsageInstance, "h1", "acct", "m", 1, "")
+	early := aiTestRecord(since.Add(time.Second), gateway.UsageInstance, "h1", "acct", "m", 2, "")
+	early.ID = ulid.MustNew(ulid.Timestamp(since.Add(-30*time.Second)), rand.Reader).String()
+	late := aiTestRecord(now, gateway.UsageInstance, "h1", "acct", "m", 4, "")
+	for _, r := range []usage.Record{old, early, late} {
+		r.SessionID, r.UserID = "s", "id"
+		require.NoError(t, us.PutRecord(r))
+	}
+	got, err := us.Summary(since, AIUsageGroupModel)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.EqualValues(t, 6, got[0].Totals.Usage.InputTokens, "the record before since is not counted, the early id is")
+	sessions, err := us.Sessions(AISessionQuery{Since: since})
+	require.NoError(t, err)
+	require.Len(t, sessions, 1)
+	assert.EqualValues(t, 2, sessions[0].Calls)
+}
+
+// TestAIUsageRunsPageWalksFromTheNewest (0070): a page stops once it has
+// one match past it, says whether one follows, and the filters match the
+// stored fields exactly, whatever another field holds.
+func TestAIUsageRunsPageWalksFromTheNewest(t *testing.T) {
+	us := newTestAIUsageStore(t)
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	us.now = func() time.Time { return now }
+	var ids []string
+	for i := 0; i < 7; i++ {
+		model := "m<1>"
+		if i%2 == 1 {
+			model = "m2"
+		}
+		r := aiTestRecord(now.Add(time.Duration(i-10)*time.Minute), "agent", "h1", "acct", model, 1, `"model":"m<1>"`)
+		require.NoError(t, us.PutRecord(r))
+		if model == "m<1>" {
+			ids = append(ids, r.ID)
+		}
+	}
+	page, more, err := us.RunsPage(AIRunQuery{Model: "m<1>", Limit: 2})
+	require.NoError(t, err)
+	require.Len(t, page, 2)
+	assert.True(t, more)
+	assert.Equal(t, []string{ids[3], ids[2]}, []string{page[0].ID, page[1].ID}, "newest first")
+	page, more, err = us.RunsPage(AIRunQuery{Model: "m<1>", Limit: 2, Offset: 2})
+	require.NoError(t, err)
+	assert.Equal(t, []string{ids[1], ids[0]}, []string{page[0].ID, page[1].ID})
+	assert.False(t, more)
+	n, err := us.CountRuns(AIRunQuery{Model: "m<1>"})
+	require.NoError(t, err)
+	assert.Equal(t, 4, n, "an error that quotes the field does not match")
+	n, err = us.CountRuns(AIRunQuery{Model: "m2", Instance: "agent", Host: "h1", AccountID: "acct"})
+	require.NoError(t, err)
+	assert.Equal(t, 3, n)
+	n, err = us.CountRuns(AIRunQuery{})
+	require.NoError(t, err)
+	assert.Equal(t, 7, n)
+	_, more, err = us.RunsPage(AIRunQuery{Limit: 7})
+	require.NoError(t, err)
+	assert.False(t, more)
+}
+
+// TestAIUsageInstancesReadTheRowsAlone (0070): a row without a heartbeat
+// keeps the totals of its records as they arrive, and one written before
+// v0.40.0 gets them once, at the open.
+func TestAIUsageInstancesReadTheRowsAlone(t *testing.T) {
+	dir := t.TempDir() + "/ai_usage.db"
+	us, err := NewAIUsageStore(dir, 0, nil)
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	for i := 0; i < 3; i++ {
+		require.NoError(t, us.PutRecord(aiTestRecord(now.Add(time.Duration(i-5)*time.Minute), "agent", "h1", "acct", "m", 10, "")))
+	}
+	inst, err := us.Instances()
+	require.NoError(t, err)
+	require.Len(t, inst, 1)
+	assert.EqualValues(t, 3, inst[0].Totals.Runs)
+
+	// The row as v0.39.0 wrote it: no totals, no flag.
+	row, ok, err := us.getInstance("agent@h1")
+	require.NoError(t, err)
+	require.True(t, ok)
+	row.Totals, row.RecordTotals = usage.Totals{}, false
+	require.NoError(t, us.Store.PutOne(aiUsageInstancePrefix+row.ID, row))
+	require.NoError(t, us.Close())
+
+	us, err = NewAIUsageStore(dir, 0, nil)
+	require.NoError(t, err)
+	defer us.Close()
+	inst, err = us.Instances()
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, inst[0].Totals.Runs)
+	assert.EqualValues(t, 30, inst[0].Totals.Usage.InputTokens)
+	row, _, err = us.getInstance("agent@h1")
+	require.NoError(t, err)
+	assert.True(t, row.RecordTotals)
+}
+
+// TestAIUsageKeepsThinkingAndEstimated (0089, 0034): the new record
+// fields are stored, answered and summed as they are.
+func TestAIUsageKeepsThinkingAndEstimated(t *testing.T) {
+	us := newTestAIUsageStore(t)
+	now := time.Now().UTC()
+	r := aiTestRecord(now, gateway.UsageInstance, "h1", "acct", "m", 10, "")
+	r.Usage.OutputTokens, r.Usage.ThinkingTokens, r.Estimated = 2000, 1800, true
+	require.NoError(t, us.PutRecord(r))
+	runs, _, err := us.Runs(AIRunQuery{})
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	assert.EqualValues(t, 1800, runs[0].Usage.ThinkingTokens)
+	assert.True(t, runs[0].Estimated)
+	sum, err := us.Summary(time.Time{}, AIUsageGroupAlias)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1800, sum[0].Totals.Usage.ThinkingTokens)
+	data, err := json.Marshal(runs[0])
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"thinking_tokens":1800`)
+	assert.Contains(t, string(data), `"estimated":true`)
+
+	old := aiTestRecord(now, gateway.UsageInstance, "h1", "acct", "m", 10, "")
+	data, err = json.Marshal(old)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "thinking_tokens", "omitted when 0")
+	assert.NotContains(t, string(data), "estimated", "omitted when false")
 }
