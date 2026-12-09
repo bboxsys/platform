@@ -1,11 +1,11 @@
-import { attachmentFilename, createAssistantClient, request, requestText, streamEvents, type RequestAuth, type RequestOptions } from '@bboxsys/ui'
+import { attachmentFilename, createAssistantClient, googleAuthorize, oidcAuthorize, request, requestText, streamEvents, type RequestAuth, type RequestOptions } from '@bboxsys/ui'
 import { adminBase, useSessionStore } from '@/stores/session'
 import type {
   Account, AccountConfig, AccountStats, Activity, Agent, AgentConfiguration, AgentConfigurationOptions, AICredentialCheck, AIModelsInput, AIModelsResult, AICredentialKind, AIDocument, AIEvent,
   AIInstanceSummary, AISearchResult, AISession, AISessionInput, AISessionSummary, AIStatus, AIUsageGroup, AIUsageGroupBy,
   AIUsageRunsPage, AIUsageRunsQuery, AIUsageSession, APIToken, APITokenInput,
   CertificateInfo, GatewayAlias, GatewayGrant, GatewayGrantInput, GatewayKey, GatewayKeyCreated, GatewayKeyInput, GatewaySpend, GatewayUpstream, IdentityName, Invitation, InvitationAcceptRequest, InvitationConfig, LogBucket, LoginResponse, LogEntry, NatsConnz,
-  NatsVarz, OAuthNewUserResponse, OAuthPublicConfig, OIDCConnection, OIDCConnectionInput, PKIStatus,
+  NatsVarz, OAuthNewUserResponse, OAuthPublicConfig, OIDCConnection, OIDCConnectionInput, OIDCPublicConfig, PKIStatus, SignInAuthorizeRequest,
   ManagedAgentState, PairingToken, PairingTokenCreated, PairingTokenInput, PublicInvitation, QueueRecord, RevokeSessionsResponse, SecretAuditRecord,
   SecretInput, SecretView, Service, ServiceEndpoint, StoreMetricsEntry, User, UserConfig, UserDetail } from '@bboxsys/ui'
 
@@ -242,12 +242,16 @@ export const accountTokensApi = {
   remove: (name: string) => call<void>(`/api/v1/accounts/me/apitokens/${encodeURIComponent(name)}`, { method: 'DELETE' }),
 }
 
+// Sign-in through Google or an account's OIDC connection. The authorize
+// routes take the invitation token in a POST body and answer the
+// provider's address, which the page navigates to (beginSignIn).
 export const oauthApi = {
   config: () => request<OAuthPublicConfig>(`${adminBase()}/api/v1/oauth/config`),
-  authorize: (inviteToken?: string) =>
-    request<{ authorization_url: string; state: string }>(`${adminBase()}/api/v1/oauth/google/authorize`, {
-      query: { invite_token: inviteToken },
-    }),
+  google: (body: SignInAuthorizeRequest = {}) => googleAuthorize(adminBase(), body),
+  // Whether the account has an enabled OIDC connection, and its slug.
+  oidcConfig: (accountId: string) =>
+    request<OIDCPublicConfig>(`${adminBase()}/api/v1/oidc/config`, { query: { account_id: accountId } }),
+  oidc: (slug: string, body: SignInAuthorizeRequest = {}) => oidcAuthorize(adminBase(), slug, body),
   callback: (code: string, state: string) =>
     request<LoginResponse | OAuthNewUserResponse>(`${adminBase()}/api/v1/oauth/google/callback`, { method: 'POST', json: { code, state } }),
   createAccount: (account_name: string, description: string, oauth_subject: string) =>
