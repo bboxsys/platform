@@ -64,6 +64,14 @@ func (t *Transport) chunkSize() int {
 	return chunk
 }
 
+// resendAfter is how long after its connection reopened a GET or HEAD
+// waits for its first reply message before it is sent again.
+const resendAfter = 250 * time.Millisecond
+
+// errResend ends the wait for the first reply message of a request that is
+// to be sent again.
+var errResend = errors.New("natsapi: connection reopened; sending again")
+
 // RoundTrip implements http.RoundTripper.
 func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if t.Conn == nil {
@@ -79,68 +87,63 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	ctx := req.Context()
 
-	msg := &nats.Msg{Subject: subject, Header: nats.Header{}}
+	header := nats.Header{}
 	for key, values := range req.Header {
 		if isProtocolHeader(key) {
 			continue
 		}
 		for _, v := range values {
-			msg.Header.Add(key, v)
+			header.Add(key, v)
 		}
 	}
-	msg.Header.Set(HeaderPath, path)
-	// The reply inbox, the body inbox and the token are three separate
-	// draws, fresh for each request.
-	token := NewToken()
-	msg.Header.Set(HeaderReplyToken, token)
+	header.Set(HeaderPath, path)
 
 	// Read the first chunk of the body. If the body ends inside it, the
 	// request is a single message; otherwise the service pulls the rest.
-	var bodySub *nats.Subscription
+	var data []byte
+	var rest io.Reader
 	if req.Body != nil {
-		chunk := t.chunkSize()
-		first, rest, err := readChunk(req.Body, chunk)
+		first, more, err := readChunk(req.Body, t.chunkSize())
 		if err != nil {
 			return nil, err
 		}
-		msg.Data = first
-		if rest {
-			server := &bodyServer{body: req.Body, chunk: chunk, token: token}
-			bodySubject := NewInbox(t.Conn)
-			if !ValidInbox(bodySubject) {
-				return nil, errInboxPrefix
-			}
-			bodySub, err = t.Conn.Subscribe(bodySubject, server.serve)
-			if err != nil {
-				return nil, fmt.Errorf("natsapi: body subscription: %w", err)
-			}
-			msg.Header.Set(HeaderBodyStream, bodySubject)
+		data = first
+		if more {
+			rest = req.Body
 		}
 	}
 
-	inbox := NewInbox(t.Conn)
-	if !ValidInbox(inbox) {
-		unsubscribe(bodySub)
-		return nil, errInboxPrefix
-	}
-	sub, err := t.Conn.SubscribeSync(inbox)
-	if err != nil {
-		unsubscribe(bodySub)
-		return nil, fmt.Errorf("natsapi: reply subscription: %w", err)
-	}
-	msg.Reply = inbox
-	if err := t.Conn.PublishMsg(msg); err != nil {
-		unsubscribe(sub, bodySub)
-		return nil, fmt.Errorf("natsapi: publish: %w", err)
+	// A GET or HEAD whose body fit in the message is sent again when the
+	// connection reopens under it and its answer does not come.
+	var watch *reconnectWatch
+	if (req.Method == "" || req.Method == http.MethodGet || req.Method == http.MethodHead) && rest == nil {
+		watch = watchReconnects(t.Conn)
+		defer watch.stop()
 	}
 
-	body := &chunkBody{sub: sub, bodySub: bodySub, token: token, timeout: t.timeout(), ctx: ctx}
-	first, err := body.next()
+	body, err := t.send(ctx, service, subject, header, data, rest)
 	if err != nil {
+		return nil, err
+	}
+	first, err := body.first(watch)
+	if errors.Is(err, errResend) {
+		// The answer was published, if at all, while the connection was
+		// down. The first request is canceled, and the second has new
+		// inboxes and a new token.
 		body.Close()
+		watch.stop()
+		body, err = t.send(ctx, service, subject, header, data, nil)
+		if err != nil {
+			return nil, err
+		}
+		first, err = body.first(nil)
+	}
+	if err != nil {
 		if errors.Is(err, nats.ErrNoResponders) {
+			body.release()
 			return nil, ErrNoService
 		}
+		body.Close()
 		return nil, err
 	}
 	// Reply headers are read through an http.Header for case-insensitivity.
@@ -151,7 +154,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 	if hdr.Get("Status") == "503" && len(first.Data) == 0 {
-		body.Close()
+		body.release()
 		return nil, ErrNoService
 	}
 	status, err := strconv.Atoi(hdr.Get(HeaderStatus))
@@ -177,11 +180,85 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		resp.Header[key] = values
 	}
 	body.buf = first.Data
-	body.done = hdr.Get(HeaderEnd) != ""
-	if body.done {
+	if hdr.Get(HeaderEnd) != "" {
+		body.end()
 		resp.ContentLength = int64(len(first.Data))
 	}
 	return resp, nil
+}
+
+// send publishes one request: a fresh token and reply inbox, and a body
+// inbox when rest is not nil. The reply inbox, the body inbox and the
+// token are three separate draws.
+func (t *Transport) send(ctx context.Context, service, subject string, header nats.Header, data []byte, rest io.Reader) (*chunkBody, error) {
+	token := NewToken()
+	msg := &nats.Msg{Subject: subject, Header: nats.Header{}, Data: data}
+	for key, values := range header {
+		msg.Header[key] = append([]string(nil), values...)
+	}
+	msg.Header.Set(HeaderReplyToken, token)
+
+	var bodySub *nats.Subscription
+	if rest != nil {
+		server := &bodyServer{body: rest, chunk: t.chunkSize(), token: token}
+		bodySubject := NewInbox(t.Conn)
+		if !ValidInbox(bodySubject) {
+			return nil, errInboxPrefix
+		}
+		var err error
+		bodySub, err = t.Conn.Subscribe(bodySubject, server.serve)
+		if err != nil {
+			return nil, fmt.Errorf("natsapi: body subscription: %w", err)
+		}
+		msg.Header.Set(HeaderBodyStream, bodySubject)
+	}
+
+	inbox := NewInbox(t.Conn)
+	if !ValidInbox(inbox) {
+		unsubscribe(bodySub)
+		return nil, errInboxPrefix
+	}
+	sub, err := t.Conn.SubscribeSync(inbox)
+	if err != nil {
+		unsubscribe(bodySub)
+		return nil, fmt.Errorf("natsapi: reply subscription: %w", err)
+	}
+	msg.Reply = inbox
+	if err := t.Conn.PublishMsg(msg); err != nil {
+		unsubscribe(sub, bodySub)
+		return nil, fmt.Errorf("natsapi: publish: %w", err)
+	}
+	body := &chunkBody{nc: t.Conn, service: service, sub: sub, bodySub: bodySub, token: token,
+		timeout: t.timeout(), ctx: ctx}
+	// A caller whose context ends before the answer does cancels it.
+	body.stopAfter = context.AfterFunc(ctx, body.cancel)
+	return body, nil
+}
+
+// reconnectWatch follows a connection's reopenings from before a request
+// is sent.
+type reconnectWatch struct {
+	nc   *nats.Conn
+	ch   chan nats.Status
+	base uint64
+	once sync.Once
+}
+
+// watchReconnects starts following nc's reopenings; any after this call
+// counts.
+func watchReconnects(nc *nats.Conn) *reconnectWatch {
+	w := &reconnectWatch{nc: nc, ch: nc.StatusChanged(nats.CONNECTED)}
+	w.base = nc.Stats().Reconnects
+	return w
+}
+
+// reopened reports whether the connection reopened since the watch began.
+func (w *reconnectWatch) reopened() bool { return w.nc.Stats().Reconnects > w.base }
+
+func (w *reconnectWatch) stop() {
+	if w != nil {
+		w.once.Do(func() { w.nc.RemoveStatusListener(w.ch) })
+	}
 }
 
 // readChunk reads up to chunk bytes and reports whether more may follow.
@@ -202,8 +279,7 @@ func readChunk(r io.Reader, chunk int) (data []byte, more bool, err error) {
 
 // bodyServer answers the service's chunk requests from the request body.
 // A pull is answered only to an inbox, and only when it carries the
-// request's token or, from a service older than the token, none; every
-// chunk carries the token.
+// request's token; every chunk carries the token.
 type bodyServer struct {
 	mu    sync.Mutex
 	body  io.Reader
@@ -216,7 +292,7 @@ func (b *bodyServer) serve(m *nats.Msg) {
 	if !ValidInbox(m.Reply) {
 		return
 	}
-	if got := headerValue(m.Header, HeaderReplyToken); got != "" && !sameToken(got, b.token) {
+	if !sameToken(headerValue(m.Header, HeaderReplyToken), b.token) {
 		return
 	}
 	b.mu.Lock()
@@ -238,45 +314,97 @@ func (b *bodyServer) serve(m *nats.Msg) {
 }
 
 // chunkBody is the response body: a stream of reply messages until one
-// carries HeaderEnd.
+// carries HeaderEnd. When the caller stops reading before that, it cancels
+// the request on the service once (CancelSubject).
 type chunkBody struct {
+	nc      *nats.Conn
+	service string
 	sub     *nats.Subscription
 	bodySub *nats.Subscription
 	token   string
-	// tokened is set once a message with the request's token arrived:
-	// the service is not an older one, and a message without the token
-	// is no longer taken.
-	tokened bool
 	timeout time.Duration
 	ctx     context.Context
-	buf     []byte
-	done    bool
-	closed  bool
+	// seq is the X-Seq the next message must carry.
+	seq int
+	buf []byte
+	// done is set once nothing more is read: the end, or an error.
+	done bool
+	// stopAfter stops the cancel on the context's end.
+	stopAfter func() bool
+
+	mu sync.Mutex
+	// ended is set once the message with HeaderEnd arrived; canceled
+	// once the cancel went out; closed once the subscriptions went.
+	ended, canceled, closed bool
+}
+
+// first waits for the first message of the answer. With a watch, a wait
+// during which the connection reopened, and after which nothing arrived
+// for resendAfter, ends with errResend.
+func (c *chunkBody) first(w *reconnectWatch) (*nats.Msg, error) {
+	if w == nil {
+		return c.next()
+	}
+	ctx, cancel := context.WithCancelCause(c.ctx)
+	defer cancel(nil)
+	go func() {
+		ch := w.ch
+		var resend <-chan time.Time
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case _, ok := <-ch:
+				if !ok {
+					ch = nil
+					continue
+				}
+				if resend == nil && w.reopened() {
+					timer := time.NewTimer(resendAfter)
+					defer timer.Stop()
+					resend = timer.C
+				}
+			case <-resend:
+				cancel(errResend)
+				return
+			}
+		}
+	}()
+	msg, err := c.nextIn(ctx)
+	if err != nil && errors.Is(context.Cause(ctx), errResend) && c.ctx.Err() == nil {
+		return nil, errResend
+	}
+	return msg, err
 }
 
 // next waits for the next message of the answer, at most the timeout in
-// all. A message with another token is dropped and the wait goes on.
-func (c *chunkBody) next() (*nats.Msg, error) {
-	ctx, cancel := context.WithTimeout(c.ctx, c.timeout)
+// all. A message with another token is dropped and the wait goes on; one
+// without a token, or out of sequence, ends the answer.
+func (c *chunkBody) next() (*nats.Msg, error) { return c.nextIn(c.ctx) }
+
+func (c *chunkBody) nextIn(parent context.Context) (*nats.Msg, error) {
+	ctx, cancel := context.WithTimeout(parent, c.timeout)
 	defer cancel()
 	for {
 		msg, err := c.sub.NextMsgWithContext(ctx)
 		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) && c.ctx.Err() == nil {
+			if errors.Is(err, context.DeadlineExceeded) && parent.Err() == nil {
 				return nil, fmt.Errorf("natsapi: timed out waiting for the service: %w", err)
 			}
 			return nil, err
 		}
-		switch got := headerValue(msg.Header, HeaderReplyToken); {
-		case got == "":
-			// A service older than the token sends none.
-			if !c.tokened {
-				return msg, nil
-			}
-		case sameToken(got, c.token):
-			c.tokened = true
-			return msg, nil
+		got := headerValue(msg.Header, HeaderReplyToken)
+		if got == "" {
+			return nil, ErrReplyToken
 		}
+		if !sameToken(got, c.token) {
+			continue
+		}
+		if seq, err := strconv.Atoi(headerValue(msg.Header, HeaderSeq)); err != nil || seq != c.seq {
+			return nil, ErrSequence
+		}
+		c.seq++
+		return msg, nil
 	}
 }
 
@@ -288,23 +416,63 @@ func (c *chunkBody) Read(p []byte) (int, error) {
 		msg, err := c.next()
 		if err != nil {
 			c.done = true
+			c.cancel()
 			return 0, err
 		}
 		c.buf = msg.Data
-		c.done = msg.Header.Get(HeaderEnd) != ""
+		if headerValue(msg.Header, HeaderEnd) != "" {
+			c.end()
+		}
 	}
 	n := copy(p, c.buf)
 	c.buf = c.buf[n:]
 	return n, nil
 }
 
+// end records that the message with HeaderEnd arrived: nothing is
+// canceled from then on.
+func (c *chunkBody) end() {
+	c.done = true
+	c.mu.Lock()
+	c.ended = true
+	c.mu.Unlock()
+	c.stopAfter()
+}
+
+// cancel tells the service once that the caller stopped reading, unless
+// the answer ended. A failed publish is ignored.
+func (c *chunkBody) cancel() {
+	c.mu.Lock()
+	if c.ended || c.canceled {
+		c.mu.Unlock()
+		return
+	}
+	c.canceled = true
+	c.mu.Unlock()
+	msg := &nats.Msg{Subject: CancelSubject(c.service), Header: nats.Header{}}
+	msg.Header.Set(HeaderReplyToken, c.token)
+	_ = c.nc.PublishMsg(msg)
+}
+
+// Close cancels an answer that did not end and drops the subscriptions.
 func (c *chunkBody) Close() error {
+	c.cancel()
+	c.release()
+	return nil
+}
+
+// release drops the subscriptions and the cancel on the context's end,
+// and cancels nothing.
+func (c *chunkBody) release() {
+	c.stopAfter()
+	c.mu.Lock()
 	if c.closed {
-		return nil
+		c.mu.Unlock()
+		return
 	}
 	c.closed = true
+	c.mu.Unlock()
 	unsubscribe(c.sub, c.bodySub)
-	return nil
 }
 
 func unsubscribe(subs ...*nats.Subscription) {

@@ -31,8 +31,23 @@
 // inbox for the reply, another for the body, and a token, each from
 // crypto/rand (NewInbox, NewToken), and sends the token in X-Reply-Token.
 // The service refuses a reply subject or a body stream that is not an
-// inbox (ValidInbox) before the handler runs, and sends the token back on
-// every reply message and every body pull.
+// inbox (ValidInbox), and a request without a token (400), before the
+// handler runs, and sends the token back on every reply message and every
+// body pull. The caller drops a message with another token and ends the
+// call with ErrReplyToken on one without a token; a message whose X-Seq is
+// not the next one ends the body with an error.
+//
+// A caller that stops reading before X-End (its context ends, a wait times
+// out, the body is closed early, or a GET is sent again) publishes one
+// empty message with the request's X-Reply-Token on CancelSubject. The
+// service then ends the request's context, and its response writer
+// publishes nothing more.
+//
+// A GET or HEAD whose body fit in the request message is published once
+// more, with a new inbox and token, when the caller's connection reopened
+// after the request was sent and nothing arrived 250 ms after: an answer
+// published while the caller was not connected is lost. The first request
+// is canceled.
 //
 // Service discovery uses the nats micro protocol: every served account
 // answers $SRV.PING, $SRV.INFO and $SRV.STATS with the service name and one
@@ -107,8 +122,12 @@ var (
 	// ErrNotConnected is returned when the transport has no connection.
 	ErrNotConnected = errors.New("natsapi: not connected")
 	// ErrReplyToken is returned for a reply that does not carry the
-	// request's token.
+	// request's token: an older service, or a message the service did not
+	// send.
 	ErrReplyToken = errors.New("natsapi: reply without the request's token")
+	// ErrSequence is returned for a reply message that is not the next
+	// one of the answer: a message was lost.
+	ErrSequence = errors.New("natsapi: reply message out of sequence")
 	// errInboxPrefix is returned when the connection's inbox prefix does
 	// not give inboxes a service accepts.
 	errInboxPrefix = errors.New("natsapi: the connection's inbox prefix is not under " + inboxRoot)
@@ -264,6 +283,13 @@ func Subject(service, method, path string) (string, error) {
 		method = "GET"
 	}
 	return fmt.Sprintf("%s.%s.%s.%s", SubjectPrefix, service, method, ResourceToken(path)), nil
+}
+
+// CancelSubject is the subject a caller cancels a request of the service
+// on: api.{service}.CANCEL. It has three tokens, so no endpoint subject
+// (api.{service}.{METHOD}.>) receives it.
+func CancelSubject(service string) string {
+	return SubjectPrefix + "." + service + ".CANCEL"
 }
 
 // EndpointSubject is the wildcard subject a service subscribes to for one

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bboxsys/platform/natsapi"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/micro"
 )
@@ -77,6 +78,7 @@ func TestDiscoveryAnswersAnInbox(t *testing.T) {
 	// One request, so that STATS has something to count.
 	msg := &nats.Msg{Subject: "api.test_service.HEAD.echo", Header: nats.Header{}}
 	msg.Header.Set("X-Path", "/api/v1/echo/1")
+	msg.Header.Set(natsapi.HeaderReplyToken, natsapi.NewToken())
 	if _, err := w.clientNC.RequestMsg(msg, 2*time.Second); err != nil {
 		t.Fatal(err)
 	}
