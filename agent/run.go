@@ -159,12 +159,31 @@ func (a *app) serve(ctx context.Context, s *session, l *link, changed <-chan str
 	}
 
 	sctx, cancel := context.WithCancel(ctx)
-	var wg sync.WaitGroup
+	// background runs f on a goroutine teardown waits for. Once teardown
+	// has begun it starts nothing: a NATS callback (a reconnect) can still
+	// come while teardown waits.
+	var (
+		wg      sync.WaitGroup
+		bgMu    sync.Mutex
+		stopped bool
+	)
+	background := func(f func()) {
+		bgMu.Lock()
+		defer bgMu.Unlock()
+		if stopped {
+			return
+		}
+		wg.Add(1)
+		go func() { defer wg.Done(); f() }()
+	}
 	// prod runs Options.Run on the link; it is stopped, and Run waited
 	// for, before anything else is torn down.
 	var prod *product
 	teardown := func() {
 		cancel()
+		bgMu.Lock()
+		stopped = true
+		bgMu.Unlock()
 		if prod != nil {
 			prod.wait()
 		}
@@ -204,20 +223,14 @@ func (a *app) serve(ctx context.Context, s *session, l *link, changed <-chan str
 				if prod != nil {
 					prod.notify()
 				}
-				wg.Add(1)
-				go func() { defer wg.Done(); syncNow() }()
+				background(syncNow)
 			})
 			if _, err := sc.Follow(sctx, nc); err != nil {
 				a.l.WarnE().Err(err).Msg("cannot follow secret rotations")
 			}
-			wg.Add(1)
-			go func() { defer wg.Done(); syncNow() }()
+			background(syncNow)
 		} else {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				a.pollSecrets(sctx, sc, markLost, synced)
-			}()
+			background(func() { a.pollSecrets(sctx, sc, markLost, synced) })
 		}
 	}
 	a.writeStatus(s, l)
