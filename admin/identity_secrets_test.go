@@ -36,8 +36,8 @@ var routesAnsweringSecrets = map[string]bool{
 }
 
 // secretsIn names what in a JSON value is a secret for caller: a seed key at
-// any depth, a string of a seed's shape, or a user JWT whose subject is not
-// the caller.
+// any depth, a string of a seed's shape, a sealed value as the store keeps
+// it (enc2:), or a user JWT whose subject is not the caller.
 func secretsIn(v any, at, caller string) []string {
 	var found []string
 	switch x := v.(type) {
@@ -55,6 +55,9 @@ func secretsIn(v any, at, caller string) []string {
 	case string:
 		if seedShape.MatchString(x) {
 			found = append(found, at+" (a seed)")
+		}
+		if sealFormat(x) != "" {
+			found = append(found, at+" (a sealed value)")
 		}
 		if strings.Count(x, ".") == 2 {
 			if c, err := jwt.DecodeUserClaims(x); err == nil && c.Subject != caller {
