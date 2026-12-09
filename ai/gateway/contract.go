@@ -66,7 +66,8 @@ func newContract() *apicontract.Contract {
 				Description: "The Anthropic Messages API, passed through: the body unchanged but for model, set to the alias's model when it differs; anthropic-version and anthropic-beta forwarded as they are; a stream relayed event by event, pings included. " +
 					"The gateway's own Anthropic key goes upstream; the caller's credential (Authorization or x-api-key: a platform token or a gateway key) never does. x-claude-code-session-id and x-claude-code-agent-id go into the usage record. " +
 					"Errors the gateway makes are in Anthropic's shape (too_many_in_flight is a rate_limit_error); an upstream error reaches the caller as it came, with retry-after, x-should-retry and anthropic-ratelimit-* headers, except a 401 or 403 about the gateway's key and a redirect, which are a 502. A body that names its model more than once is a 400. Fallback, budget, calls in flight, the body's deadline and streams as for chat completions. " +
-					"On a bedrock or vertex alias the body goes to the cloud's Anthropic endpoint less model, with the cloud's anthropic_version; no request header is passed on; a Bedrock stream arrives as Anthropic server-sent events and a cloud's error in Anthropic's shape. " + over,
+					"The usage record carries the thinking tokens (usage.output_tokens_details.thinking_tokens, part of the output). The alias's prices price web searches (usage.server_tool_use.web_search_requests) at prices.web_search each, and a request with inference_geo \"us\" at prices.us_factor times its token rates. " +
+					"On a bedrock or vertex alias the body goes to the cloud's Anthropic endpoint less model, with the cloud's anthropic_version; no request header is passed on: the anthropic-beta values, split at commas, go into the body's anthropic_beta after its own (one that is not an array of strings is a 400), and a top-level cache_control is moved onto the last content block of the last message. A Bedrock stream arrives as Anthropic server-sent events and a cloud's error in Anthropic's shape. " + over,
 				Parameters: []apicontract.Parameter{
 					{Name: "beta", In: "query", Description: "Sent by Claude Code; passed on when true.", Schema: map[string]any{"type": "string"}},
 				},
@@ -89,21 +90,21 @@ func newContract() *apicontract.Contract {
 		apicontract.Operation{
 			Path: adminBase + "/upstreams", ID: "listGatewayUpstreams",
 			Summary:        "List the upstreams and their state",
-			Description:    adminOnly + "Whether a key is present and the kind of the last failure; never the key.",
+			Description:    adminOnly + "Whether a key is present and the kind of the last failure; never the key. unpriced_aliases are the upstream's aliases that set no price while the upstream reports no cost: their calls count nothing against a budget. A balance estimate is monthly_limit_usd less the upstream's spend counter for the UTC month.",
 			Parameters:     apicontract.Paging(),
 			ResponseSchema: apicontract.Schema[[]UpstreamStatus](),
 		},
 		apicontract.Operation{
 			Path: adminBase + "/aliases", ID: "listGatewayAliases",
 			Summary:        "List the aliases",
-			Description:    adminOnly + "Each alias's upstream, model, fixed parameters and data policy.",
+			Description:    adminOnly + "Each alias's upstream, model, fixed parameters, data policy, prices and fallback. unpriced is true when the alias sets no price and its upstream reports no cost; fallback_policy is account when the alias accepts a fallback with a looser data policy.",
 			Parameters:     apicontract.Paging(),
 			ResponseSchema: apicontract.Schema[[]AliasInfo](),
 		},
 		apicontract.Operation{
 			Path: adminBase + "/grants", ID: "listGatewayGrants",
 			Summary:        "List the grants",
-			Description:    adminOnly + "Stored grants and the host's static grants (static: true, read-only), by identity.",
+			Description:    adminOnly + "Stored grants and the host's static grants (static: true, read-only), by identity. A static grant carries the budget the host gave it, if any.",
 			Parameters:     apicontract.Paging(),
 			ResponseSchema: apicontract.Schema[[]GrantInfo](),
 		},
