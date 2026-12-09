@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"sort"
@@ -33,6 +34,10 @@ const (
 
 	// aiUsageMaxSessions caps the answer of AIUsageStore.Sessions.
 	aiUsageMaxSessions = 200
+
+	// aiUsageBlockCacheSize is the store's block cache (Badger's default
+	// is 256 MiB).
+	aiUsageBlockCacheSize = 16 << 20
 )
 
 // AI usage summary groupings.
@@ -141,6 +146,13 @@ type AIUsageStore struct {
 	// drops what arrives under their names over NATS.
 	reservedMu sync.RWMutex
 	reserved   map[string]bool
+
+	// index is the run counts and the summary's hourly totals
+	// (ai_usage_index.go), under mu; a fill started at the open adds the
+	// records already stored.
+	index      usageIndex
+	cancelFill context.CancelFunc
+	fillDone   chan struct{}
 }
 
 var _ usage.Local = (*AIUsageStore)(nil)
@@ -157,6 +169,10 @@ func NewAIUsageStore(location string, retention time.Duration, l *logger.Logger)
 		Component:   "ai_usage_store",
 		// What a backup holds is synced at each commit.
 		SyncWrites: true,
+		// The reads walk the records in key order and read few twice: a
+		// small block cache keeps a walk of a large store from filling
+		// the heap.
+		BlockCacheSize: aiUsageBlockCacheSize,
 	})
 	if err != nil {
 		return nil, err
@@ -171,6 +187,7 @@ func NewAIUsageStore(location string, retention time.Duration, l *logger.Logger)
 		now:       time.Now,
 		gate:      newCollectGate(usageCollectLimits),
 		reserved:  map[string]bool{},
+		index:     newUsageIndex(),
 	}
 	removed, err := s.removeRowsAhead()
 	if err != nil {
@@ -185,7 +202,22 @@ func NewAIUsageStore(location string, retention time.Duration, l *logger.Logger)
 	if l != nil {
 		l.InfoE().Int("removed", removed).Int("counted", counted).Msg("ai usage store opened")
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancelFill, s.fillDone = cancel, make(chan struct{})
+	go func() {
+		defer close(s.fillDone)
+		s.fillIndex(ctx)
+	}()
 	return s, nil
+}
+
+// Close stops the fill of the index and closes the store.
+func (s *AIUsageStore) Close() error {
+	if s.cancelFill != nil {
+		s.cancelFill()
+		<-s.fillDone
+	}
+	return s.Store.Close()
 }
 
 // removeRowsAhead deletes the instance rows whose last seen or heartbeat
@@ -297,6 +329,7 @@ func (s *AIUsageStore) PutRecord(r usage.Record) error {
 	if err := s.Store.PutOneWithTTL(key, r, s.retention); err != nil {
 		return err
 	}
+	s.indexStored(r, s.now().Add(s.retention).Unix())
 	if !ok {
 		row = aiInstanceRow{
 			AIInstanceSummary: AIInstanceSummary{ID: id, Instance: r.Instance, Host: r.Host},
@@ -416,9 +449,19 @@ func sinceBound(since time.Time) string {
 }
 
 // walkRecords calls fn with the stored form of every record whose key is
-// at or after from, oldest first, or newest first with reverse, until fn
-// answers stop or an error. Each value is valid only during the call.
-func (s *AIUsageStore) walkRecords(from string, reverse bool, fn func(val []byte) (stop bool, err error)) error {
+// at or after from and, unless until is "", before until, oldest first,
+// until fn answers stop or an error. Each value is valid only during the
+// call.
+func (s *AIUsageStore) walkRecords(from, until string, fn func(val []byte) (stop bool, err error)) error {
+	return s.walk(from, until, false, fn)
+}
+
+// walkNewest is walkRecords newest first, down to from.
+func (s *AIUsageStore) walkNewest(from string, fn func(val []byte) (stop bool, err error)) error {
+	return s.walk(from, "", true, fn)
+}
+
+func (s *AIUsageStore) walk(from, until string, reverse bool, fn func(val []byte) (stop bool, err error)) error {
 	return s.Store.DB.View(func(txn *badger.Txn) error {
 		opts := badger.DefaultIteratorOptions
 		opts.Prefix = []byte(aiUsageRecordPrefix)
@@ -433,6 +476,9 @@ func (s *AIUsageStore) walkRecords(from string, reverse bool, fn func(val []byte
 		for it.Seek(start); it.Valid(); it.Next() {
 			item := it.Item()
 			if reverse && string(item.Key()) < from {
+				return nil
+			}
+			if !reverse && until != "" && string(item.Key()) >= until {
 				return nil
 			}
 			var stop bool
@@ -514,7 +560,7 @@ func (s *AIUsageStore) countOldRowsFromRecords() (int, error) {
 	if len(old) == 0 {
 		return 0, nil
 	}
-	err = s.walkRecords(aiUsageRecordPrefix, false, func(v []byte) (bool, error) {
+	err = s.walkRecords(aiUsageRecordPrefix, "", func(v []byte) (bool, error) {
 		var r usage.Record
 		if json.Unmarshal(v, &r) != nil {
 			return false, nil
@@ -583,7 +629,7 @@ func (s *AIUsageStore) RunsPage(q AIRunQuery) ([]usage.Record, bool, error) {
 	filter := newRunFilter(q)
 	out := make([]usage.Record, 0, min(limit, 64))
 	matched, more := 0, false
-	err := s.walkRecords(aiUsageRecordPrefix, true, func(v []byte) (bool, error) {
+	err := s.walkNewest(aiUsageRecordPrefix, func(v []byte) (bool, error) {
 		if !filter.matches(v) {
 			return false, nil
 		}
@@ -608,16 +654,25 @@ func (s *AIUsageStore) RunsPage(q AIRunQuery) ([]usage.Record, bool, error) {
 	return out, more, nil
 }
 
-// CountRuns counts the records matching q: without a filter by their keys
-// alone, with one by the filter's bytes in each stored record, decoding
-// none.
+// CountRuns counts the records matching q. It answers from the counts the
+// store keeps (ai_usage_index.go), and until their fill at the open has
+// ended, by a walk: without a filter by the keys alone, with one by the
+// filter's bytes in each stored record, decoding none.
 func (s *AIUsageStore) CountRuns(q AIRunQuery) (int, error) {
+	if n, ok := s.countedRuns(q); ok {
+		return n, nil
+	}
+	return s.walkCountRuns(q)
+}
+
+// walkCountRuns counts the records matching q by a walk.
+func (s *AIUsageStore) walkCountRuns(q AIRunQuery) (int, error) {
 	filter := newRunFilter(q)
 	if len(filter) == 0 {
 		return s.countRecordKeys()
 	}
 	n := 0
-	err := s.walkRecords(aiUsageRecordPrefix, false, func(v []byte) (bool, error) {
+	err := s.walkRecords(aiUsageRecordPrefix, "", func(v []byte) (bool, error) {
 		if filter.matches(v) {
 			n++
 		}
@@ -642,49 +697,55 @@ func (s *AIUsageStore) Runs(q AIRunQuery) ([]usage.Record, int, error) {
 
 // Summary totals the records at or after since by group: one field or up
 // to AIUsageMaxGroupFields of them, comma-separated, each at most once
-// (ParseAIUsageGroups). It reads the records from since on. A group's key
-// is its values joined with "|" in the order asked; values maps each field
-// to its value. Groups sort by day ascending when day is the only field,
-// otherwise by runs, most first, then by key. The totals carry the cost of
-// the runs that reported one (usage.cost_micros).
+// (ParseAIUsageGroups). A group's key is its values joined with "|" in the
+// order asked; values maps each field to its value. Groups sort by day
+// ascending when day is the only field, otherwise by runs, most first,
+// then by key. The totals carry the cost of the runs that reported one
+// (usage.cost_micros).
+//
+// The whole hours after since whose records the store still holds come
+// from the index (ai_usage_index.go); the rest, the part of an hour after
+// since and the hours whose records may have begun to expire, from a walk
+// of the records from since on. Until the index is filled, all of it.
 func (s *AIUsageStore) Summary(since time.Time, group string) ([]AIUsageGroup, error) {
 	fields, err := ParseAIUsageGroups(group)
 	if err != nil {
 		return nil, err
 	}
+	groups := map[string]*AIUsageGroup{}
+	fromHour := hourOf(since)
+	if !since.Equal(time.Unix(fromHour*3600, 0)) {
+		fromHour++
+	}
+	fromHour = max(fromHour, s.exactFrom(s.now()))
+	var until time.Time // the walk's end: none without the index
+	untilKey := ""
+	if s.indexedSummary(fromHour, fields, groups) {
+		until = time.Unix(fromHour*3600, 0)
+		var id ulid.ULID
+		if err := id.SetTime(ulid.Timestamp(until.Add(collectAhead))); err == nil {
+			untilKey = aiUsageRecordPrefix + id.String()
+		}
+	}
 	keyOf := make([]func(usage.Record) string, len(fields))
 	for i, f := range fields {
 		keyOf[i] = aiUsageGroupValue[f]
 	}
-	groups := map[string]*AIUsageGroup{}
 	values := make([]string, len(fields))
-	err = s.walkRecords(sinceBound(since), false, func(v []byte) (bool, error) {
+	err = s.walkRecords(sinceBound(since), untilKey, func(v []byte) (bool, error) {
 		var r usage.Record
 		if err := json.Unmarshal(v, &r); err != nil {
 			return false, err
 		}
-		if r.At.Before(since) {
+		if r.At.Before(since) || (!until.IsZero() && !r.At.Before(until)) {
 			return false, nil
 		}
 		for i, f := range keyOf {
 			values[i] = f(r)
 		}
-		k := strings.Join(values, "|")
-		g := groups[k]
-		if g == nil {
-			g = &AIUsageGroup{Key: k, Values: make(map[string]string, len(fields)), FirstAt: r.At, LastAt: r.At}
-			for i, f := range fields {
-				g.Values[f] = values[i]
-			}
-			groups[k] = g
-		}
-		g.Totals.Add(r)
-		if r.At.Before(g.FirstAt) {
-			g.FirstAt = r.At
-		}
-		if r.At.After(g.LastAt) {
-			g.LastAt = r.At
-		}
+		var t usage.Totals
+		t.Add(r)
+		addGroup(groups, fields, values, t, r.At, r.At)
 		return false, nil
 	})
 	if err != nil {
@@ -702,6 +763,27 @@ func (s *AIUsageStore) Summary(since time.Time, group string) ([]AIUsageGroup, e
 		return out[i].Key < out[j].Key
 	})
 	return out, nil
+}
+
+// addGroup adds totals of records from first to last to the group of the
+// given values of fields.
+func addGroup(groups map[string]*AIUsageGroup, fields, values []string, t usage.Totals, first, last time.Time) {
+	k := strings.Join(values, "|")
+	g := groups[k]
+	if g == nil {
+		g = &AIUsageGroup{Key: k, Values: make(map[string]string, len(fields)), FirstAt: first, LastAt: last}
+		for i, f := range fields {
+			g.Values[f] = values[i]
+		}
+		groups[k] = g
+	}
+	mergeTotals(&g.Totals, t)
+	if first.Before(g.FirstAt) {
+		g.FirstAt = first
+	}
+	if last.After(g.LastAt) {
+		g.LastAt = last
+	}
 }
 
 // AISessionSpend is what one client session spent through the model
@@ -749,7 +831,7 @@ func (s *AIUsageStore) Sessions(q AISessionQuery) ([]AISessionSpend, error) {
 		agents  map[string]bool
 	}
 	sessions := map[key]*acc{}
-	err := s.walkRecords(sinceBound(q.Since), false, func(v []byte) (bool, error) {
+	err := s.walkRecords(sinceBound(q.Since), "", func(v []byte) (bool, error) {
 		var r usage.Record
 		if err := json.Unmarshal(v, &r); err != nil {
 			return false, err

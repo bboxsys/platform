@@ -1,0 +1,282 @@
+package admin
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/bboxsys/platform/ai/usage"
+	"github.com/dgraph-io/badger/v4"
+)
+
+// The store keeps two indexes of its records in memory, so that the reads
+// the console makes on every open do not decode every record: the run
+// counts (ai_usage_count.go), and the totals of the summary per UTC hour
+// of the records' time and per combination of the summary's fields. One
+// walk at the open fills both, off the lock, while PutRecord adds to them;
+// until it ends, the reads walk the records.
+
+// usageCombo is a record's value of every summary field but day, which
+// comes from the hour.
+type usageCombo struct {
+	instance, model, account, identity, alias, operation, provider, sender string
+}
+
+func comboOf(r usage.Record) usageCombo {
+	return usageCombo{
+		instance:  aiUsageGroupValue[AIUsageGroupInstance](r),
+		model:     r.Model,
+		account:   aiUsageGroupValue[AIUsageGroupAccount](r),
+		identity:  aiUsageGroupValue[AIUsageGroupIdentity](r),
+		alias:     r.Alias,
+		operation: r.Operation,
+		provider:  r.Provider,
+		sender:    r.Sender,
+	}
+}
+
+// field is c's value of a summary field; day is the hour's date.
+func (c usageCombo) field(f string, hour int64) string {
+	switch f {
+	case AIUsageGroupInstance:
+		return c.instance
+	case AIUsageGroupModel:
+		return c.model
+	case AIUsageGroupAccount:
+		return c.account
+	case AIUsageGroupDay:
+		return time.Unix(hour*3600, 0).UTC().Format("2006-01-02")
+	case AIUsageGroupIdentity:
+		return c.identity
+	case AIUsageGroupAlias:
+		return c.alias
+	case AIUsageGroupOperation:
+		return c.operation
+	case AIUsageGroupProvider:
+		return c.provider
+	case AIUsageGroupSender:
+		return c.sender
+	}
+	return ""
+}
+
+// usageAgg is the totals of the records of one hour and combination.
+type usageAgg struct {
+	totals      usage.Totals
+	first, last time.Time
+}
+
+// usageHours is the summary's index: per hour (Unix seconds / 3600 of a
+// record's time), per combination. Its methods need AIUsageStore.mu.
+type usageHours struct {
+	hours map[int64]map[usageCombo]*usageAgg
+	// intern keeps one copy of each string the combinations hold.
+	intern map[string]string
+}
+
+func newUsageHours() *usageHours {
+	return &usageHours{hours: map[int64]map[usageCombo]*usageAgg{}, intern: map[string]string{}}
+}
+
+func (h *usageHours) str(s string) string {
+	if v, ok := h.intern[s]; ok {
+		return v
+	}
+	h.intern[s] = s
+	return s
+}
+
+func hourOf(t time.Time) int64 {
+	u := t.Unix()
+	if u < 0 && u%3600 != 0 {
+		return u/3600 - 1
+	}
+	return u / 3600
+}
+
+// add counts r.
+func (h *usageHours) add(r usage.Record) {
+	c := comboOf(r)
+	c = usageCombo{h.str(c.instance), h.str(c.model), h.str(c.account), h.str(c.identity),
+		h.str(c.alias), h.str(c.operation), h.str(c.provider), h.str(c.sender)}
+	hr := hourOf(r.At)
+	m := h.hours[hr]
+	if m == nil {
+		m = map[usageCombo]*usageAgg{}
+		h.hours[hr] = m
+	}
+	a := m[c]
+	if a == nil {
+		a = &usageAgg{first: r.At, last: r.At}
+		m[c] = a
+	}
+	a.totals.Add(r)
+	if r.At.Before(a.first) {
+		a.first = r.At
+	}
+	if r.At.After(a.last) {
+		a.last = r.At
+	}
+}
+
+// merge adds o to h.
+func (h *usageHours) merge(o *usageHours) {
+	for hr, m := range o.hours {
+		for c, a := range m {
+			c = usageCombo{h.str(c.instance), h.str(c.model), h.str(c.account), h.str(c.identity),
+				h.str(c.alias), h.str(c.operation), h.str(c.provider), h.str(c.sender)}
+			hm := h.hours[hr]
+			if hm == nil {
+				hm = map[usageCombo]*usageAgg{}
+				h.hours[hr] = hm
+			}
+			if b := hm[c]; b != nil {
+				mergeTotals(&b.totals, a.totals)
+				if a.first.Before(b.first) {
+					b.first = a.first
+				}
+				if a.last.After(b.last) {
+					b.last = a.last
+				}
+			} else {
+				cp := *a
+				hm[c] = &cp
+			}
+		}
+	}
+}
+
+// mergeTotals adds o to t.
+func mergeTotals(t *usage.Totals, o usage.Totals) {
+	t.Runs += o.Runs
+	t.Turns += o.Turns
+	t.ToolCalls += o.ToolCalls
+	t.Errors += o.Errors
+	t.Usage.Add(o.Usage)
+}
+
+// prune drops the hours before the given one; the reads walk the records
+// there. The interned strings stay.
+func (h *usageHours) prune(before int64) {
+	for hr := range h.hours {
+		if hr < before {
+			delete(h.hours, hr)
+		}
+	}
+}
+
+// usageIndex is the two indexes and the state of their fill, under
+// AIUsageStore.mu.
+type usageIndex struct {
+	counts *runCounts
+	hours  *usageHours
+	// filling is set from the start of the fill's transaction: PutRecord
+	// adds to the indexes from then on. ready is set once the fill has
+	// added what it found.
+	filling, ready bool
+}
+
+func newUsageIndex() usageIndex {
+	return usageIndex{counts: newRunCounts(), hours: newUsageHours()}
+}
+
+// indexStored adds a record PutRecord just stored, with the expiry its TTL
+// gave it; the caller holds s.mu.
+func (s *AIUsageStore) indexStored(r usage.Record, expiresAt int64) {
+	if !s.index.filling && !s.index.ready {
+		return
+	}
+	s.index.counts.add(runCombo{r.Instance, r.Host, r.AccountID, r.Model}, expiryMinute(uint64(max(expiresAt, 1))), 1)
+	s.index.hours.add(r)
+}
+
+// fillIndex fills the indexes with one walk of the stored records, without
+// holding s.mu over it: under s.mu it opens the read transaction and marks
+// the fill, so that every record PutRecord stores from then on is added
+// to the indexes and the walk sees exactly the records stored before. It
+// then adds what it found and marks the indexes ready.
+func (s *AIUsageStore) fillIndex(ctx context.Context) {
+	s.mu.Lock()
+	txn := s.Store.DB.NewTransaction(false)
+	s.index.filling = true
+	s.mu.Unlock()
+	defer txn.Discard()
+
+	counts, hours := newRunCounts(), newUsageHours()
+	opts := badger.DefaultIteratorOptions
+	opts.Prefix = []byte(aiUsageRecordPrefix)
+	it := txn.NewIterator(opts)
+	var err error
+	n := 0
+	for it.Rewind(); it.Valid(); it.Next() {
+		if err = ctx.Err(); err != nil {
+			break
+		}
+		item := it.Item()
+		var r usage.Record
+		if item.Value(func(v []byte) error { return json.Unmarshal(v, &r) }) != nil {
+			continue
+		}
+		counts.add(runCombo{r.Instance, r.Host, r.AccountID, r.Model}, expiryMinute(item.ExpiresAt()), 1)
+		hours.add(r)
+		n++
+	}
+	it.Close()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		s.index = newUsageIndex()
+		return
+	}
+	s.index.counts.merge(counts)
+	s.index.hours.merge(hours)
+	s.index.ready = true
+	if s.log != nil {
+		s.log.InfoE().Int("records", n).Msg("ai usage store: index filled")
+	}
+}
+
+// countedRuns answers q from the counts, and false while they are not
+// ready.
+func (s *AIUsageStore) countedRuns(q AIRunQuery) (int, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.index.ready {
+		return 0, false
+	}
+	s.index.counts.expire(s.now().Unix())
+	return s.index.counts.count(q), true
+}
+
+// exactFrom is the first hour whose records the index holds exactly at
+// now: every record of a later hour is still held, since a record is
+// stored at most collectAhead before its time and kept the retention from
+// then. The records of earlier hours may have expired one by one.
+func (s *AIUsageStore) exactFrom(now time.Time) int64 {
+	return hourOf(now.Add(-s.retention).Add(collectAhead+time.Second)) + 1
+}
+
+// indexedSummary adds to groups the index's totals of the hours from the
+// given one on; false while the index is not ready.
+func (s *AIUsageStore) indexedSummary(fromHour int64, fields []string, groups map[string]*AIUsageGroup) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.index.ready {
+		return false
+	}
+	s.index.hours.prune(s.exactFrom(s.now()) - 1)
+	values := make([]string, len(fields))
+	for hr, m := range s.index.hours.hours {
+		if hr < fromHour {
+			continue
+		}
+		for c, a := range m {
+			for i, f := range fields {
+				values[i] = c.field(f, hr)
+			}
+			addGroup(groups, fields, values, a.totals, a.first, a.last)
+		}
+	}
+	return true
+}
