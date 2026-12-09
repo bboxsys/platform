@@ -50,12 +50,22 @@ type HandlerOptions struct {
 	// Auth decides which accounts' tokens are accepted when a session is
 	// established. Required unless Validate is set.
 	Auth TrustedAccounts
-	// Users fills Identity.Roles for Authorize. A NATS user JWT carries no
-	// roles, so without a lookup Roles is empty and Authorize can only
-	// decide by account and user. Optional.
+	// Users is the identity lookup. It fills Identity.Roles for Authorize
+	// (a NATS user JWT carries no roles, so without a lookup Roles is empty
+	// and Authorize can only decide by account and user), and it makes the
+	// documentation follow a revocation as the platform's bearer check
+	// does: the default Validate refuses a token without an expiry, one
+	// whose identity is not on record and one issued before the
+	// identity's TokensValidAfter, and every request ends a session whose
+	// identity is gone or whose TokensValidAfter is later than the
+	// session's start (Identity.IssuedAt), whatever Validate is. An
+	// *admin.Store, or the IdentityLookup a product's admin/client.Auth
+	// asks, is one. Optional, and recommended: without it a session lasts
+	// until it expires.
 	Users UserLookup
 	// Validate replaces the default bearer validation (signature, trusted
-	// issuer, lifetime, and the account header when present). Optional.
+	// issuer, lifetime, the account header when present, and with Users
+	// the identity's record). Optional.
 	Validate func(r *http.Request, token string) (*Identity, error)
 	// Authorize decides whether an authenticated identity may read the
 	// site; nil admits every user of a trusted account. It runs when the
@@ -150,13 +160,39 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.serveFile(w, r, rel)
 }
 
-// session returns the request's live identity, or nil.
+// session returns the request's live identity, or nil. With Users, a
+// session whose identity is no longer on record, or was revoked after the
+// session's start, is ended here.
 func (h *handler) session(r *http.Request) *Identity {
 	c, err := r.Cookie(h.opts.CookieName)
 	if err != nil {
 		return nil
 	}
-	return h.sessions.get(c.Value)
+	id := h.sessions.get(c.Value)
+	if id == nil || h.opts.Users == nil {
+		return id
+	}
+	if _, reason := h.lookup(id.AccountID, id.UserID, id.IssuedAt.Unix()); reason != "" {
+		h.sessions.remove(c.Value)
+		h.log.InfoE().Str("subject", id.UserID).Str("reason", reason).Msg("docsite: session ended")
+		return nil
+	}
+	return id
+}
+
+// lookup finds the identity through Users and says why a token or a
+// session of it issued at issuedAt (Unix seconds) no longer stands: the
+// identity is not on record, or its TokensValidAfter is later. The reason
+// is empty when it stands.
+func (h *handler) lookup(accountID, publicKey string, issuedAt int64) (*user.User, string) {
+	u, err := h.opts.Users.GetUserByPublicKey(accountID, publicKey)
+	if err != nil || u == nil || u.PublicKey == "" || u.PublicKey != publicKey {
+		return nil, "no identity on record"
+	}
+	if issuedAt < u.TokensValidAfter {
+		return nil, "issued before the identity's sessions were revoked"
+	}
+	return u, ""
 }
 
 // denied answers a request without a usable session: a page request is
@@ -213,6 +249,9 @@ func (h *handler) serveSession(w http.ResponseWriter, r *http.Request) {
 		if id.Expires.IsZero() || id.Expires.After(now.Add(h.opts.MaxAge)) {
 			id.Expires = now.Add(h.opts.MaxAge)
 		}
+		if id.IssuedAt.IsZero() {
+			id.IssuedAt = now
+		}
 		key, err := h.sessions.add(id)
 		if err != nil {
 			http.Error(w, "session unavailable", http.StatusInternalServerError)
@@ -250,7 +289,10 @@ func (h *handler) serveSession(w http.ResponseWriter, r *http.Request) {
 
 // validate is the default bearer check: the token's signature and
 // lifetime (user.ValidateUserToken), an issuer among the trusted
-// accounts, and the account header, when sent, matching that issuer.
+// accounts, and the account header, when sent, matching that issuer. With
+// Users, as admin/client.Auth's bearer check: the token has an expiry, its
+// subject is an identity of the account on record, and it was not issued
+// before that identity's TokensValidAfter.
 func (h *handler) validate(r *http.Request, token string) (*Identity, error) {
 	claims, err := user.DecodeUserClaims(token)
 	if err != nil {
@@ -267,14 +309,17 @@ func (h *handler) validate(r *http.Request, token string) (*Identity, error) {
 	if err != nil {
 		return nil, err
 	}
-	id := &Identity{AccountID: issuer, UserID: claims.Subject}
+	id := &Identity{AccountID: issuer, UserID: claims.Subject, IssuedAt: time.Unix(claims.IssuedAt, 0)}
 	if claims.Expires > 0 {
 		id.Expires = time.Unix(claims.Expires, 0)
 	}
 	if h.opts.Users != nil {
-		u, err := h.opts.Users.GetUserByPublicKey(issuer, claims.Subject)
-		if err != nil {
-			return nil, fmt.Errorf("user %s: %w", claims.Subject, err)
+		if claims.Expires == 0 {
+			return nil, fmt.Errorf("user %s: the token has no expiry", claims.Subject)
+		}
+		u, reason := h.lookup(issuer, claims.Subject, claims.IssuedAt)
+		if reason != "" {
+			return nil, fmt.Errorf("user %s: %s", claims.Subject, reason)
 		}
 		id.Roles = append([]string(nil), u.Roles...)
 	}
