@@ -160,11 +160,12 @@ func NewServer(options *ServerOptions) (*Server, error) {
 	errorLog := log.New(&tlsErrorFilter{output: log.Writer()}, "", log.LstdFlags)
 
 	server.Srv = &http.Server{
-		Addr:           server.ServerOptions.GetConnectionString(),
-		Handler:        server.addMiddlewareHandlers(),
-		TLSConfig:      tlsConfig,
-		ErrorLog:       errorLog,
-		MaxHeaderBytes: MaxHeaderBytes,
+		Addr:              server.ServerOptions.GetConnectionString(),
+		Handler:           server.addMiddlewareHandlers(),
+		TLSConfig:         tlsConfig,
+		ErrorLog:          errorLog,
+		MaxHeaderBytes:    MaxHeaderBytes,
+		ReadHeaderTimeout: ReadHeaderTimeout,
 	}
 	return &server, nil
 }

@@ -2,12 +2,15 @@ package server
 
 import (
 	"crypto/tls"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 func TestEndpointOrigins(t *testing.T) {
@@ -151,5 +154,51 @@ func TestServerAPIHeadersAndHeaderLimit(t *testing.T) {
 	big := http.Header{"X-Big": []string{strings.Repeat("a", MaxHeaderBytes+8192)}}
 	if resp := get("/api/v1/thing", big); resp.StatusCode != http.StatusRequestHeaderFieldsTooLarge {
 		t.Fatalf("a header over the limit: %d", resp.StatusCode)
+	}
+}
+
+// TestReadHeaderTimeout: a NewServer closes a connection whose header block
+// does not complete within ReadHeaderTimeout, 10 s.
+func TestReadHeaderTimeout(t *testing.T) {
+	dir := t.TempDir()
+	certFile, keyFile := filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
+	certPEM, keyPEM := namedPair(t, "headers")
+	writePairFiles(t, certFile, keyFile, certPEM, keyPEM)
+	s, err := NewServer(fileOptions(certFile, keyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Srv.ReadHeaderTimeout != 10*time.Second {
+		t.Fatalf("ReadHeaderTimeout = %s", s.Srv.ReadHeaderTimeout)
+	}
+	s.Router.HandleFunc("/api/v1/thing", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{}`)) })
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go s.Srv.ServeTLS(l, "", "")
+	t.Cleanup(func() { s.Srv.Close() })
+
+	conn, err := tls.Dial("tcp", l.Addr().String(), &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	start := time.Now()
+	if _, err := conn.Write([]byte("GET /api/v1/thing HTTP/1.1\r\nHost: headers\r\nX-Slow: ")); err != nil {
+		t.Fatal(err)
+	}
+	conn.SetReadDeadline(time.Now().Add(20 * time.Second))
+	n, err := conn.Read(make([]byte, 1024))
+	waited := time.Since(start)
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		t.Fatalf("the connection was still open after %s", waited)
+	}
+	if err == nil {
+		t.Fatalf("answered %d bytes to an unfinished header block", n)
+	}
+	if waited < 9*time.Second || waited > 12*time.Second {
+		t.Fatalf("closed after %s", waited)
 	}
 }
