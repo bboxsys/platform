@@ -12,6 +12,10 @@
 // A queue relay (package queue is one) subscribes to every request,
 // records it, and republishes it with Enqueue. A producer that does not need
 // that bookkeeping can call Enqueue itself and skip the relay.
+//
+// Deprecated: core NATS loses a job no worker hears and never retries it.
+// Use package jobs, its JetStream form; this package goes one release
+// after jobs ships.
 package job
 
 import (

@@ -13,6 +13,10 @@
 // REST surface for submitting jobs and reading their status. Products that
 // want the bookkeeping run one QueueServer per deployment; products that do
 // not can call Job.Enqueue directly and skip this package.
+//
+// Deprecated: core NATS loses a job no worker hears and never retries it.
+// Use package jobs, its JetStream form; this package goes one release
+// after jobs ships.
 package queue
 
 import (

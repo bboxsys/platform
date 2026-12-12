@@ -262,6 +262,11 @@ wiring a new service or changing any exported surface.
   forwards requests to the workers, and serves `GET/POST /api/v1/queue`.
   All three stay product-free. Tests run against an embedded NATS server
   via `messenger.NewClientFromConn`.
+- `jobs/` is the job bus on JetStream (`docs/DEVELOPER.md` 9.1): records in
+  the KV bucket `JOBS`, runs on the work-queue stream `JOBS`, approvals as
+  `awaiting_approval`; `job/`, `worker/` and `queue/` are deprecated by it.
+  A record and a log line never hold a payload, a result, a summary or an
+  error's text.
 - `workqueue/` is the durable form on a JetStream work-queue stream:
   `New` (idempotent stream setup), `Publish` with a message id that
   JetStream deduplicates, `Consume` (ack, backoff, `Permanent`, max

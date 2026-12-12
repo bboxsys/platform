@@ -1547,6 +1547,35 @@ r.Stop()
 
 ---
 
+### 9.1 Package jobs (the JetStream form)
+
+`job`, `worker` and `queue` are deprecated. `jobs` keeps a record of every
+job in the KV bucket `JOBS` (key `j.{id}`, its latest revision alone, 30
+days after the last change) and runs jobs from the work-queue stream `JOBS`
+(`jobs.run.{kind}`, package `workqueue`): durable, retried with backoff,
+cancellable (`jobs.cancel.{id}`), with progress, a timeout per attempt and
+a deadline. A kind with `Approval` waits in `awaiting_approval` until
+`Decide`; every change is a compare-and-set on the record's revision. An
+`Inline` kind is run by the process that submitted it (`Start`, `Finish`;
+`Expire` when that process is gone); a `Redact` kind's payload is cleared
+when the job ends; `Wait` follows a record until a condition holds. The
+record never holds an error's text: a failure keeps an HTTP-like `Code`
+(`jobs.Fail`). Brian's contract is its `docs/a1-contract.md`.
+
+```go
+svc, _ := jobs.New(ctx, nc, jobs.Config{Logger: l})
+svc.Register(jobs.Kind{Name: "media.thumbnail", Timeout: time.Minute, Describe: describe})
+w, _ := svc.Work(ctx, "media.thumbnail", jobs.WorkerConfig{Concurrency: 2},
+    func(ctx context.Context, j *jobs.Job) (json.RawMessage, error) {
+        j.Progress(50, "half way")
+        return json.RawMessage(`{"ok":true}`), nil
+    })
+rec, _ := svc.Submit(ctx, jobs.Request{Kind: "media.thumbnail", Payload: p, Requester: who, Key: idem})
+svc.Decide(ctx, id, jobs.Decision{Approved: true, By: who, Via: "console"})
+svc.Cancel(ctx, id, who)
+page, _ := svc.List(ctx, jobs.Filter{States: []jobs.State{jobs.StateAwaitingApproval}})
+```
+
 ## 10. PKI and Let's Encrypt
 
 `pki`: `NewCA(name, org)` (10-year self-signed root),

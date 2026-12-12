@@ -15,6 +15,10 @@
 //
 // Run reports started, then complete or error, on job.status.{id}. Subscribe
 // is the raw form for handlers that report their own status.
+//
+// Deprecated: core NATS loses a job no worker hears and never retries it.
+// Use package jobs, its JetStream form; this package goes one release
+// after jobs ships.
 package worker
 
 import (
