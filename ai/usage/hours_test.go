@@ -261,7 +261,9 @@ func TestRecorderWritesCountInTheStoresKeys(t *testing.T) {
 // Retention after the hour ends.
 func TestRecorderHourTotalsExpireWithTheirRecords(t *testing.T) {
 	s := newStore(t)
-	at := time.Date(2026, 12, 8, 10, 30, 0, 0, time.UTC)
+	// The current hour: a fixed date expires its key once the date is two
+	// days past, and Badger then answers that the key is not found.
+	at := time.Now().UTC().Truncate(time.Hour).Add(30 * time.Minute)
 	r, err := NewRecorder(RecorderOptions{Instance: "svc", Store: s, Local: &fakeLocal{}, Retention: 48 * time.Hour})
 	if err != nil {
 		t.Fatal(err)
@@ -274,7 +276,7 @@ func TestRecorderHourTotalsExpireWithTheirRecords(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if want := uint64(time.Date(2026, 12, 10, 11, 0, 0, 0, time.UTC).Unix()); item.ExpiresAt() != want {
+		if want := uint64(at.Truncate(time.Hour).Add(time.Hour + 48*time.Hour).Unix()); item.ExpiresAt() != want {
 			t.Errorf("the hour's totals expire at %d, want %d", item.ExpiresAt(), want)
 		}
 		return nil
