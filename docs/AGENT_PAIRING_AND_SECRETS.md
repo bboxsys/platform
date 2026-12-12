@@ -401,6 +401,41 @@ func (e *Env) Report(v any)
   the status file until the agent stops; `status` prints it indented
   under a `product` heading.
 
+### Several agents in one run (v0.44.0)
+
+One `run` serves the configuration directory's own agent and one more
+per folder of `{config dir}/agents/` (`agent.MembersDirName`), each named
+by its folder (a DNS label, `agent.ValidMemberName`). A member is an
+agent of its own: its pairing in `{folder}/{name}.json`, its JWT and
+renewal, its connection and transports, its secrets in
+`{folder}/secrets`, its `status.json`, and a logger of its own whose
+lines carry `agent` and are published under the member's key. Each runs
+in a goroutine of the process; a member that stops (a panic included)
+starts again after 30 s, and the others keep running. The host's own
+duties stay with the directory's agent: the PF plan and the
+process-wide loggers of `host` and `supervisor` (`host.Agent.StartMember`).
+
+`run` reads the folder at start, on its events and every 10 s:
+
+- A folder with a configuration file is started; one whose
+  configuration file or folder is gone is stopped.
+- A folder with a `pair-token` file (`agent.PairTokenFileName`, a
+  regular file readable by its owner alone) is paired with that token
+  first, then started; a running member is stopped before. A token the
+  admin refused, or a file others can read, is removed; one that could
+  not be sent stays for the next read. `pair.json`
+  (`agent.PairResultFileName`) records `outcome` (`paired`, `refused`,
+  `failed`), the admin's `status` and `at`, never the token.
+- A directory that is not paired runs its members alone; without a
+  members folder `run` is what it was.
+
+Whoever may write the members folder may give this host a new agent:
+keep it the agent user's alone (mode 0700). `--agent NAME` makes any
+command act on a member (`brian-agent --agent NAME status`, `pair`,
+`secret get`), and `Env.ConfigDir` and `Env.Member` tell the product's
+`Run` which agent it runs for. `agent.Members(dir)` lists the members.
+`run --signin kubernetes` serves no members.
+
 ### Schedules
 
 Package `schedule`: `Parse(spec string, loc *time.Location)

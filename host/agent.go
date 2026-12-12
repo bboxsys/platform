@@ -163,6 +163,17 @@ func (a *Agent) StartWith(mc *messenger.Client) {
 	a.Supervisor.Ready = true
 }
 
+// StartMember marks the agent started on mc (nil without NATS) as one of
+// several agents of a process: it attaches none of the process-wide
+// loggers, whose lines belong to the process's own agent.
+func (a *Agent) StartMember(mc *messenger.Client) {
+	agentLogger.InfoE().Str("hostID", a.Config.HostID).Msg("starting member agent")
+	if mc != nil {
+		a.Messenger = mc
+	}
+	a.Supervisor.Ready = true
+}
+
 // connectController opens the NATS connection with the credentials the
 // admin server issued at registration and attaches a log publisher to the
 // agent's loggers, so its events reach the admin server's log store under

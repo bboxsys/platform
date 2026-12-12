@@ -31,6 +31,8 @@ type Env struct {
 	Transport  string          // "nats", "websocket" or "https"
 	NATS       *nats.Conn      // nil over https
 	SecretsDir string          // where the granted secrets are kept
+	ConfigDir  string          // the agent's configuration directory: a member's folder for a member
+	Member     bool            // the agent is a member of the run, not the directory's own
 	Logger     *logger.Logger
 
 	token func() string

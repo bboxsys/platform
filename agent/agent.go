@@ -51,6 +51,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -130,6 +131,12 @@ type app struct {
 	secretsDirFlag string
 	secretsDir     string
 	caFile         string
+	// agentFlag is --agent: act on that agent of the members folder
+	// instead of the configuration directory's own (members.go).
+	agentFlag string
+	// member is the name of the agent this app runs as one of the
+	// members of a run; "" for the configuration directory's own.
+	member string
 
 	// Transport selection and renewal; tests shorten them.
 	attempts    int
@@ -194,6 +201,7 @@ func newCommand(opts Options) (*cobra.Command, *app) {
 	root.PersistentFlags().BoolVar(&a.asService, "as-service", false, "run as a service (use the system-wide config directory)")
 	root.PersistentFlags().StringVar(&a.configDirFlag, "config-dir", "", "directory of the agent configuration and status (default: the product's, else the platform's)")
 	root.PersistentFlags().StringVar(&a.caFile, "ca-file", "", "PEM file of certificate authorities to trust besides the system roots and the configuration's")
+	root.PersistentFlags().StringVar(&a.agentFlag, "agent", "", "act on this agent of the configuration directory's "+MembersDirName+" folder instead of its own")
 
 	root.AddCommand(a.newPairCmd(), a.newRegisterCmd(), a.newRunCmd(), a.newSecretCmd(), a.newStatusCmd(), a.newAPICmd(), a.newServicesCmd())
 	return root, a
@@ -231,16 +239,25 @@ func (a *app) initConfig() error {
 	default:
 		a.configDir = a.c.DefaultConfigDir()
 	}
-	if a.configFile == "" {
-		name := config.DefaultAgentConfigFilename
-		if a.opts.ConfigDir != "" {
-			name = a.opts.Name + ".json"
+	if a.agentFlag != "" {
+		if a.configFile != "" {
+			return errors.New("--agent and --config cannot be used together")
 		}
-		a.configFile = filepath.Join(a.configDir, name)
+		if !ValidMemberName(a.agentFlag) {
+			return errors.New("--agent is a DNS label")
+		}
+		a.configDir = MemberDir(a.configDir, a.agentFlag)
+		a.member = a.agentFlag
+	}
+	if a.configFile == "" {
+		a.configFile = filepath.Join(a.configDir, a.configFileName())
 	}
 	switch {
 	case a.secretsDirFlag != "":
 		a.secretsDir = a.secretsDirFlag
+	case a.member != "":
+		// A member's secrets are its own, whatever the product's default.
+		a.secretsDir = filepath.Join(a.configDir, "secrets")
 	case a.opts.SecretsDir != "":
 		a.secretsDir = a.opts.SecretsDir
 	default:
@@ -258,6 +275,16 @@ func (a *app) initConfig() error {
 	}
 	a.l.DebugE().Str("configFile", a.configFile).Str("secretsDir", a.secretsDir).Msg("using config file")
 	return nil
+}
+
+// configFileName is the name of the agent configuration file in a
+// configuration directory: {Name}.json when the product names its own
+// directory, else the platform's.
+func (a *app) configFileName() string {
+	if a.opts.ConfigDir != "" {
+		return a.opts.Name + ".json"
+	}
+	return config.DefaultAgentConfigFilename
 }
 
 func dirOf(path string) string { return filepath.Dir(cleanPath(path)) }

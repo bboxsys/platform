@@ -11,6 +11,7 @@ import (
 
 	"github.com/bboxsys/platform/agent/secrets"
 	"github.com/bboxsys/platform/host"
+	"github.com/bboxsys/platform/messenger"
 	"github.com/bboxsys/platform/user"
 	"github.com/fsnotify/fsnotify"
 	"github.com/nats-io/nats.go"
@@ -58,7 +59,7 @@ every granted secret, its status says ready (status --check).`,
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
-			return a.run(ctx, s)
+			return a.runAll(ctx, s)
 		},
 	}
 	cmd.Flags().StringVar(&s.signIn, "signin", "", "sign in instead of reading a paired configuration: kubernetes")
@@ -149,13 +150,19 @@ func (a *app) serve(ctx context.Context, s *session, l *link, changed <-chan str
 		return outcomeStop, nil, 0
 	}
 	agent.SetConfigLocation(a.configFile)
-	agent.ApplyPfConfigs()
 	onNATS := l != nil && l.mc != nil
+	var mc *messenger.Client
 	if onNATS {
-		agent.StartWith(l.mc)
+		mc = l.mc
 		a.l.AttachPublisher(l.mc, host.LogService, host.LogPublishMaxPerSec)
+	}
+	if a.member != "" {
+		// A member leaves the host's duties (the PF plan, the
+		// process-wide loggers) to the directory's own agent.
+		agent.StartMember(mc)
 	} else {
-		agent.StartWith(nil)
+		agent.ApplyPfConfigs()
+		agent.StartWith(mc)
 	}
 
 	sctx, cancel := context.WithCancel(ctx)

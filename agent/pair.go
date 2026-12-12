@@ -112,7 +112,7 @@ func (a *app) pair(ctx context.Context, out io.Writer, token string) error {
 		if e.Error == "" {
 			e.Error = http.StatusText(resp.StatusCode)
 		}
-		return fmt.Errorf("pairing refused: %d %s", resp.StatusCode, e.Error)
+		return &pairRefusedError{status: resp.StatusCode, reason: e.Error}
 	}
 	var cfg host.AgentConfig
 	if err := json.Unmarshal(data, &cfg); err != nil || cfg.JWT == "" || cfg.Seed == "" {
@@ -124,6 +124,16 @@ func (a *app) pair(ctx context.Context, out io.Writer, token string) error {
 	a.l.InfoE().Str("path", a.configFile).Str("name", cfg.Name).Msg("paired; agent configuration saved")
 	fmt.Fprintf(out, "paired as %s in account %s; configuration in %s\n", orDash(cfg.Name), cfg.AccountID, a.configFile)
 	return nil
+}
+
+// pairRefusedError is the admin's refusal of a pairing token.
+type pairRefusedError struct {
+	status int
+	reason string
+}
+
+func (e *pairRefusedError) Error() string {
+	return fmt.Sprintf("pairing refused: %d %s", e.status, e.reason)
 }
 
 func orDash(s string) string {

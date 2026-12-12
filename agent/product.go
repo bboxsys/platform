@@ -249,6 +249,8 @@ func (p *product) env(config json.RawMessage, version string) *Env {
 		Version:    version,
 		Transport:  l.kind,
 		SecretsDir: a.secretsDir,
+		ConfigDir:  a.configDir,
+		Member:     a.member != "",
 		Logger:     a.l,
 		token:      s.token,
 		httpsClient: func() (*http.Client, error) {
