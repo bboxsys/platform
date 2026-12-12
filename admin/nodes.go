@@ -927,15 +927,19 @@ func (adminServer *AdminServer) pairNode(h *nodeHub, rec nodePairingRecord, host
 	}, replaced, nil
 }
 
-// nodeUserClaims are a node user's claims: publish node.{name}.status
-// only, receive nothing but the leaf protocol's loop detection, and only
-// over a leaf link (plain or WebSocket).
+// nodeUserClaims are a node user's claims: publish its status, its events
+// and the answers of its calls (node.{name}.status, node.{name}.event.>,
+// node.{name}.reply.>), receive its calls (node.{name}.call.>) and the
+// leaf protocol's loop detection, and only over a leaf link (plain or
+// WebSocket). Every subject names the node: no node hears another's
+// calls or speaks as another (docs/NODES.md, section 7).
 func nodeUserClaims(name, publicKey string, expires time.Time) *jwt.UserClaims {
 	claims := jwt.NewUserClaims(publicKey)
 	claims.Name = "node " + name
 	claims.Expires = expires.Unix()
-	claims.Pub.Allow.Add(nodeSubject(name))
+	claims.Pub.Allow.Add(nodeSubject(name), "node."+name+".event.>", "node."+name+".reply.>")
 	claims.Sub.Allow.Add(nodeLeafSubscribe...)
+	claims.Sub.Allow.Add("node." + name + ".call.>")
 	claims.AllowedConnectionTypes.Add(jwt.ConnectionTypeLeafnode, jwt.ConnectionTypeLeafnodeWS)
 	return claims
 }

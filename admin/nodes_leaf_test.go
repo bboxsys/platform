@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -144,6 +145,64 @@ func TestNodeLeafLink(t *testing.T) {
 		}
 		assert.NotEqual(t, "other.subject", m.Subject, "the node's other.subject reached the hub")
 		assert.NotEqual(t, "node.edge-2.status", m.Subject, "the node published as another node")
+	}
+	assert.Equal(t, 1, hub.NumLeafNodes(), "the link stays up")
+
+	// Calls and events (section 7): the hub's call to this node reaches it
+	// and its answer comes back; a call to another node does not reach
+	// it; the node's events reach the hub, and it cannot publish as
+	// another node, nor send calls.
+	served, err := node.Serve(local, "edge-1", 2*time.Second, func(_ context.Context, op string, body []byte) node.Answer {
+		return node.Answer{Status: 200, Body: json.RawMessage(`{"op":"` + op + `","got":` + string(body) + `}`)}
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = served.Unsubscribe() })
+	require.NoError(t, local.Flush())
+	var answer node.Answer
+	require.Eventually(t, func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		a, err := node.Call(ctx, nodesConn, "edge-1", "items.list", map[string]int{"n": 1})
+		answer = a
+		return err == nil
+	}, 5*time.Second, 50*time.Millisecond, "a call reaches the node and its answer the hub")
+	assert.Equal(t, 200, answer.Status)
+	assert.JSONEq(t, `{"op":"items.list","got":{"n":1}}`, string(answer.Body))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	_, err = node.Call(ctx, nodesConn, "edge-2", "items.list", nil)
+	cancel()
+	assert.ErrorIs(t, err, node.ErrNoAnswer, "a call to another node is answered by this one")
+
+	for len(fromHub) > 0 {
+		<-fromHub
+	}
+	for len(everything) > 0 {
+		<-everything
+	}
+	require.NoError(t, nodesConn.Publish(node.CallSubject("edge-2", "items.list"), []byte("y")))
+	require.NoError(t, nodesConn.Flush())
+	require.NoError(t, local.Publish(node.EventSubject("edge-1", "triage"), []byte("e1")))
+	require.NoError(t, local.Publish(node.EventSubject("edge-2", "triage"), []byte("e2")))
+	require.NoError(t, local.Publish(node.ReplySubject("edge-2", "abc"), []byte("r2")))
+	require.NoError(t, local.Publish(node.CallSubject("edge-1", "items.list"), []byte("c1")))
+	require.NoError(t, local.Flush())
+	time.Sleep(300 * time.Millisecond)
+	gotEvent := false
+	for len(everything) > 0 {
+		m := <-everything
+		switch string(m.Data) {
+		case "e1":
+			gotEvent = true
+			assert.Equal(t, node.EventSubject("edge-1", "triage"), m.Subject)
+		case "e2", "r2", "c1":
+			t.Errorf("the node's %s reached the hub", m.Subject)
+		}
+	}
+	assert.True(t, gotEvent, "the node's event did not reach the hub")
+	for len(fromHub) > 0 {
+		m := <-fromHub
+		assert.NotEqual(t, "y", string(m.Data), "a call to another node reached this node")
 	}
 	assert.Equal(t, 1, hub.NumLeafNodes(), "the link stays up")
 

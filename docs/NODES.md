@@ -188,12 +188,14 @@ The pairing answer is issued as an agent's is. The admin makes the node's
 user key pair (the seed is answered once and not stored) and signs its JWT
 with the `nodes` account, for one year (`NodeJWTLifetime`), with:
 
-- publish allow `node.{name}.status`, nothing else;
-- subscribe allow `$LDS.>`, nothing else. On the hub a leaf user's
-  subscribe permissions are what the hub may send to the node. An empty
-  allow list would mean everything, and any subscribe deny (even
-  `Deny [">"]`) silences the link, so "nothing" is written as the leaf
-  protocol's loop-detection subject alone;
+- publish allow `node.{name}.status`, `node.{name}.event.>` and
+  `node.{name}.reply.>` (section 7), nothing else;
+- subscribe allow `$LDS.>` and `node.{name}.call.>` (section 7),
+  nothing else. On the hub a leaf user's subscribe permissions are what
+  the hub may send to the node. An empty allow list would mean
+  everything, and any subscribe deny (even `Deny [">"]`) silences the
+  link, so "nothing" is written as the leaf protocol's loop-detection
+  subject alone;
 - allowed connection types `LEAFNODE` and `LEAFNODE_WS`: the credential
   opens a leaf link and nothing else.
 
@@ -224,7 +226,13 @@ The test `TestNodeLeafLink` runs a hub in operator mode with the admin as
 its resolver and a node server whose remote signs in with the pairing
 answer (no `DenyImports`, so the JWT alone is tested): the status arrives,
 the node's other subjects and another node's subject do not, nothing the
-hub publishes reaches the node, and removal drops the link for good.
+hub publishes reaches the node but its own calls, a call to another node
+does not reach it, its events and answers arrive and another node's do
+not, and removal drops the link for good.
+
+A node paired before section 7 holds a JWT without the call, event and
+reply subjects until it pairs again (`brian node pair` with a new token):
+its status is unchanged, and calls to it get no answer.
 
 ## 4. Status
 
@@ -315,3 +323,40 @@ without `seed`. The store keeps it (it signs the account's users).
 type (`ui/src/types/admin.ts`) no longer has it. Users' and services'
 seeds (the console's "Download credentials") are unchanged.
 (Brian's `issues/0002`.)
+
+## 7. Calls and events
+
+Besides its status, a node and its hub exchange three kinds of message,
+each on subjects that name the node, in the hub's `nodes` account and
+the account the node's remote binds:
+
+| Subject | Direction | What |
+|---|---|---|
+| `node.{name}.event.{kind}` | node to hub | An event the node chose to share |
+| `node.{name}.call.{op}` | hub to node | A call the node chose to answer |
+| `node.{name}.reply.{id}` | node to hub | The answer of a call |
+
+The node user's JWT (section 3) allows exactly these, so no node hears
+another's calls, answers as another, or reaches any other subject or
+account of the hub; the hub sends a node nothing else. What a node
+answers and shares, and who on the hub may call, is the product's: the
+platform carries bytes.
+
+Package `node` (`node/calls.go`):
+
+- `CallSubject`, `CallWildcard`, `ReplySubject`, `EventSubject`,
+  `EventWildcard`; `ValidOp`: an op or event kind is one to four dotted
+  lower-case words.
+- `Serve(nc, name, timeout, h)`: on a connection of the bound account,
+  answers `node.{name}.call.>` with `h(ctx, op, body) Answer` (`status`
+  and a JSON `body`), each call in its own goroutine bounded by
+  `timeout`. A call whose reply subject is not under
+  `node.{name}.reply.`, whose op `ValidOp` refuses, or whose body is over
+  `MaxCallBytes` (64 KiB) is dropped; an answer over it becomes a 500.
+- `Call(ctx, nc, name, op, body)`: on a connection of the hub's `nodes`
+  account, sends the call with a reply subject `node.{name}.reply.{nuid}`
+  and waits for one answer until `ctx` ends (`ErrNoAnswer`).
+
+Tests: `node/calls_test.go`, and `TestNodeLeafLink` (section 3) through a
+real leaf link.
+
