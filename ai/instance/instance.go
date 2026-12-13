@@ -41,8 +41,10 @@
 // ai.StaticCredentials, or a resolver that asks the admin server over
 // natsapi (GET /api/v1/apitokens with the agent's own JWT as the bearer).
 // With ModelGateway the model is called through the platform's model
-// gateway with the host's identity token instead, and no model credential
-// is read.
+// gateway with the host's identity token instead: the gateway's aliases
+// alone, and no model credential is read, or, with
+// ModelGateway.OfferCredentials, the aliases beside the model credentials
+// Credentials resolves.
 //
 // # Usage reporting
 //
@@ -117,13 +119,14 @@ type Options struct {
 	// ({Dir}/index). Required.
 	Dir string
 	// Credentials resolves the caller's credentials. Required unless
-	// ModelGateway is set; then nil means no embedding, rerank or MCP
-	// server credentials.
+	// ModelGateway is set; then nil means no model (beside the gateway's
+	// aliases), embedding, rerank or MCP server credentials.
 	Credentials ai.CredentialResolver
-	// ModelGateway, when set, sends every model call through the
-	// platform's model gateway and no model credential is read (see
-	// ModelGateway). Nil calls the model with the caller's model
-	// credential.
+	// ModelGateway, when set, offers the model gateway's aliases, called
+	// through the platform's model gateway: alone, and no model credential
+	// is read, or beside the caller's model credentials with
+	// ModelGateway.OfferCredentials (see ModelGateway). Nil calls the
+	// model with the caller's model credential.
 	ModelGateway *ModelGateway
 	// Providers maps ai.Credential.Provider values to factories. Default:
 	// anthropic (with Effort and server-side fallbacks), ollama, and
@@ -306,13 +309,19 @@ func New(o Options) (*Instance, error) {
 		if serviceProviders[ai.ProviderGateway] == nil {
 			serviceProviders[ai.ProviderGateway] = g.factory(o.Effort, o.CacheConversation, o.Logger)
 		}
-		cred := g.credential(g.Alias)
-		// Build one provider now, so a URL that is not a /v1 base fails
-		// the start rather than the first run.
-		if _, err := serviceProviders[ai.ProviderGateway](cred); err != nil {
-			return nil, fmt.Errorf("ai/instance: model gateway: %w", err)
+		// Build one provider of each type offered now, so a URL that is
+		// not a /v1 base fails the start rather than the first run.
+		built := map[string]bool{}
+		for _, a := range g.offered() {
+			if built[a.Type] {
+				continue
+			}
+			built[a.Type] = true
+			if _, err := serviceProviders[ai.ProviderGateway](g.credential(a)); err != nil {
+				return nil, fmt.Errorf("ai/instance: model gateway: %w", err)
+			}
 		}
-		credentials = gatewayCredentials{inner: o.Credentials, gw: g}
+		credentials = gatewayCredentials{inner: o.Credentials, gw: g, log: o.Logger, warned: &sync.Map{}}
 	}
 	if err := os.MkdirAll(o.Dir, 0o700); err != nil {
 		return nil, fmt.Errorf("ai/instance: create %s: %w", o.Dir, err)
@@ -369,8 +378,11 @@ func New(o Options) (*Instance, error) {
 
 	provider, model := defaultModel(o.Credentials, providers)
 	if g := o.ModelGateway; g != nil {
-		provider, model = ai.ProviderGateway, g.Alias
-		i.log.InfoE().Str("alias", g.Alias).Msg("ai: the model is called through the model gateway")
+		offered := g.offered()
+		if g.Alias != "" || !g.OfferCredentials {
+			provider, model = ai.ProviderGateway, offered[0].Name
+		}
+		i.log.InfoE().Str("default", g.Alias).Int("aliases", len(offered)).Bool("credentials", g.OfferCredentials).Msg("ai: the model gateway's aliases are offered")
 	}
 	i.recorder, err = usage.NewRecorder(usage.RecorderOptions{
 		Instance:          o.Name,

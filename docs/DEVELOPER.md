@@ -1872,7 +1872,9 @@ anthropic.Factory(opts) ai.ProviderFactory          // default model claude-opus
     // cred.Model the alias, the token as Authorization: Bearer on every request; no API key, no environment credentials
 
 // ai/openai: the OpenAI chat completions dialect (Ollama /v1, llama-server, vLLM, LM Studio, gateways)
-openai.New(cred ai.Credential, openai.Options{Effort, MaxTokens, HTTPClient, Logger})   // openai_compat: endpoint is the base URL, required
+openai.New(cred ai.Credential, openai.Options{Effort, MaxTokens, HTTPClient, GatewayToken, Logger})   // openai_compat: endpoint is the base URL, required
+    // GatewayToken func(ctx) (string, error): a client of the model gateway's POST /v1/chat/completions; cred.Endpoint the /v1 base,
+    // cred.Model a chat alias, the token as Authorization: Bearer on every request; cred.Bearer never read; ViaGateway() true
 openai.NewOllama(cred, opts)                        // ollama: endpoint is the server root (default http://localhost:11434), /v1 appended
 openai.Factory(opts), openai.OllamaFactory(opts) ai.ProviderFactory   // no default model; a credential test lists the server's models
 ai.OllamaBaseURL(endpoint) string                   // server root for an ollama credential: default, trailing /api or /v1 stripped
@@ -1909,7 +1911,8 @@ instance.New(instance.Options{Name, Service, Dir, Credentials, ModelGateway, Pro
     SetupTimeout, AllowWrites, OpenAPI, Handler, ToolPrefix, ToolFilter,
     Publisher, Local, UsageRetention, HeartbeatInterval, Version, Logger}) (*Instance, error)
     // own store {Dir}/ai.db and index {Dir}/index; usage recorder started
-instance.ModelGateway{URL, Alias, Aliases, Token, HTTPClient} // model calls through the model gateway; Credentials optional then
+instance.ModelGateway{URL, Alias, Offered []instance.GatewayAlias{Name, Type}, Aliases, OfferCredentials, Token, HTTPClient}
+    // the gateway's messages and chat aliases; alone (Credentials optional then) or, with OfferCredentials, beside the model credentials
 serverhost.New(srv *server.Server, opts) (*instance.Instance, error)  // ai/instance/serverhost: Publisher, Handler, Name, Logger from srv
 (*Instance).Mount(r *mux.Router, prefix string, bearer, requireAdmin func(http.HandlerFunc) http.HandlerFunc)
     // service routes, documents (POST requireAdmin), credentials/test, credentials/models, and /mcp
@@ -2021,28 +2024,64 @@ own grants; GET operations are read-only and need no approval. They are
 offered on `/mcp` too.
 
 **Through the model gateway.** With `instance.Options.ModelGateway` (and
-`admin.AIOptions.ModelGateway`, which passes it on) the assistant calls
-its model through the platform's model gateway (section 18) and reads no
-model credential: the gateway holds the provider key. `URL` is the
-gateway's `/v1` base (the assistant posts to `{URL}/messages`, the
-Messages API passed through, streaming included), `Alias` the gateway
-alias of type `messages` it names as the model (named after the Claude
-model id it serves, e.g. `claude-opus-5-5`), `Token` the bearer of each
-request, called per request, and `HTTPClient` carries the TLS roots of
-the gateway's certificate. `Alias` is the default model; `Aliases` are
-the other `messages` aliases a conversation may choose (grant the
-assistant's identity each one). `Status` lists one model credential per
-alias, `{name: <alias>, provider: "gateway", model: <alias>}`, the default
-first; a session starts on any of them and `PATCH /sessions/{id}` with
-`credential` switches it. A session that names no offered alias (one made
-with a vault credential, or named `gateway` before there was a choice)
-goes on with `Alias`. Embedding, rerank and MCP server credentials still
-come from `Credentials` (nil is allowed with a gateway), and the
-credential test still tests the vault's. The gateway's provider is the
-service's alone and always built from `URL` and an offered alias: the credential
-test and the model list, which build providers from what a caller names or
-sends, cannot reach it, so the token goes nowhere else. A URL that is not
-a `/v1` base, or a missing alias or token, fails `New` naming the field.
+`admin.AIOptions.ModelGateway`, which passes it on) the assistant offers
+the platform's model gateway's aliases (section 18) and calls each
+through the gateway, which holds the provider key. `URL` is the gateway's
+`/v1` base, `Token` the bearer of each request, called per request, and
+`HTTPClient` carries the TLS roots of the gateway's certificate.
+`Offered` lists the aliases a conversation may choose with their type:
+`instance.GatewayMessages` (`messages`: posted to `{URL}/messages`, the
+Messages API passed through, by the anthropic provider in gateway mode)
+or `instance.GatewayChat` (`chat`: posted to `{URL}/chat/completions`,
+the OpenAI chat completions API passed through, tools and streaming
+included, by the openai provider in gateway mode; any model an
+`openai_compatible`, `bedrock` or `vertex` upstream serves). `Aliases`
+is the earlier shape of `Offered`, more `messages` aliases. Grant the
+assistant's identity each alias offered. `Status` lists one model
+credential per alias, `{name: <alias>, provider: "gateway", model:
+<alias>}`; a session starts on any of them and `PATCH /sessions/{id}`
+with `credential` switches it.
+
+A session's provider kind is the wire format of its history, and a
+switch keeps it (another kind answers 409, and a new conversation is
+needed): a `messages` alias is `anthropic`, the same kind as a vault
+anthropic credential, and a `chat` alias `openai_compat`, the same as a
+vault openai_compat credential. So a conversation moves between a vault
+Claude credential and a `messages` alias, and between `chat` aliases,
+and never from one kind to the other.
+
+Two modes:
+
+- **The gateway alone** (`OfferCredentials` false, the earlier
+  behaviour). No model credential is read. `Alias`, or the first alias
+  offered, is the default. A session that names no offered alias (one
+  made with a vault credential, an alias since removed, or the name
+  `gateway`, `instance.GatewayCredentialName`, from before there was a
+  choice) goes on with the gateway's default: `Alias`, else the first
+  `messages` alias, else the first alias.
+- **Beside the credentials** (`OfferCredentials` true). The model
+  credentials of `Credentials` (the vault's, in the admin) are offered
+  too, and the default of a new conversation is `Alias` when set, else
+  the caller's default model credential, else the first alias. `Status`
+  lists the default's group first: the aliases, then the credentials, or
+  the other way round. A name resolves in this order: an offered alias
+  is the gateway's (the sessions the first mode stored name their alias,
+  and stay on the gateway), `gateway` is the gateway's default, then a
+  credential of that name, and any name neither holds goes on with the
+  gateway's default. A credential whose name is an offered alias, or
+  `gateway`, is shadowed: never listed or resolved, with one warning per
+  name that names only the name. A credential whose `ai_provider` is
+  `gateway` is never listed or resolved either.
+
+Either way, embedding, rerank and MCP server credentials come from
+`Credentials` (nil is allowed with a gateway), and the credential test
+still tests the vault's. The gateway's provider is the service's alone
+and always built from `URL` and an offered alias (one not offered is
+refused): the credential test and the model list, which build providers
+from what a caller names or sends, cannot reach it, and no stored
+credential can point it, or its token, anywhere else. A URL that is not
+a `/v1` base, an alias of an unknown type, no alias at all, or a missing
+token fails `New` naming the field.
 
 In the admin a nil `Token` is the admin's own: the assistant calls as
 the service identity `admin.AIServiceName` (`admin_assistant`) of the
@@ -2051,7 +2090,7 @@ the current JWT of a `ServiceSession` of that identity (24 h, renewed at
 12 h), opened on first use and closed with the assistant. It lives in
 memory only: never in
 the vault, a log line or a usage record. The gateway grants machines by
-public key, so the host gives that identity a static grant of the alias;
+public key, so the host gives that identity a static grant of the aliases;
 `AIGatewayIdentity()` returns it (and needs the admin account, so call it
 after the admin server has bootstrapped). The identity is the assistant's,
 whoever asks: the gateway's records attribute the spend to
@@ -2059,14 +2098,19 @@ whoever asks: the gateway's records attribute the spend to
 
 ```go
 id, err := adminServer.AIGatewayIdentity()
-gw, err := gateway.NewServer(gateway.Options{ /* ... */ Grants: map[string][]string{id: {"claude-opus-5-5"}}})
+gw, err := gateway.NewServer(gateway.Options{ /* ... */ Grants: map[string][]string{id: {"claude-opus-5-5", "claude-sonnet-5-5", "gemini-pro"}}})
 err = adminServer.StartAI(admin.AIOptions{
     Dir: root,
     ModelGateway: &instance.ModelGateway{
-        URL:        "https://" + host + ":9930/v1",
-        Alias:      "claude-opus-5-5",                       // the default
-        Aliases:    []string{"claude-sonnet-5-5", "claude-haiku-5-5"}, // also offered
-        HTTPClient: gatewayClient,           // TLS roots of the gateway's certificate; nil: the system roots
+        URL:   "https://" + host + ":9930/v1",
+        Alias: "claude-opus-5-5", // the default; "" is the vault's default credential with OfferCredentials
+        Offered: []instance.GatewayAlias{
+            {Name: "claude-opus-5-5", Type: instance.GatewayMessages},
+            {Name: "claude-sonnet-5-5", Type: instance.GatewayMessages},
+            {Name: "gemini-pro", Type: instance.GatewayChat},
+        },
+        OfferCredentials: true,          // the vault's model credentials too
+        HTTPClient:       gatewayClient, // TLS roots of the gateway's certificate; nil: the system roots
         // Token nil: the admin's own identity
     },
 })

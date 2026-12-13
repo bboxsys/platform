@@ -17,6 +17,9 @@ export * from './lib/aiCredential'
 // The assistant conversation API client (sessions, streamed runs, the
 // selectable assistants); the components below render it.
 export * from './lib/assistantApi'
+// How the assistant's model picker labels and groups the models (the
+// model gateway's aliases and the vault's credentials).
+export * from './lib/assistantModels'
 export * from './lib/docsSession'
 export * from './lib/httpStatus'
 // Opt-in: an app attaches focusPageScroll to its content root's click so

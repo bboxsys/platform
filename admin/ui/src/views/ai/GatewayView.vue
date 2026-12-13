@@ -18,6 +18,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog'
 import InspectorSheet, { type Fact } from '@/components/InspectorSheet.vue'
+import AliasList from '@/components/AliasList.vue'
 import ToneLabel from '@/components/ToneLabel.vue'
 import { fmtCost, fmtSpend, fmtUsd } from '@/lib/spend'
 import { useIdentityNames } from '@/lib/identityNames'
@@ -177,7 +178,7 @@ const upstreamColumns: Column<GatewayUpstream>[] = [
   { key: 'credential', label: 'Credential', value: u => u.credential ?? '' },
   { key: 'key', label: 'Key', value: u => keyStatus(u).label },
   { key: 'policy', label: 'Data policy sent', value: u => (u.provider_policy ? 'yes' : 'no') },
-  { key: 'aliases', label: 'Aliases', value: u => u.aliases.join(', ') },
+  { key: 'aliases', label: 'Aliases', value: u => u.aliases.join(', '), class: 'whitespace-normal' },
   { key: 'last_error', label: 'Last failure', value: u => u.last_error ?? '' },
   { key: 'last_ok_at', label: 'Last success', value: u => u.last_ok_at ?? '' },
   { key: 'balance', label: 'Budget left', value: u => u.balance?.remaining_usd ?? -1 },
@@ -225,6 +226,10 @@ const aliasColumns: Column<GatewayAlias>[] = [
   { key: 'zdr', label: 'Zero retention', value: a => (a.zdr ? 'yes' : 'no') },
   { key: 'providers', label: 'Providers', value: a => a.providers.join(', ') },
 ]
+
+// aliasTypes is each alias's type, for the alias lists of the upstreams
+// and the grants.
+const aliasTypes = computed<Record<string, string>>(() => Object.fromEntries(aliases.value.map(a => [a.name, a.type])))
 
 const selectedAlias = ref<GatewayAlias | null>(null)
 const aliasOpen = ref(false)
@@ -285,7 +290,7 @@ function grantSourceTitle(g: GatewayGrant): string {
 
 const grantColumns: Column<GatewayGrant>[] = [
   { key: 'identity', label: 'Identity', sortable: true, value: g => `${grantLabel(g.identity)} ${g.identity}` },
-  { key: 'aliases', label: 'Aliases', value: g => g.aliases.join(', ') },
+  { key: 'aliases', label: 'Aliases', value: g => g.aliases.join(', '), class: 'whitespace-normal' },
   { key: 'budget', label: 'Budget', value: g => budgetSummary(g.budget) },
   { key: 'source', label: 'Source', sortable: true, value: g => grantSource(g) },
   { key: 'updated', label: 'Changed', value: g => g.updated_at ?? '' },
@@ -591,6 +596,9 @@ function setTab(v: string | number) {
         <span class="font-mono text-xs">{{ row.credential || '-' }}</span>
         <span v-if="row.credential_file" class="block text-xs text-muted-foreground">from a file</span>
       </template>
+      <template #cell-aliases="{ row }">
+        <AliasList :names="row.aliases" :types="aliasTypes" />
+      </template>
       <template #cell-key="{ row }">
         <StatusBadge v-if="keyStatus(row).status" :status="keyStatus(row).status" />
         <span class="ml-1 text-xs text-muted-foreground">{{ keyStatus(row).label }}</span>
@@ -650,9 +658,7 @@ function setTab(v: string | number) {
         <span v-else class="font-mono text-xs">{{ row.identity }}</span>
       </template>
       <template #cell-aliases="{ row }">
-        <span v-if="row.aliases.includes(ALL)">every alias</span>
-        <span v-else-if="row.aliases.length">{{ row.aliases.join(', ') }}</span>
-        <span v-else class="text-muted-foreground">none</span>
+        <AliasList :names="row.aliases" :types="aliasTypes" :total="aliases.length" />
       </template>
       <template #cell-budget="{ row }">
         <span v-if="budgetSummary(row.budget)" class="whitespace-nowrap">{{ budgetSummary(row.budget) }}</span>

@@ -494,7 +494,7 @@ async function doDelete() {
   </div>
 
   <Dialog v-model:open="dialogOpen">
-    <DialogContent>
+    <DialogContent class="sm:max-w-lg">
       <DialogHeader>
         <DialogTitle>{{ isEdit ? `Edit ${dialogSpec.noun}` : dialogSpec.add }}</DialogTitle>
         <DialogDescription>
@@ -522,15 +522,15 @@ async function doDelete() {
         </DialogDescription>
       </DialogHeader>
       <form id="token-form" class="grid gap-4" @submit.prevent="save">
-        <div class="grid grid-cols-2 gap-4">
-          <div class="grid gap-1.5">
+        <div class="grid grid-cols-2 items-start gap-4">
+          <div class="grid min-w-0 content-start gap-1.5">
             <Label for="tname">Name</Label>
             <Input id="tname" v-model="form.name" required :disabled="isEdit" :placeholder="dialogTab === 'tokens' ? 'thunderforest-outdoors' : 'name'" />
           </div>
-          <div class="grid gap-1.5">
+          <div class="grid min-w-0 content-start gap-1.5">
             <Label>Scope</Label>
             <Select v-model="form.scope" :disabled="isEdit || dialogTab === 'gateway'">
-              <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+              <SelectTrigger class="w-full min-w-0 [&>span]:truncate"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="user">user (only me)</SelectItem>
                 <SelectItem value="account" :disabled="!session.canAdminister">account (shared)</SelectItem>
@@ -541,39 +541,39 @@ async function doDelete() {
 
         <!-- API tokens: the general vault fields. -->
         <template v-if="dialogTab === 'tokens'">
-          <div class="grid grid-cols-2 gap-4">
-            <div class="grid gap-1.5">
+          <div class="grid grid-cols-2 items-start gap-4">
+            <div class="grid min-w-0 content-start gap-1.5">
               <Label>Provider</Label>
               <Select v-model="form.type">
-                <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                <SelectTrigger class="w-full min-w-0 [&>span]:truncate"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem v-for="t in API_TOKEN_TYPES" :key="t" :value="t">{{ t }}</SelectItem>
                 </SelectContent>
               </Select>
             </div>
-            <div class="grid gap-1.5">
+            <div class="grid min-w-0 content-start gap-1.5">
               <Label for="tid">Identifier</Label>
               <Input id="tid" v-model="form.id" placeholder="Email, client ID, or account ID (optional)" autocomplete="off" />
             </div>
           </div>
-          <div class="grid gap-1.5">
+          <div class="grid min-w-0 content-start gap-1.5">
             <Label for="tvalue">Secret</Label>
             <Input id="tvalue" v-model="form.token" type="password" :required="secretRequired" class="font-mono" autocomplete="off" />
           </div>
-          <div class="grid gap-1.5">
+          <div class="grid min-w-0 content-start gap-1.5">
             <Label for="tendpoint">Endpoint</Label>
             <Input id="tendpoint" v-model="form.endpoint" placeholder="https://controller.example (optional)" autocomplete="off" />
           </div>
-          <div class="grid grid-cols-3 gap-4">
-            <div class="grid gap-1.5">
+          <div class="grid grid-cols-3 items-start gap-4">
+            <div class="grid min-w-0 content-start gap-1.5">
               <Label for="trtype">Resource type</Label>
               <Input id="trtype" v-model="form.resource_type" placeholder="optional" />
             </div>
-            <div class="grid gap-1.5">
+            <div class="grid min-w-0 content-start gap-1.5">
               <Label for="trid">Resource ID</Label>
               <Input id="trid" v-model="form.resource_id" placeholder="optional" />
             </div>
-            <div class="grid gap-1.5">
+            <div class="grid min-w-0 content-start gap-1.5">
               <Label for="trname">Resource name</Label>
               <Input id="trname" v-model="form.resource_name" placeholder="optional" />
             </div>
@@ -582,15 +582,15 @@ async function doDelete() {
 
         <!-- Claude: an Anthropic key, prefilled with the public API and default model. -->
         <template v-else-if="dialogTab === 'claude'">
-          <div class="grid gap-1.5">
+          <div class="grid min-w-0 content-start gap-1.5">
             <Label for="tclaudekey">API key</Label>
             <Input id="tclaudekey" v-model="form.token" type="password" :required="secretRequired" class="font-mono" placeholder="sk-ant-..." autocomplete="off" />
           </div>
-          <div class="grid grid-cols-3 gap-4">
-            <div class="col-span-2 grid gap-1.5">
+          <div class="grid grid-cols-3 items-start gap-4">
+            <div class="col-span-2 grid min-w-0 content-start gap-1.5">
               <Label>Model</Label>
               <Select :model-value="claudeModelChoice" @update:model-value="v => setClaudeModel(String(v))">
-                <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                <SelectTrigger class="w-full min-w-0 [&>span]:truncate"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem v-for="m in CLAUDE_MODELS" :key="m.id" :value="m.id">{{ m.label }}</SelectItem>
                   <SelectItem :value="CUSTOM_MODEL">Other model ID...</SelectItem>
@@ -603,10 +603,10 @@ async function doDelete() {
               />
               <p v-else class="font-mono text-xs text-muted-foreground">{{ form.ai.model || DEFAULT_CLAUDE_MODEL }}</p>
             </div>
-            <div class="grid gap-1.5">
+            <div class="grid min-w-0 content-start gap-1.5">
               <Label>Effort</Label>
               <Select :model-value="form.ai.effort || '__default__'" @update:model-value="v => form.ai.effort = v === '__default__' ? '' : String(v)">
-                <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                <SelectTrigger class="w-full min-w-0 [&>span]:truncate"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="__default__">default (medium)</SelectItem>
                   <SelectItem v-for="e in AI_EFFORTS" :key="e" :value="e">{{ e }}</SelectItem>
@@ -614,7 +614,7 @@ async function doDelete() {
               </Select>
             </div>
           </div>
-          <div class="grid gap-1.5">
+          <div class="grid min-w-0 content-start gap-1.5">
             <div class="flex items-center justify-between">
               <Label for="tclaudeendpoint">API endpoint</Label>
               <Button
@@ -633,35 +633,20 @@ async function doDelete() {
              OpenAI-compatible base URL. The key is optional; local servers
              have none. -->
         <template v-else-if="dialogTab === 'models'">
-          <div class="grid grid-cols-[1fr_2fr_1fr] gap-4">
-            <div class="grid min-w-0 gap-1.5">
+          <div class="grid grid-cols-2 items-start gap-4">
+            <div class="grid min-w-0 content-start gap-1.5">
               <Label>Provider</Label>
               <Select v-model="form.ai.provider">
-                <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                <SelectTrigger class="w-full min-w-0 [&>span]:truncate"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem v-for="p in OTHER_MODEL_PROVIDERS" :key="p" :value="p">{{ AI_PROVIDER_LABELS[p] }}</SelectItem>
                 </SelectContent>
               </Select>
             </div>
-            <div class="grid min-w-0 gap-1.5">
-              <Label for="tothermodel">Model</Label>
-              <Select v-if="discovered.length" :model-value="otherModelChoice" @update:model-value="v => setOtherModel(String(v))">
-                <SelectTrigger id="tothermodel" class="w-full min-w-0 [&>span]:truncate"><SelectValue placeholder="Choose a model" /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem v-for="m in discovered" :key="m.id" :value="m.id">{{ modelOptionLabel(m) }}</SelectItem>
-                  <SelectItem :value="OTHER_CUSTOM">Other model ID...</SelectItem>
-                </SelectContent>
-              </Select>
-              <Input
-                v-if="!discovered.length || otherModelChoice === OTHER_CUSTOM"
-                id="tothermodelid" v-model="form.ai.model" :placeholder="form.ai.provider === 'ollama' ? 'qwen3:8b' : 'as the server lists it'"
-                class="font-mono" autocomplete="off" aria-label="Model ID"
-              />
-            </div>
-            <div class="grid min-w-0 gap-1.5">
+            <div class="grid min-w-0 content-start gap-1.5">
               <Label>Effort</Label>
               <Select :model-value="form.ai.effort || '__default__'" @update:model-value="v => form.ai.effort = v === '__default__' ? '' : String(v)">
-                <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                <SelectTrigger class="w-full min-w-0 [&>span]:truncate"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="__default__">server default</SelectItem>
                   <SelectItem v-for="e in AI_EFFORTS" :key="e" :value="e">{{ e }}</SelectItem>
@@ -669,7 +654,22 @@ async function doDelete() {
               </Select>
             </div>
           </div>
-          <div class="grid gap-1.5">
+          <div class="grid min-w-0 content-start gap-1.5">
+            <Label for="tothermodel">Model</Label>
+            <Select v-if="discovered.length" :model-value="otherModelChoice" @update:model-value="v => setOtherModel(String(v))">
+              <SelectTrigger id="tothermodel" class="w-full min-w-0 [&>span]:truncate"><SelectValue placeholder="Choose a model" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="m in discovered" :key="m.id" :value="m.id">{{ modelOptionLabel(m) }}</SelectItem>
+                <SelectItem :value="OTHER_CUSTOM">Other model ID...</SelectItem>
+              </SelectContent>
+            </Select>
+            <Input
+              v-if="!discovered.length || otherModelChoice === OTHER_CUSTOM"
+              id="tothermodelid" v-model="form.ai.model" :placeholder="form.ai.provider === 'ollama' ? 'qwen3:8b' : 'as the server lists it'"
+              class="font-mono" autocomplete="off" aria-label="Model ID"
+            />
+          </div>
+          <div class="grid min-w-0 content-start gap-1.5">
             <Label for="totherendpoint">{{ form.ai.provider === 'ollama' ? 'Server URL' : 'API endpoint' }}</Label>
             <Input
               id="totherendpoint" v-model="form.ai.endpoint" class="font-mono" autocomplete="off"
@@ -685,16 +685,16 @@ async function doDelete() {
               </template>
             </p>
           </div>
-          <div class="grid gap-1.5">
+          <div class="grid min-w-0 content-start gap-1.5">
             <Label for="totherkey">API key</Label>
             <Input id="totherkey" v-model="form.token" type="password" :required="moves.length > 0" class="font-mono" placeholder="optional for a local server" autocomplete="off" @blur="discoverModels" />
           </div>
           <div class="flex items-center justify-between gap-4 text-xs">
             <span v-if="discovering" class="text-muted-foreground">Asking the server for its models</span>
-            <span v-else-if="discoverError" class="text-destructive">{{ discoverError }}</span>
+            <span v-else-if="discoverError" class="min-w-0 break-words text-destructive">{{ discoverError }}</span>
             <span v-else-if="discovered.length" class="text-muted-foreground">{{ discovered.length }} {{ discovered.length === 1 ? 'model' : 'models' }} offered by the server.</span>
             <span v-else class="text-muted-foreground">Enter the server URL to list its models.</span>
-            <Button type="button" variant="link" size="sm" class="h-auto p-0 text-xs" :disabled="discovering" @click="discoverModels">
+            <Button type="button" variant="link" size="sm" class="h-auto shrink-0 p-0 text-xs" :disabled="discovering" @click="discoverModels">
               <LoaderCircleIcon v-if="discovering" class="animate-spin" /> Find models
             </Button>
           </div>
@@ -704,29 +704,29 @@ async function doDelete() {
              Voyage always needs a key; a local llama-server or Ollama has
              none, as on the Other models tab. -->
         <template v-else-if="dialogTab === 'embeddings'">
-          <div class="grid gap-1.5">
+          <div class="grid min-w-0 content-start gap-1.5">
             <Label for="tembedkey">API key</Label>
             <Input
               id="tembedkey" v-model="form.token" type="password" :required="(!isEdit && form.ai.provider === 'voyage') || moves.length > 0"
               :placeholder="form.ai.provider === 'voyage' ? '' : 'optional for a local server'" class="font-mono" autocomplete="off"
             />
           </div>
-          <div class="grid grid-cols-2 gap-4">
-            <div class="grid gap-1.5">
+          <div class="grid grid-cols-2 items-start gap-4">
+            <div class="grid min-w-0 content-start gap-1.5">
               <Label>Provider</Label>
               <Select v-model="form.ai.provider">
-                <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                <SelectTrigger class="w-full min-w-0 [&>span]:truncate"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem v-for="p in AI_EMBEDDING_PROVIDERS" :key="p" :value="p">{{ AI_PROVIDER_LABELS[p] }}</SelectItem>
                 </SelectContent>
               </Select>
             </div>
-            <div class="grid gap-1.5">
+            <div class="grid min-w-0 content-start gap-1.5">
               <Label for="tembedmodel">Model</Label>
               <Input id="tembedmodel" v-model="form.ai.model" placeholder="voyage-3" class="font-mono" autocomplete="off" />
             </div>
           </div>
-          <div class="grid gap-1.5">
+          <div class="grid min-w-0 content-start gap-1.5">
             <Label for="tembedendpoint">API endpoint</Label>
             <Input id="tembedendpoint" v-model="form.ai.endpoint" class="font-mono" :placeholder="form.ai.provider === 'openai_compat' ? 'https://llm.example/v1 (required)' : ''" autocomplete="off" />
             <p v-if="form.ai.provider === 'ollama'" class="text-xs text-muted-foreground">The Ollama server root; the embeddings route is added.</p>
@@ -737,26 +737,26 @@ async function doDelete() {
              servers and gateways serve. Endpoint and model are required; a
              local server needs no key. -->
         <template v-else-if="dialogTab === 'rerankers'">
-          <div class="grid gap-1.5">
+          <div class="grid min-w-0 content-start gap-1.5">
             <Label for="trerankkey">API key</Label>
             <Input id="trerankkey" v-model="form.token" type="password" :required="moves.length > 0" placeholder="optional for a local server" class="font-mono" autocomplete="off" />
           </div>
-          <div class="grid grid-cols-2 gap-4">
-            <div class="grid gap-1.5">
+          <div class="grid grid-cols-2 items-start gap-4">
+            <div class="grid min-w-0 content-start gap-1.5">
               <Label>Provider</Label>
               <Select v-model="form.ai.provider">
-                <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                <SelectTrigger class="w-full min-w-0 [&>span]:truncate"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem v-for="p in AI_RERANK_PROVIDERS" :key="p" :value="p">{{ AI_PROVIDER_LABELS[p] }}</SelectItem>
                 </SelectContent>
               </Select>
             </div>
-            <div class="grid gap-1.5">
+            <div class="grid min-w-0 content-start gap-1.5">
               <Label for="trerankmodel">Model</Label>
               <Input id="trerankmodel" v-model="form.ai.model" required placeholder="rerank" class="font-mono" autocomplete="off" />
             </div>
           </div>
-          <div class="grid gap-1.5">
+          <div class="grid min-w-0 content-start gap-1.5">
             <Label for="trerankendpoint">API endpoint</Label>
             <Input id="trerankendpoint" v-model="form.ai.endpoint" required class="font-mono" placeholder="https://llm.example/v1" autocomplete="off" />
             <p class="text-xs text-muted-foreground">The base URL; /rerank is added.</p>
@@ -767,11 +767,11 @@ async function doDelete() {
              only. The endpoint is a note; the gateway's configuration
              names the base URL. -->
         <template v-else-if="dialogTab === 'gateway'">
-          <div class="grid gap-1.5">
+          <div class="grid min-w-0 content-start gap-1.5">
             <Label for="tgatewaykey">API key</Label>
             <Input id="tgatewaykey" v-model="form.token" type="password" :required="secretRequired" class="font-mono" autocomplete="off" />
           </div>
-          <div class="grid gap-1.5">
+          <div class="grid min-w-0 content-start gap-1.5">
             <Label for="tgatewayendpoint">Endpoint</Label>
             <Input id="tgatewayendpoint" v-model="form.ai.endpoint" class="font-mono" placeholder="https://openrouter.ai/api/v1 (optional)" autocomplete="off" />
           </div>
@@ -779,12 +779,12 @@ async function doDelete() {
 
         <!-- MCP servers. -->
         <template v-else>
-          <div class="grid gap-1.5">
+          <div class="grid min-w-0 content-start gap-1.5">
             <Label for="tmcpendpoint">Server URL</Label>
             <Input id="tmcpendpoint" v-model="form.ai.endpoint" required placeholder="https://mcp.example/mcp" class="font-mono" autocomplete="off" />
             <p class="text-xs text-muted-foreground">The server's streamable HTTP URL. The secret is sent as its bearer.</p>
           </div>
-          <div class="grid gap-1.5">
+          <div class="grid min-w-0 content-start gap-1.5">
             <Label for="tmcpkey">Bearer token</Label>
             <Input id="tmcpkey" v-model="form.token" type="password" :required="moves.length > 0" class="font-mono" autocomplete="off" />
           </div>

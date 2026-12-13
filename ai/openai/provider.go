@@ -4,7 +4,9 @@
 // providers, ai.ProviderOllama (NewOllama, OllamaFactory: the endpoint is
 // the Ollama server root, http://localhost:11434 by default) and
 // ai.ProviderOpenAICompat (New, Factory: the endpoint is the API base URL
-// ending in /v1 and is required).
+// ending in /v1 and is required). With Options.GatewayToken an
+// openai_compat provider is a client of the platform's model gateway
+// (ai/gateway) on a chat alias.
 //
 // One request per turn, streamed. Tools are sent as function tools,
 // reasoning deltas (reasoning_content, or reasoning as Ollama names it)
@@ -27,6 +29,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -60,6 +63,18 @@ type Options struct {
 	// turn can take minutes on a local model, so it should carry no
 	// overall timeout; the request context bounds it.
 	HTTPClient *http.Client
+	// GatewayToken, when set, makes an openai_compat provider (New,
+	// Factory) a client of the platform's model gateway (ai/gateway),
+	// whose POST /v1/chat/completions is the OpenAI chat completions API
+	// passed through, streaming and tools included: the credential's
+	// Endpoint is the gateway's /v1 base (the provider posts to
+	// {Endpoint}/chat/completions), its Model a gateway alias of type chat,
+	// and GatewayToken returns the bearer of each request, a platform
+	// identity token sent as Authorization: Bearer. It is called for every
+	// request, so a renewed token is used from the next request on. The
+	// credential's Bearer is never read. Its error must not carry a
+	// token. Ignored by NewOllama.
+	GatewayToken func(ctx context.Context) (string, error)
 	// Logger receives debug lines; nil is silent.
 	Logger *logger.Logger
 }
@@ -76,19 +91,58 @@ type Provider struct {
 	window    int
 	client    *http.Client
 	log       *logger.Logger
+	// token is Options.GatewayToken of a gateway client; nil otherwise.
+	token func(ctx context.Context) (string, error)
 }
 
 // New builds a provider for an openai_compat credential: Endpoint is the
 // API base URL (for example http://llm.example/v1) and is required, Model
 // is the model id, and Bearer, when set, is sent as the Authorization
-// bearer.
+// bearer. With Options.GatewayToken the provider calls the model gateway
+// instead (see there).
 func New(cred ai.Credential, opts Options) (*Provider, error) {
 	base := strings.TrimRight(strings.TrimSpace(cred.Endpoint), "/")
+	if opts.GatewayToken != nil {
+		if err := gatewayEndpoint(base, cred.Model); err != nil {
+			return nil, err
+		}
+		cred.Bearer = ""
+		p := newProvider(ai.ProviderOpenAICompat, base, "", cred, opts)
+		p.token = opts.GatewayToken
+		return p, nil
+	}
 	if base == "" {
 		return nil, fmt.Errorf("openai: credential %q needs an endpoint (the API base URL ending in /v1)", cred.Name)
 	}
 	return newProvider(ai.ProviderOpenAICompat, base, "", cred, opts), nil
 }
+
+// gatewayEndpoint checks a gateway client's endpoint and model, as the
+// anthropic provider does: an http or https /v1 base with no user info,
+// query or fragment, and an alias as the model. Its errors carry neither.
+func gatewayEndpoint(base, model string) error {
+	u, err := url.Parse(base)
+	if base == "" || err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return errors.New("openai: the gateway endpoint must be an http or https URL")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("openai: the gateway endpoint must not carry user info, a query or a fragment")
+	}
+	if !strings.HasSuffix(u.Path, "/v1") {
+		return errors.New("openai: the gateway endpoint must be its /v1 base")
+	}
+	if strings.TrimSpace(model) == "" {
+		return errors.New("openai: a gateway credential must name the alias as its model")
+	}
+	return nil
+}
+
+// ViaGateway reports whether the provider calls the model gateway
+// (Options.GatewayToken), so the service's usage record leaves the cost
+// to the gateway (ai.GatewayRouted).
+func (p *Provider) ViaGateway() bool { return p.token != nil }
+
+var _ ai.GatewayRouted = (*Provider)(nil)
 
 // NewOllama builds a provider for an ollama credential: Endpoint is the
 // Ollama server root (ai.OllamaDefaultEndpoint when empty; a trailing /api
@@ -170,6 +224,11 @@ type toolCall struct {
 	ID       string       `json:"id"`
 	Type     string       `json:"type"`
 	Function toolFunction `json:"function"`
+	// ExtraContent is a server's own data on the call, kept as it came and
+	// sent back with the history: Gemini's OpenAI-compatible API carries
+	// the call's thought signature there and refuses a later turn without
+	// it.
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
 
 type toolFunction struct {
@@ -243,9 +302,10 @@ type chunk struct {
 			ReasoningContent string  `json:"reasoning_content"`
 			Reasoning        string  `json:"reasoning"`
 			ToolCalls        []struct {
-				Index    *int         `json:"index"`
-				ID       string       `json:"id"`
-				Function toolFunction `json:"function"`
+				Index        *int            `json:"index"`
+				ID           string          `json:"id"`
+				Function     toolFunction    `json:"function"`
+				ExtraContent json.RawMessage `json:"extra_content"`
 			} `json:"tool_calls"`
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
@@ -266,6 +326,7 @@ type pendingCall struct {
 	id    string
 	name  string
 	args  strings.Builder
+	extra json.RawMessage
 }
 
 // Turn streams one chat completion, emitting text and thinking deltas as
@@ -361,6 +422,9 @@ func (p *Provider) Turn(ctx context.Context, in ai.TurnInput, emit func(ai.Event
 					cur.name = tc.Function.Name
 				}
 				cur.args.WriteString(tc.Function.Arguments)
+				if x := bytes.TrimSpace(tc.ExtraContent); len(x) > 0 && !bytes.Equal(x, []byte("null")) && json.Valid(x) {
+					cur.extra = append(json.RawMessage(nil), x...)
+				}
 			}
 			if ch.FinishReason != nil && *ch.FinishReason != "" {
 				finish = *ch.FinishReason
@@ -400,7 +464,7 @@ func (p *Provider) turn(text, reasoning string, calls []*pendingCall, finish str
 		if len(args) == 0 || !json.Valid(args) {
 			args = json.RawMessage("{}")
 		}
-		msg.ToolCalls = append(msg.ToolCalls, toolCall{ID: id, Type: "function", Function: toolFunction{Name: c.name, Arguments: string(args)}})
+		msg.ToolCalls = append(msg.ToolCalls, toolCall{ID: id, Type: "function", Function: toolFunction{Name: c.name, Arguments: string(args)}, ExtraContent: c.extra})
 		t.ToolCalls = append(t.ToolCalls, ai.ToolCall{ID: id, Name: c.name, Input: args})
 	}
 	switch finish {
@@ -484,7 +548,17 @@ func (p *Provider) do(ctx context.Context, method, url string, body []byte, acce
 	if accept != "" {
 		req.Header.Set("Accept", accept)
 	}
-	if p.bearer != "" {
+	switch {
+	case p.token != nil:
+		tok, err := p.token(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("openai: gateway token: %w", err)
+		}
+		if tok == "" {
+			return nil, errors.New("openai: gateway token: empty")
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+	case p.bearer != "":
 		req.Header.Set("Authorization", "Bearer "+p.bearer)
 	}
 	resp, err := p.client.Do(req)

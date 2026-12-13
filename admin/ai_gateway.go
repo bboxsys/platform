@@ -13,7 +13,7 @@ import (
 // account, made on first use like every other service identity
 // (serviceCredentialsForAccount). The gateway keys a machine's grant by
 // its NATS public key, which AIGatewayIdentity returns, so the host grants
-// it the messages alias statically (gateway.Options.Grants).
+// it the aliases it offers statically (gateway.Options.Grants).
 //
 // The bearer is the JWT of a ServiceSession of that identity, opened on
 // first use and closed with the assistant: minted for ServiceJWTLifetime
@@ -29,7 +29,7 @@ const (
 // the assistant calls the model gateway with when AIOptions.ModelGateway
 // leaves Token nil: the AIServiceName service of the admin account,
 // created on the first call. A host passes it to the gateway as a static
-// grant of the messages alias (gateway.Options.Grants). It needs the
+// grant of the aliases offered (gateway.Options.Grants). It needs the
 // admin account, so it fails before the admin server has bootstrapped.
 func (adminServer *AdminServer) AIGatewayIdentity() (string, error) {
 	claims, _, err := adminServer.aiServiceClaims()

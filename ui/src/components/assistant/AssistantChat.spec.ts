@@ -186,6 +186,9 @@ describe('AssistantChat model picker', () => {
     await flushPromises()
     const options = [...document.body.querySelectorAll('[data-slot="select-item"]')].map(e => e.textContent?.trim())
     expect(options).toEqual(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5-5 (team-key)'])
+    // The gateway's aliases and the vault's credential, each under its heading.
+    const labels = [...document.body.querySelectorAll('[data-slot="select-label"]')].map(e => e.textContent?.trim())
+    expect(labels).toEqual(['Gateway', 'Credentials'])
     wrapper.unmount()
   })
 

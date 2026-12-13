@@ -100,13 +100,16 @@ type AIOptions struct {
 	// Version is reported in usage heartbeats; empty means the platform
 	// module's build version.
 	Version string
-	// ModelGateway, when set, sends the model calls of the assistant (and
-	// of the All assistant) through the platform's model gateway, and no
-	// model credential is read from the vault; embedding, rerank and MCP
-	// server credentials still are. A nil Token means the admin's own: a
-	// bearer minted for the AIServiceName service identity of the admin
-	// account (AIGatewayIdentity) and renewed before it expires. The host
-	// grants that identity the alias. Nil calls the model with the
+	// ModelGateway, when set, offers the model gateway's messages and chat
+	// aliases to the assistant (and the All assistant), called through
+	// the platform's model gateway: alone, and no model credential is read
+	// from the vault, or beside the caller's vault model credentials with
+	// ModelGateway.OfferCredentials (see instance.ModelGateway).
+	// Embedding, rerank and MCP server credentials are the vault's either
+	// way. A nil Token means the admin's own: a bearer minted for the
+	// AIServiceName service identity of the admin account
+	// (AIGatewayIdentity) and renewed before it expires. The host grants
+	// that identity every alias offered. Nil calls the model with the
 	// caller's vault credential, as before.
 	ModelGateway *instance.ModelGateway
 	// Tools adds tools of the host's own to every run, after the admin

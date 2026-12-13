@@ -54,7 +54,7 @@ func TestInstanceCachesTheConversation(t *testing.T) {
 		inst.Close()
 
 		gw := &ModelGateway{URL: srv.URL + "/v1", Alias: "claude", Token: token}
-		p, err = gw.factory("", cache, nil)(ai.Credential{})
+		p, err = gw.factory("", cache, nil)(ai.Credential{Model: "claude"})
 		require.NoError(t, err)
 		body = sent(p)
 		_, ok = body["cache_control"]

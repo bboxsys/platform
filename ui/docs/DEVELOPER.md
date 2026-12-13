@@ -1238,7 +1238,11 @@ the streamed run, token usage, the model picker and the composer.
 The model picker sits in the footer, right of the token usage, whenever
 `status().models` has more than one entry (with one, the footer shows
 the model as plain text). Each option is the model id, with the
-credential name beside it only when the two differ (vault mode). Before
+credential name beside it only when the two differ (a vault credential;
+a gateway alias is its own name). When the list holds both the model
+gateway's aliases (provider `gateway`) and vault credentials, they sit
+under the headings Gateway and Credentials, the default's group first
+(`modelGroups` and `modelOptionLabel` in `src/lib/assistantModels.ts`). Before
 a session exists it sets the credential the next session is created on;
 with a session open it calls `sessions.update(id, {credential})` and
 shows the session's credential as the server answered it. A session

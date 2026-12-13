@@ -8,7 +8,8 @@ import { fmtInt, fmtRelative } from '../../lib/format'
 import { Button } from '../../ui/button'
 import { Input } from '../../ui/input'
 import { Textarea } from '../../ui/textarea'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select'
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '../../ui/select'
+import { modelGroups, modelOptionLabel } from '../../lib/assistantModels'
 import AppNotice from '../AppNotice.vue'
 import ConfirmDialog from '../ConfirmDialog.vue'
 import AssistantMarkdown from './AssistantMarkdown.vue'
@@ -101,10 +102,9 @@ const UNLISTED_MODEL = '__session_model__'
 // The credential being switched to, shown until the server answers.
 const pendingModel = ref<string | null>(null)
 
-function modelOptionLabel(m: AICredentialRef): string {
-  const id = m.model || m.provider
-  return m.name && m.name !== id ? `${id} (${m.name})` : id
-}
+// The gateway's aliases and the vault's credentials, each under a heading
+// when the list holds both.
+const groupedModels = computed(() => modelGroups(models.value))
 
 const unlistedModel = computed<AICredentialRef | null>(() => {
   const s = current.value
@@ -612,7 +612,10 @@ defineExpose({ modelLabel, ready })
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem v-if="unlistedModel" :value="UNLISTED_MODEL" disabled>{{ modelOptionLabel(unlistedModel) }}</SelectItem>
-                  <SelectItem v-for="m in models" :key="m.name" :value="m.name">{{ modelOptionLabel(m) }}</SelectItem>
+                  <SelectGroup v-for="g in groupedModels" :key="g.label">
+                    <SelectLabel v-if="g.label">{{ g.label }}</SelectLabel>
+                    <SelectItem v-for="m in g.models" :key="m.name" :value="m.name">{{ modelOptionLabel(m) }}</SelectItem>
+                  </SelectGroup>
                 </SelectContent>
               </Select>
               <span v-else-if="modelLabel" class="ml-auto truncate" :title="modelLabel">{{ modelLabel }}</span>
