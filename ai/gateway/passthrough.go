@@ -183,10 +183,13 @@ func retryable(status int, kind string) bool {
 // its end marker; final whether the answer's last usage was seen;
 // pastContent whether the content seen so far has ended with none
 // started after it; contentBytes how many bytes of generated content
-// (text, thinking, tool arguments) passed, for an estimate.
+// (text, thinking, tool arguments) passed, for an estimate; usageLine
+// whether the last line carried the answer's usage (a message_delta, a
+// chunk with usage), the line that gets usage.cost_micros.
 type meter interface {
 	body(raw []byte)
 	line(data []byte)
+	usageLine() bool
 	complete() bool
 	final() bool
 	pastContent() bool
@@ -291,7 +294,8 @@ func copyAnswerHeaders(dst, src http.Header) {
 }
 
 // relay passes a 200 answer to the caller and meters it. A stream
-// (text/event-stream) goes line by line (relayStream). A call that ends,
+// (text/event-stream) goes line by line (relayStream). A whole answer with
+// its usage gets the call's cost (withAnswerCost). A call that ends,
 // complete or not, without its usage is charged an estimate (estimate.go).
 func (s *Server) relay(w http.ResponseWriter, r *http.Request, c *call, a Alias, resp *http.Response, st *sendState, m meter) {
 	defer resp.Body.Close()
@@ -312,15 +316,11 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request, c *call, a Alias,
 		}
 		c.counts = t
 		c.tokens = t.Input + t.CacheRead + t.CacheWrite5m + t.CacheWrite1h
-		if reported {
-			c.cost = cost
-		} else {
-			c.cost = a.Prices.Rates().Cost(t)
-		}
+		c.cost = meteredCost(a, t, cost, reported)
 	}()
 	ctype := strings.ToLower(resp.Header.Get("Content-Type"))
 	if strings.HasPrefix(ctype, eventStreamType) {
-		s.relayFrames(w, r, c, resp, st, m)
+		s.relayFrames(w, r, c, a, resp, st, m)
 		return
 	}
 	stream := strings.HasPrefix(ctype, "text/event-stream")
@@ -340,13 +340,99 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request, c *call, a Alias,
 			return
 		}
 		m.body(raw)
+		if m.final() {
+			raw = withAnswerCost(c, a, m, raw)
+		}
 		up.noteResult("")
 		copyAnswerHeaders(w.Header(), resp.Header)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(raw)
 		return
 	}
-	s.relayStream(w, r, c, resp, st, m)
+	s.relayStream(w, r, c, a, resp, st, m)
+}
+
+// meteredCost is the cost a call's usage record gets for its counts: the
+// upstream's own when it reported one, else the alias's prices (0 without
+// any).
+func meteredCost(a Alias, t TokenCounts, cost int64, reported bool) int64 {
+	if reported {
+		return cost
+	}
+	return a.Prices.Rates().Cost(t)
+}
+
+// withAnswerCost puts the call's cost, as its usage record gets it for
+// the counts metered so far (meteredCost), into the answer's usage object
+// as cost_micros: the whole body, or the event that carries the usage.
+// A call that leaves no usage record, or that neither the alias's prices
+// nor the upstream price, gets no field; nor does an answer without a
+// usage object. Nothing else of the answer changes.
+func withAnswerCost(c *call, a Alias, m meter, raw []byte) []byte {
+	t, cost, reported := m.counts()
+	if !c.recorded || (!reported && !a.Prices.Rates().Known) {
+		return raw
+	}
+	if out, ok := withCostMicros(raw, meteredCost(a, t, cost, reported)); ok {
+		return out
+	}
+	return raw
+}
+
+// withCostMicros sets cost_micros in the top-level usage object of a JSON
+// object, in place of one it holds or after its last member, and leaves
+// every other byte as it was. False when there is no usage object.
+func withCostMicros(raw []byte, cost int64) ([]byte, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, false
+	}
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			return nil, false
+		}
+		if k, _ := kt.(string); k != "usage" {
+			var skip json.RawMessage
+			if dec.Decode(&skip) != nil {
+				return nil, false
+			}
+			continue
+		}
+		if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+			return nil, false
+		}
+		// at is where the field goes: after the opening brace, then after
+		// each member.
+		at, sep := dec.InputOffset(), ""
+		for dec.More() {
+			mk, err := dec.Token()
+			if err != nil {
+				return nil, false
+			}
+			var v json.RawMessage
+			if dec.Decode(&v) != nil {
+				return nil, false
+			}
+			end := dec.InputOffset()
+			if k, _ := mk.(string); k == "cost_micros" {
+				start := end - int64(len(bytes.TrimSpace(v)))
+				return splice(raw, start, end, strconv.AppendInt(nil, cost, 10)), true
+			}
+			at, sep = end, ","
+		}
+		field := strconv.AppendInt([]byte(sep+`"cost_micros":`), cost, 10)
+		return splice(raw, at, at, field), true
+	}
+	return nil, false
+}
+
+// splice is raw with the bytes from start to end replaced by ins.
+func splice(raw []byte, start, end int64, ins []byte) []byte {
+	out := make([]byte, 0, len(raw)-int(end-start)+len(ins))
+	out = append(out, raw[:start]...)
+	out = append(out, ins...)
+	return append(out, raw[end:]...)
 }
 
 // maxStreamLineBytes bounds one line of a streamed answer. A longer line
@@ -387,7 +473,9 @@ func readLine(br *bufio.Reader, buf []byte, limit int) (line, kept []byte, err e
 }
 
 // relayStream passes a streamed answer to the caller line by line,
-// flushed at the end of each event, pings included, and meters it.
+// flushed at the end of each event, pings included, and meters it. Each
+// data line is metered before it is written: the one that carries the
+// usage gets the call's cost (withAnswerCost).
 //
 // Once the headers are in, the upstream request no longer ends with the
 // caller's context. When the caller leaves after the answer's last
@@ -397,7 +485,7 @@ func readLine(br *bufio.Reader, buf []byte, limit int) (line, kept []byte, err e
 // again while draining, the upstream request is canceled at once and the
 // call is estimated. A line longer than maxStreamLineBytes ends the call
 // as malformed; the caller's stream ends where it stands.
-func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, c *call, resp *http.Response, st *sendState, m meter) {
+func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, c *call, a Alias, resp *http.Response, st *sendState, m meter) {
 	up := c.upstream
 	st.waitDone()
 	copyAnswerHeaders(w.Header(), resp.Header)
@@ -432,15 +520,26 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, c *call, re
 			break
 		}
 		if len(line) > 0 {
+			out := line
+			rest, isData := bytes.CutPrefix(line, []byte("data:"))
+			if isData {
+				data := bytes.TrimSpace(rest)
+				m.line(data)
+				if m.usageLine() {
+					// The data is rewritten in place: the prefix and the
+					// line's end stay as they came.
+					lead := int64(len(line) - len(bytes.TrimLeft(rest, " \t")))
+					out = splice(line, lead, lead+int64(len(data)), withAnswerCost(c, a, m, data))
+				}
+			}
 			if !lw.left.Load() {
-				if _, werr := w.Write(line); werr != nil {
+				if _, werr := w.Write(out); werr != nil {
 					lw.leave()
 				} else if len(bytes.TrimSpace(line)) == 0 {
 					flush()
 				}
 			}
-			if data, ok := bytes.CutPrefix(line, []byte("data:")); ok {
-				m.line(bytes.TrimSpace(data))
+			if isData {
 				lw.past.Store(m.pastContent())
 			}
 			if lw.done(m) {
@@ -743,6 +842,7 @@ type anthropicMeter struct {
 	done    bool
 	last    bool
 	past    bool
+	usage   bool
 	content int64
 }
 
@@ -788,6 +888,7 @@ func (m *anthropicMeter) body(raw []byte) {
 }
 
 func (m *anthropicMeter) line(data []byte) {
+	m.usage = false
 	// Only the message and content block events matter; pings and errors
 	// are skipped without being decoded.
 	if !bytes.Contains(data, []byte(`"message_`)) && !bytes.Contains(data, []byte(`"content_block_`)) {
@@ -825,7 +926,7 @@ func (m *anthropicMeter) line(data []byte) {
 		m.past = true
 		if ev.Usage != nil {
 			m.apply(ev.Usage)
-			m.last = true
+			m.last, m.usage = true, true
 		}
 	case "message_stop":
 		m.done = true
@@ -835,6 +936,8 @@ func (m *anthropicMeter) line(data []byte) {
 func (m *anthropicMeter) complete() bool { return m.done }
 
 func (m *anthropicMeter) final() bool { return m.last }
+
+func (m *anthropicMeter) usageLine() bool { return m.usage }
 
 func (m *anthropicMeter) pastContent() bool { return m.past }
 
@@ -945,6 +1048,7 @@ type chatMeter struct {
 	done     bool
 	last     bool
 	past     bool
+	usage    bool
 	content  int64
 }
 
@@ -1002,6 +1106,7 @@ type chatChunk struct {
 }
 
 func (m *chatMeter) line(data []byte) {
+	m.usage = false
 	if bytes.Equal(data, []byte("[DONE]")) {
 		m.done = true
 		return
@@ -1039,12 +1144,15 @@ func (m *chatMeter) line(data []byte) {
 	}
 	if chunk.Usage != nil {
 		m.apply(chunk.Usage)
+		m.usage = true
 	}
 }
 
 func (m *chatMeter) complete() bool { return m.done }
 
 func (m *chatMeter) final() bool { return m.last }
+
+func (m *chatMeter) usageLine() bool { return m.usage }
 
 func (m *chatMeter) pastContent() bool { return m.past }
 

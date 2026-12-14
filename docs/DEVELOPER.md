@@ -2684,7 +2684,15 @@ against the budget. A stream that ends without
 off as `stream_broken`. Usage comes from the answer (`message_start` and
 `message_delta` on a stream; the final chunk of a chat stream). Cost is
 the upstream's `usage.cost` when it reports one, else the alias's prices;
-an alias without prices records 0 (it is unpriced, above). The record
+an alias without prices records 0 (it is unpriced, above). A 200 answer
+the gateway priced carries that cost to the caller as `usage.cost_micros`
+(an integer, millionths of a US dollar, the number the usage record
+gets): in a whole answer's `usage`, in the `usage` of a messages stream's
+`message_delta` event (priced with `message_start`'s input), or in the
+`usage` of the chat chunk that carries it; on every upstream kind, a
+Bedrock event stream included. An unpriced call gets no field, a stream
+without its usage none, and the upstream's own `usage.cost` stays as it
+came; nothing else of the answer changes. The record
 carries the thinking tokens (`usage.output_tokens_details.thinking_tokens`
 on messages, `completion_tokens_details.reasoning_tokens` on chat), as
 part of the output and priced once. The log line adds `thinkingTokens`,
@@ -2701,8 +2709,8 @@ call: the fallback when it did), `operation` (`embeddings`, `rerank`,
 `x-claude-code-session-id` and `x-claude-code-agent-id`), the upstream as
 `provider`, its model and credential name, input, output, cache-read and
 cache-write tokens, thinking tokens, `estimated` when they are an
-estimate, `cost_micros` from OpenRouter's
-`usage.cost` (credits, which are US dollars), latency and outcome. It goes
+estimate, `cost_micros` (OpenRouter's `usage.cost`, credits, which are
+US dollars, else the alias's prices), latency and outcome. It goes
 to `UsageLocal` (the admin's `AIUsageStore` in process) or out through
 `UsagePublisher`. Every call, refused ones included, logs one line:
 identity, account, alias, operation, status, outcome, latency, tokens and

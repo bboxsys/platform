@@ -40,7 +40,10 @@
 //
 // Every call that reaches the upstream stage leaves one usage record
 // (ai/usage, instance "gateway") with the identity, alias, operation,
-// upstream model, tokens, cost (OpenRouter's usage.cost) and latency, and
-// one log line. Neither, nor any error, carries a text, a query, a
-// document, an upstream answer, a URL with its query, or a key.
+// upstream model, tokens, cost (OpenRouter's usage.cost, else the alias's
+// prices) and latency, and one log line. Neither, nor any error, carries
+// a text, a query, a document, an upstream answer, a URL with its query,
+// or a key. A chat or messages answer the gateway priced carries that
+// same cost as usage.cost_micros (withAnswerCost): in the body, or in the
+// stream's event that carries the usage (a chunk, a message_delta).
 package gateway

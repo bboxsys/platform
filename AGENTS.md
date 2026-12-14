@@ -331,7 +331,9 @@ wiring a new service or changing any exported surface.
   record carries a text, a query, a document, an upstream answer, a URL
   with its query, or a key. One usage record per call (`ai.RunRecord`
   `Alias`, `Operation`, `Usage.CostMicros` from OpenRouter's
-  `usage.cost`). The console reaches it only through the admin's proxy
+  `usage.cost`, else the alias's prices); a priced chat or messages answer
+  carries the same number to the caller as `usage.cost_micros`
+  (`withAnswerCost`), and nothing else is added to an answer. The console reaches it only through the admin's proxy
   (`/api/v1/ai/gateway/...`, endpoint kind `model_gateway`), as the Queue
   page reaches the queue. Chat, Anthropic messages, budgets and fallbacks
   are G2: do not add them without their design.

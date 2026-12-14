@@ -859,7 +859,9 @@ Every instance reports what it spends; nothing has to be turned on.
   `error` is the outcome kind of a failed call. No record carries content.
 - **Cost.** `ai.Usage.CostMicros` (`cost_micros`, millionths of a US
   dollar) is set when a provider says what a call cost (the gateway reads
-  OpenRouter's `usage.cost`); `Usage.Add` and the totals carry it. Zero is
+  OpenRouter's `usage.cost`, else prices the call from the alias, and
+  returns that number to the caller as the answer's `usage.cost_micros`);
+  `Usage.Add` and the totals carry it. Zero is
   unknown, not free. Records written before it existed read as zero.
   `Usage.ThinkingTokens` (`thinking_tokens`) is the part of
   `output_tokens` spent thinking and is never added to it.

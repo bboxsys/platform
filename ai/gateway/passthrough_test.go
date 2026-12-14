@@ -72,11 +72,11 @@ func (p *passStub) count() int {
 
 // passFixture is the gateway with an anthropic upstream and an OpenRouter
 // one for chat, both on stubs.
-func passFixture(t *testing.T) (*fixture, *passStub, *passStub) {
+func passFixture(t *testing.T, mutate ...func(*Options)) (*fixture, *passStub, *passStub) {
 	t.Helper()
 	ant := newPassStub(t)
 	or := newPassStub(t)
-	f := newFixture(t, func(o *Options) {
+	f := newFixture(t, append([]func(*Options){func(o *Options) {
 		o.Config.Upstreams["anthropic"] = Upstream{Kind: KindAnthropic, BaseURL: ant.URL + "/v1", Credential: "anthropic", Timeout: 2 * time.Second}
 		o.Config.Upstreams["anthropic-b"] = Upstream{Kind: KindAnthropic, BaseURL: ant.URL + "/b/v1", Credential: "anthropic", Timeout: 2 * time.Second}
 		o.Config.Upstreams["chat"] = Upstream{Kind: KindOpenAICompatible, BaseURL: or.URL + "/api/v1", Credential: "openrouter", Timeout: 2 * time.Second}
@@ -85,7 +85,7 @@ func passFixture(t *testing.T) (*fixture, *passStub, *passStub) {
 		o.Config.Aliases["opus-b"] = Alias{Type: TypeMessages, Upstream: "anthropic-b", Model: "claude-opus-5-5", Prices: prices}
 		o.Config.Aliases["smart"] = Alias{Type: TypeMessages, Upstream: "anthropic", Model: "claude-sonnet-5-5", Prices: Prices{Input: "2", Output: "10", CacheRead: "0.10"}}
 		o.Config.Aliases["fast-cheap"] = Alias{Type: TypeChat, Upstream: "chat", Model: "qwen/qwen3-32b", ZDR: true, Providers: []string{"deepinfra"}}
-	})
+	}}, mutate...)...)
 	f.vault.set("anthropic", anthropicKey)
 	return f, ant, or
 }

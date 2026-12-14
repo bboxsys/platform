@@ -14,13 +14,14 @@ import (
 // relayFrames passes Bedrock's streamed answer (InvokeModelWithResponseStream,
 // AWS event-stream frames, each checked against its CRCs) to the caller as
 // Anthropic server-sent events: every chunk's bytes are one Anthropic
-// event, written as "event: {type}" and its data line and flushed. An
+// event, written as "event: {type}" and its data line and flushed, the
+// one with the usage with the call's cost (withAnswerCost). An
 // exception frame ends the stream with an Anthropic error event that names
 // the exception's type, never its message. A caller that leaves is
 // followed as in relayStream (leaveWatch): after the answer's last
 // content the frames are read on, written nowhere, to the upstream's
 // usage.
-func (s *Server) relayFrames(w http.ResponseWriter, r *http.Request, c *call, resp *http.Response, st *sendState, m meter) {
+func (s *Server) relayFrames(w http.ResponseWriter, r *http.Request, c *call, a Alias, resp *http.Response, st *sendState, m meter) {
 	up := c.upstream
 	st.waitDone()
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
@@ -59,6 +60,10 @@ func (s *Server) relayFrames(w http.ResponseWriter, r *http.Request, c *call, re
 				failed = errors.New("malformed chunk")
 				break
 			}
+			m.line(event)
+			if m.usageLine() {
+				event = withAnswerCost(c, a, m, event)
+			}
 			if !lw.left.Load() {
 				if !writeEvent(w, typ, event) {
 					lw.leave()
@@ -66,7 +71,6 @@ func (s *Server) relayFrames(w http.ResponseWriter, r *http.Request, c *call, re
 					flush()
 				}
 			}
-			m.line(event)
 			lw.past.Store(m.pastContent())
 			if lw.done(m) {
 				stop = true

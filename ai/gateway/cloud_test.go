@@ -550,7 +550,9 @@ func TestBedrockMessages(t *testing.T) {
 		"anthropic-version": "2023-06-01", "anthropic-beta": "some-beta", "x-claude-code-session-id": "sess-b",
 	})
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	assert.JSONEq(t, string(readTestdata(t, "bedrock/messages.response.json")), body, "the answer as Bedrock gave it")
+	want := strings.Replace(string(readTestdata(t, "bedrock/messages.response.json")),
+		`"cache_read_input_tokens": 10000`, `"cache_read_input_tokens": 10000,"cost_micros":16000`, 1)
+	assert.Equal(t, want, body, "the answer as Bedrock gave it, with the gateway's cost in its usage")
 
 	got := stub.call(0)
 	assertJSONFile(t, "bedrock/messages.request.json", got.body)
@@ -625,6 +627,10 @@ func TestBedrockMessagesStreamFromEventStreamFrames(t *testing.T) {
 			Type string `json:"type"`
 		}
 		require.NoError(t, json.Unmarshal(e, &head))
+		if head.Type == "message_delta" {
+			// 100*4 + 50*20 millionths of a dollar.
+			e = bytes.Replace(e, []byte(`"usage":{"output_tokens":50}`), []byte(`"usage":{"output_tokens":50,"cost_micros":1400}`), 1)
+		}
 		want.WriteString("event: " + head.Type + "\ndata: " + string(e) + "\n\n")
 	}
 	stub.on("/model/anthropic.claude-opus-5-5-v1%3A0/invoke-with-response-stream", eventStreamAnswer(frames...))
@@ -802,7 +808,8 @@ func TestVertexMessagesStream(t *testing.T) {
 
 	resp, body := f.post(t, f.admin, "/v1/messages", messagesFor("claude-vertex", true), nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	assert.Equal(t, string(sse), body, "Vertex's server-sent events pass as they came, pings included")
+	want := strings.Replace(string(sse), `"usage":{"output_tokens":50}`, `"usage":{"output_tokens":50,"cost_micros":1400}`, 1)
+	assert.Equal(t, want, body, "Vertex's server-sent events pass as they came, pings included, the gateway's cost in the last usage")
 	var sent map[string]any
 	require.NoError(t, json.Unmarshal(stub.call(0).body, &sent))
 	assert.Equal(t, true, sent["stream"])
