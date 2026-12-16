@@ -468,7 +468,7 @@ func NewAdminServer(options *server.ServerOptions) (*AdminServer, error) {
 	// Branding lets each host application (any product) present the
 	// shared admin console under its own name and mark. Defaults to Black Box
 	// when the host sets nothing.
-	adminServer.branding = Branding{Name: "Black Box"}
+	adminServer.branding = Branding{Name: defaultBrandingName}
 	if name, ok := options.GetMetadata("branding_name").(string); ok && name != "" {
 		adminServer.branding.Name = name
 	}
@@ -986,6 +986,11 @@ func (adminServer *AdminServer) AddHandlers() {
 	// gateway_handlers.go).
 	adminServer.Router.HandleFunc("/api/v1/ai/gateway/upstreams", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetGatewayUpstreams)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/ai/gateway/aliases", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetGatewayAliases)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/ai/gateway/console", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetGatewayConsole)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/ai/gateway/upstreams/{name}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.PutGatewayUpstream)).Methods("PUT")
+	adminServer.Router.HandleFunc("/api/v1/ai/gateway/upstreams/{name}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.DeleteGatewayUpstream)).Methods("DELETE")
+	adminServer.Router.HandleFunc("/api/v1/ai/gateway/aliases/{name}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.PutGatewayAlias)).Methods("PUT")
+	adminServer.Router.HandleFunc("/api/v1/ai/gateway/aliases/{name}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.DeleteGatewayAlias)).Methods("DELETE")
 	adminServer.Router.HandleFunc("/api/v1/ai/gateway/grants", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetGatewayGrants)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/ai/gateway/grants/{identity}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.PutGatewayGrant)).Methods("PUT")
 	adminServer.Router.HandleFunc("/api/v1/ai/gateway/grants/{identity}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.DeleteGatewayGrant)).Methods("DELETE")

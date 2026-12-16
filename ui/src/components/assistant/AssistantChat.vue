@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ChevronDownIcon, ChevronRightIcon, PencilIcon, PlusIcon, SendIcon, SquareIcon, Trash2Icon, WrenchIcon } from '@lucide/vue'
-import type { AICredentialRef, AIEvent, AISession, AISessionSummary, AIStatus, AIToolCall, AIToolResult, AIUsage } from '../../types/admin'
+import type { AICredentialRef, AIEvent, AISession, AISessionInput, AISessionSummary, AIStatus, AIToolCall, AIToolResult, AIUsage } from '../../types/admin'
 import type { AssistantApi } from '../../lib/assistantApi'
 import { errorMessage, useAsync } from '../../composables/useAsync'
 import { fmtInt, fmtRelative } from '../../lib/format'
@@ -22,16 +22,36 @@ import AssistantMarkdown from './AssistantMarkdown.vue'
 // assistant's store. Two layouts share every piece of state: `page` lists
 // the sessions in a sidebar (the admin console's Assistant page), `panel`
 // keeps them in a dropdown above the transcript (a drawer or inspector).
+//
+// With sessionRef the chat holds one conversation, the one tied to a thing
+// of the host's (a note, say): it opens the newest session with that ref,
+// creates one with it at the first message, and shows no session list,
+// new or delete control. context, when given, is read at each send and
+// goes to the model before the prompt without showing in the transcript.
+// toolCall hands the host each tool call of a live run as it arrives, so
+// a tool the host itself carries out (an edit of the open note) can act.
 const props = withDefaults(defineProps<{
   api: AssistantApi
   layout?: 'page' | 'panel'
   // Names the assistant in the composer's placeholder.
   serviceLabel?: string
-}>(), { layout: 'page', serviceLabel: '' })
+  // The one conversation this chat holds: the session with this ref.
+  sessionRef?: string
+  // The title a session created for sessionRef gets.
+  sessionTitle?: string
+  // Read at each send; a non-empty answer goes as the message's context.
+  context?: () => string
+}>(), { layout: 'page', serviceLabel: '', sessionRef: '', sessionTitle: '' })
 
 const emit = defineEmits<{
   // A failure worth a toast; the host shows it the way its app does.
   error: [message: string]
+  // A tool call of a live run, once per call as it arrives; never one of a
+  // stored session.
+  toolCall: [call: AIToolCall]
+  // The session opened or created, so the host can tie it elsewhere later
+  // (sessions.update(id, { ref })).
+  session: [id: string]
 }>()
 
 // Anything in flight: the host disables its assistant picker on it so a
@@ -49,7 +69,12 @@ type Item =
   | { kind: 'note'; key: string; text: string; error?: boolean }
 
 const status = useAsync(() => props.api.status(), null as AIStatus | null)
-const sessions = useAsync(() => props.api.sessions.list(), [] as AISessionSummary[])
+const sessions = useAsync(
+  () => (props.sessionRef ? props.api.sessions.list({ ref: props.sessionRef }) : props.api.sessions.list()),
+  [] as AISessionSummary[],
+)
+// One conversation, chosen by the host's ref: no list, no new or delete.
+const single = computed(() => !!props.sessionRef)
 const current = ref<AISession | null>(null)
 const loadingSession = ref(false)
 
@@ -59,18 +84,49 @@ const liveUsage = ref<AIUsage | null>(null)
 const sending = ref(false)
 let controller: AbortController | null = null
 let seq = 0
+// Bumped when sessionRef changes: whatever was in flight for the old ref
+// lands nowhere.
+let epoch = 0
+// The tool calls of the run in progress already handed to toolCall.
+let announced = new Set<string>()
 
 const draft = ref('')
 const expanded = ref(new Set<string>())
 const transcript = ref<HTMLElement | null>(null)
 
-onMounted(async () => {
-  status.run()
+// The newest of a ref's sessions, by when it last changed.
+function newestOf(list: AISessionSummary[]): AISessionSummary | undefined {
+  return [...list].sort((a, b) => (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0))[0]
+}
+
+async function load() {
+  const mine = epoch
   await sessions.run()
-  const newest = sessions.data.value[0]
+  if (mine !== epoch) return
+  if (single.value && sessions.error.value) emit('error', sessions.error.value)
+  const newest = single.value ? newestOf(sessions.data.value) : sessions.data.value[0]
   if (newest) select(newest.id)
+}
+
+onMounted(() => {
+  status.run()
+  void load()
 })
 onBeforeUnmount(() => controller?.abort())
+
+// Another ref is another conversation: a run of the old one is stopped
+// and nothing of it is shown.
+watch(() => props.sessionRef, () => {
+  epoch++
+  controller?.abort()
+  controller = null
+  sending.value = false
+  loadingSession.value = false
+  current.value = null
+  live.value = []
+  liveUsage.value = null
+  void load()
+})
 
 // A model switch in flight on the open session.
 const switching = ref(false)
@@ -259,35 +315,44 @@ async function rename(id: string, title: string): Promise<boolean> {
 
 async function select(id: string) {
   if (sending.value || !id) return
+  const mine = epoch
   loadingSession.value = true
   try {
-    current.value = await props.api.sessions.get(id)
+    const s = await props.api.sessions.get(id)
+    if (mine !== epoch) return
+    current.value = s
     live.value = []
     liveUsage.value = null
+    emit('session', s.id)
   } catch (e) {
-    emit('error', errorMessage(e))
+    if (mine === epoch) emit('error', errorMessage(e))
   } finally {
-    loadingSession.value = false
+    if (mine === epoch) loadingSession.value = false
   }
 }
 
 async function create(title?: string): Promise<AISession | null> {
+  const mine = epoch
   loadingSession.value = true
   try {
-    const s = await props.api.sessions.create({
-      title: title || undefined,
+    const input: AISessionInput = {
+      title: (single.value && props.sessionTitle.trim()) || title || undefined,
       credential: newSessionModel.value || undefined,
-    })
+    }
+    if (single.value) input.ref = props.sessionRef
+    const s = await props.api.sessions.create(input)
+    if (mine !== epoch) return null
     current.value = s
     live.value = []
     liveUsage.value = null
     sessions.run()
+    emit('session', s.id)
     return s
   } catch (e) {
-    emit('error', errorMessage(e))
+    if (mine === epoch) emit('error', errorMessage(e))
     return null
   } finally {
-    loadingSession.value = false
+    if (mine === epoch) loadingSession.value = false
   }
 }
 
@@ -316,7 +381,12 @@ function onEvent(e: AIEvent) {
       appendDelta('thinking', e.text ?? '')
       break
     case 'tool_use':
-      if (e.call) live.value.push({ kind: 'tool', key: `c${e.call.id}`, call: e.call })
+      // A call announced twice is shown and handed on once.
+      if (e.call && !announced.has(e.call.id)) {
+        announced.add(e.call.id)
+        live.value.push({ kind: 'tool', key: `c${e.call.id}`, call: e.call })
+        emit('toolCall', e.call)
+      }
       break
     case 'tool_result': {
       const r = e.result
@@ -353,6 +423,7 @@ function onEvent(e: AIEvent) {
 async function send() {
   const content = draft.value.trim()
   if (!content || sending.value || !ready.value) return
+  const mine = epoch
   let s = current.value
   if (!s) {
     s = await create(content.slice(0, 60))
@@ -360,14 +431,32 @@ async function send() {
   } else if (!s.title?.trim()) {
     // Before the run starts, since a rename during a run is refused.
     await rename(s.id, content.slice(0, 60))
+    if (mine !== epoch) return
+  }
+  // Read as the message goes, so it is what the host holds now.
+  let context = ''
+  if (props.context) {
+    try {
+      context = props.context()
+    } catch (e) {
+      emit('error', errorMessage(e))
+      return
+    }
   }
   draft.value = ''
   sending.value = true
-  controller = new AbortController()
+  const ctl = new AbortController()
+  controller = ctl
+  announced = new Set()
+  const handle = (e: AIEvent) => {
+    if (mine === epoch) onEvent(e)
+  }
   live.value.push({ kind: 'user', key: `l${++seq}`, text: content })
   try {
-    await props.api.sendMessage(s.id, content, onEvent, controller.signal)
+    if (context) await props.api.sendMessage(s.id, content, handle, ctl.signal, { context })
+    else await props.api.sendMessage(s.id, content, handle, ctl.signal)
   } catch (e) {
+    if (mine !== epoch) return
     if ((e as Error)?.name === 'AbortError') {
       live.value.push({ kind: 'note', key: `l${++seq}`, text: 'Stopped.' })
     } else {
@@ -376,21 +465,25 @@ async function send() {
       emit('error', msg)
     }
   } finally {
-    controller = null
+    if (controller === ctl) controller = null
   }
+  if (mine !== epoch) return
   // The stored session is authoritative for what the model saw and the
   // usage it cost; it replaces the live rows. The component stays busy
   // until it is loaded, so the assistant cannot be switched under a stale
   // reply.
   try {
     const fresh = await props.api.sessions.get(s.id)
+    if (mine !== epoch) return
     current.value = fresh
     live.value = live.value.filter(i => i.kind === 'note')
     liveUsage.value = null
   } catch (e) {
+    if (mine !== epoch) return
     emit('error', errorMessage(e))
   }
   await sessions.run()
+  if (mine !== epoch) return
   sending.value = false
 }
 
@@ -446,7 +539,10 @@ const placeholder = computed(() => {
   return props.serviceLabel ? `Message the ${props.serviceLabel} assistant. Enter sends, Shift+Enter adds a line.` : 'Message the assistant. Enter sends, Shift+Enter adds a line.'
 })
 
-defineExpose({ modelLabel, ready })
+// The open session's id, '' before one is opened or created.
+const sessionId = computed(() => current.value?.id ?? '')
+
+defineExpose({ modelLabel, ready, sessionId })
 </script>
 
 <template>
@@ -463,7 +559,7 @@ defineExpose({ modelLabel, ready })
     </div>
 
     <!-- Panel layout: the sessions are a dropdown above the transcript. -->
-    <div v-if="layout === 'panel'" class="flex shrink-0 items-center gap-1 border-b px-3 py-2" data-slot="assistant-sessions-bar">
+    <div v-if="layout === 'panel' && !single" class="flex shrink-0 items-center gap-1 border-b px-3 py-2" data-slot="assistant-sessions-bar">
       <div v-if="renamingID && current && renamingID === current.id" ref="renameInput" class="min-w-0 flex-1">
         <Input
           v-model="renameDraft" data-rename-session class="h-7 text-sm" aria-label="Session title" placeholder="Session title"
@@ -489,7 +585,7 @@ defineExpose({ modelLabel, ready })
 
     <div class="flex min-h-0 flex-1" :class="layout === 'page' && 'border-t'">
       <!-- Page layout: the sessions are a sidebar. -->
-      <aside v-if="layout === 'page'" class="flex w-64 shrink-0 flex-col border-r" data-slot="assistant-sessions">
+      <aside v-if="layout === 'page' && !single" class="flex w-64 shrink-0 flex-col border-r" data-slot="assistant-sessions">
         <div class="flex items-center gap-1 border-b px-2 py-2">
           <span class="flex-1 px-1 text-xs text-muted-foreground">Sessions <span v-if="sessions.loading.value">(loading)</span></span>
           <Button size="sm" :disabled="!ready || busy" @click="create()"><PlusIcon /> New session</Button>

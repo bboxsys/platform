@@ -560,3 +560,21 @@ func TestTurnRunsWithAFailureGuard(t *testing.T) {
 	assert.Contains(t, get(ctx), "already failed in this run")
 	assert.Contains(t, get(run(ai.WithCaller(context.Background(), caller))), "404")
 }
+
+// TestTheSystemPromptNamesTheProduct checks that Product names the control
+// plane in the instance's own prompt and in the service's default one.
+func TestTheSystemPromptNamesTheProduct(t *testing.T) {
+	caller := ai.Caller{AccountID: "ACCT", UserID: "alice"}
+	withExtras := newHarness(t, func(o *Options) {
+		o.Product = "Acme"
+		o.Instructions = []string{"Host guidance."}
+	})
+	system := withExtras.inst.Service().Options().System
+	require.NotNil(t, system)
+	got := system(context.Background(), caller)
+	assert.Contains(t, got, "this Acme control plane")
+	assert.NotContains(t, got, ai.DefaultProduct)
+
+	bare := newHarness(t, func(o *Options) { o.Product = "Acme" })
+	assert.Equal(t, "Acme", bare.inst.Service().Options().Product)
+}

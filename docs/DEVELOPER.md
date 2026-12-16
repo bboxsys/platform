@@ -2578,6 +2578,26 @@ body; `TestOpenAPIMatchesRoutes` holds it to the router).
 | `GET /api/v1/gateway/budgets` | administrators | the configured default, the default override, the default in effect, every identity's override, and `overrides_enabled` |
 | `PUT`, `DELETE /api/v1/gateway/budgets/default` | administrators; not with a key | override the default budget, or return it to the configuration's; 409 while `budget_overrides` is false |
 | `PUT`, `DELETE /api/v1/gateway/budgets/identities/{identity}` | administrators; not with a key | override one identity's budget, or return it to the configured one; 409 while `budget_overrides` is false |
+| `GET /api/v1/gateway/console` | administrators | the console's entries that do not apply: `shadowed` (names the configuration took) and `problem` (why none applies) |
+| `PUT`, `DELETE /api/v1/gateway/upstreams/{name}` | administrators; not with a key | a console upstream (`UpstreamInput`; `api_key` imported into the vault, never stored or answered), applied at once; a configured name 409, an upstream an alias calls 409 on delete, the merged configuration checked whole (400 naming the key) |
+| `PUT`, `DELETE /api/v1/gateway/aliases/{name}` | administrators; not with a key | a console alias (`AliasInput`), callable at once; a configured name 409, the merged configuration checked whole (400) |
+
+**Console upstreams and aliases** (`catalog.go`). Upstreams and aliases
+an administrator adds from the console live in the gateway's store
+(`gateway_console_upstream:{name}`, `gateway_console_alias:{name}`)
+beside the configuration's, which is never written; `GET upstreams` and
+`GET aliases` say each entry's `source` (`config` or `console`), and a
+console upstream's saved `settings` without its key. The gateway calls
+through one catalog, the two merged and checked as one `Config`
+(`Validate`): a write builds the next catalog, checks it, stores the
+entry and swaps it in, so a call in flight keeps the catalog it began
+with and nothing restarts; an upstream whose settings did not change
+keeps its state. A console name the configuration takes later is kept
+and not applied (`shadowed`); a configuration that no longer fits the
+console's entries applies none of them and says why (`problem`).
+`Server.AliasTypes` is the live list, for a host that offers aliases
+(`instance.ModelGateway.More`); a static grant of `"*"` covers console
+aliases too.
 
 The last call of each upstream survives a restart: it is kept in the
 gateway's store under `gateway_upstream:{name}` and loaded at start,

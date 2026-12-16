@@ -45,7 +45,7 @@ func TestWebSearchAndUSFactorRates(t *testing.T) {
 // whole and streamed, and the budget is charged what the record says.
 func TestSearchAndGeographyArePriced(t *testing.T) {
 	f, ant, _ := passFixture(t)
-	f.gw.cfg.Aliases["claude-haiku-5-5"] = Alias{Type: TypeMessages, Upstream: "anthropic", Model: "claude-haiku-5-5",
+	f.gw.catalog().cfg.Aliases["claude-haiku-5-5"] = Alias{Type: TypeMessages, Upstream: "anthropic", Model: "claude-haiku-5-5",
 		Prices: Prices{Input: "0.10", Output: "0.50", CacheRead: "0.01", WebSearch: "0.01", USFactor: "1.1"}}
 	body := `{"model":"claude-haiku-5-5","max_tokens":64,"inference_geo":"us","tools":[{"type":"web_search_20250305","name":"web_search"}],"messages":[{"role":"user","content":"q"}]}`
 

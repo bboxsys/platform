@@ -280,7 +280,7 @@ func TestNATSUpstreamStreamsChunkByChunk(t *testing.T) {
 // one it is a 504, between two of a stream a broken stream.
 func TestNATSUpstreamTimeout(t *testing.T) {
 	f, _, _ := natsFixture(t, true)
-	tr, ok := f.gw.upstreams["llm-slow"].http.Transport.(*natsTransport)
+	tr, ok := f.gw.catalog().upstreams["llm-slow"].http.Transport.(*natsTransport)
 	require.True(t, ok)
 	assert.Equal(t, 300*time.Millisecond, tr.timeout)
 

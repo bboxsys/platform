@@ -87,6 +87,14 @@ type ModelGateway struct {
 	// earlier shape of Offered, kept for hosts that offer messages aliases
 	// alone. Optional.
 	Aliases []string
+	// More, when set, adds the aliases it answers after Offered and
+	// Aliases, asked again at every listing and every resolution: for a
+	// host whose gateway's aliases change while it runs (the gateway's
+	// console aliases), so a new one is offered without a restart. Only
+	// messages and chat aliases are taken; the host grants the
+	// assistant's identity each of them. It must be quick and must not
+	// block. Optional.
+	More func() []GatewayAlias
 	// OfferCredentials offers the model credentials of Options.Credentials
 	// (the vault's, in the admin) beside the aliases, so a conversation can
 	// use either. Off: the aliases alone, and no model credential is read.
@@ -140,6 +148,13 @@ func (g *ModelGateway) offered() []GatewayAlias {
 	for _, name := range g.Aliases {
 		add(GatewayAlias{Name: name, Type: GatewayMessages})
 	}
+	if g.More != nil {
+		for _, a := range g.More() {
+			if a.Type == GatewayMessages || a.Type == GatewayChat {
+				add(a)
+			}
+		}
+	}
 	return out
 }
 
@@ -163,6 +178,9 @@ func (g *ModelGateway) lookup(name string) (GatewayAlias, bool) {
 // first alias.
 func (g *ModelGateway) legacyAlias() GatewayAlias {
 	list := g.offered()
+	if len(list) == 0 {
+		return GatewayAlias{}
+	}
 	if g.Alias != "" {
 		return list[0]
 	}
@@ -202,7 +220,7 @@ func (g *ModelGateway) validate() error {
 			return fmt.Errorf("ModelGateway.Offered[%d].Type must be %s or %s", i, GatewayMessages, GatewayChat)
 		}
 	}
-	if len(g.offered()) == 0 {
+	if len(g.offered()) == 0 && g.More == nil {
 		return errors.New("ModelGateway.Alias is required: the gateway offers no alias")
 	}
 	return nil
@@ -289,16 +307,20 @@ func (g gatewayCredentials) Model(ctx context.Context, accountID, userID, name s
 		return g.gw.credential(a), nil
 	}
 	if !g.gw.OfferCredentials {
+		list := g.gw.offered()
+		if len(list) == 0 {
+			return ai.Credential{}, ai.ErrNoCredential
+		}
 		if name == "" {
-			return g.gw.credential(g.gw.offered()[0]), nil
+			return g.gw.credential(list[0]), nil
 		}
 		return g.gw.credential(g.gw.legacyAlias()), nil
 	}
 	if name == "" {
 		return g.defaultCredential(ctx, accountID, userID), nil
 	}
-	if name == GatewayCredentialName {
-		return g.gw.credential(g.gw.legacyAlias()), nil
+	if a := g.gw.legacyAlias(); name == GatewayCredentialName && a.Name != "" {
+		return g.gw.credential(a), nil
 	}
 	c, err := g.inner.Model(ctx, accountID, userID, name)
 	switch {
@@ -307,7 +329,10 @@ func (g gatewayCredentials) Model(ctx context.Context, accountID, userID, name s
 	case err != nil && !errors.Is(err, ai.ErrNoCredential):
 		return ai.Credential{}, err
 	}
-	return g.gw.credential(g.gw.legacyAlias()), nil
+	if a := g.gw.legacyAlias(); a.Name != "" {
+		return g.gw.credential(a), nil
+	}
+	return ai.Credential{}, ai.ErrNoCredential
 }
 
 // defaultCredential is the default of OfferCredentials: Alias, else the

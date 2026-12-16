@@ -196,7 +196,7 @@ func (s *Server) PutManagedGrant(g Grant) error {
 	}
 	aliases := cleanAliases(g.Aliases)
 	for _, a := range aliases {
-		if _, ok := s.cfg.Aliases[a]; !ok && a != AllAliases {
+		if _, ok := s.catalog().cfg.Aliases[a]; !ok && a != AllAliases {
 			return fmt.Errorf("gateway: managed grant: no alias %q", a)
 		}
 	}

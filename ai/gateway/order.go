@@ -122,7 +122,9 @@ func (s *Server) admit(w http.ResponseWriter, c *call) bool {
 // or that the caller may not call (the two answer alike), 400 for an
 // alias of the other type, 429 when the caller's budget is spent.
 func (s *Server) pick(w http.ResponseWriter, c *call, acc access, aliasName, typ string) (Alias, bool) {
-	alias, exists := s.cfg.Aliases[aliasName]
+	cat := s.catalog()
+	c.cat = cat
+	alias, exists := cat.cfg.Aliases[aliasName]
 	if aliasName == "" || !exists || !acc.allows(aliasName) {
 		c.status, c.outcome = http.StatusNotFound, "unknown_alias"
 		s.writeCallError(w, c, c.status, errNotFound, "the model does not exist or this identity may not call it")
@@ -134,7 +136,7 @@ func (s *Server) pick(w http.ResponseWriter, c *call, acc access, aliasName, typ
 		s.writeCallError(w, c, c.status, errInvalid, "the model is not an "+typ+" model")
 		return Alias{}, false
 	}
-	c.upstream = s.upstreams[alias.Upstream]
+	c.upstream = cat.upstreams[alias.Upstream]
 	c.model = alias.Model
 	if c.operation != ai.OperationCountTokens {
 		if over, period, retry := s.budgetCheck(c.caller); over {

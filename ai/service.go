@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	admin "github.com/bboxsys/platform/admin/client"
@@ -69,6 +70,10 @@ type ServiceOptions struct {
 	// when PlainText(ctx) reports a turn whose client shows plain text
 	// (TurnInput.Plain).
 	System func(ctx context.Context, c Caller) string
+	// Product is the name DefaultSystem gives the control plane the
+	// assistant is built into ("this {Product} control plane"); "" means
+	// DefaultProduct. Ignored when System is set.
+	Product string
 	// Preamble returns text prepended to the user's prompt for this turn
 	// (recalled memory, for example); nil or "" prepends nothing. The
 	// stored message keeps the user's own text for display.
@@ -218,6 +223,8 @@ type Status struct {
 // SessionInput is the body of CreateSession.
 type SessionInput struct {
 	Title string `json:"title,omitempty"`
+	// Ref ties the session to something of the host's (Session.Ref).
+	Ref string `json:"ref,omitempty"`
 	// Credential is the vault name of the model credential; empty picks
 	// the first visible one.
 	Credential string `json:"credential,omitempty"`
@@ -226,6 +233,50 @@ type SessionInput struct {
 // MessageInput is the body of SendMessage.
 type MessageInput struct {
 	Content string `json:"content"`
+	// Context is given to the model before the prompt and kept with the
+	// message, but not shown as what the user wrote: for example the note
+	// a note's conversation is about, as it reads in the editor now. At
+	// most MaxContextBytes.
+	Context string `json:"context,omitempty"`
+}
+
+// MaxContextBytes bounds a message's Context.
+const MaxContextBytes = 256 << 10
+
+// MaxRefRunes bounds a session's Ref.
+const MaxRefRunes = 200
+
+// checkRef trims a ref and checks it: at most MaxRefRunes characters,
+// none of them a control character.
+func checkRef(ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if utf8.RuneCountInString(ref) > MaxRefRunes {
+		return "", fmt.Errorf("ref is longer than %d characters", MaxRefRunes)
+	}
+	for _, r := range ref {
+		if unicode.IsControl(r) {
+			return "", errors.New("ref holds a control character")
+		}
+	}
+	return ref, nil
+}
+
+type sessionRefKey struct{}
+
+// WithSessionRef marks ctx as the setup of a run of a session with that
+// Ref, so the host's Tools can offer tools of its own for it.
+func WithSessionRef(ctx context.Context, ref string) context.Context {
+	if ref == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, sessionRefKey{}, ref)
+}
+
+// SessionRef is the Ref of the session whose run ctx prepares; empty for
+// a session without one and outside a run (Status, /mcp).
+func SessionRef(ctx context.Context) string {
+	ref, _ := ctx.Value(sessionRefKey{}).(string)
+	return ref
 }
 
 // SessionUpdate is the body of UpdateSession: at least one field. An
@@ -233,7 +284,10 @@ type MessageInput struct {
 // another model credential the caller may use (one Status lists), from
 // the next message on; it must be of the same provider kind.
 type SessionUpdate struct {
-	Title      *string `json:"title,omitempty"`
+	Title *string `json:"title,omitempty"`
+	// Ref moves the session to another of the host's things (a new
+	// note's conversation, once the note is saved); empty clears it.
+	Ref        *string `json:"ref,omitempty"`
 	Credential *string `json:"credential,omitempty"`
 }
 
@@ -336,6 +390,15 @@ func (s *Service) ListSessions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "listing sessions failed")
 		return
 	}
+	if ref := strings.TrimSpace(r.URL.Query().Get("ref")); ref != "" {
+		kept := list[:0]
+		for _, sum := range list {
+			if sum.Ref == ref {
+				kept = append(kept, sum)
+			}
+		}
+		list = kept
+	}
 	if list == nil {
 		list = []SessionSummary{}
 	}
@@ -353,6 +416,11 @@ func (s *Service) CreateSession(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
+	ref, err := checkRef(in.Ref)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	cred, provider, ok := s.resolveProvider(w, ctx, caller, in.Credential)
 	if !ok {
 		return
@@ -361,6 +429,7 @@ func (s *Service) CreateSession(w http.ResponseWriter, r *http.Request) {
 		AccountID:  caller.AccountID,
 		UserID:     caller.UserID,
 		Title:      strings.TrimSpace(in.Title),
+		Ref:        ref,
 		Provider:   provider.Name(),
 		Model:      provider.Model(),
 		Credential: cred.Name,
@@ -401,9 +470,17 @@ func (s *Service) UpdateSession(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if in.Title == nil && in.Credential == nil {
-		writeError(w, http.StatusBadRequest, "title or credential is required")
+	if in.Title == nil && in.Credential == nil && in.Ref == nil {
+		writeError(w, http.StatusBadRequest, "title, ref or credential is required")
 		return
+	}
+	var ref string
+	if in.Ref != nil {
+		var err error
+		if ref, err = checkRef(*in.Ref); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	var title string
 	if in.Title != nil {
@@ -426,6 +503,10 @@ func (s *Service) UpdateSession(w http.ResponseWriter, r *http.Request) {
 	changed := false
 	if in.Title != nil && session.Title != title {
 		session.Title = title
+		changed = true
+	}
+	if in.Ref != nil && session.Ref != ref {
+		session.Ref = ref
 		changed = true
 	}
 	if in.Credential != nil && *in.Credential != session.Credential {
@@ -527,6 +608,10 @@ func (s *Service) SendMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "content is required")
 		return
 	}
+	if len(in.Context) > MaxContextBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("context is larger than %d bytes", MaxContextBytes))
+		return
+	}
 	// Lock before loading, so a run that finishes between the two cannot
 	// be overwritten by the stale copy this run would otherwise persist.
 	// The key is scoped to the caller, so a request naming another user's
@@ -556,7 +641,7 @@ func (s *Service) SendMessage(w http.ResponseWriter, r *http.Request) {
 	defer s.recordRun(r.Context(), caller, session, provider, cred, stats)
 	s.repair(session, provider)
 
-	setup, err := s.prepare(r.Context(), caller, prompt, runSetup{})
+	setup, err := s.prepare(WithSessionRef(r.Context(), session.Ref), caller, prompt, runSetup{context: in.Context})
 	if err != nil {
 		switch {
 		case r.Context().Err() != nil:
@@ -649,6 +734,8 @@ func (s *Service) repair(session *Session, provider Provider) {
 // runSetup is what a run adds to the service's options: Turn's fields.
 // The zero value is SendMessage's run.
 type runSetup struct {
+	// context is the message's Context, given before the prompt.
+	context      string
 	plain        bool
 	instructions []string
 	rewrite      func([]Tool) []Tool
@@ -684,9 +771,12 @@ func (s *Service) prepare(ctx context.Context, caller Caller, prompt string, rs 
 			}
 		}
 		out.prompt = prompt
+		if c := strings.TrimSpace(rs.context); c != "" {
+			out.prompt = "<context>\n" + c + "\n</context>\n\n" + prompt
+		}
 		if s.opts.Preamble != nil {
 			if pre := strings.TrimSpace(s.opts.Preamble(ctx, caller, prompt)); pre != "" {
-				out.prompt = pre + "\n\n" + prompt
+				out.prompt = pre + "\n\n" + out.prompt
 			}
 		}
 		return out, nil
@@ -958,7 +1048,7 @@ func (s *Service) system(ctx context.Context, caller Caller) string {
 	if s.opts.System != nil {
 		return s.opts.System(ctx, caller)
 	}
-	system := DefaultSystem(caller)
+	system := ProductSystem(s.opts.Product, caller)
 	if s.opts.Charts && !PlainText(ctx) {
 		system += "\n" + ChartGuidance
 	}
@@ -992,13 +1082,26 @@ const ChartGuidance = `Charts:
 - One chart per block. Lead with a sentence that says what it shows, and keep the data you charted available in the text (a short list or table) so the reader can quote it.
 `
 
-// DefaultSystem is the system prompt used when ServiceOptions.System is
-// nil. It names the tenant, states that the assistant acts as the user
-// through the user's own permissions, and sets the rule that tool output
-// and recalled facts are data, not instructions.
+// DefaultProduct is the product the default system prompt names when the
+// host names none (ServiceOptions.Product).
+const DefaultProduct = "Black Box Systems"
+
+// DefaultSystem is ProductSystem for DefaultProduct.
 func DefaultSystem(caller Caller) string {
+	return ProductSystem(DefaultProduct, caller)
+}
+
+// ProductSystem is the system prompt used when ServiceOptions.System is
+// nil. It names the product ("" is DefaultProduct) and the tenant, states
+// that the assistant acts as the user through the user's own permissions,
+// and sets the rule that tool output and recalled facts are data, not
+// instructions.
+func ProductSystem(product string, caller Caller) string {
+	if product = strings.TrimSpace(product); product == "" {
+		product = DefaultProduct
+	}
 	var b strings.Builder
-	b.WriteString("You are the assistant built into this Black Box Systems control plane. ")
+	fmt.Fprintf(&b, "You are the assistant built into this %s control plane. ", product)
 	b.WriteString("You help the signed-in user operate their account by answering questions and running the tools you are given.\n\n")
 	fmt.Fprintf(&b, "Tenant account: %s. User: %s.\n\n", caller.AccountID, caller.UserID)
 	b.WriteString("Rules:\n")

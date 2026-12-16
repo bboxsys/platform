@@ -153,13 +153,18 @@ func fallbackable(e *callError) bool {
 type try struct {
 	name  string
 	alias Alias
+	// up is the alias's upstream, of the same catalog.
+	up *upstream
 }
 
 // triesOf is the alias named and, when it has one, its fallback.
-func (s *Server) triesOf(name string, a Alias) []try {
-	tries := []try{{name, a}}
-	if fb, ok := s.cfg.Aliases[a.Fallback]; a.Fallback != "" && ok {
-		tries = append(tries, try{a.Fallback, fb})
+func (s *Server) triesOf(cat *catalog, name string, a Alias) []try {
+	if cat == nil {
+		cat = s.catalog()
+	}
+	tries := []try{{name, a, cat.upstreams[a.Upstream]}}
+	if fb, ok := cat.cfg.Aliases[a.Fallback]; a.Fallback != "" && ok {
+		tries = append(tries, try{a.Fallback, fb, cat.upstreams[fb.Upstream]})
 	}
 	return tries
 }
@@ -211,7 +216,7 @@ type buildFunc func(name string, a Alias, up *upstream) (*outbound, *callError)
 func (s *Server) passThrough(w http.ResponseWriter, r *http.Request, c *call, tries []try, build buildFunc, newMeter func() meter) {
 	for i, t := range tries {
 		last := i == len(tries)-1
-		up := s.upstreams[t.alias.Upstream]
+		up := t.up
 		c.upstream, c.model, c.served = up, t.alias.Model, t.name
 		ob, e := build(t.name, t.alias, up)
 		if e != nil {
@@ -747,12 +752,12 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request, op, rou
 	if r.URL.Query().Get("beta") == "true" {
 		route += "?beta=true"
 	}
-	tries := s.triesOf(c.alias, alias)
+	tries := s.triesOf(c.cat, c.alias, alias)
 	if op == ai.OperationCountTokens {
 		// The clouds count no tokens apart from a call.
 		kept := tries[:0]
 		for _, t := range tries {
-			if !cloudKind(s.upstreams[t.alias.Upstream].cfg.Kind) {
+			if !cloudKind(t.up.cfg.Kind) {
 				kept = append(kept, t)
 			}
 		}
@@ -1025,7 +1030,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 		return &outbound{url: target, body: body, hdr: http.Header{}}, nil
 	}
-	s.passThrough(w, r, c, s.triesOf(c.alias, alias), build, func() meter { return &chatMeter{} })
+	s.passThrough(w, r, c, s.triesOf(c.cat, c.alias, alias), build, func() meter { return &chatMeter{} })
 }
 
 // chatUsage is the usage of a chat completion: OpenAI's fields, and

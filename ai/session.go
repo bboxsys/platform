@@ -13,6 +13,11 @@ type Session struct {
 	// UserID is the owner's NATS public key.
 	UserID string `json:"user_id"`
 	Title  string `json:"title,omitempty"`
+	// Ref ties the session to something of the host's, for example
+	// note:{id} for a note's own conversation: the host lists the
+	// sessions of one ref (GET sessions?ref=) and its Tools see it during
+	// a run (SessionRef). Empty for an ordinary conversation.
+	Ref string `json:"ref,omitempty"`
 	// Provider and Model record what produced Messages; a session is not
 	// moved between providers.
 	Provider string `json:"provider"`
@@ -31,6 +36,7 @@ func (s *Session) Summary() SessionSummary {
 	return SessionSummary{
 		ID:           s.ID,
 		Title:        s.Title,
+		Ref:          s.Ref,
 		Provider:     s.Provider,
 		Model:        s.Model,
 		Credential:   s.Credential,
@@ -45,6 +51,7 @@ func (s *Session) Summary() SessionSummary {
 type SessionSummary struct {
 	ID           string    `json:"id"`
 	Title        string    `json:"title,omitempty"`
+	Ref          string    `json:"ref,omitempty"`
 	Provider     string    `json:"provider"`
 	Model        string    `json:"model"`
 	Credential   string    `json:"credential,omitempty"`

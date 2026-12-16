@@ -199,6 +199,9 @@ type ModelList struct {
 
 // call is one model call in progress, for its log line and usage record.
 type call struct {
+	// cat is the catalog the call resolved its alias in (pick); its
+	// fallback and upstreams come from the same one.
+	cat       *catalog
 	start     time.Time
 	caller    Caller
 	alias     string
@@ -437,9 +440,9 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	c.recorded = true
-	tries := s.triesOf(c.alias, alias)
+	tries := s.triesOf(c.cat, c.alias, alias)
 	for i, t := range tries {
-		up := s.upstreams[t.alias.Upstream]
+		up := t.up
 		c.upstream, c.model, c.served = up, t.alias.Model, t.name
 		res, e := s.embedOnce(r.Context(), up, t.alias, inputs, dims, inputType)
 		if e != nil {
@@ -670,9 +673,9 @@ func (s *Server) handleRerank(w http.ResponseWriter, r *http.Request) {
 	}
 
 	c.recorded = true
-	tries := s.triesOf(c.alias, alias)
+	tries := s.triesOf(c.cat, c.alias, alias)
 	for i, t := range tries {
-		up := s.upstreams[t.alias.Upstream]
+		up := t.up
 		c.upstream, c.model, c.served = up, t.alias.Model, t.name
 		res, e := s.rerankOnce(r.Context(), up, t.alias, req.Query, req.Documents, topN)
 		if e != nil {
@@ -774,11 +777,12 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	list := ModelList{Object: "list", Data: []Model{}}
-	for _, name := range sortedKeys(s.cfg.Aliases) {
+	cat := s.catalog()
+	for _, name := range sortedKeys(cat.cfg.Aliases) {
 		if !acc.allows(name) {
 			continue
 		}
-		a := s.cfg.Aliases[name]
+		a := cat.cfg.Aliases[name]
 		list.Data = append(list.Data, Model{ID: name, Object: "model", OwnedBy: "gateway", Type: a.Type, Model: a.Model, Dimensions: a.Dimensions})
 	}
 	writeJSON(w, http.StatusOK, list)

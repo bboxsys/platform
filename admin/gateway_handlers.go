@@ -126,3 +126,35 @@ func (adminServer *AdminServer) DeleteGatewayIdentityBudget(w http.ResponseWrite
 func (adminServer *AdminServer) GetGatewaySpend(w http.ResponseWriter, r *http.Request) {
 	adminServer.proxyEndpoint(w, r, gatewayTarget, http.MethodGet, gatewayListPath(r, "/api/v1/gateway/spend"), nil)
 }
+
+// GetGatewayConsole proxies GET /api/v1/ai/gateway/console: the console's
+// upstreams and aliases that do not apply, and why.
+func (adminServer *AdminServer) GetGatewayConsole(w http.ResponseWriter, r *http.Request) {
+	adminServer.proxyEndpoint(w, r, gatewayTarget, http.MethodGet, "/api/v1/gateway/console", nil)
+}
+
+// PutGatewayUpstream proxies PUT /api/v1/ai/gateway/upstreams/{name}: a
+// console upstream, its api_key passed through once to the gateway, which
+// imports it into the vault.
+func (adminServer *AdminServer) PutGatewayUpstream(w http.ResponseWriter, r *http.Request) {
+	path := "/api/v1/gateway/upstreams/" + url.PathEscape(mux.Vars(r)["name"])
+	adminServer.proxyGatewayBody(w, r, http.MethodPut, path)
+}
+
+// DeleteGatewayUpstream proxies DELETE /api/v1/ai/gateway/upstreams/{name}.
+func (adminServer *AdminServer) DeleteGatewayUpstream(w http.ResponseWriter, r *http.Request) {
+	path := "/api/v1/gateway/upstreams/" + url.PathEscape(mux.Vars(r)["name"])
+	adminServer.proxyEndpoint(w, r, gatewayTarget, http.MethodDelete, path, nil)
+}
+
+// PutGatewayAlias proxies PUT /api/v1/ai/gateway/aliases/{name}.
+func (adminServer *AdminServer) PutGatewayAlias(w http.ResponseWriter, r *http.Request) {
+	path := "/api/v1/gateway/aliases/" + url.PathEscape(mux.Vars(r)["name"])
+	adminServer.proxyGatewayBody(w, r, http.MethodPut, path)
+}
+
+// DeleteGatewayAlias proxies DELETE /api/v1/ai/gateway/aliases/{name}.
+func (adminServer *AdminServer) DeleteGatewayAlias(w http.ResponseWriter, r *http.Request) {
+	path := "/api/v1/gateway/aliases/" + url.PathEscape(mux.Vars(r)["name"])
+	adminServer.proxyEndpoint(w, r, gatewayTarget, http.MethodDelete, path, nil)
+}

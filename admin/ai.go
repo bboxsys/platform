@@ -84,6 +84,11 @@ type AIOptions struct {
 	Effort string
 	// System overrides the default system prompt when set.
 	System string
+	// Product names the control plane in the default system prompt and
+	// in the All assistant's ("this {Product} control plane"). "" means
+	// the console's branding name when the host set one (branding_name),
+	// else ai.DefaultProduct.
+	Product string
 	// Charts tells the model the client draws echarts fenced blocks as
 	// charts (the admin SPA's Assistant page does). Ignored when System is
 	// set.
@@ -127,6 +132,22 @@ type AIOptions struct {
 	// beside the system prompt and tools (instance.Options.CacheConversation),
 	// with the default factories or the model gateway. Off by default.
 	CacheConversation bool
+}
+
+// defaultBrandingName is the console's name when the host sets none.
+const defaultBrandingName = "Black Box"
+
+// aiProduct is the product the assistants' default prompts name:
+// AIOptions.Product, else the host's branding name, else
+// ai.DefaultProduct.
+func (adminServer *AdminServer) aiProduct(opts AIOptions) string {
+	if p := strings.TrimSpace(opts.Product); p != "" {
+		return p
+	}
+	if n := strings.TrimSpace(adminServer.branding.Name); n != "" && n != defaultBrandingName {
+		return n
+	}
+	return ai.DefaultProduct
 }
 
 // StartAI hosts the assistant as an ai/instance named AdminNATSService:
@@ -182,6 +203,7 @@ func (adminServer *AdminServer) StartAI(opts AIOptions) error {
 		Providers:   opts.Providers,
 		Effort:      opts.Effort,
 		System:      opts.System,
+		Product:     adminServer.aiProduct(opts),
 		// The assistant's provider caches the conversation when asked.
 		CacheConversation: opts.CacheConversation,
 		Charts:            opts.Charts,

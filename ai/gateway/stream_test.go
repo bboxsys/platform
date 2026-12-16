@@ -344,7 +344,7 @@ func TestTheDrainIsBounded(t *testing.T) {
 // reported for it, and at 0 before any.
 func TestAnEstimateOfAnUnpricedAlias(t *testing.T) {
 	f, _, or := passFixture(t)
-	f.gw.cfg.Aliases["or-free"] = Alias{Type: TypeChat, Upstream: "chat", Model: "vendor/m"}
+	f.gw.catalog().cfg.Aliases["or-free"] = Alias{Type: TypeChat, Upstream: "chat", Model: "vendor/m"}
 	var whole atomic.Bool
 	or.set(func(w http.ResponseWriter, r *http.Request, n int) {
 		w.Header().Set("Content-Type", "text/event-stream")

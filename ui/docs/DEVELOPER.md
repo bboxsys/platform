@@ -1227,9 +1227,15 @@ answered with the session; 409 while a run is in progress or when the
 credential is of another provider kind than the session's, 404 for an
 unknown credential, and a server older than the switch refuses it.
 `rename(id, title)` is `update` with a title alone.
-`sendMessage(id, content, onEvent, signal)` streams the run's events
+A session may carry a `ref` (at most 200 characters) tying it to
+something of the app's, a note for example: `sessions.create({ref})`
+sets it, `sessions.list({ref})` lists only the sessions with it
+(`?ref=`), and `sessions.update(id, {ref})` moves a session to another.
+`sendMessage(id, content, onEvent, signal, {context}?)` streams the run's events
 (`AIEvent`) with the kit's own SSE parser (`sseParser`, exported), since
 `request` waits for the whole body; aborting the signal ends the run.
+`context` (at most 256 KiB) is given to the model before the prompt and
+kept with the message; the transcript shows `content` alone.
 
 `AssistantChat` is the conversation with ONE assistant: the sessions, the
 transcript of the open one (tool calls and results collapsed inline),
@@ -1262,6 +1268,19 @@ Emits `error(message)` for the host's toasts. Slot `#unconfigured`
 replaces the notice shown when the caller has no model credential (the
 console links its Credentials page there). The host gives it bounded
 height (`h-full min-h-0`); the transcript scrolls inside.
+
+A conversation tied to one thing of the app's: `sessionRef` makes the
+chat hold the one session with that ref. It lists `?ref=` on mount and
+whenever the ref changes (a run of the old ref is stopped), opens the
+newest match, and with none creates the session at the first message
+with the ref and `sessionTitle`. It shows no session list, new, rename or
+delete control; the model picker, transcript and composer stay.
+`context: () => string` is read at each send and goes as the message's
+context when not empty. `toolCall(call)` hands the host each tool call
+of a live run, once, as it arrives (never one of a stored session), for
+a tool the host carries out itself; `session(id)` names the session
+opened or created (also exposed as `sessionId`), so the host can move it
+to another ref later. All are off by default.
 
 `AssistantDrawer` is the assistant as a right-side drawer over the
 current page: a header with a picker for which assistant answers and

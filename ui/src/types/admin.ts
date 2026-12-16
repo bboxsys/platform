@@ -721,6 +721,10 @@ export interface AISession {
   account_id: string
   user_id: string
   title?: string
+  // Ties the session to something of the host's, for example a note
+  // ("note:{id}"); absent for an ordinary conversation and from an older
+  // server.
+  ref?: string
   provider: string
   model: string
   credential?: string
@@ -733,6 +737,8 @@ export interface AISession {
 export interface AISessionSummary {
   id: string
   title?: string
+  // As AISession.ref.
+  ref?: string
   provider: string
   model: string
   // The vault name of the model credential (a gateway alias in gateway
@@ -746,16 +752,22 @@ export interface AISessionSummary {
 
 export interface AISessionInput {
   title?: string
+  // Ties the new session to something of the host's (at most 200
+  // characters); sessions.list({ ref }) finds it again.
+  ref?: string
   // The vault name of the model credential; empty picks the first visible.
   credential?: string
 }
 
-// A change to a session: either field may be left out. A new credential
+// A change to a session: any field may be left out. A new credential
 // switches the conversation's model from the next message on; it must be
 // of the same provider kind as the session's (409 otherwise).
 export interface AISessionUpdate {
   // An empty title clears it.
   title?: string
+  // Moves the session to another of the host's things (a new note's
+  // conversation once the note is saved); empty clears it.
+  ref?: string
   // The vault name of the model credential, as status lists it.
   credential?: string
 }

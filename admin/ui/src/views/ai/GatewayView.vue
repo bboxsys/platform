@@ -3,10 +3,10 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { CopyIcon, PencilIcon, PlusIcon, RefreshCwIcon, Trash2Icon } from '@lucide/vue'
-import { aiApi } from '@/api/admin'
+import { aiApi, type CatalogAlias, type CatalogUpstream } from '@/api/admin'
 import { HttpError, errorMessage, fmtDateTime, fmtInt, fmtRelative, isZeroTime, useTimeRange } from '@bboxsys/ui'
 import type {
-  AIUsageSession, GatewayAlias, GatewayBudget, GatewayBudgetSettings, GatewayGrant, GatewayKey, GatewayKeyCreated, GatewayPrices, GatewaySpend,
+  AIUsageSession, GatewayBudget, GatewayBudgetSettings, GatewayGrant, GatewayKey, GatewayKeyCreated, GatewayPrices, GatewaySpend,
   GatewayUpstream, Tone,
 } from '@bboxsys/ui'
 import { AppNotice, ConfirmDialog, DataTable, PageHeader, PageTabs, StatusBadge, type Column } from '@bboxsys/ui'
@@ -21,6 +21,9 @@ import {
 import InspectorSheet, { type Fact } from '@/components/InspectorSheet.vue'
 import AliasList from '@/components/AliasList.vue'
 import ToneLabel from '@/components/ToneLabel.vue'
+import GatewayUpstreamDialog from '@/components/GatewayUpstreamDialog.vue'
+import GatewayAliasDialog from '@/components/GatewayAliasDialog.vue'
+import { consoleWarnings, sourceLabel, type ConsoleCatalog } from '@/lib/gatewayCatalog'
 import { budgetInput, budgetSourceLabel, budgetText, fmtCost, fmtSpend, fmtUsd } from '@/lib/spend'
 import { useIdentityNames } from '@/lib/identityNames'
 
@@ -30,8 +33,8 @@ const router = useRouter()
 // The page reads the model gateway through the admin server's proxy. With
 // no model_gateway endpoint published the proxy answers 503 "not
 // configured": that is an empty state, not an error.
-const upstreams = ref<GatewayUpstream[]>([])
-const aliases = ref<GatewayAlias[]>([])
+const upstreams = ref<CatalogUpstream[]>([])
+const aliases = ref<CatalogAlias[]>([])
 const grants = ref<GatewayGrant[]>([])
 const loading = ref(false)
 const error = ref('')
@@ -131,8 +134,23 @@ function identityTitle(id?: string): string {
   return name ? `${name}\n${id}` : id
 }
 
+// What of the upstreams and aliases added here does not apply. The read
+// only adds a warning: a gateway from before console entries answers 404,
+// and any other failure leaves the page as it is.
+const consoleCatalog = ref<ConsoleCatalog | null>(null)
+
+async function loadConsole() {
+  try {
+    consoleCatalog.value = await aiApi.gateway.console()
+  } catch {
+    consoleCatalog.value = null
+  }
+}
+
+const consoleNotices = computed(() => (notConfigured.value ? [] : consoleWarnings(consoleCatalog.value)))
+
 async function refresh() {
-  await Promise.all([load(), loadKeys(), loadSpend()])
+  await Promise.all([load(), loadKeys(), loadSpend(), loadConsole()])
   await nameIdentities()
 }
 onMounted(refresh)
@@ -180,8 +198,9 @@ function keyStatus(u: GatewayUpstream): { status: string; label: string } {
   return { status: 'error', label: KEY_PROBLEMS[u.key_problem ?? ''] ?? 'Missing' }
 }
 
-const upstreamColumns: Column<GatewayUpstream>[] = [
+const upstreamColumns: Column<CatalogUpstream>[] = [
   { key: 'name', label: 'Upstream', sortable: true },
+  { key: 'source', label: 'Source', sortable: true, value: u => sourceLabel(u.source).label },
   { key: 'base_url', label: 'Base URL', sortable: true },
   { key: 'credential', label: 'Credential', value: u => u.credential ?? '' },
   { key: 'key', label: 'Key', value: u => keyStatus(u).label },
@@ -209,6 +228,42 @@ function balanceTitle(b?: GatewayUpstream['balance']): string {
   return b.error ? how + '. Last check failed: ' + b.error : how
 }
 
+// Upstreams added from the console are edited and deleted here; the
+// configuration's are read-only.
+const upstreamDialogOpen = ref(false)
+const upstreamNames = computed(() => upstreams.value.map(u => u.name))
+const editingUpstream = ref<CatalogUpstream | null>(null)
+
+function openAddUpstream() {
+  editingUpstream.value = null
+  upstreamDialogOpen.value = true
+}
+
+function openEditUpstream(u: CatalogUpstream) {
+  editingUpstream.value = u
+  upstreamDialogOpen.value = true
+}
+
+const pendingUpstreamDelete = ref<CatalogUpstream | null>(null)
+const upstreamDeleteOpen = ref(false)
+
+function askDeleteUpstream(u: CatalogUpstream) {
+  pendingUpstreamDelete.value = u
+  upstreamDeleteOpen.value = true
+}
+
+async function doDeleteUpstream() {
+  if (!pendingUpstreamDelete.value) return
+  await aiApi.gateway.deleteUpstream(pendingUpstreamDelete.value.name)
+  await reloadCatalog()
+}
+
+// After a console write: the upstreams, the aliases (and with them the
+// grant form's choices) and what of the console's entries applies.
+async function reloadCatalog() {
+  await Promise.all([load(), loadConsole()])
+}
+
 // ---- Aliases --------------------------------------------------------------
 
 // Prices are US dollars per million tokens; the table shows input and
@@ -222,8 +277,9 @@ function priceSummary(p?: GatewayPrices): string {
   return parts.length ? parts.join(', ') : 'cache only'
 }
 
-const aliasColumns: Column<GatewayAlias>[] = [
+const aliasColumns: Column<CatalogAlias>[] = [
   { key: 'name', label: 'Alias', sortable: true },
+  { key: 'source', label: 'Source', sortable: true, value: a => sourceLabel(a.source).label },
   { key: 'type', label: 'Type', sortable: true },
   { key: 'upstream', label: 'Upstream', sortable: true },
   { key: 'model', label: 'Model', sortable: true },
@@ -239,12 +295,39 @@ const aliasColumns: Column<GatewayAlias>[] = [
 // and the grants.
 const aliasTypes = computed<Record<string, string>>(() => Object.fromEntries(aliases.value.map(a => [a.name, a.type])))
 
-const selectedAlias = ref<GatewayAlias | null>(null)
+const selectedAlias = ref<CatalogAlias | null>(null)
 const aliasOpen = ref(false)
 
-function openAlias(a: GatewayAlias) {
+function openAlias(a: CatalogAlias) {
   selectedAlias.value = a
   aliasOpen.value = true
+}
+
+const aliasDialogOpen = ref(false)
+const editingAlias = ref<CatalogAlias | null>(null)
+
+function openAddAlias() {
+  editingAlias.value = null
+  aliasDialogOpen.value = true
+}
+
+function openEditAlias(a: CatalogAlias) {
+  editingAlias.value = a
+  aliasDialogOpen.value = true
+}
+
+const pendingAliasDelete = ref<CatalogAlias | null>(null)
+const aliasDeleteOpen = ref(false)
+
+function askDeleteAlias(a: CatalogAlias) {
+  pendingAliasDelete.value = a
+  aliasDeleteOpen.value = true
+}
+
+async function doDeleteAlias() {
+  if (!pendingAliasDelete.value) return
+  await aiApi.gateway.deleteAlias(pendingAliasDelete.value.name)
+  await reloadCatalog()
 }
 
 const PER_M = 'US dollars per million tokens'
@@ -255,6 +338,7 @@ const aliasFacts = computed<Fact[]>(() => {
   if (!a) return []
   const p = a.prices ?? {}
   return [
+    { label: 'Source', value: sourceLabel(a.source).label, title: sourceLabel(a.source).title },
     { label: 'Type', value: a.type },
     { label: 'Upstream', value: a.upstream },
     { label: 'Model', value: a.model, mono: true },
@@ -273,6 +357,9 @@ const aliasFacts = computed<Fact[]>(() => {
     { label: 'Price per call', value: fmtUsd(p.request), title: 'US dollars per call' },
     { label: 'Price per web search', value: fmtUsd(p.web_search), title: 'US dollars per web search the model runs' },
     { label: 'US inference factor', value: p.us_factor, title: 'Multiplies every token price of a call that asks for US inference' },
+    { label: 'Fast mode factor', value: p.fast_factor, title: 'Multiplies every rate of a call run in fast mode' },
+    { label: 'Long prompt above', value: p.long_prompt_tokens ? `${fmtInt(p.long_prompt_tokens)} tokens` : undefined },
+    { label: 'Long prompt factor', value: p.long_prompt_factor, title: 'Multiplies every rate of a prompt above the long prompt tokens' },
     ...(a.unpriced ? [{ label: 'Priced', value: 'no', title: UNPRICED }] : []),
   ]
 })
@@ -678,6 +765,8 @@ function setTab(v: string | number) {
 
 <template>
   <PageHeader>
+    <Button v-if="tab === 'upstreams' && !notConfigured" size="sm" @click="openAddUpstream"><PlusIcon /> Add upstream</Button>
+    <Button v-if="tab === 'aliases' && !notConfigured" size="sm" @click="openAddAlias"><PlusIcon /> Add alias</Button>
     <Button v-if="tab === 'grants' && !notConfigured" size="sm" @click="openCreate"><PlusIcon /> Add grant</Button>
     <Button v-if="tab === 'keys' && !notConfigured" size="sm" @click="openCreateKey"><PlusIcon /> Create key</Button>
     <Button v-if="tab === 'spend' && !notConfigured && overridesOn" size="sm" @click="addIdentityBudget"><PlusIcon /> Set a budget</Button>
@@ -685,6 +774,9 @@ function setTab(v: string | number) {
   </PageHeader>
 
   <AppNotice v-if="notice" tone="bad">{{ notice }}</AppNotice>
+  <AppNotice v-if="consoleNotices.length && (tab === 'upstreams' || tab === 'aliases')" tone="warn">
+    <p v-for="m in consoleNotices" :key="m" class="whitespace-pre-line">{{ m }}</p>
+  </AppNotice>
 
   <div class="flex flex-col gap-4 px-6 pb-6">
     <PageTabs :tabs="tabItems" :model-value="tab" label="Gateway views" @update:model-value="setTab" />
@@ -703,6 +795,9 @@ function setTab(v: string | number) {
           <span class="font-medium">{{ row.name }}</span>
           <span class="text-xs text-muted-foreground">{{ row.kind }}, {{ row.timeout_seconds }} s timeout</span>
         </div>
+      </template>
+      <template #cell-source="{ row }">
+        <Badge :variant="row.source === 'console' ? 'outline' : 'secondary'" :title="sourceLabel(row.source).title">{{ sourceLabel(row.source).label }}</Badge>
       </template>
       <template #cell-base_url="{ row }"><span class="font-mono text-xs text-muted-foreground">{{ row.base_url }}</span></template>
       <template #cell-credential="{ row }">
@@ -726,6 +821,12 @@ function setTab(v: string | number) {
       <template #cell-balance="{ row }">
         <span :class="row.balance ? '' : 'text-muted-foreground'" :title="balanceTitle(row.balance)">{{ balanceText(row.balance) }}</span>
       </template>
+      <template #actions="{ row }">
+        <template v-if="row.source === 'console'">
+          <Button variant="ghost" size="icon-sm" aria-label="Edit" title="Edit" @click="openEditUpstream(row)"><PencilIcon /></Button>
+          <Button variant="ghost" size="icon-sm" aria-label="Delete" title="Delete" @click="askDeleteUpstream(row)"><Trash2Icon /></Button>
+        </template>
+      </template>
     </DataTable>
 
     <DataTable
@@ -740,6 +841,9 @@ function setTab(v: string | number) {
       @row-click="openAlias"
     >
       <template #cell-name="{ row }"><span class="font-medium">{{ row.name }}</span></template>
+      <template #cell-source="{ row }">
+        <Badge :variant="row.source === 'console' ? 'outline' : 'secondary'" :title="sourceLabel(row.source).title">{{ sourceLabel(row.source).label }}</Badge>
+      </template>
       <template #cell-type="{ row }"><Badge variant="outline">{{ row.type }}</Badge></template>
       <template #cell-model="{ row }"><span class="font-mono text-xs">{{ row.model }}</span></template>
       <template #cell-prices="{ row }">
@@ -754,6 +858,12 @@ function setTab(v: string | number) {
       <template #cell-providers="{ row }">
         <span v-if="row.providers.length" class="font-mono text-xs">{{ row.providers.join(', ') }}</span>
         <span v-else class="text-muted-foreground">any</span>
+      </template>
+      <template #actions="{ row }">
+        <template v-if="row.source === 'console'">
+          <Button variant="ghost" size="icon-sm" aria-label="Edit" title="Edit" @click.stop="openEditAlias(row)"><PencilIcon /></Button>
+          <Button variant="ghost" size="icon-sm" aria-label="Delete" title="Delete" @click.stop="askDeleteAlias(row)"><Trash2Icon /></Button>
+        </template>
       </template>
     </DataTable>
 
@@ -1024,6 +1134,41 @@ function setTab(v: string | number) {
       </template>
     </DialogContent>
   </Dialog>
+
+  <GatewayUpstreamDialog
+    v-model:open="upstreamDialogOpen"
+    :upstream="editingUpstream"
+    :names="upstreamNames"
+    @changed="reloadCatalog"
+  />
+
+  <GatewayAliasDialog
+    v-model:open="aliasDialogOpen"
+    :alias="editingAlias"
+    :aliases="aliases"
+    :upstreams="upstreams"
+    @changed="reloadCatalog"
+  />
+
+  <ConfirmDialog
+    v-model:open="upstreamDeleteOpen"
+    title="Delete upstream?"
+    :description="`Upstream ${pendingUpstreamDelete?.name} is removed from the gateway. Its key stays in the vault.`"
+    confirm-text="Delete"
+    destructive
+    :action="doDeleteUpstream"
+    @error="m => toast.error(m)"
+  />
+
+  <ConfirmDialog
+    v-model:open="aliasDeleteOpen"
+    title="Delete alias?"
+    :description="`Alias ${pendingAliasDelete?.name} is removed from the gateway; a call that names it is refused.`"
+    confirm-text="Delete"
+    destructive
+    :action="doDeleteAlias"
+    @error="m => toast.error(m)"
+  />
 
   <ConfirmDialog
     v-model:open="confirmOpen"

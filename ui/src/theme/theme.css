@@ -226,6 +226,16 @@
 }
 
 @layer base {
+  /* The browser's own controls (the picker of a date or time field, a
+     select's list, scroll bars) follow the theme, and their selection the
+     brand. */
+  :root {
+    color-scheme: light;
+    accent-color: var(--primary);
+  }
+  .dark {
+    color-scheme: dark;
+  }
   * {
     @apply border-border outline-ring/50;
   }

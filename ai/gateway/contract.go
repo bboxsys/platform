@@ -126,6 +126,7 @@ func newContract() *apicontract.Contract {
 	ops = append(ops, keyOperations()...)
 	ops = append(ops, budgetOperations()...)
 	ops = append(ops, overrideOperations()...)
+	ops = append(ops, catalogOperations()...)
 	for i := range ops {
 		ops[i].Tags = []string{Tag}
 	}

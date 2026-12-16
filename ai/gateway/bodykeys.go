@@ -102,8 +102,8 @@ func (s *Server) checkModelKeys(w http.ResponseWriter, c *call, raw []byte) ([]s
 // sendsPolicy reports whether the alias or its fallback is on an upstream
 // that sends the provider policy.
 func (s *Server) sendsPolicy(a Alias) bool {
-	for _, t := range s.triesOf("", a) {
-		if up := s.upstreams[t.alias.Upstream]; up != nil && up.cfg.SendsProviderPolicy() {
+	for _, t := range s.triesOf(nil, "", a) {
+		if up := t.up; up != nil && up.cfg.SendsProviderPolicy() {
 			return true
 		}
 	}

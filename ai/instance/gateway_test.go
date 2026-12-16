@@ -451,3 +451,32 @@ func (f *fakeLocal) runs() []usage.Record {
 	defer f.mu.Unlock()
 	return append([]usage.Record(nil), f.records...)
 }
+
+// More offers the aliases it answers at each call: a host whose gateway's
+// aliases change while it runs offers the new ones without a restart.
+func TestModelGatewayMoreOffersLiveAliases(t *testing.T) {
+	live := []GatewayAlias{}
+	g := &ModelGateway{URL: "https://gateway.example.com/v1", Token: func(context.Context) (string, error) { return "t", nil },
+		More: func() []GatewayAlias { return live }}
+	require.NoError(t, g.validate(), "a host with More may offer nothing yet")
+	_, ok := g.lookup("claude-new")
+	assert.False(t, ok)
+	live = []GatewayAlias{{Name: "claude-new", Type: GatewayMessages}, {Name: "embed", Type: "embedding"}, {Name: "gpt-new", Type: GatewayChat}}
+	a, ok := g.lookup("claude-new")
+	require.True(t, ok)
+	assert.Equal(t, GatewayMessages, a.Type)
+	_, ok = g.lookup("embed")
+	assert.False(t, ok, "only messages and chat aliases are offered")
+	names := []string{}
+	for _, o := range g.offered() {
+		names = append(names, o.Name)
+	}
+	assert.Equal(t, []string{"claude-new", "gpt-new"}, names)
+	creds := gatewayCredentials{gw: g}
+	c, err := creds.Model(context.Background(), "A", "u", "")
+	require.NoError(t, err)
+	assert.Equal(t, "claude-new", c.Model)
+	live = nil
+	_, err = creds.Model(context.Background(), "A", "u", "")
+	assert.ErrorIs(t, err, ai.ErrNoCredential)
+}

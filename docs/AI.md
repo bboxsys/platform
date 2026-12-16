@@ -596,7 +596,8 @@ err := adminServer.StartAI(admin.AIOptions{
     MaxTurns:    25,    // 0: ai.DefaultMaxTurns
     AllowWrites: false, // non-read-only API tools stay denied
     // Providers replaces the default factories (anthropic, ollama, openai_compat); System overrides
-    // ai.DefaultSystem; Version is reported in usage heartbeats
+    // the default prompt; Product names the control plane in it ("": the host's branding_name,
+    // else ai.DefaultProduct); Version is reported in usage heartbeats
 })
 ```
 
@@ -725,7 +726,7 @@ exactly the same surface as the generated tools.
 | `Providers` | `anthropic` (with `Effort` and fallbacks), `ollama`, `openai_compat` | factory per `Credential.Provider` |
 | `Effort` | `""` | default factories only; `""` lets `ai_effort` apply |
 | `CacheConversation` | false | the Anthropic providers the instance builds (its default factory's and the model gateway's) cache the conversation too (`anthropic.Options.CacheConversation`); `admin.AIOptions.CacheConversation` passes it |
-| `System`, `Charts`, `MaxTurns`, `SetupTimeout`, `AllowWrites` | as `ai.ServiceOptions` | |
+| `System`, `Product`, `Charts`, `MaxTurns`, `SetupTimeout`, `AllowWrites` | as `ai.ServiceOptions` | |
 | `OpenAPI`, `Handler`, `ToolPrefix`, `ToolFilter` | none | API tools and `{prefix}api_request`; the instance's own routes are always filtered out |
 | `MaxToolResponseBytes`, `ToolGuidance` | 32 KiB, `apitool.DefaultGuidance` | the API tool response budget and the advice in a problem document (`apitool.Bounded`) |
 | `Publisher` | none | `usage.Publisher`, normally the host's `*messenger.Client` (a typed nil is ignored) |
@@ -762,7 +763,10 @@ JWT. A resolver never returns a bearer to a client.
 | `Providers` | required; factory per `Credential.Provider` (empty provider means `anthropic`). Providers are cached per credential name, endpoint, model, and bearer hash, at most `ai.MaxCachedProviders` (256), oldest evicted first |
 | `Sessions` | required; `ai.NewStoreSessions(st)` (`{accountID}:ai_session:{userID}:{id}`, ULID ids) or `ai.NewMemorySessions()` for tests |
 | `Tools` | the caller's tools, called once per run and once per status request; tools implementing `io.Closer` are closed after. Its context ends when it returns; `Execute` gets the run's own |
-| `System` | system prompt per caller; nil uses `ai.DefaultSystem`. One that appends `ai.ChartGuidance` itself leaves it off when `ai.PlainText(ctx)` (a `Turn` with `Plain`; the instance's does) |
+| `Tools` and `SessionRef` | during a run, `ai.SessionRef(ctx)` is the session's `ref` (`POST sessions` `{ref}`, `PATCH` to move it, `GET sessions?ref=` to list one thing's), so a host offers tools of its own for one kind of conversation (Brian's note conversations, `note:{id}`); empty outside a run |
+| `MessageInput.Context` | text given to the model before the prompt (`<context>...</context>`) and kept with the message, never as its display `text`; at most `MaxContextBytes` (256 KiB), 413 above |
+| `System` | system prompt per caller; nil uses `ai.ProductSystem(Product, caller)`. One that appends `ai.ChartGuidance` itself leaves it off when `ai.PlainText(ctx)` (a `Turn` with `Plain`; the instance's does) |
+| `Product` | the name the default prompt gives the control plane ("You are the assistant built into this {Product} control plane"); "" is `ai.DefaultProduct` (Black Box Systems). Ignored with `System`. The admin's `AIOptions.Product` defaults to the host's branding name (`branding_name` metadata) and names the All assistant's control plane too (`AllSystemFor`) |
 | `Charts` | the client draws a fenced block tagged `echarts` with Apache ECharts, so the default prompt appends `ai.ChartGuidance` (how to write the option as JSON). The admin SPA's Assistant page renders them; `cmd/admin` sets it |
 | `Preamble` | text prepended to the turn's prompt (recalled facts) |
 | `MaxTurns` | default `ai.DefaultMaxTurns` (25) |
@@ -1131,7 +1135,7 @@ it used; a stop reason other than `end_turn` and a run error are reported
 in the result. The tools are read-only by construction: a specialist
 applies its own approval policy to everything it runs for the same caller,
 so the coordinator reaches exactly what the user could reach by selecting
-that assistant, and nothing else. Its system prompt (`AllSystem`) tells
+that assistant, and nothing else. Its system prompt (`AllSystemFor(product)`, naming the same product as the admin's assistant) tells
 the model to make every question self-contained, to say which specialist
 each fact came from, to pass the `session_id` back for a follow-up, and to
 treat the answers as data.

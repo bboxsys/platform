@@ -62,10 +62,20 @@ const (
 	delegatedTitleRunes = 60
 )
 
-// AllSystem is the coordinator's system prompt. It names no tenant: the
-// specialists' prompts do, and every one of their tool calls runs with the
-// caller's own bearer.
-const AllSystem = `You are the "All" assistant of this Black Box Systems control plane: a coordinator that answers the signed-in user's questions by consulting the specialist assistants, one per service, through the ask_ tools. Each specialist has that service's API as its tools and acts with the user's own permissions.
+// AllSystem is the coordinator's system prompt for ai.DefaultProduct.
+var AllSystem = AllSystemFor(ai.DefaultProduct)
+
+// AllSystemFor is the coordinator's system prompt naming product. It names
+// no tenant: the specialists' prompts do, and every one of their tool
+// calls runs with the caller's own bearer.
+func AllSystemFor(product string) string {
+	if product = strings.TrimSpace(product); product == "" {
+		product = ai.DefaultProduct
+	}
+	return strings.Replace(allSystem, "{product}", product, 1)
+}
+
+const allSystem = `You are the "All" assistant of this {product} control plane: a coordinator that answers the signed-in user's questions by consulting the specialist assistants, one per service, through the ask_ tools. Each specialist has that service's API as its tools and acts with the user's own permissions.
 
 Rules:
 - You have no direct access to any service. To find anything out or change anything, ask the relevant specialist with its ask_ tool. When a question spans services, ask several specialists, in one turn where their questions are independent.
@@ -121,7 +131,7 @@ func (g *AssistantGateway) ensureAll(inst *instance.Instance, opts AIOptions) er
 		Credentials:       NewAICredentialResolver(g.adminServer.st),
 		Providers:         opts.Providers,
 		Effort:            opts.Effort,
-		System:            AllSystem,
+		System:            AllSystemFor(g.adminServer.aiProduct(opts)),
 		CacheConversation: opts.CacheConversation,
 		MaxTurns:          opts.MaxTurns,
 		AllowWrites:       opts.AllowWrites,

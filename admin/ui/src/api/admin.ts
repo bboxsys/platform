@@ -8,6 +8,14 @@ import type {
   NatsVarz, OAuthNewUserResponse, OAuthPublicConfig, OIDCConnection, OIDCConnectionInput, OIDCPublicConfig, PKIStatus, SignInAuthorizeRequest,
   ManagedAgentState, PairingToken, PairingTokenCreated, PairingTokenInput, PublicInvitation, QueueRecord, RevokeSessionsResponse, SecretAuditRecord,
   SecretInput, SecretView, Service, ServiceEndpoint, StoreMetricsEntry, User, UserConfig, UserDetail } from '@bboxsys/ui'
+import type { AliasInput, CatalogChange, CatalogSource, ConsoleCatalog, PricesInput, UpstreamInput } from '@/lib/gatewayCatalog'
+
+// An upstream as the gateway answers it now: where it comes from and, for
+// one added from the console, its saved settings (never its key).
+export type CatalogUpstream = GatewayUpstream & { source?: CatalogSource; settings?: UpstreamInput }
+
+// An alias with where it comes from, and every price key the gateway keeps.
+export type CatalogAlias = Omit<GatewayAlias, 'prices'> & { source?: CatalogSource; prices?: PricesInput }
 
 // The SPA is served by the admin server, so the API is always same-origin
 // (or VITE_ADMIN_URL in development). The service endpoint map is only
@@ -345,8 +353,20 @@ export const aiApi = {
   // the model_gateway endpoint (super admins). Without that endpoint every
   // call answers 503, which the Gateway page shows as an empty state.
   gateway: {
-    upstreams: () => call<GatewayUpstream[]>('/api/v1/ai/gateway/upstreams'),
-    aliases: () => call<GatewayAlias[]>('/api/v1/ai/gateway/aliases'),
+    upstreams: () => call<CatalogUpstream[]>('/api/v1/ai/gateway/upstreams'),
+    aliases: () => call<CatalogAlias[]>('/api/v1/ai/gateway/aliases'),
+    // Upstreams and aliases added from the console: what of them does not
+    // apply, and the writes. A configured name answers 409; so does an
+    // upstream an alias still calls.
+    console: () => call<ConsoleCatalog>('/api/v1/ai/gateway/console'),
+    putUpstream: (name: string, input: UpstreamInput) =>
+      call<CatalogChange>('/api/v1/ai/gateway/upstreams/' + encodeURIComponent(name), { method: 'PUT', json: input }),
+    deleteUpstream: (name: string) =>
+      call<CatalogChange>('/api/v1/ai/gateway/upstreams/' + encodeURIComponent(name), { method: 'DELETE' }),
+    putAlias: (name: string, input: AliasInput) =>
+      call<CatalogChange>('/api/v1/ai/gateway/aliases/' + encodeURIComponent(name), { method: 'PUT', json: input }),
+    deleteAlias: (name: string) =>
+      call<CatalogChange>('/api/v1/ai/gateway/aliases/' + encodeURIComponent(name), { method: 'DELETE' }),
     grants: () => call<GatewayGrant[]>('/api/v1/ai/gateway/grants'),
     // Replaces the grant: a budget left out is no budget.
     putGrant: (identity: string, input: GatewayGrantInput) =>

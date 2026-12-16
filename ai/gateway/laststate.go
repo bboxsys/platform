@@ -110,33 +110,14 @@ func (s *Server) writeLastState(name string, rec lastState) error {
 // records of upstreams no longer configured, and lets the upstreams write
 // theirs. A record that cannot be read is logged and left out.
 func (s *Server) attachLastState() {
-	for _, name := range sortedKeys(s.upstreams) {
-		up := s.upstreams[name]
-		var rec lastState
-		err := s.st.GetOne(lastStatePrefix+name, &rec)
-		switch {
-		case err == nil:
-			up.restore(rec)
-		case !errors.Is(err, badger.ErrKeyNotFound):
-			s.Logger.WarnE().Str("upstream", name).Str("reason", "store_read").Msg("gateway: the upstream's last call could not be read")
-		}
-		up.persist = func(rec lastState) error {
-			s.stateMu.RLock()
-			defer s.stateMu.RUnlock()
-			if s.stateClosed {
-				return nil
-			}
-			if err := s.putLastState(name, rec); err != nil {
-				s.Logger.WarnE().Str("upstream", name).Str("reason", "store_write").Msg("gateway: the upstream's last call was not saved")
-				return err
-			}
-			return nil
-		}
+	ups := s.catalog().upstreams
+	for _, name := range sortedKeys(ups) {
+		s.attachUpstreamState(name, ups[name])
 	}
 	var gone []string
 	err := s.st.View(func(tx *store.Tx) error {
 		return tx.Scan(store.ScanOptions{Prefix: lastStatePrefix, KeysOnly: true}, func(key string, _ []byte) error {
-			if _, ok := s.upstreams[strings.TrimPrefix(key, lastStatePrefix)]; !ok {
+			if _, ok := ups[strings.TrimPrefix(key, lastStatePrefix)]; !ok {
 				gone = append(gone, key)
 			}
 			return nil
@@ -157,11 +138,37 @@ func (s *Server) attachLastState() {
 	}
 }
 
+// attachUpstreamState loads one upstream's record and lets it write its
+// own: at the start, and for an upstream a console write adds or changes.
+func (s *Server) attachUpstreamState(name string, up *upstream) {
+	var rec lastState
+	err := s.st.GetOne(lastStatePrefix+name, &rec)
+	switch {
+	case err == nil:
+		up.restore(rec)
+	case !errors.Is(err, badger.ErrKeyNotFound):
+		s.Logger.WarnE().Str("upstream", name).Str("reason", "store_read").Msg("gateway: the upstream's last call could not be read")
+	}
+	up.persist = func(rec lastState) error {
+		s.stateMu.RLock()
+		defer s.stateMu.RUnlock()
+		if s.stateClosed {
+			return nil
+		}
+		if err := s.putLastState(name, rec); err != nil {
+			s.Logger.WarnE().Str("upstream", name).Str("reason", "store_write").Msg("gateway: the upstream's last call was not saved")
+			return err
+		}
+		return nil
+	}
+}
+
 // flushLastState writes what is pending of every upstream and stops
 // further writes, before the store closes.
 func (s *Server) flushLastState() {
-	for _, name := range sortedKeys(s.upstreams) {
-		s.upstreams[name].flushState()
+	ups := s.catalog().upstreams
+	for _, name := range sortedKeys(ups) {
+		ups[name].flushState()
 	}
 	s.stateMu.Lock()
 	s.stateClosed = true

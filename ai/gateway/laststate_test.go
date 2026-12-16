@@ -127,7 +127,7 @@ func TestLastCallWritesAreCoalesced(t *testing.T) {
 	assert.Equal(t, 4, writes.count(), "failed to ok")
 
 	// A record more than a minute old is written again.
-	up := f.gw.upstreams["openrouter"]
+	up := f.gw.catalog().upstreams["openrouter"]
 	up.mu.Lock()
 	up.savedAt = up.savedAt.Add(-2 * lastStateInterval)
 	up.mu.Unlock()

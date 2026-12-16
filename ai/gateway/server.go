@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	admin "github.com/bboxsys/platform/admin/client"
@@ -133,14 +134,18 @@ type Options struct {
 type Server struct {
 	*server.Server
 
-	opts      Options
-	cfg       Config
-	st        *store.Store
-	rec       *usage.Recorder
-	auth      *admin.Auth
-	contract  *apicontract.Contract
-	upstreams map[string]*upstream
-	static    map[string][]string
+	opts     Options
+	cfg      Config
+	st       *store.Store
+	rec      *usage.Recorder
+	auth     *admin.Auth
+	contract *apicontract.Contract
+	// cat is the upstreams and aliases calls go through: the
+	// configuration's and the console's (catalog.go), swapped whole by a
+	// console write under catMu. cfg stays the configuration as given.
+	cat    atomic.Pointer[catalog]
+	catMu  sync.Mutex
+	static map[string][]string
 	// staticBudgets are Options.GrantBudgets, cleaned.
 	staticBudgets map[string]Budget
 	// overrides are the budget overrides set from the console
@@ -240,7 +245,6 @@ func NewServer(o Options) (*Server, error) {
 		cfg:           o.Config,
 		st:            st,
 		rec:           rec,
-		upstreams:     map[string]*upstream{},
 		static:        normalizeStatic(o.Grants),
 		staticBudgets: staticBudgets,
 		inflight:      newInflight(o.Config.Budget.InFlight()),
@@ -257,14 +261,17 @@ func NewServer(o Options) (*Server, error) {
 		// tried again at the next start.
 		s.Logger.ErrorE().Err(err).Msg("gateway: seeding the upstream month counters")
 	}
-	for name, u := range o.Config.Upstreams {
-		s.upstreams[name] = newUpstream(name, u, o.HTTPClient, s.natsConn)
+	if err := s.loadCatalog(); err != nil {
+		_ = rec.Close()
+		_ = st.Close()
+		return nil, fmt.Errorf("gateway: reading the console's upstreams and aliases: %w", err)
 	}
 	s.warnUnpriced()
 	s.attachLastState()
 	s.addRoutes()
-	for _, name := range sortedKeys(s.upstreams) {
-		up := s.upstreams[name]
+	cat := s.catalog()
+	for _, name := range sortedKeys(cat.upstreams) {
+		up := cat.upstreams[name]
 		if up.file != nil {
 			s.syncKeyFile(context.Background(), up, true)
 		}
@@ -275,7 +282,7 @@ func NewServer(o Options) (*Server, error) {
 // warnUnpriced logs one warning naming the aliases whose calls count
 // nothing against a budget (Config.UnpricedAliases), if any.
 func (s *Server) warnUnpriced() {
-	if unpriced := s.cfg.UnpricedAliases(); len(unpriced) > 0 {
+	if unpriced := s.catalog().cfg.UnpricedAliases(); len(unpriced) > 0 {
 		s.Logger.WarnE().Strs("aliases", unpriced).Msg("gateway: aliases without prices whose upstream reports no cost: their calls count nothing against a budget")
 	}
 }
@@ -297,7 +304,8 @@ func (s *Server) Start() {
 	s.mu.Lock()
 	s.ready = true
 	s.mu.Unlock()
-	s.Logger.InfoE().Int("upstreams", len(s.cfg.Upstreams)).Int("aliases", len(s.cfg.Aliases)).Msg("gateway: started")
+	cat := s.catalog()
+	s.Logger.InfoE().Int("upstreams", len(cat.cfg.Upstreams)).Int("aliases", len(cat.cfg.Aliases)).Int("console", len(cat.consoleUpstreams)+len(cat.consoleAliases)).Msg("gateway: started")
 	s.Serve()
 }
 
@@ -387,6 +395,7 @@ func (s *Server) addRoutes() {
 	s.addKeyRoutes(handle)
 	s.addBudgetRoutes(handle)
 	s.addOverrideRoutes(handle)
+	s.addCatalogRoutes(handle)
 	s.ServeOpenAPI(s.contract.Document())
 }
 

@@ -27,7 +27,8 @@ export interface AssistantApi {
   service: string
   status: () => Promise<AIStatus>
   sessions: {
-    list: () => Promise<AISessionSummary[]>
+    // The caller's sessions; with ref, only those tied to it.
+    list: (opts?: { ref?: string }) => Promise<AISessionSummary[]>
     create: (input?: AISessionInput) => Promise<AISession>
     get: (id: string) => Promise<AISession>
     // Changes a session's title, its model credential, or both. With a
@@ -44,8 +45,14 @@ export interface AssistantApi {
   }
   // Streams one run as server-sent events, handing each event to onEvent
   // as it arrives. Aborting the signal ends the run; the AbortError
-  // propagates to the caller.
-  sendMessage: (id: string, content: string, onEvent: (e: AIEvent) => void, signal?: AbortSignal) => Promise<void>
+  // propagates to the caller. opts.context (at most 256 KiB) is given to
+  // the model before the prompt and kept with the message, but the
+  // transcript shows content alone.
+  sendMessage: (id: string, content: string, onEvent: (e: AIEvent) => void, signal?: AbortSignal, opts?: AssistantSendOptions) => Promise<void>
+}
+
+export interface AssistantSendOptions {
+  context?: string
 }
 
 export interface AssistantClient {
@@ -84,7 +91,8 @@ export function createAssistantClient(opts: AssistantClientOptions): AssistantCl
         service,
         status: () => call<AIStatus>(`${path}/status`),
         sessions: {
-          list: () => call<AISessionSummary[] | null>(`${path}/sessions`).then(r => r ?? []),
+          list: (o?: { ref?: string }) =>
+            call<AISessionSummary[] | null>(`${path}/sessions${o?.ref ? `?ref=${encodeURIComponent(o.ref)}` : ''}`).then(r => r ?? []),
           create: (input: AISessionInput = {}) => call<AISession>(`${path}/sessions`, { method: 'POST', json: input }),
           get: (id: string) => call<AISession>(`${path}/sessions/${encodeURIComponent(id)}`),
           update,
@@ -92,8 +100,11 @@ export function createAssistantClient(opts: AssistantClientOptions): AssistantCl
           rename: (id: string, title: string) => update(id, { title }) as Promise<AISessionSummary>,
           remove: (id: string) => call<void>(`${path}/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
         },
-        sendMessage: (id, content, onEvent, signal) =>
-          streamEvents(`${opts.base()}${path}/sessions/${encodeURIComponent(id)}/messages`, opts.auth(), { content }, onEvent, signal),
+        sendMessage: (id, content, onEvent, signal, o) =>
+          streamEvents(
+            `${opts.base()}${path}/sessions/${encodeURIComponent(id)}/messages`, opts.auth(),
+            o?.context ? { content, context: o.context } : { content }, onEvent, signal,
+          ),
       }
     },
   }

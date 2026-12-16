@@ -16,7 +16,13 @@ import (
 // it. It never carries the key.
 type UpstreamStatus struct {
 	Name string `json:"name"`
-	Kind string `json:"kind"`
+	// Source is config (the host's configuration, read-only here) or
+	// console (added from the console, catalog.go).
+	Source string `json:"source"`
+	// Settings are a console upstream's settings as they were saved,
+	// for its edit form; never its key. Absent for a configured one.
+	Settings *UpstreamInput `json:"settings,omitempty"`
+	Kind     string         `json:"kind"`
 	// BaseURL is the base calls go to; for bedrock and vertex the
 	// runtime host derived from the region or location, or base_url.
 	BaseURL string `json:"base_url"`
@@ -59,7 +65,9 @@ type UpstreamStatus struct {
 
 // AliasInfo is one alias as GET /api/v1/gateway/aliases shows it.
 type AliasInfo struct {
-	Name           string   `json:"name"`
+	Name string `json:"name"`
+	// Source is config or console, as an upstream's.
+	Source         string   `json:"source"`
 	Type           string   `json:"type"`
 	Upstream       string   `json:"upstream"`
 	Model          string   `json:"model"`
@@ -154,20 +162,22 @@ func adminCaller(r *http.Request) Caller {
 
 // handleUpstreams serves GET /api/v1/gateway/upstreams.
 func (s *Server) handleUpstreams(w http.ResponseWriter, r *http.Request) {
+	cat := s.catalog()
 	byUpstream := map[string][]string{}
-	for _, name := range sortedKeys(s.cfg.Aliases) {
-		a := s.cfg.Aliases[name]
+	for _, name := range sortedKeys(cat.cfg.Aliases) {
+		a := cat.cfg.Aliases[name]
 		byUpstream[a.Upstream] = append(byUpstream[a.Upstream], name)
 	}
-	out := make([]UpstreamStatus, 0, len(s.upstreams))
-	for _, name := range sortedKeys(s.upstreams) {
-		up := s.upstreams[name]
+	out := make([]UpstreamStatus, 0, len(cat.upstreams))
+	for _, name := range sortedKeys(cat.upstreams) {
+		up := cat.upstreams[name]
 		key, problem := s.resolveKey(r.Context(), up)
 		if key != "" && cloudKind(up.cfg.Kind) {
 			problem = credentialProblem(up, key)
 		}
 		st := UpstreamStatus{
 			Name:           name,
+			Source:         cat.upstreamSource(name),
 			Kind:           up.cfg.Kind,
 			BaseURL:        up.base,
 			Region:         up.cfg.Region,
@@ -184,8 +194,12 @@ func (s *Server) handleUpstreams(w http.ResponseWriter, r *http.Request) {
 		if st.Aliases == nil {
 			st.Aliases = []string{}
 		}
+		if cu, ok := cat.consoleUpstreams[name]; ok {
+			settings := cu.Input
+			st.Settings = &settings
+		}
 		for _, a := range st.Aliases {
-			if s.cfg.unpriced(s.cfg.Aliases[a]) {
+			if cat.cfg.unpriced(cat.cfg.Aliases[a]) {
 				st.UnpricedAliases = append(st.UnpricedAliases, a)
 			}
 		}
@@ -208,14 +222,15 @@ func (s *Server) handleUpstreams(w http.ResponseWriter, r *http.Request) {
 
 // handleAliases serves GET /api/v1/gateway/aliases.
 func (s *Server) handleAliases(w http.ResponseWriter, r *http.Request) {
-	out := make([]AliasInfo, 0, len(s.cfg.Aliases))
-	for _, name := range sortedKeys(s.cfg.Aliases) {
-		a := s.cfg.Aliases[name]
+	cat := s.catalog()
+	out := make([]AliasInfo, 0, len(cat.cfg.Aliases))
+	for _, name := range sortedKeys(cat.cfg.Aliases) {
+		a := cat.cfg.Aliases[name]
 		info := AliasInfo{
-			Name: name, Type: a.Type, Upstream: a.Upstream, Model: a.Model, Dimensions: a.Dimensions,
+			Name: name, Source: cat.aliasSource(name), Type: a.Type, Upstream: a.Upstream, Model: a.Model, Dimensions: a.Dimensions,
 			InputType: a.InputType, DataCollection: a.DataPolicy(), ZDR: a.ZDR,
 			Providers: append([]string{}, a.Providers...), Fallback: a.Fallback,
-			FallbackPolicy: a.FallbackPolicy, Unpriced: s.cfg.unpriced(a),
+			FallbackPolicy: a.FallbackPolicy, Unpriced: cat.cfg.unpriced(a),
 		}
 		if a.Prices.set() {
 			p := a.Prices
@@ -296,7 +311,7 @@ func (s *Server) handlePutGrant(w http.ResponseWriter, r *http.Request) {
 	}
 	aliases := cleanAliases(in.Aliases)
 	for _, a := range aliases {
-		if _, ok := s.cfg.Aliases[a]; !ok && a != AllAliases {
+		if _, ok := s.catalog().cfg.Aliases[a]; !ok && a != AllAliases {
 			writeError(w, http.StatusBadRequest, errInvalid, "aliases names an alias the gateway does not have: "+a)
 			return
 		}

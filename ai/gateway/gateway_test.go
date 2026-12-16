@@ -974,7 +974,7 @@ func TestAdminViews(t *testing.T) {
 	require.Len(t, ups, 2)
 	// "local" sends no provider policy, so it reports no cost: its alias
 	// without prices is unpriced.
-	assert.Equal(t, UpstreamStatus{Name: "local", Kind: KindOpenAICompatible, BaseURL: f.up.URL + "/v1", TimeoutSeconds: 60, Aliases: []string{"embed-local"}, UnpricedAliases: []string{"embed-local"}}, ups[0])
+	assert.Equal(t, UpstreamStatus{Name: "local", Source: SourceConfig, Kind: KindOpenAICompatible, BaseURL: f.up.URL + "/v1", TimeoutSeconds: 60, Aliases: []string{"embed-local"}, UnpricedAliases: []string{"embed-local"}}, ups[0])
 	assert.True(t, ups[1].KeyPresent)
 	assert.True(t, ups[1].ProviderPolicy)
 	assert.Equal(t, []string{"embed", "embed-free", "rerank"}, ups[1].Aliases)
@@ -983,7 +983,7 @@ func TestAdminViews(t *testing.T) {
 	var aliases []AliasInfo
 	f.do(t, f.admin, "GET", "/api/v1/gateway/aliases", nil, true).decode(t, &aliases)
 	require.Len(t, aliases, 4)
-	assert.Equal(t, AliasInfo{Name: "embed", Type: TypeEmbedding, Upstream: "openrouter", Model: "mongodb/voyage-4", Dimensions: 4,
+	assert.Equal(t, AliasInfo{Name: "embed", Source: SourceConfig, Type: TypeEmbedding, Upstream: "openrouter", Model: "mongodb/voyage-4", Dimensions: 4,
 		InputType: "document", DataCollection: "deny", ZDR: true, Providers: []string{"primeintellect", "deepinfra"}}, aliases[0])
 
 	// Paging follows the admin convention.

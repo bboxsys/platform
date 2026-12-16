@@ -37,6 +37,41 @@ describe('createAssistantClient', () => {
     expect(calls).toEqual(['https://admin.example/api/v1/ai/services'])
   })
 
+  it('lists the sessions of one ref and sends a context only when given', async () => {
+    const seen: { url: string; body?: unknown }[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      seen.push({ url, body: init.body ? JSON.parse(String(init.body)) : undefined })
+      if (url.endsWith('/messages')) return new Response('data: {"type":"done"}\n\n', { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+    const api = createAssistantClient({ base: () => '', auth: () => ({ token: 't', accountId: 'A' }) }).for(ADMIN_ASSISTANT.id)
+    await api.sessions.list()
+    await api.sessions.list({ ref: 'note:a b/c' })
+    await api.sessions.list({ ref: '' })
+    expect(seen.map(c => c.url)).toEqual(['/api/v1/ai/sessions', '/api/v1/ai/sessions?ref=note%3Aa%20b%2Fc', '/api/v1/ai/sessions'])
+
+    seen.length = 0
+    await api.sendMessage('s1', 'Hi', () => {})
+    await api.sendMessage('s1', 'Hi', () => {}, undefined, { context: 'The note.' })
+    await api.sendMessage('s1', 'Hi', () => {}, undefined, { context: '' })
+    expect(seen.map(c => c.body)).toEqual([{ content: 'Hi' }, { content: 'Hi', context: 'The note.' }, { content: 'Hi' }])
+  })
+
+  it('creates and moves a session with a ref', async () => {
+    const seen: { method?: string; body?: unknown }[] = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      seen.push({ method: init.method, body: init.body ? JSON.parse(String(init.body)) : undefined })
+      return new Response('{"id":"s1"}', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+    const api = createAssistantClient({ base: () => '', auth: () => ({ token: 't', accountId: 'A' }) }).for(ADMIN_ASSISTANT.id)
+    await api.sessions.create({ ref: 'note-draft:x', title: 'Note: X' })
+    await api.sessions.update('s1', { ref: 'note:n1' })
+    expect(seen).toEqual([
+      { method: 'POST', body: { ref: 'note-draft:x', title: 'Note: X' } },
+      { method: 'PATCH', body: { ref: 'note:n1' } },
+    ])
+  })
+
   it('sends the session credentials with each call', async () => {
     let seen: Headers | undefined
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {

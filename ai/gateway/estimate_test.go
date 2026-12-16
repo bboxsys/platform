@@ -84,7 +84,7 @@ func TestABedrockStreamLeftAtItsEndIsDrained(t *testing.T) {
 // call of fewer than minRateTokens tokens sets no rate.
 func TestTheEstimateRateIsNotLoweredByACall(t *testing.T) {
 	f, _, or := passFixture(t)
-	f.gw.cfg.Aliases["or-free"] = Alias{Type: TypeChat, Upstream: "chat", Model: "vendor/m"}
+	f.gw.catalog().cfg.Aliases["or-free"] = Alias{Type: TypeChat, Upstream: "chat", Model: "vendor/m"}
 	// mode 0: the stream that is left; 1: an input-heavy whole call; 2:
 	// an output-heavy whole call; 3: a small call at a high rate. Input
 	// $3/M, output $15/M.
@@ -179,7 +179,7 @@ func TestPromptBytesCountsAPictureAsTokens(t *testing.T) {
 // estimateImageTokens for the picture, not at its base64.
 func TestACanceledChatWithAPictureIsChargedThePicture(t *testing.T) {
 	f, _, or := passFixture(t)
-	f.gw.cfg.Aliases["priced-chat"] = Alias{Type: TypeChat, Upstream: "chat", Model: "vendor/m",
+	f.gw.catalog().cfg.Aliases["priced-chat"] = Alias{Type: TypeChat, Upstream: "chat", Model: "vendor/m",
 		Prices: Prices{Input: "3", Output: "15"}}
 	or.set(func(w http.ResponseWriter, r *http.Request, n int) {
 		w.Header().Set("Content-Type", "text/event-stream")

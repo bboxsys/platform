@@ -143,6 +143,10 @@ type Options struct {
 	CacheConversation bool
 	// System overrides the default system prompt when set.
 	System string
+	// Product names the control plane in the default system prompt
+	// (ai.ServiceOptions.Product); "" means ai.DefaultProduct. Ignored
+	// when System is set.
+	Product string
 	// Instructions are appended to the system prompt (the default or
 	// System), one block each: a host's standing guidance that does not
 	// replace the platform rules. Optional.
@@ -410,6 +414,7 @@ func New(o Options) (*Instance, error) {
 		MaxTurns:     o.MaxTurns,
 		SetupTimeout: o.SetupTimeout,
 		Charts:       o.Charts,
+		Product:      o.Product,
 		AllowWrites:  o.AllowWrites,
 		AllowTools:   memoryTools,
 		Usage:        i.recorder,
@@ -425,11 +430,11 @@ func New(o Options) (*Instance, error) {
 		}
 	}
 	if o.System != "" || len(extras) > 0 {
-		base, charts := o.System, o.Charts
+		base, charts, product := o.System, o.Charts, o.Product
 		svcOpts.System = func(ctx context.Context, c ai.Caller) string {
 			system := base
 			if system == "" {
-				system = ai.DefaultSystem(c)
+				system = ai.ProductSystem(product, c)
 				if charts && !ai.PlainText(ctx) {
 					system += "\n" + ai.ChartGuidance
 				}

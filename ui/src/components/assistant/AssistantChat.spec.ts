@@ -10,6 +10,10 @@ const usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_w
 interface Fake {
   api: AssistantApi
   sent: string[]
+  // The context of each message sent, '' when none.
+  contexts: string[]
+  // The ref of each list call, '' for the whole list.
+  listed: string[]
   created: AISessionInput[]
   updates: [string, AISessionUpdate][]
   // The next update fails with this message.
@@ -18,6 +22,8 @@ interface Fake {
 
 function fakeApi(status: AIStatus, sessions: AISessionSummary[] = []): Fake {
   const sent: string[] = []
+  const contexts: string[] = []
+  const listed: string[] = []
   const created: AISessionInput[] = []
   const updates: [string, AISessionUpdate][] = []
   const store = new Map<string, AISession>()
@@ -28,10 +34,15 @@ function fakeApi(status: AIStatus, sessions: AISessionSummary[] = []): Fake {
     service: 'things',
     status: async () => status,
     sessions: {
-      list: async () => [...store.values()].map(s => ({ id: s.id, title: s.title, provider: s.provider, model: s.model, message_count: s.messages.length, usage: s.usage, created_at: s.created_at, updated_at: s.updated_at })),
+      list: async opts => {
+        listed.push(opts?.ref ?? '')
+        return [...store.values()]
+          .filter(s => !opts?.ref || s.ref === opts.ref)
+          .map(s => ({ id: s.id, title: s.title, ref: s.ref, provider: s.provider, model: s.model, message_count: s.messages.length, usage: s.usage, created_at: s.created_at, updated_at: s.updated_at }))
+      },
       create: async input => {
         created.push({ ...input })
-        const s: AISession = { id: `s${store.size + 1}`, account_id: 'A', user_id: 'U', title: input?.title, provider: 'fake', model: 'fake-1', credential: input?.credential, messages: [], usage, created_at: 'now', updated_at: 'now' }
+        const s: AISession = { id: `s${store.size + 1}`, account_id: 'A', user_id: 'U', title: input?.title, ref: input?.ref, provider: 'fake', model: 'fake-1', credential: input?.credential, messages: [], usage, created_at: 'now', updated_at: 'now' }
         store.set(s.id, s)
         return s
       },
@@ -65,8 +76,10 @@ function fakeApi(status: AIStatus, sessions: AISessionSummary[] = []): Fake {
       },
       remove: async id => { store.delete(id) },
     },
-    sendMessage: async (id, content, onEvent: (e: AIEvent) => void) => {
+    sendMessage: async (id, content, onEvent: (e: AIEvent) => void, _signal, opts) => {
       sent.push(content)
+      contexts.push(opts?.context ?? '')
+      onEvent({ type: 'tool_use', call: { id: 'c1', name: 'things_list', input: { q: 1 } } })
       onEvent({ type: 'tool_use', call: { id: 'c1', name: 'things_list', input: { q: 1 } } })
       onEvent({ type: 'tool_result', result: { id: 'c1', name: 'things_list', result: { content: '[]' } } })
       onEvent({ type: 'text', text: 'Three ' })
@@ -81,7 +94,7 @@ function fakeApi(status: AIStatus, sessions: AISessionSummary[] = []): Fake {
       s.usage = { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_write_tokens: 0 }
     },
   }
-  const fake: Fake = { api, sent, created, updates }
+  const fake: Fake = { api, sent, contexts, listed, created, updates }
   return fake
 }
 
@@ -260,5 +273,97 @@ describe('AssistantChat model picker', () => {
     const unlisted = [...document.body.querySelectorAll('[data-slot="select-item"]')].find(e => e.textContent?.includes('(gateway)'))
     expect(unlisted?.hasAttribute('data-disabled')).toBe(true)
     wrapper.unmount()
+  })
+})
+
+describe('AssistantChat with a session ref', () => {
+  function tied(id: string, ref: string, updated: string, title = id): AISessionSummary {
+    return { id, title, ref, provider: 'fake', model: 'fake-1', message_count: 0, usage, created_at: 'a', updated_at: updated }
+  }
+
+  it('opens the newest session of its ref and shows no session controls', async () => {
+    const fake = fakeApi(enabled, [
+      tied('other', 'note:b', '2026-12-03'),
+      tied('old', 'note:a', '2026-12-01'),
+      tied('new', 'note:a', '2026-12-02'),
+    ])
+    const wrapper = mount(AssistantChat, { props: { api: fake.api, layout: 'panel', sessionRef: 'note:a' } })
+    await flushPromises()
+    expect(fake.listed).toEqual(['note:a'])
+    expect(wrapper.emitted('session')).toEqual([['new']])
+    expect((wrapper.vm as unknown as { sessionId: string }).sessionId).toBe('new')
+    expect(wrapper.find('[data-slot="assistant-sessions-bar"]').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="New session"]').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="Delete session"]').exists()).toBe(false)
+    expect(wrapper.find('[data-slot="assistant-composer"]').exists()).toBe(true)
+  })
+
+  it('has no sidebar in the page layout either', async () => {
+    const fake = fakeApi(enabled)
+    const wrapper = mount(AssistantChat, { props: { api: fake.api, layout: 'page', sessionRef: 'note:a' } })
+    await flushPromises()
+    expect(wrapper.find('[data-slot="assistant-sessions"]').exists()).toBe(false)
+  })
+
+  it('creates the session with its ref and title at the first message, with the context', async () => {
+    const fake = fakeApi(enabled, [tied('other', 'note:b', '2026-12-03')])
+    let note = 'first draft'
+    const wrapper = mount(AssistantChat, {
+      props: { api: fake.api, layout: 'panel', sessionRef: 'note-draft:x', sessionTitle: 'Note: Plans', context: () => `Body: ${note}` },
+    })
+    await flushPromises()
+    expect(wrapper.emitted('session')).toBeUndefined()
+    expect(wrapper.find('[data-slot="assistant-transcript"]').text()).toContain('Start a conversation below.')
+
+    note = 'second draft'
+    await wrapper.find('textarea').setValue('Tidy it up')
+    await wrapper.find('textarea').trigger('keydown.enter')
+    await flushPromises()
+    expect(fake.created).toEqual([{ title: 'Note: Plans', ref: 'note-draft:x', credential: 'claude' }])
+    expect(wrapper.emitted('session')).toEqual([['s2']])
+    expect(fake.sent).toEqual(['Tidy it up'])
+    expect(fake.contexts).toEqual(['Body: second draft'])
+    // The transcript shows what the user wrote, never the context.
+    expect(wrapper.find('[data-slot="assistant-transcript"]').text()).not.toContain('second draft')
+  })
+
+  it('hands each tool call of a live run to the host once, and none of a stored session', async () => {
+    const fake = fakeApi(enabled)
+    const wrapper = mount(AssistantChat, { props: { api: fake.api, layout: 'panel', sessionRef: 'note:a' } })
+    await flushPromises()
+    await wrapper.find('textarea').setValue('Go')
+    await wrapper.find('textarea').trigger('keydown.enter')
+    await flushPromises()
+    expect(wrapper.emitted('toolCall')).toEqual([[{ id: 'c1', name: 'things_list', input: { q: 1 } }]])
+
+    // Opened again, the stored session replays its call without announcing it.
+    const again = mount(AssistantChat, { props: { api: fake.api, layout: 'panel', sessionRef: 'note:a' } })
+    await flushPromises()
+    expect(again.find('[data-slot="assistant-transcript"]').text()).toContain('Called things_list')
+    expect(again.emitted('toolCall')).toBeUndefined()
+  })
+
+  it('sends no context without the prop', async () => {
+    const fake = fakeApi(enabled)
+    const wrapper = mount(AssistantChat, { props: { api: fake.api, layout: 'panel' } })
+    await flushPromises()
+    await wrapper.find('textarea').setValue('Hello')
+    await wrapper.find('textarea').trigger('keydown.enter')
+    await flushPromises()
+    expect(fake.contexts).toEqual([''])
+    expect(fake.created.at(-1)?.ref).toBeUndefined()
+  })
+
+  it('opens the conversation of a new ref', async () => {
+    const fake = fakeApi(enabled, [tied('a1', 'note:a', '2026-12-01'), tied('b1', 'note:b', '2026-12-01', 'Bee')])
+    const wrapper = mount(AssistantChat, { props: { api: fake.api, layout: 'panel', sessionRef: 'note:a' } })
+    await flushPromises()
+    await wrapper.setProps({ sessionRef: 'note:b' })
+    await flushPromises()
+    expect(fake.listed).toEqual(['note:a', 'note:b'])
+    expect(wrapper.emitted('session')).toEqual([['a1'], ['b1']])
+    await wrapper.setProps({ sessionRef: 'note:none' })
+    await flushPromises()
+    expect((wrapper.vm as unknown as { sessionId: string }).sessionId).toBe('')
   })
 })

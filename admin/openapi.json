@@ -1584,6 +1584,10 @@
           "title": {
             "type": "string"
           },
+          "ref": {
+            "type": "string",
+            "description": "Ties the session to something of the host's, for example note:{id} for a note's own conversation; at most 200 characters. Empty for an ordinary conversation."
+          },
           "provider": {
             "type": "string"
           },
@@ -1622,6 +1626,10 @@
           "title": {
             "type": "string"
           },
+          "ref": {
+            "type": "string",
+            "description": "Ties the session to something of the host's, for example note:{id} for a note's own conversation; at most 200 characters. Empty for an ordinary conversation."
+          },
           "provider": {
             "type": "string"
           },
@@ -1650,6 +1658,10 @@
           "title": {
             "type": "string"
           },
+          "ref": {
+            "type": "string",
+            "description": "Ties the session to something of the host's, for example note:{id} for a note's own conversation; at most 200 characters. Empty for an ordinary conversation."
+          },
           "credential": {
             "type": "string",
             "description": "Vault name of the ai_model token to use; empty picks the first visible one"
@@ -1665,6 +1677,10 @@
           "content": {
             "type": "string",
             "description": "The user's prompt"
+          },
+          "context": {
+            "type": "string",
+            "description": "Given to the model before the prompt and kept with the message, not shown as what the user wrote (for example the note a note's conversation is about); at most 256 KiB."
           }
         }
       },
@@ -2985,6 +3001,10 @@
           "title": {
             "type": "string",
             "maxLength": 200
+          },
+          "ref": {
+            "type": "string",
+            "description": "Moves the session to another of the host's things; empty clears it."
           },
           "credential": {
             "type": "string",
@@ -7146,6 +7166,15 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "ref",
+            "in": "query",
+            "required": false,
+            "description": "Only the sessions with this ref.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -12818,6 +12847,352 @@
             "in": "path",
             "required": true,
             "description": "A user's store id ({accountID}:{email}) or the public key of an agent or a service.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Model gateway unreachable, or it refused the session"
+          },
+          "503": {
+            "description": "No model_gateway endpoint is published"
+          }
+        }
+      }
+    },
+    "/api/v1/ai/gateway/console": {
+      "get": {
+        "operationId": "getGatewayConsole",
+        "tags": [
+          "AI"
+        ],
+        "summary": "Model gateway: what of the console's upstreams and aliases does not apply",
+        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. shadowed names the console entries whose names the configuration took (kept, not applied); problem says why none applies, when the configuration and the console's entries together fail the gateway's check.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Model gateway unreachable, or it refused the session"
+          },
+          "503": {
+            "description": "No model_gateway endpoint is published"
+          }
+        },
+        "x-ai-read-only": false
+      }
+    },
+    "/api/v1/ai/gateway/upstreams/{name}": {
+      "put": {
+        "operationId": "putGatewayUpstream",
+        "tags": [
+          "AI"
+        ],
+        "summary": "Model gateway: add or change a console upstream",
+        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. An upstream kept in the gateway's store beside the configuration's and applied at once, without a restart. A configured name answers 409; the whole configuration with the console's entries is checked (400 naming the key). api_key is passed through once and imported into the vault.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "1 to 64 lower-case letters, digits, '-', '_' or '.'.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Model gateway unreachable, or it refused the session"
+          },
+          "503": {
+            "description": "No model_gateway endpoint is published"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "description": "openai_compatible, anthropic, bedrock or vertex"
+                  },
+                  "base_url": {
+                    "type": "string",
+                    "description": "The base the routes hang off; optional for bedrock and vertex."
+                  },
+                  "region": {
+                    "type": "string",
+                    "description": "A bedrock upstream's AWS region."
+                  },
+                  "project": {
+                    "type": "string",
+                    "description": "A vertex upstream's Google Cloud project id."
+                  },
+                  "location": {
+                    "type": "string",
+                    "description": "A vertex upstream's location."
+                  },
+                  "credential": {
+                    "type": "string",
+                    "description": "The vault credential (ai_upstream) holding the key; the upstream's name when api_key is given without one."
+                  },
+                  "api_key": {
+                    "type": "string",
+                    "description": "The API key, or a bedrock or vertex credential: imported into the vault under credential, never stored by the gateway or answered."
+                  },
+                  "timeout_seconds": {
+                    "type": "integer",
+                    "description": "Bounds one call, 1 to 3600; 60 when unset."
+                  },
+                  "provider_policy": {
+                    "type": "boolean",
+                    "description": "Send each alias's data policy as OpenRouter's provider object; openai_compatible only."
+                  },
+                  "monthly_limit_usd": {
+                    "type": "string",
+                    "description": "The provider's monthly spend limit, US dollars."
+                  },
+                  "balance_api": {
+                    "type": "string",
+                    "description": "openrouter, none, or empty."
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteGatewayUpstream",
+        "tags": [
+          "AI"
+        ],
+        "summary": "Model gateway: delete a console upstream",
+        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. A configured upstream, or one an alias still calls, answers 409. The vault credential stays. Answers deleted: false when there was none.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "1 to 64 lower-case letters, digits, '-', '_' or '.'.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Model gateway unreachable, or it refused the session"
+          },
+          "503": {
+            "description": "No model_gateway endpoint is published"
+          }
+        }
+      }
+    },
+    "/api/v1/ai/gateway/aliases/{name}": {
+      "put": {
+        "operationId": "putGatewayAlias",
+        "tags": [
+          "AI"
+        ],
+        "summary": "Model gateway: add or change a console alias",
+        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. An alias kept in the gateway's store beside the configuration's, callable at once. A configured name answers 409; the whole configuration with the console's entries is checked (400 naming the key).",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "1 to 64 lower-case letters, digits, '-', '_' or '.'.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Model gateway unreachable, or it refused the session"
+          },
+          "503": {
+            "description": "No model_gateway endpoint is published"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "type",
+                  "upstream",
+                  "model"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "description": "embedding, rerank, chat or messages"
+                  },
+                  "upstream": {
+                    "type": "string",
+                    "description": "The upstream it calls."
+                  },
+                  "model": {
+                    "type": "string",
+                    "description": "The upstream's model id."
+                  },
+                  "dimensions": {
+                    "type": "integer",
+                    "description": "An embedding alias's fixed size."
+                  },
+                  "input_type": {
+                    "type": "string",
+                    "description": "An embedding alias's fixed input_type: query or document."
+                  },
+                  "data_collection": {
+                    "type": "string",
+                    "description": "deny (the default) or allow."
+                  },
+                  "zdr": {
+                    "type": "boolean",
+                    "description": "Zero data retention endpoints only."
+                  },
+                  "providers": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "OpenRouter provider slugs, in order."
+                  },
+                  "prices": {
+                    "type": "object",
+                    "description": "US dollars per million tokens as decimal strings, as gateway_server.aliases.*.prices."
+                  },
+                  "fallback": {
+                    "type": "string",
+                    "description": "Another alias of the same type, tried once when this one fails."
+                  },
+                  "fallback_policy": {
+                    "type": "string",
+                    "description": "account accepts a fallback with a looser data policy."
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteGatewayAlias",
+        "tags": [
+          "AI"
+        ],
+        "summary": "Model gateway: delete a console alias",
+        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. A configured alias answers 409, one another alias names as its fallback 400. Answers deleted: false when there was none.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "1 to 64 lower-case letters, digits, '-', '_' or '.'.",
             "schema": {
               "type": "string"
             }

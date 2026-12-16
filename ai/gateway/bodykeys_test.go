@@ -73,9 +73,9 @@ func TestRoutingKeysAreRefusedWithAPolicy(t *testing.T) {
 	}
 	plain.set(answer)
 	or.set(answer)
-	f.gw.upstreams["plain"] = newUpstream("plain", Upstream{Kind: KindOpenAICompatible, BaseURL: plain.URL + "/v1", ProviderPolicy: new(false), Timeout: 2 * time.Second}, nil, nil)
-	f.gw.cfg.Aliases["plain-chat"] = Alias{Type: TypeChat, Upstream: "plain", Model: "local"}
-	f.gw.cfg.Aliases["plain-then-policy"] = Alias{Type: TypeChat, Upstream: "plain", Model: "local", Fallback: "fast-cheap"}
+	f.gw.catalog().upstreams["plain"] = newUpstream("plain", Upstream{Kind: KindOpenAICompatible, BaseURL: plain.URL + "/v1", ProviderPolicy: new(false), Timeout: 2 * time.Second}, nil, nil)
+	f.gw.catalog().cfg.Aliases["plain-chat"] = Alias{Type: TypeChat, Upstream: "plain", Model: "local"}
+	f.gw.catalog().cfg.Aliases["plain-then-policy"] = Alias{Type: TypeChat, Upstream: "plain", Model: "local", Fallback: "fast-cheap"}
 
 	for _, extra := range []string{`"models":["vendor/expensive"]`, `"route":"fallback"`, `"Models":[]`} {
 		for _, alias := range []string{"fast-cheap", "plain-then-policy"} {
