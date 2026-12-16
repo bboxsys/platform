@@ -53,7 +53,7 @@ async function copy() {
 </script>
 
 <template>
-  <PageHeader title="New invitation" description="The invitee picks their own password, or signs in with Google if OAuth is enabled." />
+  <PageHeader description="The invitee picks their own password, or signs in with Google if OAuth is enabled." />
   <div class="px-6 pb-6">
     <Card class="max-w-xl">
       <CardContent class="pt-6">

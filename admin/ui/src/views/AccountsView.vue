@@ -56,7 +56,7 @@ async function doDelete() {
 </script>
 
 <template>
-  <PageHeader title="Accounts" description="Tenant accounts on this platform. Each account has its own users, services, and agents.">
+  <PageHeader description="Tenant accounts on this platform. Each account has its own users, services, and agents.">
     <Button size="sm" @click="router.push('/accounts/new')"><PlusIcon /> New account</Button>
   </PageHeader>
 

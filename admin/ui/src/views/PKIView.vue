@@ -35,8 +35,8 @@ const internal = computed(() => status.data.value?.internal_pki)
 </script>
 
 <template>
-  <PageHeader title="PKI" description="Certificates issued by the internal CA and by Let's Encrypt.">
-    <Button variant="outline" size="sm" @click="load"><RefreshCwIcon /> Refresh</Button>
+  <PageHeader description="Certificates issued by the internal CA and by Let's Encrypt.">
+    <Button variant="outline" size="icon-sm" aria-label="Refresh" title="Refresh" @click="load"><RefreshCwIcon /></Button>
   </PageHeader>
 
   <div class="grid gap-4 px-6 pb-6">

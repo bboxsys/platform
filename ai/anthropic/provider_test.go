@@ -349,8 +349,12 @@ func TestTurnErrorsAndFactory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prov.Turn(context.Background(), ai.TurnInput{Messages: []ai.Message{prov.UserMessage("x")}}, nil); err == nil || !strings.Contains(err.Error(), "bad model") {
+	_, err = prov.Turn(context.Background(), ai.TurnInput{Messages: []ai.Message{prov.UserMessage("x")}}, nil)
+	if err == nil || !strings.Contains(err.Error(), "bad model") {
 		t.Errorf("api error not surfaced: %v", err)
+	}
+	if got := ai.ErrorStatus(err); got != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400 (a failed run is logged by it)", got)
 	}
 	if _, err := New(ai.Credential{}, Options{}); err == nil {
 		t.Error("missing bearer must fail")

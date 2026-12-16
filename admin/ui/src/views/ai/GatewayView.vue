@@ -4,9 +4,10 @@ import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { CopyIcon, PencilIcon, PlusIcon, RefreshCwIcon, Trash2Icon } from '@lucide/vue'
 import { aiApi } from '@/api/admin'
-import { HttpError, errorMessage, fmtDateTime, fmtInt, fmtRelative, isZeroTime } from '@bboxsys/ui'
+import { HttpError, errorMessage, fmtDateTime, fmtInt, fmtRelative, isZeroTime, useTimeRange } from '@bboxsys/ui'
 import type {
-  AIUsageSession, GatewayAlias, GatewayBudget, GatewayGrant, GatewayKey, GatewayKeyCreated, GatewayPrices, GatewaySpend, GatewayUpstream, Tone,
+  AIUsageSession, GatewayAlias, GatewayBudget, GatewayBudgetSettings, GatewayGrant, GatewayKey, GatewayKeyCreated, GatewayPrices, GatewaySpend,
+  GatewayUpstream, Tone,
 } from '@bboxsys/ui'
 import { AppNotice, ConfirmDialog, DataTable, PageHeader, PageTabs, StatusBadge, type Column } from '@bboxsys/ui'
 import { Badge } from '@/components/ui/badge'
@@ -20,7 +21,7 @@ import {
 import InspectorSheet, { type Fact } from '@/components/InspectorSheet.vue'
 import AliasList from '@/components/AliasList.vue'
 import ToneLabel from '@/components/ToneLabel.vue'
-import { fmtCost, fmtSpend, fmtUsd } from '@/lib/spend'
+import { budgetInput, budgetSourceLabel, budgetText, fmtCost, fmtSpend, fmtUsd } from '@/lib/spend'
 import { useIdentityNames } from '@/lib/identityNames'
 
 const route = useRoute()
@@ -85,13 +86,20 @@ async function loadKeys() {
   }
 }
 
+// The budget settings (the default, configured and overridden, and
+// whether overrides apply) load with the spend.
+const budgets = ref<GatewayBudgetSettings | null>(null)
+
 async function loadSpend() {
   spendLoading.value = true
   spendError.value = ''
   try {
-    spend.value = await aiApi.gateway.spend()
+    const [sp, b] = await Promise.all([aiApi.gateway.spend(), aiApi.gateway.budgets()])
+    spend.value = sp
+    budgets.value = b
   } catch (e) {
     spend.value = []
+    budgets.value = null
     if (!isNotConfigured(e)) spendError.value = errorMessage(e)
   } finally {
     spendLoading.value = false
@@ -490,7 +498,6 @@ function spendState(s: GatewaySpend): { tone: Tone; label: string } {
   return { tone: 'good', label: 'Within budget' }
 }
 
-const SOURCES: Record<string, string> = { grant: 'grant', static: 'configured grant', default: 'gateway default' }
 
 const spendColumns: Column<GatewaySpend>[] = [
   { key: 'identity', label: 'Identity', sortable: true, value: s => `${names.label(s.identity)} ${s.identity}` },
@@ -499,7 +506,7 @@ const spendColumns: Column<GatewaySpend>[] = [
   { key: 'month', label: 'This month', sortable: true, class: 'text-right tabular-nums', value: s => s.monthly_micros },
   { key: 'monthly_budget', label: 'Monthly budget', class: 'text-right tabular-nums', value: s => s.budget?.monthly_usd ?? '' },
   { key: 'state', label: 'State', sortable: true, value: s => spendState(s).label },
-  { key: 'source', label: 'Budget from', sortable: true, value: s => SOURCES[s.budget_source] ?? '' },
+  { key: 'source', label: 'Budget from', sortable: true, value: s => budgetSourceLabel(s.budget_source, s.managed_by) },
 ]
 
 function pct(micros: number, usd?: string): string {
@@ -512,7 +519,12 @@ const spendOpen = ref(false)
 const sessions = ref<AIUsageSession[]>([])
 const sessionsLoading = ref(false)
 const sessionsError = ref('')
-const SESSION_DAYS = 30
+// The inspector's sessions cover the console's time range, read again
+// when it changes while the inspector is open.
+const sessionRange = useTimeRange()
+watch(sessionRange.key, () => {
+  if (spendOpen.value && selectedSpend.value) void openSpend(selectedSpend.value)
+})
 
 async function openSpend(s: GatewaySpend) {
   selectedSpend.value = s
@@ -521,8 +533,7 @@ async function openSpend(s: GatewaySpend) {
   sessionsError.value = ''
   sessionsLoading.value = true
   try {
-    const since = new Date(Date.now() - SESSION_DAYS * 24 * 3600 * 1000).toISOString()
-    const rows = await aiApi.usage.sessions(since, s.identity)
+    const rows = await aiApi.usage.sessions(sessionRange.since(), s.identity, sessionRange.until())
     if (selectedSpend.value === s) sessions.value = rows
   } catch (e) {
     if (selectedSpend.value === s) sessionsError.value = errorMessage(e)
@@ -548,9 +559,110 @@ const spendFacts = computed<Fact[]>(() => {
     { label: 'Month', value: s.month },
     { label: 'Spent this month', value: fmtSpend(s.monthly_micros) },
     { label: 'Monthly budget', value: fmtUsd(s.budget?.monthly_usd) || 'none' },
-    { label: 'Budget from', value: SOURCES[s.budget_source] ?? 'none' },
+    { label: 'Budget from', value: budgetSourceLabel(s.budget_source, s.managed_by) || 'none' },
+    ...(s.override ? [
+      { label: 'Override set by', value: names.label(s.override.set_by), title: s.override.set_by },
+      { label: 'Override set', value: fmtDateTime(s.override.set_at) },
+      { label: 'Configured budget', value: budgetText(s.configured) },
+      { label: 'Configured in', value: budgetSourceLabel(s.configured_source, s.managed_by) || 'none' },
+    ] : []),
+    ...(s.managed_by ? [{ label: 'Agent definition', value: s.managed_by, mono: true }] : []),
   ]
 })
+
+// ---- Budget overrides ---------------------------------------------------------
+
+// One dialog sets a budget over the configured one: the default's
+// (identity empty) or one identity's. Saving applies at once; "Return to
+// configured" removes the override.
+const overridesOn = computed(() => budgets.value?.overrides_enabled ?? false)
+const budgetOpen = ref(false)
+const budgetIdentity = ref('')
+const budgetForDefault = ref(false)
+const budgetIdentityFixed = ref(false)
+const budgetDaily = ref('')
+const budgetMonthly = ref('')
+const budgetBusy = ref(false)
+// What the dialog's target has now: its override, and the configured
+// budget the override replaces.
+const budgetHasOverride = ref(false)
+const budgetConfigured = ref('')
+
+// Identities the dialog offers: every grant's and every spending one's.
+const knownIdentities = computed(() => [...new Set([...grants.value.map(g => g.identity), ...spend.value.map(s => s.identity)])].sort())
+
+function openDefaultBudget() {
+  const b = budgets.value
+  budgetForDefault.value = true
+  budgetIdentityFixed.value = true
+  budgetIdentity.value = ''
+  budgetDaily.value = b?.effective.daily_usd ?? ''
+  budgetMonthly.value = b?.effective.monthly_usd ?? ''
+  budgetHasOverride.value = !!b?.default
+  budgetConfigured.value = `${budgetText(b?.configured)} (the gateway's configuration)`
+  budgetOpen.value = true
+}
+
+function openIdentityBudget(s?: GatewaySpend) {
+  budgetForDefault.value = false
+  budgetIdentityFixed.value = !!s
+  budgetIdentity.value = s?.identity ?? ''
+  budgetDaily.value = s?.budget.daily_usd ?? ''
+  budgetMonthly.value = s?.budget.monthly_usd ?? ''
+  budgetHasOverride.value = !!s?.override
+  budgetConfigured.value = s ? `${budgetText(s.configured)}${s.configured_source ? ` (${budgetSourceLabel(s.configured_source, s.managed_by)})` : ''}` : ''
+  budgetOpen.value = true
+}
+
+// Spend rows hand openIdentityBudget the row; the header button none.
+function editRowBudget(s: GatewaySpend) {
+  openIdentityBudget(s)
+}
+function addIdentityBudget() {
+  openIdentityBudget()
+}
+
+const budgetTitle = computed(() => (budgetForDefault.value ? 'Default budget' : budgetIdentityFixed.value ? `Budget of ${names.label(budgetIdentity.value)}` : 'Set a budget'))
+
+async function saveBudget() {
+  const input = budgetInput(budgetDaily.value, budgetMonthly.value)
+  if (input === null) {
+    toast.error('A budget is an amount in US dollars, such as 5 or 12.50.')
+    return
+  }
+  const identity = budgetIdentity.value.trim()
+  if (!budgetForDefault.value && !identity) {
+    toast.error('An identity is required.')
+    return
+  }
+  budgetBusy.value = true
+  try {
+    if (budgetForDefault.value) await aiApi.gateway.putDefaultBudget(input)
+    else await aiApi.gateway.putIdentityBudget(identity, input)
+    toast.success(budgetForDefault.value ? 'The default budget applies now' : `The budget of ${names.label(identity)} applies now`)
+    budgetOpen.value = false
+    await loadSpend()
+  } catch (e) {
+    toast.error(errorMessage(e))
+  } finally {
+    budgetBusy.value = false
+  }
+}
+
+async function returnToConfigured() {
+  budgetBusy.value = true
+  try {
+    if (budgetForDefault.value) await aiApi.gateway.deleteDefaultBudget()
+    else await aiApi.gateway.deleteIdentityBudget(budgetIdentity.value.trim())
+    toast.success('Back to the configured budget')
+    budgetOpen.value = false
+    await loadSpend()
+  } catch (e) {
+    toast.error(errorMessage(e))
+  } finally {
+    budgetBusy.value = false
+  }
+}
 
 const sessionColumns: Column<AIUsageSession>[] = [
   { key: 'session_id', label: 'Session' },
@@ -565,10 +677,11 @@ function setTab(v: string | number) {
 </script>
 
 <template>
-  <PageHeader title="Model gateway">
+  <PageHeader>
     <Button v-if="tab === 'grants' && !notConfigured" size="sm" @click="openCreate"><PlusIcon /> Add grant</Button>
     <Button v-if="tab === 'keys' && !notConfigured" size="sm" @click="openCreateKey"><PlusIcon /> Create key</Button>
-    <Button variant="outline" size="sm" @click="refresh"><RefreshCwIcon /> Refresh</Button>
+    <Button v-if="tab === 'spend' && !notConfigured && overridesOn" size="sm" @click="addIdentityBudget"><PlusIcon /> Set a budget</Button>
+    <Button variant="outline" size="icon-sm" aria-label="Refresh" title="Refresh" @click="refresh"><RefreshCwIcon /></Button>
   </PageHeader>
 
   <AppNotice v-if="notice" tone="bad">{{ notice }}</AppNotice>
@@ -706,8 +819,23 @@ function setTab(v: string | number) {
       </template>
     </DataTable>
 
+    <div v-else class="grid gap-3">
+    <div
+      v-if="budgets && !notConfigured"
+      class="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border bg-card px-4 py-3 text-sm"
+    >
+      <span class="font-medium">Default budget</span>
+      <span class="tabular-nums">{{ budgetText(budgets.effective) }}</span>
+      <span v-if="budgets.default" class="text-muted-foreground" :title="fmtDateTime(budgets.default.set_at)">
+        override by {{ names.label(budgets.default.set_by) }}, {{ fmtRelative(budgets.default.set_at) }}; configured {{ budgetText(budgets.configured) }}
+      </span>
+      <span v-else class="text-muted-foreground">configured</span>
+      <span class="ml-auto flex items-center gap-2">
+        <Button v-if="overridesOn" variant="outline" size="sm" @click="openDefaultBudget"><PencilIcon /> Edit</Button>
+        <span v-else class="text-xs text-muted-foreground" title="The gateway's budget_overrides is false: budgets are set in its configuration alone">Set in the configuration</span>
+      </span>
+    </div>
     <DataTable
-      v-else
       :columns="spendColumns"
       :rows="spend"
       :row-key="s => s.identity"
@@ -738,17 +866,24 @@ function setTab(v: string | number) {
       </template>
       <template #cell-state="{ row }"><ToneLabel :tone="spendState(row).tone" :label="spendState(row).label" /></template>
       <template #cell-source="{ row }">
-        <span v-if="SOURCES[row.budget_source]">{{ SOURCES[row.budget_source] }}</span>
+        <span v-if="budgetSourceLabel(row.budget_source, row.managed_by)" :title="row.managed_by || undefined">
+          <Badge v-if="row.budget_source === 'override'" variant="secondary">override</Badge>
+          <template v-else>{{ budgetSourceLabel(row.budget_source, row.managed_by) }}</template>
+        </span>
         <span v-else class="text-muted-foreground">-</span>
       </template>
+      <template v-if="overridesOn" #actions="{ row }">
+        <Button variant="ghost" size="icon-sm" aria-label="Edit budget" title="Edit budget" @click.stop="editRowBudget(row)"><PencilIcon /></Button>
+      </template>
     </DataTable>
+    </div>
   </div>
 
   <InspectorSheet v-model:open="aliasOpen" :title="selectedAlias?.name ?? ''" :facts="aliasFacts" />
 
   <InspectorSheet v-model:open="spendOpen" :title="names.label(selectedSpend?.identity)" :facts="spendFacts">
     <div class="flex flex-col gap-2">
-      <h3 class="text-sm font-medium">Sessions, last {{ SESSION_DAYS }} days</h3>
+      <h3 class="text-sm font-medium">Sessions {{ sessionRange.phrase.value }}</h3>
       <AppNotice v-if="sessionsError" tone="bad" inline>{{ sessionsError }}</AppNotice>
       <DataTable
         class="text-xs"
@@ -769,6 +904,44 @@ function setTab(v: string | number) {
       </DataTable>
     </div>
   </InspectorSheet>
+
+  <Dialog v-model:open="budgetOpen">
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>{{ budgetTitle }}</DialogTitle>
+        <DialogDescription>
+          Applies to the next call and is kept until you return to the configured budget. Empty is no limit.
+        </DialogDescription>
+      </DialogHeader>
+      <form id="budget-form" class="grid gap-4" @submit.prevent="saveBudget">
+        <div v-if="!budgetForDefault" class="grid gap-1.5">
+          <Label for="bidentity">Identity</Label>
+          <Input
+            id="bidentity" v-model="budgetIdentity" list="budget-identities" required :disabled="budgetIdentityFixed"
+            class="font-mono" autocomplete="off" placeholder="A user's {account}:{email} or a public key"
+          />
+          <datalist id="budget-identities">
+            <option v-for="id in knownIdentities" :key="id" :value="id">{{ names.label(id) }}</option>
+          </datalist>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div class="grid gap-1.5">
+            <Label for="bdaily">Daily (USD)</Label>
+            <Input id="bdaily" v-model="budgetDaily" inputmode="decimal" placeholder="No limit" />
+          </div>
+          <div class="grid gap-1.5">
+            <Label for="bmonthly">Monthly (USD)</Label>
+            <Input id="bmonthly" v-model="budgetMonthly" inputmode="decimal" placeholder="No limit" />
+          </div>
+        </div>
+        <p v-if="budgetConfigured" class="text-xs text-muted-foreground">Configured: {{ budgetConfigured }}</p>
+      </form>
+      <DialogFooter class="gap-2">
+        <Button v-if="budgetHasOverride" variant="outline" :disabled="budgetBusy" @click="returnToConfigured">Return to configured</Button>
+        <Button type="submit" form="budget-form" :disabled="budgetBusy">Save</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
 
   <Dialog v-model:open="dialogOpen">
     <DialogContent>

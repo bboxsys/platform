@@ -41,7 +41,7 @@ async function submit() {
 </script>
 
 <template>
-  <PageHeader title="New user" description="Create a user with a password. To let someone set their own password, send an invitation instead." />
+  <PageHeader description="Create a user with a password. To let someone set their own password, send an invitation instead." />
   <div class="px-6 pb-6">
     <Card class="max-w-xl">
       <CardContent class="pt-6">

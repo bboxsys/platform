@@ -6134,7 +6134,7 @@
                 "fatal"
               ]
             },
-            "description": "Exact match on the level; lowercase"
+            "description": "This level and every level above it (warn returns warn, error and fatal); lowercase"
           },
           {
             "name": "account",
@@ -6268,7 +6268,7 @@
                 "fatal"
               ]
             },
-            "description": "Exact match on the level; lowercase"
+            "description": "This level and every level above it (warn returns warn, error and fatal); lowercase"
           },
           {
             "name": "account",
@@ -6409,7 +6409,7 @@
                 "fatal"
               ]
             },
-            "description": "Exact match on the level; lowercase"
+            "description": "This level and every level above it (warn returns warn, error and fatal); lowercase"
           },
           {
             "name": "account",
@@ -8042,6 +8042,16 @@
             }
           },
           {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "description": "RFC 3339; only records before it. After since; absent is no end.",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
             "name": "group",
             "in": "query",
             "required": false,
@@ -8108,6 +8118,16 @@
             "in": "query",
             "required": false,
             "description": "Start time (RFC 3339, default 30 days ago)",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "description": "RFC 3339; only records before it. After since; absent is no end.",
             "schema": {
               "type": "string",
               "format": "date-time"
@@ -8660,7 +8680,7 @@
           "AI"
         ],
         "summary": "Model gateway: spend against budgets",
-        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Today's and this month's spend per identity (day, month, daily_micros, monthly_micros), its budget (daily_usd, monthly_usd) and where the budget comes from (budget_source: grant, default or empty).",
+        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Today's and this month's spend per identity (day, month, daily_micros, monthly_micros), its budget (daily_usd, monthly_usd), where the budget comes from (budget_source: override, grant, static, default or empty), the configured budget an override replaced (configured, configured_source), the override's author and time (override) and the agent definition of a managed grant (managed_by).",
         "security": [
           {
             "bearerAuth": []
@@ -12574,6 +12594,251 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/v1/ai/gateway/budgets": {
+      "get": {
+        "operationId": "getGatewayBudgets",
+        "x-ai-read-only": false,
+        "tags": [
+          "AI"
+        ],
+        "summary": "Model gateway: budget overrides",
+        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. The configuration's default budget (configured), the default override (default), the default in effect (effective), whether overrides apply (overrides_enabled), and every identity's override (identities), each with who set it and when.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Model gateway unreachable, or it refused the session"
+          },
+          "503": {
+            "description": "No model_gateway endpoint is published"
+          }
+        }
+      }
+    },
+    "/api/v1/ai/gateway/budgets/default": {
+      "put": {
+        "operationId": "putGatewayDefaultBudget",
+        "tags": [
+          "AI"
+        ],
+        "summary": "Model gateway: override the default budget",
+        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Applies at once to every caller without a budget of its own; the configuration stays the default to return to. While the gateway's budget_overrides is false, a write answers 409.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Model gateway unreachable, or it refused the session"
+          },
+          "503": {
+            "description": "No model_gateway endpoint is published"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "daily_usd": {
+                    "type": "string",
+                    "description": "US dollars as a decimal string; empty or \"0\" is no limit."
+                  },
+                  "monthly_usd": {
+                    "type": "string",
+                    "description": "US dollars as a decimal string; empty or \"0\" is no limit."
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteGatewayDefaultBudget",
+        "tags": [
+          "AI"
+        ],
+        "summary": "Model gateway: return the default budget to the configuration's",
+        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Answers deleted: false when no override was set. While the gateway's budget_overrides is false, a write answers 409.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Model gateway unreachable, or it refused the session"
+          },
+          "503": {
+            "description": "No model_gateway endpoint is published"
+          }
+        }
+      }
+    },
+    "/api/v1/ai/gateway/budgets/identities/{identity}": {
+      "put": {
+        "operationId": "putGatewayIdentityBudget",
+        "tags": [
+          "AI"
+        ],
+        "summary": "Model gateway: override an identity's budget",
+        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Wins at once over the identity's stored, managed (an agent's) or static grant budget and over the default; an override with no limit exempts the identity. While the gateway's budget_overrides is false, a write answers 409.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "identity",
+            "in": "path",
+            "required": true,
+            "description": "A user's store id ({accountID}:{email}) or the public key of an agent or a service.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Model gateway unreachable, or it refused the session"
+          },
+          "503": {
+            "description": "No model_gateway endpoint is published"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "daily_usd": {
+                    "type": "string",
+                    "description": "US dollars as a decimal string; empty or \"0\" is no limit."
+                  },
+                  "monthly_usd": {
+                    "type": "string",
+                    "description": "US dollars as a decimal string; empty or \"0\" is no limit."
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteGatewayIdentityBudget",
+        "tags": [
+          "AI"
+        ],
+        "summary": "Model gateway: return an identity's budget to the configured one",
+        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Answers deleted: false when no override was set. While the gateway's budget_overrides is false, a write answers 409.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "identity",
+            "in": "path",
+            "required": true,
+            "description": "A user's store id ({accountID}:{email}) or the public key of an agent or a service.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Model gateway unreachable, or it refused the session"
+          },
+          "503": {
+            "description": "No model_gateway endpoint is published"
           }
         }
       }

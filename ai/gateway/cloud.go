@@ -382,10 +382,13 @@ func cloudChatModel(up *upstream, model string) string {
 
 // cloudMessages builds a messages call for a cloud: the Anthropic body
 // less model (and on Bedrock less stream, which the URL says), with the
-// cloud's anthropic_version. No request header goes to a cloud: the betas
-// of the caller's anthropic-beta headers go into the body's anthropic_beta
-// (cloudBody), and a top-level cache_control is moved onto the last
-// content block.
+// cloud's anthropic_version. The betas of the caller's anthropic-beta
+// headers go into the body's anthropic_beta (cloudBody), and a top-level
+// cache_control is moved onto the last content block. Vertex also gets
+// the whole list as its anthropic-beta header: it enables a beta that
+// changes the request's shape (compact-2026-01-12 and its
+// context_management) only from the header, and refuses the field
+// otherwise. No other request header goes to a cloud.
 func cloudMessages(up *upstream, a Alias, raw []byte, stream bool, betas []string) (*outbound, *callError) {
 	hdr := http.Header{}
 	var target string
@@ -406,7 +409,11 @@ func cloudMessages(up *upstream, a Alias, raw []byte, stream bool, betas []strin
 			method = ":streamRawPredict"
 		}
 		target = vertexModelURL(up, "anthropic", a.Model, method)
-		body, err = cloudBody(raw, []string{"model"}, vertexAnthropicVersion, betas)
+		var all []string
+		body, all, err = cloudBodyBetas(raw, []string{"model"}, vertexAnthropicVersion, betas)
+		if len(all) > 0 {
+			hdr.Set("Anthropic-Beta", strings.Join(all, ","))
+		}
 	}
 	if errors.Is(err, errBetaShape) {
 		return nil, &callError{status: http.StatusBadRequest, kind: "bad_request", msg: "anthropic_beta must be an array of strings"}
@@ -448,6 +455,13 @@ var errBetaShape = errors.New("anthropic_beta is not an array of strings")
 // the breakpoint on a block. Every other value keeps its bytes. A body
 // anthropic_beta that is not an array of strings is errBetaShape.
 func cloudBody(raw []byte, drop []string, version string, betas []string) ([]byte, error) {
+	body, _, err := cloudBodyBetas(raw, drop, version, betas)
+	return body, err
+}
+
+// cloudBodyBetas is cloudBody that also answers the betas the body's
+// anthropic_beta ends with, nil when it has none.
+func cloudBodyBetas(raw []byte, drop []string, version string, betas []string) ([]byte, []string, error) {
 	type field struct {
 		key string
 		val json.RawMessage
@@ -455,7 +469,7 @@ func cloudBody(raw []byte, drop []string, version string, betas []string) ([]byt
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	tok, err := dec.Token()
 	if err != nil || tok != json.Delim('{') {
-		return nil, errors.New("not a JSON object")
+		return nil, nil, errors.New("not a JSON object")
 	}
 	var (
 		fields       []field
@@ -466,19 +480,19 @@ func cloudBody(raw []byte, drop []string, version string, betas []string) ([]byt
 	for dec.More() {
 		kt, err := dec.Token()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		k, _ := kt.(string)
 		var v json.RawMessage
 		if err := dec.Decode(&v); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		switch {
 		case k == "anthropic_version" || slices.Contains(drop, k):
 		case k == "anthropic_beta":
 			var list []string
 			if json.Unmarshal(v, &list) != nil || list == nil {
-				return nil, errBetaShape
+				return nil, nil, errBetaShape
 			}
 			hasBetas = true
 			for _, b := range list {
@@ -491,7 +505,7 @@ func cloudBody(raw []byte, drop []string, version string, betas []string) ([]byt
 		}
 	}
 	if _, err := dec.Token(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if cacheControl != nil && !bytes.Equal(bytes.TrimSpace(cacheControl), []byte("null")) {
 		for i := range fields {
@@ -526,7 +540,7 @@ func cloudBody(raw []byte, drop []string, version string, betas []string) ([]byt
 		out.Write(f.val)
 	}
 	out.WriteByte('}')
-	return out.Bytes(), nil
+	return out.Bytes(), bodyBetas, nil
 }
 
 // cacheOnLastBlock puts a cache_control object on the last content block

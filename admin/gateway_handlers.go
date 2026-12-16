@@ -91,6 +91,36 @@ func (adminServer *AdminServer) DeleteGatewayKey(w http.ResponseWriter, r *http.
 	adminServer.proxyEndpoint(w, r, gatewayTarget, http.MethodDelete, path, nil)
 }
 
+// GetGatewayBudgets proxies GET /api/v1/ai/gateway/budgets: the default
+// budget, configured and overridden, and every identity's override.
+func (adminServer *AdminServer) GetGatewayBudgets(w http.ResponseWriter, r *http.Request) {
+	adminServer.proxyEndpoint(w, r, gatewayTarget, http.MethodGet, "/api/v1/gateway/budgets", nil)
+}
+
+// PutGatewayDefaultBudget proxies PUT /api/v1/ai/gateway/budgets/default.
+func (adminServer *AdminServer) PutGatewayDefaultBudget(w http.ResponseWriter, r *http.Request) {
+	adminServer.proxyGatewayBody(w, r, http.MethodPut, "/api/v1/gateway/budgets/default")
+}
+
+// DeleteGatewayDefaultBudget proxies DELETE /api/v1/ai/gateway/budgets/default.
+func (adminServer *AdminServer) DeleteGatewayDefaultBudget(w http.ResponseWriter, r *http.Request) {
+	adminServer.proxyEndpoint(w, r, gatewayTarget, http.MethodDelete, "/api/v1/gateway/budgets/default", nil)
+}
+
+// PutGatewayIdentityBudget proxies PUT
+// /api/v1/ai/gateway/budgets/identities/{identity}.
+func (adminServer *AdminServer) PutGatewayIdentityBudget(w http.ResponseWriter, r *http.Request) {
+	path := "/api/v1/gateway/budgets/identities/" + url.PathEscape(mux.Vars(r)["identity"])
+	adminServer.proxyGatewayBody(w, r, http.MethodPut, path)
+}
+
+// DeleteGatewayIdentityBudget proxies DELETE
+// /api/v1/ai/gateway/budgets/identities/{identity}.
+func (adminServer *AdminServer) DeleteGatewayIdentityBudget(w http.ResponseWriter, r *http.Request) {
+	path := "/api/v1/gateway/budgets/identities/" + url.PathEscape(mux.Vars(r)["identity"])
+	adminServer.proxyEndpoint(w, r, gatewayTarget, http.MethodDelete, path, nil)
+}
+
 // GetGatewaySpend proxies GET /api/v1/ai/gateway/spend: today's and this
 // month's spend per identity against its budget.
 func (adminServer *AdminServer) GetGatewaySpend(w http.ResponseWriter, r *http.Request) {

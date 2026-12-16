@@ -50,9 +50,18 @@ type SpendInfo struct {
 	MonthlyMicros int64 `json:"monthly_micros"`
 	// Budget is the identity's budget; empty limits are none.
 	Budget Budget `json:"budget"`
-	// BudgetSource is BudgetFromGrant, BudgetFromStatic, BudgetFromDefault,
-	// or empty when the identity has no budget.
+	// BudgetSource is BudgetFromOverride, BudgetFromGrant,
+	// BudgetFromStatic, BudgetFromDefault, or empty when the identity has
+	// no budget.
 	BudgetSource string `json:"budget_source"`
+	// Override is the identity's override, when one applies.
+	Override *BudgetOverride `json:"override,omitempty"`
+	// Configured and ConfiguredSource are the budget the identity has
+	// without its override: what removing the override returns it to.
+	Configured       Budget `json:"configured"`
+	ConfiguredSource string `json:"configured_source"`
+	// ManagedBy names the agent definition a managed grant comes from.
+	ManagedBy string `json:"managed_by,omitempty"`
 }
 
 func dayKey(identity string, t time.Time) string {
@@ -86,10 +95,21 @@ func cleanBudget(b *Budget) (out *Budget, field string, err error) {
 	return &c, "", nil
 }
 
-// budgetOf is an identity's budget and where it comes from: its stored
-// grant's budget when it sets one, else its static grant's
-// (Options.GrantBudgets), else the configuration's default.
+// budgetOf is an identity's budget and where it comes from: its override
+// (overrides.go) when overrides apply and it has one, else the configured
+// budget (configuredBudgetOf).
 func (s *Server) budgetOf(identity string) (Budget, string, error) {
+	if o, ok := s.overrideOf(identityOverrideKey(identity)); ok {
+		return o.Budget, BudgetFromOverride, nil
+	}
+	return s.configuredBudgetOf(identity)
+}
+
+// configuredBudgetOf is an identity's budget without its own override:
+// its stored grant's budget when it sets one (a managed agent's
+// included), else its static grant's (Options.GrantBudgets), else the
+// default (the default override's, else the configuration's).
+func (s *Server) configuredBudgetOf(identity string) (Budget, string, error) {
 	g, err := s.getGrant(identity)
 	switch {
 	case err == nil && g.Budget != nil:
@@ -100,8 +120,9 @@ func (s *Server) budgetOf(identity string) (Budget, string, error) {
 	if b, ok := s.staticBudgets[identity]; ok {
 		return b, BudgetFromStatic, nil
 	}
-	if d, m := s.cfg.Budget.Limits(); d > 0 || m > 0 {
-		return s.cfg.Budget, BudgetFromDefault, nil
+	def := s.defaultBudget()
+	if d, m := def.Limits(); d > 0 || m > 0 {
+		return def, BudgetFromDefault, nil
 	}
 	return Budget{}, "", nil
 }
@@ -218,6 +239,9 @@ func (s *Server) spendIdentities(now time.Time) ([]string, error) {
 	for identity := range s.staticBudgets {
 		seen[identity] = true
 	}
+	for _, identity := range s.overrideIdentities() {
+		seen[identity] = true
+	}
 	return sortedKeys(seen), nil
 }
 
@@ -226,6 +250,15 @@ func (s *Server) spendInfo(identity string, now time.Time) (SpendInfo, error) {
 	var err error
 	if info.Budget, info.BudgetSource, err = s.budgetOf(identity); err != nil {
 		return info, err
+	}
+	if info.Configured, info.ConfiguredSource, err = s.configuredBudgetOf(identity); err != nil {
+		return info, err
+	}
+	if o, ok := s.overrideOf(identityOverrideKey(identity)); ok {
+		info.Override = &o
+	}
+	if g, err := s.getGrant(identity); err == nil {
+		info.ManagedBy = g.ManagedBy
 	}
 	info.DailyMicros, info.MonthlyMicros, err = s.spendOf(identity, now)
 	return info, err
@@ -298,8 +331,10 @@ func budgetOperations() []apicontract.Operation {
 			Summary: "List spend against budgets",
 			Description: "Administrators of the gateway's account see every identity with spend this month or a budget on its " +
 				"grant, stored or static; anyone else sees their own. Spend is in millionths of a US dollar for the current UTC " +
-				"day and month; budget is the identity's stored grant budget (budget_source grant), else the budget the host " +
-				"gave its static grant (static), else the configuration's default (default), else none (empty).",
+				"day and month; budget is the identity's override (budget_source override), else its stored grant budget, a " +
+				"managed agent's included (grant), else the budget the host gave its static grant (static), else the default, " +
+				"the default override's or the configuration's (default), else none (empty). configured and configured_source " +
+				"are the budget without the identity's override; override is who set it and when.",
 			Parameters:     apicontract.Paging(),
 			ResponseSchema: apicontract.Schema[[]SpendInfo](),
 		},

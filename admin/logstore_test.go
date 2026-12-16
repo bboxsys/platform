@@ -207,3 +207,40 @@ func TestGetLogsSummary(t *testing.T) {
 		require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 	}
 }
+
+// A level filter passes that level and every one above it; a level
+// zerolog does not know matches by name alone, and an entry without a
+// level passes no known level.
+func TestLogStoreLevelAndAbove(t *testing.T) {
+	ls, err := NewLogStore(t.TempDir()+"/logs.db", 10000, logger.NewLogger("test", "log_store"))
+	require.NoError(t, err)
+	t.Cleanup(func() { ls.Close() })
+	end := time.Now().Truncate(time.Second)
+	levels := []string{"trace", "debug", "info", "warn", "error", "fatal", "panic", "", "notice"}
+	for i, level := range levels {
+		ts := end.Add(-time.Duration(len(levels)-i) * time.Second)
+		require.NoError(t, ls.PutLogEntry(&logentry.LogEntry{
+			ID: testLogID(ts, uint64(i)), Timestamp: ts.UnixMilli(), Service: "admin_server", Level: level, Message: "entry",
+		}))
+	}
+	got := func(level string) []string {
+		t.Helper()
+		entries, total, err := ls.GetLogEntries(&LogQuery{Level: level, SortDir: "asc"})
+		require.NoError(t, err)
+		out := make([]string, 0, len(entries))
+		for _, e := range entries {
+			out = append(out, e.Level)
+		}
+		require.Len(t, out, total)
+		count, err := ls.GetLogEntriesCount(&LogQuery{Level: level})
+		require.NoError(t, err)
+		require.Equal(t, total, count, "the count agrees with the list for %q", level)
+		return out
+	}
+	require.Equal(t, []string{"warn", "error", "fatal", "panic"}, got("warn"))
+	require.Equal(t, []string{"error", "fatal", "panic"}, got("error"))
+	require.Equal(t, []string{"fatal", "panic"}, got("fatal"))
+	require.Equal(t, []string{"trace", "debug", "info", "warn", "error", "fatal", "panic"}, got("trace"))
+	require.Equal(t, []string{"notice"}, got("notice"))
+	require.Len(t, got(""), len(levels))
+}

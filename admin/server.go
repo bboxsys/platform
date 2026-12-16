@@ -993,6 +993,11 @@ func (adminServer *AdminServer) AddHandlers() {
 	adminServer.Router.HandleFunc("/api/v1/ai/gateway/keys", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.PostGatewayKey)).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/ai/gateway/keys/{id}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.DeleteGatewayKey)).Methods("DELETE")
 	adminServer.Router.HandleFunc("/api/v1/ai/gateway/spend", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetGatewaySpend)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/ai/gateway/budgets", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetGatewayBudgets)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/ai/gateway/budgets/default", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.PutGatewayDefaultBudget)).Methods("PUT")
+	adminServer.Router.HandleFunc("/api/v1/ai/gateway/budgets/default", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.DeleteGatewayDefaultBudget)).Methods("DELETE")
+	adminServer.Router.HandleFunc("/api/v1/ai/gateway/budgets/identities/{identity}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.PutGatewayIdentityBudget)).Methods("PUT")
+	adminServer.Router.HandleFunc("/api/v1/ai/gateway/budgets/identities/{identity}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.DeleteGatewayIdentityBudget)).Methods("DELETE")
 
 	/////////////////////////////////////////////////////////////////////////////////////////
 	// Service Status (super admin only, proxies NATS monitoring)

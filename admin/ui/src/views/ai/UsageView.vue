@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { watchDebounced } from '@vueuse/core'
 import { ActivityIcon, AlertTriangleIcon, ArrowDownToLineIcon, ArrowUpFromLineIcon, CircleDollarSignIcon, DatabaseIcon, RefreshCwIcon, XIcon } from '@lucide/vue'
 import { aiApi } from '@/api/admin'
-import { foldUsageGroups, sumUsageGroups, useAsync, usePolling, errorMessage } from '@bboxsys/ui'
+import { foldUsageGroups, sumUsageGroups, useAsync, usePolling, useTimeRange, errorMessage } from '@bboxsys/ui'
 import type { AIInstanceSummary, AIUsageGroup, AIUsageGroupBy, AIUsageRecord, AIUsageSession, AIUsageTotals } from '@bboxsys/ui'
 import { fmtDateTime, fmtInt, fmtRelative, shortKey } from '@bboxsys/ui'
 import { AppNotice, DataTable, MetricTile, PageHeader, PageTabs, StatusBadge, TermList, type Column } from '@bboxsys/ui'
@@ -21,28 +21,28 @@ const router = useRouter()
 
 const PAGE = 100
 const ALL = '__all__'
-const WINDOW_DAYS = 30
 const EMPTY = 'No AI instance has reported yet. Usage appears here once an assistant runs.'
 
-// The tiles and the Models tab cover the last 30 days, the instances'
-// own retention window.
-function since(): string {
-  return new Date(Date.now() - WINDOW_DAYS * 24 * 3600 * 1000).toISOString()
-}
+// The tiles and the Models, Identities, Aliases and Sessions tabs cover
+// the console's time range (the toolbar's picker). The store keeps 30
+// days, so a longer range shows those. The Runs tab lists every run the
+// store keeps, newest first, and the Instances tab each instance's totals
+// since it started.
+const { since, until, phrase: rangePhrase, key: rangeKey } = useTimeRange()
 
 const instances = useAsync(() => aiApi.usage.instances(), [] as AIInstanceSummary[])
 // One summary read grouped by every field a tab shows, folded per field on
 // the page: the rows of each tab add up to the same totals as a read
 // grouped by that field alone.
 const GROUP_FIELDS: AIUsageGroupBy[] = ['instance', 'model', 'identity', 'alias']
-const grouped = useAsync(() => aiApi.usage.summary(since(), GROUP_FIELDS), [] as AIUsageGroup[])
+const grouped = useAsync(() => aiApi.usage.summary(since(), GROUP_FIELDS, until()), [] as AIUsageGroup[])
 const byModel = computed(() => foldUsageGroups(grouped.data.value, 'model'))
 const byIdentity = computed(() => foldUsageGroups(grouped.data.value, 'identity'))
 const byAlias = computed(() => foldUsageGroups(grouped.data.value, 'alias'))
 const groupsLoading = computed(() => grouped.loading.value && !grouped.data.value.length)
 // Sessions read the gateway's records of the period one by one: they load
 // when their tab is first shown, not with the page.
-const sessions = useAsync(() => aiApi.usage.sessions(since()), [] as AIUsageSession[])
+const sessions = useAsync(() => aiApi.usage.sessions(since(), undefined, until()), [] as AIUsageSession[])
 const sessionsLoaded = ref(false)
 async function loadSessions() {
   sessionsLoaded.value = true
@@ -95,17 +95,20 @@ const totals = computed<AIUsageTotals>(() => sumUsageGroups(grouped.data.value))
 
 // ---- Instances ------------------------------------------------------------
 
+// An instance's numbers are its own totals since it started, from its
+// heartbeat: the time range does not apply to them.
+const SINCE_STARTED = 'Since the instance started; the time range does not apply'
 const instanceColumns: Column<AIInstanceSummary>[] = [
   { key: 'instance', label: 'Instance', sortable: true, value: i => `${i.instance} ${i.service ?? ''}` },
   { key: 'host', label: 'Host', sortable: true },
   { key: 'model', label: 'Model', sortable: true, value: i => i.model ?? '' },
   { key: 'online', label: 'Status', sortable: true, value: i => (i.online ? 'online' : 'offline') },
-  { key: 'runs', label: 'Runs', sortable: true, class: 'text-right tabular-nums', value: i => i.totals.runs },
-  { key: 'input', label: 'Input', sortable: true, class: 'text-right tabular-nums', value: i => i.totals.usage.input_tokens },
-  { key: 'output', label: 'Output', sortable: true, class: 'text-right tabular-nums', value: i => i.totals.usage.output_tokens },
-  { key: 'cache_read', label: 'Cache read', sortable: true, class: 'text-right tabular-nums', value: i => i.totals.usage.cache_read_tokens },
-  { key: 'cost', label: 'Cost', sortable: true, class: 'text-right tabular-nums', value: i => i.totals.usage.cost_micros ?? 0 },
-  { key: 'errors', label: 'Errors', sortable: true, class: 'text-right tabular-nums', value: i => i.totals.errors },
+  { key: 'runs', title: SINCE_STARTED, label: 'Runs', sortable: true, class: 'text-right tabular-nums', value: i => i.totals.runs },
+  { key: 'input', title: SINCE_STARTED, label: 'Input', sortable: true, class: 'text-right tabular-nums', value: i => i.totals.usage.input_tokens },
+  { key: 'output', title: SINCE_STARTED, label: 'Output', sortable: true, class: 'text-right tabular-nums', value: i => i.totals.usage.output_tokens },
+  { key: 'cache_read', title: SINCE_STARTED, label: 'Cache read', sortable: true, class: 'text-right tabular-nums', value: i => i.totals.usage.cache_read_tokens },
+  { key: 'cost', title: SINCE_STARTED, label: 'Cost', sortable: true, class: 'text-right tabular-nums', value: i => i.totals.usage.cost_micros ?? 0 },
+  { key: 'errors', title: SINCE_STARTED, label: 'Errors', sortable: true, class: 'text-right tabular-nums', value: i => i.totals.errors },
   { key: 'last_seen', label: 'Last seen', sortable: true, value: i => i.last_seen },
   { key: 'started_at', label: 'Started', sortable: true, value: i => i.started_at },
 ]
@@ -315,6 +318,15 @@ const sessionFacts = computed<Fact[]>(() => {
 
 // ---- Loading --------------------------------------------------------------
 
+// A new range reads the period's totals again, and the sessions once
+// their tab has been shown; the runs do not follow the range.
+watch(rangeKey, async () => {
+  const work: Promise<unknown>[] = [grouped.run()]
+  if (tab.value === 'sessions' || sessionsLoaded.value) work.push(loadSessions())
+  await Promise.all(work)
+  await nameIdentities()
+})
+
 async function refresh() {
   const work: Promise<unknown>[] = [
     instances.run(), grouped.run(),
@@ -333,9 +345,8 @@ usePolling(() => { instances.run() }, 30_000, false)
 </script>
 
 <template>
-  <PageHeader title="AI usage" description="Runs, tokens, and errors reported by every AI instance on the platform.">
-    <span class="text-xs text-muted-foreground">Last {{ WINDOW_DAYS }} days</span>
-    <Button variant="outline" size="sm" @click="refresh"><RefreshCwIcon /> Refresh</Button>
+  <PageHeader description="Runs, tokens, and errors reported by every AI instance on the platform.">
+    <Button variant="outline" size="icon-sm" aria-label="Refresh" title="Refresh" @click="refresh"><RefreshCwIcon /></Button>
   </PageHeader>
 
   <div class="flex flex-col gap-4 px-6 pb-6">
@@ -493,7 +504,7 @@ usePolling(() => { instances.run() }, 30_000, false)
       :row-key="g => g.key"
       :loading="groupsLoading"
       :error="grouped.error.value"
-      empty-text="No model gateway call in the last 30 days."
+      :empty-text="`No model gateway call ${rangePhrase}.`"
       search-placeholder="Filter aliases..."
       max-height="calc(100dvh - 22rem)"
     >
@@ -514,7 +525,7 @@ usePolling(() => { instances.run() }, 30_000, false)
         :rows="sessions.data.value"
         :row-key="s => `${s.identity}:${s.session_id}`"
         :loading="sessions.loading.value && !sessions.data.value.length"
-        empty-text="No model gateway call with a session id in the last 30 days."
+        :empty-text="`No model gateway call with a session id ${rangePhrase}.`"
         search-placeholder="Filter sessions..."
         clickable
         max-height="calc(100dvh - 22rem)"

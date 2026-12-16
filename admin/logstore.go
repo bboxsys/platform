@@ -18,6 +18,7 @@ import (
 	"github.com/bboxsys/store"
 	"github.com/dgraph-io/badger/v4"
 	"github.com/oklog/ulid/v2"
+	"github.com/rs/zerolog"
 )
 
 const logKeyPrefix = "log:"
@@ -324,6 +325,12 @@ type logMatcher struct {
 	sinceMS     int64
 	untilMS     int64
 	searchLower string
+	// minLevel is the least severity an entry needs when the query names
+	// a level zerolog knows: that level and every one above it pass.
+	// levelSet is false for no level; a level zerolog does not know
+	// matches by name alone.
+	minLevel zerolog.Level
+	levelSet bool
 	// rawSearch is the search as it must appear in an entry's JSON when
 	// the message holds it: set only when JSON never escapes any of its
 	// characters, so a value without it cannot match.
@@ -335,6 +342,11 @@ func newLogMatcher(q *LogQuery) *logMatcher {
 		q = &LogQuery{}
 	}
 	m := &logMatcher{q: q, searchLower: strings.ToLower(q.Search)}
+	if q.Level != "" {
+		if l, err := zerolog.ParseLevel(q.Level); err == nil && l != zerolog.NoLevel {
+			m.minLevel, m.levelSet = l, true
+		}
+	}
 	if !q.Since.IsZero() {
 		m.sinceMS = q.Since.UnixMilli()
 	}
@@ -452,7 +464,7 @@ func (m *logMatcher) match(e *logEntryHead) bool {
 	if q.Host != "" && e.Hostname != q.Host {
 		return false
 	}
-	if q.Level != "" && e.Level != q.Level {
+	if q.Level != "" && !m.levelPasses(e.Level) {
 		return false
 	}
 	if q.Account != "" && e.Account != q.Account {
@@ -462,6 +474,20 @@ func (m *logMatcher) match(e *logEntryHead) bool {
 		return false
 	}
 	return true
+}
+
+// levelPasses reports whether an entry's level is the query's or above
+// it: warn passes warn, error, fatal and panic. An entry whose level
+// zerolog does not know passes only a query that names it exactly.
+func (m *logMatcher) levelPasses(level string) bool {
+	if !m.levelSet {
+		return level == m.q.Level
+	}
+	l, err := zerolog.ParseLevel(level)
+	if err != nil || level == "" {
+		return false
+	}
+	return l >= m.minLevel
 }
 
 // walk visits the entries that match q in key order (newest first unless

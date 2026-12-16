@@ -85,8 +85,10 @@ func TestCloudBodyMovesTheCacheBreakpoint(t *testing.T) {
 	assert.Equal(t, `{"messages":[{"role":"user","content":"x"}],"anthropic_version":"v"}`, string(out))
 }
 
-// The betas reach Bedrock and Vertex in the body, never as a header, and a
-// body anthropic_beta of another shape is a 400 that reaches no upstream.
+// The betas reach Bedrock and Vertex in the body, and Vertex also as its
+// anthropic-beta header (it enables compaction from the header alone);
+// Bedrock gets no such header. A body anthropic_beta of another shape is
+// a 400 that reaches no upstream.
 func TestCloudMessagesCarryTheBetas(t *testing.T) {
 	stub := newCloudStub(t)
 	stub.setAuth("key")
@@ -101,7 +103,11 @@ func TestCloudMessagesCarryTheBetas(t *testing.T) {
 		resp, out := f.post(t, f.admin, "/v1/messages", body, map[string]string{"anthropic-beta": "one-beta, two-beta,body-beta"})
 		require.Equal(t, http.StatusOK, resp.StatusCode, out)
 		got := stub.call(stub.count() - 1)
-		assert.Empty(t, got.header.Get("Anthropic-Beta"), alias)
+		if alias == "claude-vertex" {
+			assert.Equal(t, []string{"body-beta,one-beta,two-beta"}, got.header.Values("Anthropic-Beta"), alias)
+		} else {
+			assert.Empty(t, got.header.Values("Anthropic-Beta"), alias)
+		}
 		var sent map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal(got.body, &sent))
 		assert.JSONEq(t, `["body-beta","one-beta","two-beta"]`, string(sent["anthropic_beta"]), alias)

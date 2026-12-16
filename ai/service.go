@@ -748,7 +748,9 @@ func (s *Service) startRun(parent context.Context, caller Caller, agent *Agent, 
 			}
 			events <- e
 		}
-		agent.Run(runCtx, session, fullPrompt, emit) //nolint:errcheck // the error is also emitted as EventError
+		if err := agent.Run(runCtx, session, fullPrompt, emit); err != nil && runCtx.Err() == nil {
+			s.logRunFailure(session, err)
+		}
 	}()
 	return &activeRun{
 		events: events,
@@ -1101,6 +1103,24 @@ func (s *Service) logInfo(msg, sessionID string) {
 	if s.opts.Logger != nil {
 		s.opts.Logger.InfoE().Str("session", sessionID).Msg(msg)
 	}
+}
+
+// logRunFailure writes one warning for a run the model's API ended: the
+// session, its provider, model and credential, and the status the API
+// answered (0 when it gave none). Never the error's text: it quotes the
+// API's answer, which may quote the conversation. A run the caller
+// canceled is not logged.
+func (s *Service) logRunFailure(session *Session, err error) {
+	if s.opts.Logger == nil {
+		return
+	}
+	s.opts.Logger.WarnE().
+		Str("session", session.ID).
+		Str("provider", session.Provider).
+		Str("model", session.Model).
+		Str("credential", session.Credential).
+		Int("status", ErrorStatus(err)).
+		Msg("ai: run failed")
 }
 
 func (s *Service) logErr(err error, msg string) {

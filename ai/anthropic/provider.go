@@ -259,6 +259,10 @@ func (p *Provider) Turn(ctx context.Context, in ai.TurnInput, emit func(ai.Event
 		}
 	}
 	if err := stream.Err(); err != nil {
+		var apiErr *anthropic.Error
+		if errors.As(err, &apiErr) {
+			err = ai.WithStatus(err, apiErr.StatusCode)
+		}
 		return nil, fmt.Errorf("anthropic: stream: %w", err)
 	}
 	if msg.ID == "" && len(msg.Content) == 0 {

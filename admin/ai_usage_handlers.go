@@ -3,6 +3,7 @@ package admin
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -80,7 +81,8 @@ func (adminServer *AdminServer) GetAIUsageRuns(w http.ResponseWriter, r *http.Re
 
 // GetAIUsageSummary totals the records since a time by a grouping.
 // GET /api/v1/ai/usage/summary
-// Query params: since (RFC 3339, default 30 days ago), group (one field or
+// Query params: since (RFC 3339, default 30 days ago), until (RFC 3339,
+// after since; default none), group (one field or
 // up to 8 comma-separated, each once, of instance, model, account, day,
 // identity, alias, operation, provider and sender; default instance)
 func (adminServer *AdminServer) GetAIUsageSummary(w http.ResponseWriter, r *http.Request) {
@@ -99,6 +101,10 @@ func (adminServer *AdminServer) GetAIUsageSummary(w http.ResponseWriter, r *http
 		}
 		since = t
 	}
+	until, ok := usageUntil(w, v, since)
+	if !ok {
+		return
+	}
 	group := v.Get("group")
 	if group == "" {
 		group = AIUsageGroupInstance
@@ -107,7 +113,7 @@ func (adminServer *AdminServer) GetAIUsageSummary(w http.ResponseWriter, r *http
 		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadRequest)
 		return
 	}
-	groups, err := us.Summary(since, group)
+	groups, err := us.SummaryBetween(since, until, group)
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("get ai usage summary: error")
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
@@ -119,8 +125,8 @@ func (adminServer *AdminServer) GetAIUsageSummary(w http.ResponseWriter, r *http
 // GetAIUsageSessions totals the model gateway's calls per client session,
 // newest last call first.
 // GET /api/v1/ai/usage/sessions
-// Query params: since (RFC 3339, default 30 days ago), identity, limit
-// (default and max 200)
+// Query params: since (RFC 3339, default 30 days ago), until (RFC 3339,
+// after since; default none), identity, limit (default and max 200)
 func (adminServer *AdminServer) GetAIUsageSessions(w http.ResponseWriter, r *http.Request) {
 	us := adminServer.aiUsageStore
 	if us == nil {
@@ -137,6 +143,10 @@ func (adminServer *AdminServer) GetAIUsageSessions(w http.ResponseWriter, r *htt
 		}
 		q.Since = t
 	}
+	var ok bool
+	if q.Until, ok = usageUntil(w, v, q.Since); !ok {
+		return
+	}
 	if s := v.Get("limit"); s != "" {
 		n, err := strconv.Atoi(s)
 		if err != nil || n <= 0 {
@@ -152,4 +162,23 @@ func (adminServer *AdminServer) GetAIUsageSessions(w http.ResponseWriter, r *htt
 		return
 	}
 	writeAIUsageJSON(w, sessions)
+}
+
+// usageUntil reads the until parameter: an RFC 3339 time after since, or
+// the zero time when it is absent. ok is false once it has answered 400.
+func usageUntil(w http.ResponseWriter, v url.Values, since time.Time) (time.Time, bool) {
+	s := v.Get("until")
+	if s == "" {
+		return time.Time{}, true
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		http.Error(w, `{"error":"until must be an RFC 3339 time"}`, http.StatusBadRequest)
+		return time.Time{}, false
+	}
+	if !t.After(since) {
+		http.Error(w, `{"error":"until must be after since"}`, http.StatusBadRequest)
+		return time.Time{}, false
+	}
+	return t, true
 }

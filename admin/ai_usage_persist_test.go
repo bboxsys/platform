@@ -160,7 +160,7 @@ func TestUsageIndexIsReadFromItsOwnKeys(t *testing.T) {
 	// the hours that may have begun to expire, from the records.
 	fromHour := hourOf(since) + 1
 	groups := map[string]*AIUsageGroup{}
-	require.True(t, us.indexedSummary(fromHour, []string{"instance", "alias"}, groups))
+	require.True(t, us.indexedSummary(fromHour, 0, []string{"instance", "alias"}, groups))
 	var runs int64
 	for _, g := range groups {
 		runs += g.Totals.Runs

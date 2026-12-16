@@ -1146,14 +1146,44 @@ export interface GatewayKeyCreated extends Omit<GatewayKey, 'last_used_at'> {
 // the spend is in millionths of a US dollar. budget_source says where the
 // budget comes from: the identity's stored grant, its static grant's
 // configured budget, the gateway's default, or none.
+export type GatewayBudgetSource = 'override' | 'grant' | 'static' | 'default' | ''
+
 export interface GatewaySpend {
   identity: string
   day: string
   month: string
   daily_micros: number
   monthly_micros: number
+  // The budget in effect and where it comes from.
   budget: GatewayBudget
-  budget_source: 'grant' | 'static' | 'default' | ''
+  budget_source: GatewayBudgetSource
+  // The identity's override, when one applies.
+  override?: GatewayBudgetOverride
+  // The budget without the override: what removing it returns to.
+  configured?: GatewayBudget
+  configured_source?: GatewayBudgetSource
+  // The agent definition a managed grant comes from.
+  managed_by?: string
+}
+
+// A budget set from the console over the configured one (GET, PUT and
+// DELETE /api/v1/ai/gateway/budgets...). No limit set exempts.
+export interface GatewayBudgetOverride {
+  scope: 'default' | 'identity'
+  identity?: string
+  budget: GatewayBudget
+  set_by: string
+  set_at: string
+}
+
+// GET /api/v1/ai/gateway/budgets.
+export interface GatewayBudgetSettings {
+  // false: the configuration is the only source; writes answer 409.
+  overrides_enabled: boolean
+  configured: GatewayBudget
+  default?: GatewayBudgetOverride
+  effective: GatewayBudget
+  identities: GatewayBudgetOverride[]
 }
 
 // The filters and page of GET /api/v1/ai/usage/runs.

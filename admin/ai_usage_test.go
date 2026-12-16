@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/bboxsys/platform/ai/gateway"
 	"github.com/bboxsys/platform/ai/usage"
 	"github.com/bboxsys/platform/logger"
+	"github.com/bboxsys/platform/server"
 	"github.com/bboxsys/platform/user"
 	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/assert"
@@ -426,6 +428,44 @@ func TestAIUsageSessions(t *testing.T) {
 	got, err = us.Sessions(AISessionQuery{})
 	require.NoError(t, err)
 	assert.Len(t, got, 4, "a zero since counts every stored record")
+
+	// An end leaves out the records from it on: s2 (30 minutes ago) and
+	// bob's s1 (an hour ago) fall after it, and alice's s1 keeps only its
+	// calls before it.
+	got, err = us.Sessions(AISessionQuery{Since: since, Until: now.Add(-100 * time.Minute)})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, alice, got[0].Identity)
+	assert.Equal(t, int64(2), got[0].Calls)
+	assert.True(t, got[0].LastSeen.Equal(now.Add(-2*time.Hour)))
+}
+
+// The summary and sessions routes take until: an RFC 3339 time after
+// since, else a 400.
+func TestAIUsageUntilParameter(t *testing.T) {
+	adminServer := &AdminServer{Server: &server.Server{Logger: logger.NewLogger("test", "admin")}, aiUsageStore: newTestAIUsageStore(t)}
+	now := time.Now().UTC().Truncate(time.Second)
+	require.NoError(t, adminServer.aiUsageStore.PutRecord(aiTestRecord(now.Add(-2*time.Hour), "inst", "h1", "acct", "m", 1, "")))
+	require.NoError(t, adminServer.aiUsageStore.PutRecord(aiTestRecord(now.Add(-10*time.Minute), "inst", "h1", "acct", "m", 1, "")))
+	get := func(h http.HandlerFunc, q string) *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		h(rr, httptest.NewRequest(http.MethodGet, "/x?"+q, nil))
+		return rr
+	}
+	since := url.QueryEscape(now.Add(-3 * time.Hour).Format(time.RFC3339))
+	until := url.QueryEscape(now.Add(-time.Hour).Format(time.RFC3339))
+	rr := get(adminServer.GetAIUsageSummary, "since="+since+"&until="+until)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var groups []AIUsageGroup
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &groups))
+	require.Len(t, groups, 1)
+	assert.Equal(t, int64(1), groups[0].Totals.Runs, "only the record before until")
+
+	for _, h := range []http.HandlerFunc{adminServer.GetAIUsageSummary, adminServer.GetAIUsageSessions} {
+		assert.Equal(t, http.StatusBadRequest, get(h, "until=yesterday").Code)
+		assert.Equal(t, http.StatusBadRequest, get(h, "since="+until+"&until="+since).Code, "until before since")
+		assert.Equal(t, http.StatusOK, get(h, "since="+since+"&until="+until).Code)
+	}
 }
 
 // The answer is capped, keeping the newest sessions.

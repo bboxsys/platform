@@ -231,6 +231,11 @@ type call struct {
 	// estimated is set when the counts and the cost are an estimate
 	// (estimate.go).
 	estimated bool
+	// refused is set when the upstream answered a 4xx that reached the
+	// caller; errType and errField are what refusalFacts read of it.
+	refused  bool
+	errType  string
+	errField string
 }
 
 // finish writes the call's log line and, for a call that reached the
@@ -242,7 +247,10 @@ func (s *Server) finish(r *http.Request, c *call) {
 	}
 	latency := time.Since(c.start)
 	ev := s.Logger.InfoE()
-	if c.status >= 500 {
+	// A 5xx, or an upstream's refusal of the request (a 4xx it answered,
+	// a rate limit aside), is a warning: the gateway's own refusals, such
+	// as a spent budget, stay at info.
+	if c.status >= 500 || (c.refused && c.status != http.StatusTooManyRequests) {
 		ev = s.Logger.WarnE()
 	}
 	ev = ev.Str("identity", c.caller.Identity).
@@ -265,6 +273,12 @@ func (s *Server) finish(r *http.Request, c *call) {
 	}
 	if c.estimated {
 		ev = ev.Bool("estimated", true)
+	}
+	if c.errType != "" {
+		ev = ev.Str("errorType", c.errType)
+	}
+	if c.errField != "" {
+		ev = ev.Str("errorField", c.errField)
 	}
 	if c.served != "" && c.served != c.alias {
 		ev = ev.Str("served", c.served).Str("fallbackAfter", c.fellBack)

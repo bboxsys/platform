@@ -69,7 +69,7 @@ const facts = computed(() => {
 </script>
 
 <template>
-  <PageHeader :title="user?.email ?? 'User'" :description="user ? `${user.firstname ?? ''} ${user.lastname ?? ''}`.trim() : undefined">
+  <PageHeader :title="user?.email ?? 'User'" :detail="user ? `${user.firstname ?? ''} ${user.lastname ?? ''}`.trim() : undefined">
     <Button variant="outline" size="sm" @click="router.push(`/accounts/${accountId}/users`)">Back to users</Button>
     <Button v-if="activity?.locked" size="sm" @click="unlock"><LockOpenIcon /> Unlock</Button>
   </PageHeader>

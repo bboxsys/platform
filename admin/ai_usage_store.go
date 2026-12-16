@@ -647,6 +647,16 @@ func (s *AIUsageStore) instanceRows() ([]aiInstanceRow, error) {
 // since needs. Record ids are ULIDs, so key order is time order; a
 // record's id may be dated up to collectAhead before its time, so the
 // bound is that much earlier, and each record's time is checked again.
+// keyAt is the first record key of the millisecond of t, or "" when t has
+// none (before the epoch).
+func keyAt(t time.Time) string {
+	var id ulid.ULID
+	if err := id.SetTime(ulid.Timestamp(t)); err != nil {
+		return ""
+	}
+	return aiUsageRecordPrefix + id.String()
+}
+
 func sinceBound(since time.Time) string {
 	if since.IsZero() {
 		return aiUsageRecordPrefix
@@ -1036,6 +1046,13 @@ func (s *AIUsageStore) Runs(q AIRunQuery) ([]usage.Record, int, error) {
 // of the records from since on. Until the index is filled it waits for
 // the fill, at most fillWait, and then walks all of it.
 func (s *AIUsageStore) Summary(since time.Time, group string) ([]AIUsageGroup, error) {
+	return s.SummaryBetween(since, time.Time{}, group)
+}
+
+// SummaryBetween is Summary of the records from since and before until (a
+// zero until is no end). The whole hours between them come from the
+// index; the part of an hour at either end from walks of the records.
+func (s *AIUsageStore) SummaryBetween(since, until time.Time, group string) ([]AIUsageGroup, error) {
 	fields, err := ParseAIUsageGroups(group)
 	if err != nil {
 		return nil, err
@@ -1047,37 +1064,51 @@ func (s *AIUsageStore) Summary(since time.Time, group string) ([]AIUsageGroup, e
 		fromHour++
 	}
 	fromHour = max(fromHour, s.exactFrom(s.now()))
-	s.awaitFill()
-	var until time.Time // the walk's end: none without the index
-	untilKey := ""
-	if s.indexedSummary(fromHour, fields, groups) {
-		until = time.Unix(fromHour*3600, 0)
-		var id ulid.ULID
-		if err := id.SetTime(ulid.Timestamp(until.Add(collectAhead))); err == nil {
-			untilKey = aiUsageRecordPrefix + id.String()
-		}
+	// toHour is the first hour past the whole hours before until: the
+	// hour until falls in is walked.
+	var toHour int64
+	if !until.IsZero() {
+		toHour = hourOf(until)
 	}
+	s.awaitFill()
 	keyOf := make([]func(usage.Record) string, len(fields))
 	for i, f := range fields {
 		keyOf[i] = aiUsageGroupValue[f]
 	}
 	values := make([]string, len(fields))
-	err = s.walkRecords(sinceBound(since), untilKey, func(v []byte) (bool, error) {
-		var r usage.Record
-		if err := json.Unmarshal(v, &r); err != nil {
-			return false, err
+	// walk adds the records from lo and before hi (zero: no end), read
+	// from the keys about them.
+	walk := func(lo, hi time.Time) error {
+		end := ""
+		if !hi.IsZero() {
+			end = keyAt(hi.Add(collectAhead))
 		}
-		if r.At.Before(since) || (!until.IsZero() && !r.At.Before(until)) {
+		return s.walkRecords(sinceBound(lo), end, func(v []byte) (bool, error) {
+			var r usage.Record
+			if err := json.Unmarshal(v, &r); err != nil {
+				return false, err
+			}
+			if r.At.Before(lo) || (!hi.IsZero() && !r.At.Before(hi)) {
+				return false, nil
+			}
+			for i, f := range keyOf {
+				values[i] = f(r)
+			}
+			var t usage.Totals
+			t.Add(r)
+			addGroup(groups, fields, values, t, r.At, r.At)
 			return false, nil
+		})
+	}
+	indexed := (toHour == 0 || toHour > fromHour) && s.indexedSummary(fromHour, toHour, fields, groups)
+	if indexed {
+		err = walk(since, time.Unix(fromHour*3600, 0))
+		if err == nil && toHour != 0 {
+			err = walk(time.Unix(toHour*3600, 0), until)
 		}
-		for i, f := range keyOf {
-			values[i] = f(r)
-		}
-		var t usage.Totals
-		t.Add(r)
-		addGroup(groups, fields, values, t, r.At, r.At)
-		return false, nil
-	})
+	} else {
+		err = walk(since, until)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1140,8 +1171,9 @@ type AISessionSpend struct {
 
 // AISessionQuery filters AIUsageStore.Sessions. Empty fields match all.
 type AISessionQuery struct {
-	// Since drops records before it.
+	// Since drops records before it, Until (when set) those from it on.
 	Since    time.Time
+	Until    time.Time
 	Identity string
 	// Limit caps the answer: at most aiUsageMaxSessions, which is also
 	// the default.
@@ -1173,7 +1205,11 @@ func (s *AIUsageStore) Sessions(q AISessionQuery) ([]AISessionSpend, error) {
 		match = append(match, append([]byte(`"user_id":`), id...))
 	}
 	noSession := []byte(`"session_id":""`)
-	err := s.walkRecords(sinceBound(q.Since), "", func(v []byte) (bool, error) {
+	end := ""
+	if !q.Until.IsZero() {
+		end = keyAt(q.Until.Add(collectAhead))
+	}
+	err := s.walkRecords(sinceBound(q.Since), end, func(v []byte) (bool, error) {
 		if !match.matches(v) || bytes.Contains(v, noSession) {
 			return false, nil
 		}
@@ -1181,7 +1217,7 @@ func (s *AIUsageStore) Sessions(q AISessionQuery) ([]AISessionSpend, error) {
 		if err := json.Unmarshal(v, &r); err != nil {
 			return false, err
 		}
-		if r.Instance != gateway.UsageInstance || r.SessionID == "" || r.At.Before(q.Since) {
+		if r.Instance != gateway.UsageInstance || r.SessionID == "" || r.At.Before(q.Since) || (!q.Until.IsZero() && !r.At.Before(q.Until)) {
 			return false, nil
 		}
 		if q.Identity != "" && r.UserID != q.Identity {

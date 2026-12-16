@@ -69,5 +69,5 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 	for d := range documented {
 		assert.True(t, routed[d], "%s is documented but not routed", d)
 	}
-	assert.Len(t, documented, 21)
+	assert.Len(t, documented, 26)
 }

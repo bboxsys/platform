@@ -31,7 +31,7 @@ async function submit() {
 </script>
 
 <template>
-  <PageHeader title="New service" description="A service identity is a NATS user for a backend process. Download its credentials from the services list." />
+  <PageHeader description="A service identity is a NATS user for a backend process. Download its credentials from the services list." />
   <div class="px-6 pb-6">
     <Card class="max-w-xl">
       <CardContent class="pt-6">

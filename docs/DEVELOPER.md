@@ -1857,6 +1857,8 @@ ai.NewStoreSessions(st *store.Store) SessionStore   // {accountID}:ai_session:{u
 ai.New(ai.Options{Provider, Tools, System, MaxTurns, Approve, MaxToolResultBytes, Logger}) (*Agent, error)
 (*Agent).Run(ctx, session *Session, prompt string, emit func(Event)) error
 ai.RepairDanglingToolCalls(session, provider) bool  // answer an interrupted run's tool_use with error results
+ai.WithStatus(err, status) error; ai.ErrorStatus(err) int  // a provider error's HTTP status; a Service logs a run the API
+    // ended as one warning "ai: run failed" (session, provider, model, credential, status), never the error's text
 ai.NewService(ai.ServiceOptions{Credentials, Providers, Sessions, Tools, System, Preamble,
     MaxTurns, SetupTimeout, AllowWrites, AllowTools, Usage, Logger}) (*Service, error)
 ai.StaticCredentials{ModelCredential, EmbeddingCredential *Credential; MCPServerCredentials []Credential}
@@ -2572,7 +2574,10 @@ body; `TestOpenAPIMatchesRoutes` holds it to the router).
 | `GET /api/v1/gateway/keys` | anyone; not with a key | gateway keys: every key for administrators, the caller's own otherwise; `[{id, name, identity, account, created_at, expires_at?, last_used_at?}]`, never the secret |
 | `POST /api/v1/gateway/keys` | granted; not with a key | body `{name, expires_in_days?}`; a key for the caller's own identity; 201 `{id, name, identity, account, created_at, expires_at?, key}`, the secret shown only here; 21st key 409 |
 | `DELETE /api/v1/gateway/keys/{id}` | owner or administrators; not with a key | `{id, deleted}`; someone else's key answers as an unknown one, `deleted: false` |
-| `GET /api/v1/gateway/spend` | anyone | spend this UTC day and month against the budget: every identity with spend this month or a grant budget for administrators, the caller alone otherwise |
+| `GET /api/v1/gateway/spend` | anyone | spend this UTC day and month against the budget: every identity with spend this month, a grant budget or an override for administrators, the caller alone otherwise |
+| `GET /api/v1/gateway/budgets` | administrators | the configured default, the default override, the default in effect, every identity's override, and `overrides_enabled` |
+| `PUT`, `DELETE /api/v1/gateway/budgets/default` | administrators; not with a key | override the default budget, or return it to the configuration's; 409 while `budget_overrides` is false |
+| `PUT`, `DELETE /api/v1/gateway/budgets/identities/{identity}` | administrators; not with a key | override one identity's budget, or return it to the configured one; 409 while `budget_overrides` is false |
 
 The last call of each upstream survives a restart: it is kept in the
 gateway's store under `gateway_upstream:{name}` and loaded at start,
@@ -2655,7 +2660,17 @@ alias tried reaches the caller as it came (status, body, `retry-after`,
 `x-should-retry`, `anthropic-ratelimit-*`, `request-id`): Claude Code
 recovers by the upstream's wording. A 401 or 403 is about the gateway's
 key and stays a 502, and so does a redirect: no upstream client follows
-one. Errors the gateway makes itself are in Anthropic's
+one. Such an answer's log line is a warning when it is a 4xx other than
+429 (the upstream refused the request; a 5xx always is one), and names
+the upstream's error type (`errorType`) and the request field its
+message begins with (`errorField`, as `context_management` in
+"context_management: Extra inputs are not permitted"), each only when it
+is a single token: the message itself is never logged (`refusal.go`).
+The gateway's own refusals, a spent budget among them, stay at info. To
+Vertex the betas go both in the body's `anthropic_beta` and as the
+`anthropic-beta` header: Vertex enables a beta that changes the
+request's shape (compaction's `context_management`) from the header
+alone. Errors the gateway makes itself are in Anthropic's
 shape (`{type: "error", error: {type, message}}`) on the messages routes
 and the OpenAI shape elsewhere. A chat or messages body that names its
 model more than once (`model` twice, or a key such as `Model`) is a 400,
@@ -3009,6 +3024,24 @@ monthly_usd = "50"
   (`budget_source` `static`). A stored grant's budget comes first, then the
   static one, then the default. A static budget replaces the default as a
   whole.
+- **Overrides** (`overrides.go`). An administrator of the gateway's
+  account sets a budget over the configured one from the console: the
+  default's (`PUT`/`DELETE /api/v1/gateway/budgets/default`) or one
+  identity's (`.../budgets/identities/{identity}`), body `{daily_usd,
+  monthly_usd}`. Kept in the store under `gateway_budget_override:`,
+  read into memory at start, applied to the next call; never written to
+  the configuration, so a file or a resource a GitOps tool owns is left
+  as it is. An identity's override wins over its stored grant (a managed
+  agent's included: the reconcile rewriting the grant leaves the
+  override), its static grant and the default; the default override
+  replaces `Config.Budget`'s amounts (`max_in_flight` stays the
+  configuration's). An override with no limit exempts. `GET
+  /api/v1/gateway/budgets` lists them with who set each and when; the
+  spend listing carries `budget_source: override`, the `override`, and
+  `configured`/`configured_source`, what removing it returns to.
+  `budget_overrides = false` makes the configuration the only source: the
+  writes answer 409 and stored overrides are kept but not applied. One
+  info line per write names the scope, identity, amounts and author.
 - **Spend.** `budgetCharge` adds a call's cost in micros to
   `gateway_spend:{identity}:d:{YYYY-MM-DD}` and `...:m:{YYYY-MM}` under the server's lock in memory, reading from the store any counter it
   does not hold. It then hands their write to the usage recorder's writer

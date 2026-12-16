@@ -253,6 +253,7 @@ func TestSpendListing(t *testing.T) {
 	assert.Equal(t, SpendInfo{
 		Identity: f.user.identity, Day: now.Format("2006-01-02"), Month: now.Format("2006-01"),
 		DailyMicros: 250_000, MonthlyMicros: 250_000, Budget: Budget{DailyUSD: "1"}, BudgetSource: BudgetFromDefault,
+		Configured: Budget{DailyUSD: "1"}, ConfiguredSource: BudgetFromDefault,
 	}, u)
 	assert.Equal(t, int64(1_000), byID[f.agent.identity].MonthlyMicros)
 	n := byID[f.nobody.identity]

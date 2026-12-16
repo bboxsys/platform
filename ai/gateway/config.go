@@ -104,6 +104,11 @@ type Config struct {
 	// Budget is the spend limit of every caller whose grant sets none,
 	// account administrators included. Unset means no limit.
 	Budget Budget `mapstructure:"budget"`
+	// BudgetOverrides lets administrators override budgets from the
+	// console (overrides.go); unset is true. False refuses writes and
+	// applies none of the stored overrides, so the configuration is the
+	// only source.
+	BudgetOverrides *bool `mapstructure:"budget_overrides"`
 }
 
 // Budget limits what one identity may spend through the gateway, in US

@@ -4,7 +4,7 @@ import { watchDebounced } from '@vueuse/core'
 import { toast } from 'vue-sonner'
 import { RefreshCwIcon, SearchIcon } from '@lucide/vue'
 import { accountsApi, opsApi } from '@/api/admin'
-import { useAsync, errorMessage } from '@bboxsys/ui'
+import { useAsync, useTimeRange, errorMessage } from '@bboxsys/ui'
 import { useSessionStore } from '@/stores/session'
 import type { Account, LogEntry } from '@bboxsys/ui'
 import { fmtDateTime, fmtInt, shortKey } from '@bboxsys/ui'
@@ -20,6 +20,8 @@ import { useIdentityNames } from '@/lib/identityNames'
 
 const ALL = '__all__'
 const LEVELS = ['trace', 'debug', 'info', 'warn', 'error', 'fatal']
+// The filter passes the chosen level and every one above it.
+const levelChoice = (l: string) => (l === LEVELS[LEVELS.length - 1] ? l : `${l} and above`)
 const PAGE = 100
 
 const session = useSessionStore()
@@ -42,7 +44,11 @@ const query = computed(() => ({
 const rows = ref<LogEntry[]>([])
 const loading = ref(false)
 const error = ref('')
-const count = useAsync(() => opsApi.logsCount(query.value), { count: 0 })
+// The entries cover the console's time range (the toolbar's picker),
+// resolved at each read, so a preset's start keeps up with the clock.
+const timeRange = useTimeRange()
+const inRange = () => ({ ...query.value, since: timeRange.since(), until: timeRange.until() })
+const count = useAsync(() => opsApi.logsCount(inRange()), { count: 0 })
 const level = useAsync(() => opsApi.logLevel(), { level: '' })
 const maxEntries = useAsync(() => opsApi.logMaxEntries(), { max_entries: 0 })
 const hasMore = computed(() => rows.value.length < count.data.value.count)
@@ -66,7 +72,7 @@ watch(rows, r => names.resolve(r.map(l => l.sender)))
 let generation = 0
 
 function fetchPage(offset: number) {
-  return opsApi.logs({ ...query.value, limit: PAGE, offset, sort: 'desc' })
+  return opsApi.logs({ ...inRange(), limit: PAGE, offset, sort: 'desc' })
 }
 
 async function reload() {
@@ -118,7 +124,7 @@ async function poll() {
 }
 
 watchDebounced(search, v => { filters.search = v }, { debounce: 300 })
-watch(query, reload)
+watch([query, timeRange.key], reload)
 
 let timer: number | undefined
 onMounted(() => {
@@ -204,7 +210,7 @@ async function setLevel(v: string) {
 </script>
 
 <template>
-  <PageHeader title="Logs" description="Recent entries from every service, newest first.">
+  <PageHeader description="Recent entries from every service, newest first.">
     <template v-if="session.isSuperAdmin && level.data.value.level">
       <span class="text-xs text-muted-foreground">Global level</span>
       <Select :model-value="level.data.value.level" @update:model-value="v => setLevel(String(v))">
@@ -215,7 +221,7 @@ async function setLevel(v: string) {
       </Select>
     </template>
     <label class="flex items-center gap-2 text-sm"><Switch v-model="follow" /> Follow</label>
-    <Button variant="outline" size="sm" @click="reload"><RefreshCwIcon /> Refresh</Button>
+    <Button variant="outline" size="icon-sm" aria-label="Refresh" title="Refresh" @click="reload"><RefreshCwIcon /></Button>
   </PageHeader>
 
   <div class="flex flex-col gap-3 px-6 pb-6">
@@ -225,10 +231,10 @@ async function setLevel(v: string) {
         <Input v-model="search" placeholder="Search messages..." class="pl-8" />
       </div>
       <Select v-model="filters.level">
-        <SelectTrigger class="w-32"><SelectValue placeholder="Level" /></SelectTrigger>
+        <SelectTrigger class="w-40"><SelectValue placeholder="Level" /></SelectTrigger>
         <SelectContent>
           <SelectItem :value="ALL">All levels</SelectItem>
-          <SelectItem v-for="l in LEVELS" :key="l" :value="l">{{ l }}</SelectItem>
+          <SelectItem v-for="l in LEVELS" :key="l" :value="l">{{ levelChoice(l) }}</SelectItem>
         </SelectContent>
       </Select>
       <Select v-model="filters.account">

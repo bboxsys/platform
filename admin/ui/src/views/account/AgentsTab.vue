@@ -292,7 +292,7 @@ async function doRevoke() {
     >
       <template #toolbar>
         <Button size="sm" @click="router.push(`/accounts/${accountId}/agents/new`)"><PlusIcon /> New agent</Button>
-        <Button variant="outline" size="sm" @click="refresh"><RefreshCwIcon /> Refresh</Button>
+        <Button variant="outline" size="icon-sm" aria-label="Refresh" title="Refresh" @click="refresh"><RefreshCwIcon /></Button>
       </template>
       <template #cell-name="{ row }"><span class="font-medium">{{ row.name || row.hostname || '-' }}</span></template>
       <template #cell-source="{ row }">
@@ -327,7 +327,7 @@ async function doRevoke() {
       @row-click="openManaged"
     >
       <template #toolbar>
-        <Button variant="outline" size="sm" @click="refresh"><RefreshCwIcon /> Refresh</Button>
+        <Button variant="outline" size="icon-sm" aria-label="Refresh" title="Refresh" @click="refresh"><RefreshCwIcon /></Button>
       </template>
       <template #cell-name="{ row }"><span class="font-medium">{{ row.name }}</span></template>
       <template #cell-managed_by="{ row }"><span class="text-muted-foreground">{{ row.managed_by }}</span></template>
@@ -351,7 +351,7 @@ async function doRevoke() {
     >
       <template #toolbar>
         <Button size="sm" title="A token one host uses once to become the agent" @click="openMint()"><TicketIcon /> New pairing token</Button>
-        <Button variant="outline" size="sm" @click="refresh"><RefreshCwIcon /> Refresh</Button>
+        <Button variant="outline" size="icon-sm" aria-label="Refresh" title="Refresh" @click="refresh"><RefreshCwIcon /></Button>
       </template>
       <template #cell-agent="{ row }"><span class="font-medium">{{ row.agent }}</span></template>
       <template #cell-expires_at="{ row }">

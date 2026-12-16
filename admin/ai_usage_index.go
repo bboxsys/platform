@@ -374,9 +374,10 @@ func (s *AIUsageStore) exactFrom(now time.Time) int64 {
 	return hourOf(now.Add(-s.retention).Add(collectAhead+time.Second)) + 1
 }
 
-// indexedSummary adds to groups the index's totals of the hours from the
-// given one on; false while the index is not ready.
-func (s *AIUsageStore) indexedSummary(fromHour int64, fields []string, groups map[string]*AIUsageGroup) bool {
+// indexedSummary adds to groups the index's totals of the hours from
+// fromHour on and before toHour (0: no end); false while the index is not
+// ready.
+func (s *AIUsageStore) indexedSummary(fromHour, toHour int64, fields []string, groups map[string]*AIUsageGroup) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.index.ready {
@@ -385,7 +386,7 @@ func (s *AIUsageStore) indexedSummary(fromHour int64, fields []string, groups ma
 	s.dropExpired(s.now())
 	values := make([]string, len(fields))
 	for hr, m := range s.index.hours.hours {
-		if hr < fromHour {
+		if hr < fromHour || (toHour != 0 && hr >= toHour) {
 			continue
 		}
 		for c, a := range m {

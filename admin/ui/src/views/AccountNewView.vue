@@ -30,7 +30,7 @@ async function submit() {
 </script>
 
 <template>
-  <PageHeader title="New account" description="Create a tenant account. Add users or send invitations after it exists." />
+  <PageHeader description="Create a tenant account. Add users or send invitations after it exists." />
   <div class="px-6 pb-6">
     <Card class="max-w-xl">
       <CardContent class="pt-6">

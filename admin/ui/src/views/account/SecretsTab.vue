@@ -358,7 +358,7 @@ async function doDelete() {
   >
     <template #toolbar>
       <Button size="sm" @click="openCreate"><PlusIcon /> New secret</Button>
-      <Button variant="outline" size="sm" @click="secrets.run()"><RefreshCwIcon /> Refresh</Button>
+      <Button variant="outline" size="icon-sm" aria-label="Refresh" title="Refresh" @click="secrets.run()"><RefreshCwIcon /></Button>
     </template>
     <template #cell-name="{ row }"><span class="font-medium">{{ row.name }}</span></template>
     <template #cell-description="{ row }">

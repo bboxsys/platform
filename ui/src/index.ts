@@ -8,6 +8,7 @@ export { cn } from './lib/utils'
 export * from './composables/useAsync'
 export * from './composables/usePolling'
 export * from './composables/usePagedList'
+export * from './composables/useTimeRange'
 export * from './lib/objectTable'
 export * from './lib/apitokenAuth'
 // The fields of a stored credential's destination an edit would move,
@@ -32,6 +33,8 @@ export { SANITIZE_CONFIG, sanitizeHTML } from './lib/sanitize'
 export * from './lib/signin'
 // The AI usage summary grouped by several fields and folded per field.
 export * from './lib/usage'
+// A time range of presets and custom days, for pages that filter by time.
+export * from './lib/timeRange'
 
 // Theme: the token bridge for canvas renderers, chart and tone helpers, and
 // the persisted light/dark mode. The stylesheet itself is
@@ -57,6 +60,7 @@ export type { ObjectActionKind } from './components/ObjectAction.vue'
 export { default as ClearableSearchInput } from './components/ClearableSearchInput.vue'
 export { default as ConfirmDialog } from './components/ConfirmDialog.vue'
 export { default as PageHeader } from './components/PageHeader.vue'
+export { default as TimeRangePicker } from './components/TimeRangePicker.vue'
 export { default as PageTabs } from './components/PageTabs.vue'
 export type { PageTab } from './components/PageTabs.vue'
 export { default as StatusBadge } from './components/StatusBadge.vue'

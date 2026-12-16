@@ -4,7 +4,7 @@ import type {
   Account, AccountConfig, AccountStats, Activity, Agent, AgentConfiguration, AgentConfigurationOptions, AICredentialCheck, AIModelsInput, AIModelsResult, AICredentialKind, AIDocument, AIEvent,
   AIInstanceSummary, AISearchResult, AISession, AISessionInput, AISessionSummary, AIStatus, AIUsageGroup, AIUsageGroupBy,
   AIUsageRunsPage, AIUsageRunsQuery, AIUsageSession, APIToken, APITokenInput,
-  CertificateInfo, GatewayAlias, GatewayGrant, GatewayGrantInput, GatewayKey, GatewayKeyCreated, GatewayKeyInput, GatewaySpend, GatewayUpstream, IdentityName, Invitation, InvitationAcceptRequest, InvitationConfig, LogBucket, LoginResponse, LogEntry, NatsConnz,
+  CertificateInfo, GatewayAlias, GatewayBudget, GatewayBudgetOverride, GatewayBudgetSettings, GatewayGrant, GatewayGrantInput, GatewayKey, GatewayKeyCreated, GatewayKeyInput, GatewaySpend, GatewayUpstream, IdentityName, Invitation, InvitationAcceptRequest, InvitationConfig, LogBucket, LoginResponse, LogEntry, NatsConnz,
   NatsVarz, OAuthNewUserResponse, OAuthPublicConfig, OIDCConnection, OIDCConnectionInput, OIDCPublicConfig, PKIStatus, SignInAuthorizeRequest,
   ManagedAgentState, PairingToken, PairingTokenCreated, PairingTokenInput, PublicInvitation, QueueRecord, RevokeSessionsResponse, SecretAuditRecord,
   SecretInput, SecretView, Service, ServiceEndpoint, StoreMetricsEntry, User, UserConfig, UserDetail } from '@bboxsys/ui'
@@ -333,12 +333,13 @@ export const aiApi = {
     runs: (q: AIUsageRunsQuery = {}) => call<AIUsageRunsPage>('/api/v1/ai/usage/runs', { query: { ...q } }),
     // group is one field or up to eight, each once; foldUsageGroups turns
     // a read grouped by several into the rows of each.
-    summary: (since?: string, group?: AIUsageGroupBy | AIUsageGroupBy[]) =>
-      call<AIUsageGroup[]>('/api/v1/ai/usage/summary', { query: { since, group: group === undefined ? undefined : usageGroupParam(group) } }),
+    // until (after since) ends the period; absent is now.
+    summary: (since?: string, group?: AIUsageGroupBy | AIUsageGroupBy[], until?: string) =>
+      call<AIUsageGroup[]>('/api/v1/ai/usage/summary', { query: { since, until, group: group === undefined ? undefined : usageGroupParam(group) } }),
     // Model gateway spend per client session, newest last call first, at
     // most 200.
-    sessions: (since?: string, identity?: string) =>
-      call<AIUsageSession[]>('/api/v1/ai/usage/sessions', { query: { since, identity } }),
+    sessions: (since?: string, identity?: string, until?: string) =>
+      call<AIUsageSession[]>('/api/v1/ai/usage/sessions', { query: { since, until, identity } }),
   },
   // The model gateway (platform ai/gateway), proxied by the admin server to
   // the model_gateway endpoint (super admins). Without that endpoint every
@@ -359,6 +360,17 @@ export const aiApi = {
     deleteKey: (id: string) =>
       call<{ id: string; deleted: boolean }>('/api/v1/ai/gateway/keys/' + encodeURIComponent(id), { method: 'DELETE' }),
     spend: () => call<GatewaySpend[]>('/api/v1/ai/gateway/spend'),
+    // Budget overrides: set from here, they win over the configured budget
+    // until removed. Empty limits are none.
+    budgets: () => call<GatewayBudgetSettings>('/api/v1/ai/gateway/budgets'),
+    putDefaultBudget: (b: GatewayBudget) =>
+      call<GatewayBudgetOverride>('/api/v1/ai/gateway/budgets/default', { method: 'PUT', json: b }),
+    deleteDefaultBudget: () =>
+      call<{ deleted: boolean }>('/api/v1/ai/gateway/budgets/default', { method: 'DELETE' }),
+    putIdentityBudget: (identity: string, b: GatewayBudget) =>
+      call<GatewayBudgetOverride>('/api/v1/ai/gateway/budgets/identities/' + encodeURIComponent(identity), { method: 'PUT', json: b }),
+    deleteIdentityBudget: (identity: string) =>
+      call<{ deleted: boolean }>('/api/v1/ai/gateway/budgets/identities/' + encodeURIComponent(identity), { method: 'DELETE' }),
   },
   sendMessage: (id: string, content: string, onEvent: (e: AIEvent) => void, signal?: AbortSignal) =>
     streamEvents(`${base()}/api/v1/ai/sessions/${encodeURIComponent(id)}/messages`, auth(), { content }, onEvent, signal),

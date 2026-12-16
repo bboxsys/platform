@@ -8,6 +8,9 @@ declare module 'vue-router' {
     public?: boolean
     superAdmin?: boolean
     layout?: 'shell' | 'bare'
+    // The view filters by the console's time range: the toolbar shows
+    // its picker there.
+    timeRange?: boolean
   }
 }
 
@@ -39,7 +42,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/accounts/:accountId/agents/new', component: () => import('@/views/AgentNewView.vue'), meta: { title: 'New agent', superAdmin: true } },
   { path: '/pki', component: () => import('@/views/PKIView.vue'), meta: { title: 'PKI', superAdmin: true } },
   { path: '/operations/services', component: () => import('@/views/operations/ServicesView.vue'), meta: { title: 'Services', superAdmin: true } },
-  { path: '/operations/logs', component: () => import('@/views/operations/LogsView.vue'), meta: { title: 'Logs', superAdmin: true } },
+  { path: '/operations/logs', component: () => import('@/views/operations/LogsView.vue'), meta: { title: 'Logs', superAdmin: true, timeRange: true } },
   { path: '/operations/stores', component: () => import('@/views/operations/StoreMetricsView.vue'), meta: { title: 'Store metrics', superAdmin: true } },
   { path: '/operations/queue', component: () => import('@/views/operations/QueueView.vue'), meta: { title: 'Queue', superAdmin: true } },
   { path: '/utilities', component: () => import('@/views/UtilitiesView.vue'), meta: { title: 'API explorer' } },
@@ -48,8 +51,8 @@ const routes: RouteRecordRaw[] = [
   // Old name of the credentials page, kept so bookmarks and links still work.
   { path: '/tokens', redirect: '/credentials' },
   { path: '/assistant', component: () => import('@/views/AssistantView.vue'), meta: { title: 'Assistant' } },
-  { path: '/ai/usage', component: () => import('@/views/ai/UsageView.vue'), meta: { title: 'AI usage', superAdmin: true } },
-  { path: '/ai/gateway', component: () => import('@/views/ai/GatewayView.vue'), meta: { title: 'Model gateway', superAdmin: true } },
+  { path: '/ai/usage', component: () => import('@/views/ai/UsageView.vue'), meta: { title: 'AI usage', superAdmin: true, timeRange: true } },
+  { path: '/ai/gateway', component: () => import('@/views/ai/GatewayView.vue'), meta: { title: 'Model gateway', superAdmin: true, timeRange: true } },
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ]
 

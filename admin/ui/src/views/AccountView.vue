@@ -43,7 +43,7 @@ const tabs = computed(() => {
 <template>
   <PageHeader
     :title="account.data.value?.name ?? 'Account'"
-    :description="account.data.value?.description || undefined"
+    :detail="account.data.value?.description || undefined"
   >
     <Badge v-if="account.data.value?.owner" variant="secondary">Owner: {{ account.data.value.owner }}</Badge>
     <Badge v-if="account.data.value" variant="outline">Created {{ fmtDay(account.data.value.created_at) }}</Badge>

@@ -18,10 +18,12 @@ import {
 } from '@/components/ui/sidebar'
 import { useSessionStore } from '@/stores/session'
 import { useBrandingStore } from '@/stores/branding'
-import { AppNoticeBand, errorMessage, focusPageScroll, outstanding, ThemeToggle } from '@bboxsys/ui'
+import { AppNoticeBand, errorMessage, focusPageScroll, outstanding, ThemeToggle, TimeRangePicker, useTimeRange } from '@bboxsys/ui'
 import { toast } from 'vue-sonner'
 
 const route = useRoute()
+// The console's time range, for the views whose route sets timeRange.
+const { range: timeRange } = useTimeRange()
 const router = useRouter()
 const session = useSessionStore()
 const brand = useBrandingStore()
@@ -197,10 +199,11 @@ async function signOutEverywhere() {
     <SidebarInset class="h-svh overflow-hidden">
       <header class="relative flex h-12 shrink-0 items-center gap-2 border-b px-3">
         <SidebarTrigger />
-        <Separator orientation="vertical" class="mr-1 h-4!" />
+        <Separator orientation="vertical" class="mr-1 h-4! data-[orientation=vertical]:self-center" />
         <h1 class="text-sm font-medium">{{ route.meta.title }}</h1>
         <div class="ml-auto flex items-center gap-1">
           <ActivityIcon v-if="outstanding > 0" class="size-4 animate-pulse text-muted-foreground" />
+          <TimeRangePicker v-if="route.meta.timeRange" v-model="timeRange" icon />
           <ThemeToggle />
         </div>
         <div v-if="outstanding > 0" class="absolute inset-x-0 bottom-0 h-0.5 overflow-hidden">

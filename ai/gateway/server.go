@@ -143,6 +143,9 @@ type Server struct {
 	static    map[string][]string
 	// staticBudgets are Options.GrantBudgets, cleaned.
 	staticBudgets map[string]Budget
+	// overrides are the budget overrides set from the console
+	// (overrides.go), read at the start.
+	overrides budgetOverrides
 	// inflight bounds each identity's calls in flight (order.go).
 	inflight *inflight
 	// spend holds the spend counters a charge changed until the
@@ -244,6 +247,11 @@ func NewServer(o Options) (*Server, error) {
 	}
 	s.putLastState = s.writeLastState
 	s.now = time.Now
+	if err := s.loadOverrides(); err != nil {
+		_ = rec.Close()
+		_ = st.Close()
+		return nil, fmt.Errorf("gateway: reading the budget overrides: %w", err)
+	}
 	if err := s.seedUpstreamSpend(time.Now()); err != nil {
 		// The estimates read the counters written from now on; the seed is
 		// tried again at the next start.
@@ -378,6 +386,7 @@ func (s *Server) addRoutes() {
 	handle(http.MethodDelete, adminBase+"/grants/{identity}", s.requireAdmin(s.handleDeleteGrant))
 	s.addKeyRoutes(handle)
 	s.addBudgetRoutes(handle)
+	s.addOverrideRoutes(handle)
 	s.ServeOpenAPI(s.contract.Document())
 }
 

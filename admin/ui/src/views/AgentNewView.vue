@@ -31,7 +31,7 @@ async function submit() {
 </script>
 
 <template>
-  <PageHeader title="New agent" description="Register a host agent. After creating it, download its configuration from the agents list." />
+  <PageHeader description="Register a host agent. After creating it, download its configuration from the agents list." />
   <div class="px-6 pb-6">
     <Card class="max-w-xl">
       <CardContent class="pt-6">

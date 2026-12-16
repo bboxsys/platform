@@ -579,6 +579,9 @@ type httpError struct {
 	message string
 }
 
+// HTTPStatus is the status the API answered (ai.ErrorStatus).
+func (e *httpError) HTTPStatus() int { return e.status }
+
 func (e *httpError) Error() string {
 	if e.message == "" {
 		return fmt.Sprintf("openai: the API answered %d", e.status)

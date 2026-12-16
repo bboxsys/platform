@@ -64,3 +64,45 @@ func TestMonitoringProxies(t *testing.T) {
 	url, _ = as.monitoringURL("/varz")
 	assert.Equal(t, "http://192.0.2.10:"+portText+"/varz", url, "a host set is dialled")
 }
+
+// The Services proxy asks for each connection's account (auth=1) and
+// passes on its account and name tag, never its JWT, issuer, authorized
+// user or tags; counts keep every digit. A monitoring error is a 502
+// that passes nothing of the answer on.
+func TestServicesStatusCarriesAccountsWithoutCredentials(t *testing.T) {
+	var query string
+	status := http.StatusOK
+	monitor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.RawQuery
+		w.WriteHeader(status)
+		w.Write([]byte(`{"num_connections":1,"connections":[{"cid":7,"name":"brian_log_collector","account":"AACCOUNTKEY",` +
+			`"name_tag":"log collector","jwt":"eyJ.SECRET.JWT","issuer_key":"AISSUER","authorized_user":"UUSERKEY",` +
+			`"tags":["t"],"in_msgs":9007199254740993,"out_msgs":5}]}`))
+	}))
+	t.Cleanup(monitor.Close)
+	_, portText, err := net.SplitHostPort(monitor.Listener.Addr().String())
+	require.NoError(t, err)
+	port, err := strconv.Atoi(portText)
+	require.NoError(t, err)
+	as := newTestAdminServer(t, t.TempDir()+"/admin.db")
+	t.Cleanup(as.Close)
+	as.SetMonitoringPort(port)
+
+	rr := httptest.NewRecorder()
+	as.GetServicesStatus(rr, httptest.NewRequest(http.MethodGet, "/", nil))
+	require.Equal(t, http.StatusOK, rr.Code)
+	assert.Equal(t, "subs=1&auth=1", query)
+	body := rr.Body.String()
+	for _, gone := range []string{"SECRET", "AISSUER", "UUSERKEY", `"tags"`, `"jwt"`} {
+		assert.NotContains(t, body, gone)
+	}
+	assert.Contains(t, body, `"account":"AACCOUNTKEY"`)
+	assert.Contains(t, body, `"name_tag":"log collector"`)
+	assert.Contains(t, body, `"in_msgs":9007199254740993`)
+
+	status = http.StatusInternalServerError
+	rr = httptest.NewRecorder()
+	as.GetServicesStatus(rr, httptest.NewRequest(http.MethodGet, "/", nil))
+	assert.Equal(t, http.StatusBadGateway, rr.Code)
+	assert.NotContains(t, rr.Body.String(), "SECRET")
+}

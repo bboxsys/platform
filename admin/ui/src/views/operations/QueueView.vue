@@ -72,9 +72,9 @@ const stats = computed(() => [
 </script>
 
 <template>
-  <PageHeader title="Queue" description="Every job the queue service has relayed to workers, with the latest status each worker reported.">
+  <PageHeader description="Every job the queue service has relayed to workers, with the latest status each worker reported.">
     <label class="flex items-center gap-2 text-sm"><Switch v-model="autoRefresh" /> Auto refresh</label>
-    <Button variant="outline" size="sm" @click="jobs.run()"><RefreshCwIcon /> Refresh</Button>
+    <Button variant="outline" size="icon-sm" aria-label="Refresh" title="Refresh" @click="jobs.run()"><RefreshCwIcon /></Button>
   </PageHeader>
 
   <div class="grid gap-4 px-6 pb-6">

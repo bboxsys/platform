@@ -436,7 +436,7 @@ async function doDelete() {
 </script>
 
 <template>
-  <PageHeader title="Credentials" description="Third-party credentials the platform stores on your behalf. User credentials are private to you; account credentials are shared with everyone in the account. Secrets are never shown again after saving.">
+  <PageHeader description="Third-party credentials the platform stores on your behalf. User credentials are private to you; account credentials are shared with everyone in the account. Secrets are never shown again after saving.">
     <Button size="sm" @click="openCreate"><PlusIcon /> {{ spec.add }}</Button>
   </PageHeader>
 

@@ -261,6 +261,10 @@ func (s *Server) passThrough(w http.ResponseWriter, r *http.Request, c *call, tr
 			raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 			resp.Body.Close()
 			st.end()
+			if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+				c.refused = true
+				c.errType, c.errField = refusalFacts(raw)
+			}
 			copyAnswerHeaders(w.Header(), resp.Header)
 			if c.anthropic && cloudKind(up.cfg.Kind) {
 				// Claude Code reads Anthropic's error shape; a cloud

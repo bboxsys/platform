@@ -7,7 +7,6 @@ import { meApi } from '@/api/admin'
 import { errorMessage } from '@bboxsys/ui'
 import { useSessionStore } from '@/stores/session'
 import { fmtDateTime, shortKey } from '@bboxsys/ui'
-import { PageHeader } from '@bboxsys/ui'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -97,7 +96,7 @@ const initials = computed(() => {
 </script>
 
 <template>
-  <PageHeader title="Profile" />
+  
   <div class="grid gap-4 px-6 pb-6 lg:grid-cols-2">
     <Card>
       <CardHeader>

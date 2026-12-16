@@ -37,7 +37,7 @@ const description = computed(() => {
 
 <template>
   <div class="flex h-full min-h-0 flex-col">
-    <PageHeader title="Assistant" :description="description">
+    <PageHeader :description="description">
       <Select v-if="services.length > 1" :model-value="selectedService" :disabled="busy" @update:model-value="v => (selectedService = String(v))">
         <SelectTrigger size="sm" class="w-44" aria-label="Assistant service"><SelectValue /></SelectTrigger>
         <SelectContent>

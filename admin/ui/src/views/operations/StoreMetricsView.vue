@@ -52,9 +52,9 @@ const columns: Column<StoreMetricsEntry>[] = [
 </script>
 
 <template>
-  <PageHeader title="Store metrics" description="Latest snapshot from every BadgerDB store, published over NATS by each service.">
+  <PageHeader description="Latest snapshot from every BadgerDB store, published over NATS by each service.">
     <label class="flex items-center gap-2 text-sm"><Switch v-model="autoRefresh" /> Auto refresh</label>
-    <Button variant="outline" size="sm" @click="latest.run()"><RefreshCwIcon /> Refresh</Button>
+    <Button variant="outline" size="icon-sm" aria-label="Refresh" title="Refresh" @click="latest.run()"><RefreshCwIcon /></Button>
   </PageHeader>
 
   <div class="grid gap-4 px-6 pb-6">

@@ -183,3 +183,72 @@ func TestSummaryFromTheIndexMatchesTheWalk(t *testing.T) {
 		}
 	}
 }
+
+// TestSummaryBetweenMatchesTheWalk: with an end, the whole hours between
+// since and until come from the index and both partial hours from walks;
+// for every window, the answer is the walk's, and it holds the records of
+// the window alone.
+func TestSummaryBetweenMatchesTheWalk(t *testing.T) {
+	us, err := NewAIUsageStore(t.TempDir()+"/ai_usage.db", 3*time.Hour, nil)
+	require.NoError(t, err)
+	defer us.Close()
+	now := time.Date(2026, 12, 8, 12, 17, 0, 0, time.UTC)
+	us.now = func() time.Time { return now }
+	const n = 6000
+	at := func(i int) time.Time { return now.Add(-time.Duration(i) * 1700 * time.Millisecond) } // about 2.8 hours
+	for i := 0; i < n; i++ {
+		r := aiTestRecord(at(i), fmt.Sprintf("inst%d", i%3), "h1", "acct", fmt.Sprintf("m%d", i%4), 1, "")
+		require.NoError(t, us.PutRecord(r))
+	}
+	waitForRunCounts(t, us)
+
+	walked := func(since, until time.Time, group string) []AIUsageGroup {
+		us.mu.Lock()
+		us.index.ready = false
+		us.mu.Unlock()
+		defer func() {
+			us.mu.Lock()
+			us.index.ready = true
+			us.mu.Unlock()
+		}()
+		got, err := us.SummaryBetween(since, until, group)
+		require.NoError(t, err)
+		return got
+	}
+	runs := func(gs []AIUsageGroup) (total int64) {
+		for _, g := range gs {
+			total += g.Totals.Runs
+		}
+		return total
+	}
+	windows := [][2]time.Time{
+		{now.Add(-150 * time.Minute), now.Add(-37 * time.Minute)},                                      // partial hours at both ends, whole ones between
+		{now.Add(-2 * time.Hour), now.Add(-1 * time.Hour)},                                             // on the hour (12:17 is not: both partial)
+		{time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC), time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)}, // whole hours only
+		{now.Add(-50 * time.Minute), now.Add(-40 * time.Minute)},                                       // inside one hour
+		{now.Add(-4 * time.Hour), now.Add(-2 * time.Hour)},                                             // before the oldest record
+		{now.Add(-10 * time.Minute), now.Add(time.Hour)},                                               // past now
+	}
+	for _, w := range windows {
+		for _, group := range []string{"day", "instance", "instance,model"} {
+			got, err := us.SummaryBetween(w[0], w[1], group)
+			require.NoError(t, err)
+			assert.Equal(t, walked(w[0], w[1], group), got, "%v to %v, %s", w[0], w[1], group)
+		}
+		var want int64
+		for i := 0; i < n; i++ {
+			if a := at(i); !a.Before(w[0]) && a.Before(w[1]) && !a.Before(now.Add(-3*time.Hour)) {
+				want++
+			}
+		}
+		got, err := us.SummaryBetween(w[0], w[1], "instance")
+		require.NoError(t, err)
+		assert.Equal(t, want, runs(got), "the window's records alone, %v to %v", w[0], w[1])
+	}
+	// No end is Summary.
+	all, err := us.Summary(now.Add(-150*time.Minute), "instance")
+	require.NoError(t, err)
+	open, err := us.SummaryBetween(now.Add(-150*time.Minute), time.Time{}, "instance")
+	require.NoError(t, err)
+	assert.Equal(t, all, open)
+}
