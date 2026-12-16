@@ -9,8 +9,11 @@
 // the text is untrusted: scripts, event handlers, javascript: URLs, style,
 // forms and remote images are removed or made inert before v-html sees
 // them. marked and DOMPurify are loaded on first use, so an app that never
-// renders Markdown does not ship them. Exported for the unit tests.
+// renders Markdown does not ship them. Bare addresses of the app's link
+// schemes (setAppLinkSchemes) become links as GFM's http addresses do
+// (lib/autolink.ts). Exported for the unit tests.
 import type { Token, TokensList } from 'marked'
+import { linkAppAddresses } from '../../lib/autolink'
 import { sanitizeHTML } from '../../lib/sanitize'
 
 export type Segment =
@@ -36,7 +39,7 @@ export function loadMarkdownEngine(): Promise<MarkdownEngine> {
 
 export function renderMarkdown(engine: MarkdownEngine, tokens: Token[], links: TokensList['links']): string {
   const list = Object.assign([] as Token[], { links }) as TokensList
-  list.push(...tokens)
+  list.push(...linkAppAddresses(tokens))
   const html = engine.marked.parser(list, { gfm: true, breaks: false, async: false }) as string
   return sanitizeHTML(engine.purify, html)
 }

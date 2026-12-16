@@ -26,8 +26,9 @@ export * from './lib/httpStatus'
 // Opt-in: an app attaches focusPageScroll to its content root's click so
 // keyboard scrolling returns to the page after a background click.
 export * from './lib/pageScrollFocus'
-// The one sanitizer configuration for text rendered as HTML.
-export { SANITIZE_CONFIG, sanitizeHTML } from './lib/sanitize'
+// The one sanitizer configuration for text rendered as HTML, and the app's
+// own link schemes it keeps (and Markdown links when bare).
+export { appLinkSchemes, SANITIZE_CONFIG, sanitizeHTML, setAppLinkSchemes } from './lib/sanitize'
 // Sign-in through Google or an account's OIDC connection: the authorize
 // routes by POST, the tab's pending sign-in, the OIDC callback's fragment.
 export * from './lib/signin'

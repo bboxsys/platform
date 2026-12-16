@@ -14,9 +14,10 @@
 //     page's own origin becomes a link to that address, so nothing is
 //     fetched until the reader follows it; srcset and the background
 //     attribute go, and any other element's remote src or poster;
-//   - a link keeps its href only for http:, https:, mailto:, a path of the
-//     page's origin or a fragment, and opens in a new tab without its opener
-//     or a referrer.
+//   - a link keeps its href only for http:, https:, mailto:, a scheme the
+//     app named with setAppLinkSchemes (an app's own, such as webexteams:),
+//     a path of the page's origin or a fragment, and opens in a new tab
+//     without its opener or a referrer.
 //
 // sanitizeHTML takes the app's DOMPurify instance (the kit loads its own on
 // first use; an app may pass the one it imports). The URL rules are a hook
@@ -53,6 +54,36 @@ function filterClass(el: Element) {
 
 const LINK_SCHEMES = new Set(['http:', 'https:', 'mailto:'])
 
+// Schemes no app may add: they run script, carry content of their own or
+// reach the reader's files.
+const NEVER_SCHEMES = new Set(['javascript', 'vbscript', 'data', 'file', 'blob', 'filesystem', 'about', 'view-source'])
+
+const SCHEME_NAME = /^[a-z][a-z0-9+.-]{0,31}$/
+
+let appSchemes: readonly string[] = []
+
+// The schemes, besides http, https and mailto, whose links an app's
+// rendered text keeps and whose bare addresses its Markdown makes links:
+// those of apps the reader has installed, such as webexteams, slack or sms.
+// Names are lower case without the colon. A name that is not a scheme or
+// that NEVER_SCHEMES holds throws, and nothing changes. Each call replaces
+// the list; [] goes back to none.
+export function setAppLinkSchemes(schemes: readonly string[]): void {
+  const out: string[] = []
+  for (const raw of schemes) {
+    const name = raw.toLowerCase()
+    if (!SCHEME_NAME.test(name)) throw new Error(`not a scheme name: ${raw}`)
+    if (NEVER_SCHEMES.has(name) || LINK_SCHEMES.has(name + ':')) throw new Error(`scheme not allowed: ${raw}`)
+    if (!out.includes(name)) out.push(name)
+  }
+  appSchemes = Object.freeze(out)
+}
+
+// The schemes setAppLinkSchemes set, without the colon.
+export function appLinkSchemes(): readonly string[] {
+  return appSchemes
+}
+
 function pageOrigin(): string | null {
   const loc = (globalThis as { location?: Location }).location
   return loc && loc.origin && loc.origin !== 'null' ? loc.origin : null
@@ -67,11 +98,12 @@ function resolve(value: string): URL | null {
   }
 }
 
-// Whether a link may keep this href: http:, https: and mailto:, and a
-// relative address or fragment, which resolves to the page's own scheme.
+// Whether a link may keep this href: http:, https:, mailto: and the app's
+// schemes, and a relative address or fragment, which resolves to the page's
+// own scheme.
 export function isAllowedHref(value: string): boolean {
   const url = resolve(value)
-  return !!url && LINK_SCHEMES.has(url.protocol)
+  return !!url && (LINK_SCHEMES.has(url.protocol) || appSchemes.includes(url.protocol.slice(0, -1)))
 }
 
 // Whether an image may be fetched from this source: a data:image/ address,
@@ -117,13 +149,22 @@ function afterSanitizeAttributes(node: Element) {
   }
 }
 
+// DOMPurify drops an href of a scheme its own list lacks before the hook
+// sees it: with app schemes, its default list (DOMPurify 3's
+// ALLOWED_URI_REGEXP) with them added. The hook still decides every link.
+function uriConfig(): Pick<Config, 'ALLOWED_URI_REGEXP'> {
+  if (appSchemes.length === 0) return {}
+  const named = ['(?:f|ht)tps?', 'mailto', 'tel', 'callto', 'sms', 'cid', 'xmpp', 'matrix', ...appSchemes.map(s => s.replace(/[+.-]/g, '\\$&'))]
+  return { ALLOWED_URI_REGEXP: new RegExp(`^(?:(?:${named.join('|')}):|[^a-z]|[a-z+.\\-]+(?:[^a-z+.\\-:]|$))`, 'i') }
+}
+
 // The text's HTML, sanitized with SANITIZE_CONFIG and the URL rules above.
 // The hook is added last, so it runs after any hook another caller keeps on
 // the instance and has the last word on every URL.
 export function sanitizeHTML(purify: DOMPurify, html: string): string {
   purify.addHook('afterSanitizeAttributes', afterSanitizeAttributes)
   try {
-    return String(purify.sanitize(html, { ...SANITIZE_CONFIG }))
+    return String(purify.sanitize(html, { ...SANITIZE_CONFIG, ...uriConfig() }))
   } finally {
     purify.removeHook('afterSanitizeAttributes', afterSanitizeAttributes)
   }

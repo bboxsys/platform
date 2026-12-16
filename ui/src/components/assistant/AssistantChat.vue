@@ -258,8 +258,12 @@ watch(() => [items.value.length, live.value.at(-1)?.kind === 'assistant' ? (live
   if (el) el.scrollTop = el.scrollHeight
 })
 
-function titleOf(s: { title?: string }): string {
-  return s.title?.trim() || 'Untitled'
+// A session's name: its title; one with neither a title nor a message
+// yet is a new conversation, and one with messages but no title Untitled.
+function titleOf(s: { title?: string; message_count?: number; messages?: unknown[] }): string {
+  const t = s.title?.trim()
+  if (t) return t
+  return (s.message_count ?? s.messages?.length ?? 0) > 0 ? 'Untitled' : 'New conversation'
 }
 
 // Renaming a session: the pencil (or a double-click on the title in the
@@ -569,12 +573,16 @@ defineExpose({ modelLabel, ready, sessionId })
       </div>
       <Select v-else :model-value="current?.id ?? ''" :disabled="busy" @update:model-value="v => select(String(v))">
         <SelectTrigger size="sm" class="min-w-0 flex-1" aria-label="Session">
-          <SelectValue :placeholder="sessions.data.value.length ? 'Choose a session' : 'New conversation'" />
+          <!-- The trigger names the session alone: reka-ui's own value is
+               the item's text, its time run into its title. -->
+          <SelectValue :placeholder="sessions.data.value.length ? 'Choose a session' : 'New conversation'">
+            <span v-if="current" class="truncate">{{ titleOf(currentSummary ?? current) }}</span>
+          </SelectValue>
         </SelectTrigger>
         <SelectContent>
-          <SelectItem v-for="s in sessions.data.value" :key="s.id" :value="s.id">
+          <SelectItem v-for="s in sessions.data.value" :key="s.id" :value="s.id" class="*:[span]:last:min-w-0 *:[span]:last:flex-1">
             <span class="truncate">{{ titleOf(s) }}</span>
-            <span class="ml-2 text-xs text-muted-foreground">{{ fmtRelative(s.updated_at) }}</span>
+            <span class="ml-auto shrink-0 pl-3 text-xs text-muted-foreground">{{ fmtRelative(s.updated_at) }}</span>
           </SelectItem>
         </SelectContent>
       </Select>

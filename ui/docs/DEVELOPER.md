@@ -1328,9 +1328,20 @@ as HTML. Pass the app's DOMPurify instance. The rules:
 - an `img` whose `src` is neither `data:image/` nor of the page's origin
   becomes a link to that address, with the alt text or the address as its
   text; any other element's remote `src` or `poster` is removed;
-- an `href` outside `http:`, `https:`, `mailto:`, a same-origin path or a
-  fragment is removed, and every link opens with `target="_blank"` and
-  `rel="noopener noreferrer"`.
+- an `href` outside `http:`, `https:`, `mailto:`, the app's link schemes
+  (below), a same-origin path or a fragment is removed, and every link
+  opens with `target="_blank"` and `rel="noopener noreferrer"`.
+
+`setAppLinkSchemes(schemes)` names the schemes of apps the reader has
+installed (`webexteams`, `slack`, `sms`) whose links the sanitizer keeps,
+and `AssistantMarkdown` then makes their bare addresses links, as GFM
+does for `http` (`src/lib/autolink.ts`: never in code, raw HTML or a
+link's text; trailing sentence punctuation left out). Names are lower case
+without the colon; one that is not a scheme name, or `javascript`, `data`,
+`vbscript`, `file`, `blob`, `filesystem`, `about`, `view-source` or a web
+scheme, throws and changes nothing. Each call replaces the list; an app
+that never calls it keeps the rules above. DOMPurify's own URI filter is
+widened for the named schemes alone. An app calls it once at start.
 
 The URL and class rules are a hook added to the DOMPurify instance for
 each `sanitizeHTML` call and removed by reference at its end, so another
