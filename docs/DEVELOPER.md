@@ -2670,7 +2670,10 @@ The gateway's own refusals, a spent budget among them, stay at info. To
 Vertex the betas go both in the body's `anthropic_beta` and as the
 `anthropic-beta` header: Vertex enables a beta that changes the
 request's shape (compaction's `context_management`) from the header
-alone. Errors the gateway makes itself are in Anthropic's
+alone. Server-side refusal fallback is on neither cloud: the body's
+`fallbacks` and any `server-side-fallback-*` beta are left out of a
+Bedrock or Vertex request (`cloudOnlyBeta`), so a refusal there stays a
+refusal. Errors the gateway makes itself are in Anthropic's
 shape (`{type: "error", error: {type, message}}`) on the messages routes
 and the OpenAI shape elsewhere. A chat or messages body that names its
 model more than once (`model` twice, or a key such as `Model`) is a 400,

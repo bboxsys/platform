@@ -449,8 +449,10 @@ var errBetaShape = errors.New("anthropic_beta is not an array of strings")
 // cloudBody is a messages body as a cloud takes it. The top-level keys in
 // drop and anthropic_version go; anthropic_beta, when the body or betas
 // carry any, is the body's values then the headers' not already there;
-// anthropic_version is set last. A top-level cache_control is removed and
-// put on the last content block of the last message when that block has
+// anthropic_version is set last; fallbacks and the server-side-fallback
+// betas, which no cloud offers, are left out (cloudOnlyBeta). A top-level
+// cache_control is removed and put on the last content block of the last
+// message when that block has
 // none (a string content first becomes one text block): the clouds take
 // the breakpoint on a block. Every other value keeps its bytes. A body
 // anthropic_beta that is not an array of strings is errBetaShape.
@@ -488,7 +490,7 @@ func cloudBodyBetas(raw []byte, drop []string, version string, betas []string) (
 			return nil, nil, err
 		}
 		switch {
-		case k == "anthropic_version" || slices.Contains(drop, k):
+		case k == "anthropic_version" || slices.Contains(drop, k) || k == "fallbacks":
 		case k == "anthropic_beta":
 			var list []string
 			if json.Unmarshal(v, &list) != nil || list == nil {
@@ -496,7 +498,9 @@ func cloudBodyBetas(raw []byte, drop []string, version string, betas []string) (
 			}
 			hasBetas = true
 			for _, b := range list {
-				bodyBetas = appendBeta(bodyBetas, b)
+				if !cloudOnlyBeta(b) {
+					bodyBetas = appendBeta(bodyBetas, b)
+				}
 			}
 		case k == "cache_control":
 			cacheControl = v
@@ -517,7 +521,9 @@ func cloudBodyBetas(raw []byte, drop []string, version string, betas []string) (
 		}
 	}
 	for _, b := range betas {
-		bodyBetas = appendBeta(bodyBetas, b)
+		if !cloudOnlyBeta(b) {
+			bodyBetas = appendBeta(bodyBetas, b)
+		}
 	}
 	if hasBetas || len(bodyBetas) > 0 {
 		if bodyBetas == nil {
@@ -541,6 +547,16 @@ func cloudBodyBetas(raw []byte, drop []string, version string, betas []string) (
 	}
 	out.WriteByte('}')
 	return out.Bytes(), bodyBetas, nil
+}
+
+// cloudOnlyBeta reports a beta no cloud offers, which the clouds refuse
+// with a 400: server-side refusal fallback (server-side-fallback-*) is on
+// the Claude API and Claude on Google Cloud as Anthropic runs it, not on
+// Vertex or Bedrock. cloudBody leaves it out, and the body's fallbacks
+// with it, so a caller that asks for fallback everywhere (the platform's
+// assistant) still reaches a cloud: a refusal there stays a refusal.
+func cloudOnlyBeta(b string) bool {
+	return strings.HasPrefix(b, "server-side-fallback-")
 }
 
 // cacheOnLastBlock puts a cache_control object on the last content block

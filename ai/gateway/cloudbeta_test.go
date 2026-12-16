@@ -127,3 +127,31 @@ func TestCloudMessagesCarryTheBetas(t *testing.T) {
 	}
 	assert.Equal(t, calls, stub.count(), "no upstream is called")
 }
+
+// Server-side fallback is offered by no cloud: its betas and the body's
+// fallbacks never reach Bedrock or Vertex, in the body or in Vertex's
+// header, and the other betas still do.
+func TestCloudsGetNoServerSideFallback(t *testing.T) {
+	body, betas, err := cloudBodyBetas(
+		[]byte(`{"model":"m","fallbacks":"default","anthropic_beta":["server-side-fallback-2026-07-01","compact-2026-01-12"],"messages":[]}`),
+		[]string{"model"}, "v", []string{"server-side-fallback-2026-07-01", "interleaved-x"})
+	require.NoError(t, err)
+	var m map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(body, &m))
+	assert.NotContains(t, m, "fallbacks")
+	assert.JSONEq(t, `["compact-2026-01-12","interleaved-x"]`, string(m["anthropic_beta"]))
+	assert.Equal(t, []string{"compact-2026-01-12", "interleaved-x"}, betas)
+
+	stub := newCloudStub(t)
+	stub.setAuth("key")
+	stub.on(vertexBase+"/publishers/anthropic/models/claude-opus-5-5@20261101:rawPredict", answer(t, "vertex/messages.response.json", nil))
+	f := cloudFixture(t, stub)
+	f.vault.set("vertex", stub.serviceAccountJSON(t))
+	resp, out := f.post(t, f.admin, "/v1/messages",
+		`{"model":"claude-vertex","max_tokens":8,"fallbacks":"default","messages":[{"role":"user","content":"hi"}]}`,
+		map[string]string{"anthropic-beta": "server-side-fallback-2026-07-01,compact-2026-01-12"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, out)
+	got := stub.call(stub.count() - 1)
+	assert.Equal(t, []string{"compact-2026-01-12"}, got.header.Values("Anthropic-Beta"))
+	assert.NotContains(t, string(got.body), "fallback")
+}
