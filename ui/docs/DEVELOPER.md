@@ -1224,8 +1224,9 @@ gateway mode the gateway's aliases), the default first.
 `sessions.update(id, {title?, credential?})` (`AISessionUpdate`) patches a
 session: a credential switches its model from the next message on and is
 answered with the session; 409 while a run is in progress or when the
-credential is of another provider kind than the session's, 404 for an
-unknown credential, and a server older than the switch refuses it.
+credential is of another provider kind than a session with messages (a
+session with none takes the new kind), 404 for an unknown credential, and
+a server older than the switch refuses it.
 `rename(id, title)` is `update` with a title alone.
 A session may carry a `ref` (at most 200 characters) tying it to
 something of the app's, a note for example: `sessions.create({ref})`
@@ -1251,7 +1252,12 @@ under the headings Gateway and Credentials, the default's group first
 (`modelGroups` and `modelOptionLabel` in `src/lib/assistantModels.ts`). Before
 a session exists it sets the credential the next session is created on;
 with a session open it calls `sessions.update(id, {credential})` and
-shows the session's credential as the server answered it. A session
+shows the session's credential as the server answered it. A model whose
+`kind` (the provider kind a session on it records) differs from the
+open session's provider, once that session has messages, cannot continue
+it: the picker asks to start a new session on it instead
+(`needsNewSession`), and the old one stays in the list. An empty session
+switches in place, whatever the kind. A session
 whose credential the status does not list (made before the picker, or on
 a credential since removed) shows as a disabled entry of its own. The
 picker is disabled during a run, while a session loads and while a switch

@@ -245,7 +245,9 @@ The system prompt is marked cacheable by the provider; keep it stable
 within a session. Per-request detail goes in the user message of the turn,
 not in the system prompt: `ServiceOptions.Preamble` returns text that is
 prepended to the prompt (the admin uses it for the top five recalled
-facts). The model sees the combined text in `Content`; the stored
+facts), and `ServiceOptions.Memory` returns text that goes before a
+session's first prompt alone (the instance gives the caller's notes,
+below). The model sees the combined text in `Content`; the stored
 display field `Text` keeps the user's own words.
 
 ## 5. Tools
@@ -487,10 +489,17 @@ rejected), stored in the host's store as
 `{accountID}:ai_memory:{userID}:{path}`. `memory.NotesTool(notes)` is the
 tool named `memory`; it reads the account and user from the caller in
 the context. The Anthropic provider sends it as the native
-`memory_20250818` type, so the model already knows how to use it: it reads
-the directory at the start of a task and writes what it wants to keep.
-The OpenAI-dialect providers send it as a plain function tool with the
-same schema.
+`memory_20250818` type to a Claude model (a model name containing
+`claude`; through the gateway the alias, named after the Claude model it
+serves), so the model already knows how to use it: it reads the directory
+at the start of a task and writes what it wants to keep. To any other
+model behind a Messages endpoint (a local server's, through the gateway),
+and from the OpenAI-dialect providers, it is a plain function tool with
+the same schema and its description. Since only Claude is prompted to look
+first, the instance also gives every session's first message the
+caller's notes (`Notes.Memory`: each note whole, in path order, within
+`instance.MemoryBytes`, 4 KiB; one past it is named for the tool to read),
+so any model sees what was remembered.
 
 **Recall** is retrieval over facts. `memory.NewRecall(index, embed)`;
 `Remember(ctx, accountID, userID, text, tags)` stores a fact in the
@@ -769,6 +778,7 @@ JWT. A resolver never returns a bearer to a client.
 | `Product` | the name the default prompt gives the control plane ("You are the assistant built into this {Product} control plane"); "" is `ai.DefaultProduct` (Black Box Systems). Ignored with `System`. The admin's `AIOptions.Product` defaults to the host's branding name (`branding_name` metadata) and names the All assistant's control plane too (`AllSystemFor`) |
 | `Charts` | the client draws a fenced block tagged `echarts` with Apache ECharts, so the default prompt appends `ai.ChartGuidance` (how to write the option as JSON). The admin SPA's Assistant page renders them; `cmd/admin` sets it |
 | `Preamble` | text prepended to the turn's prompt (recalled facts) |
+| `Memory` | text before a session's first prompt alone (the instance gives the caller's notes, `memory.Notes.Memory`) |
 | `MaxTurns` | default `ai.DefaultMaxTurns` (25) |
 | `SetupTimeout` | bounds `Tools`, `System`, and `Preamble` before a run (and `Tools` in `Status`), which may reach remote MCP servers or the embedding endpoint while the session is locked; default `ai.DefaultSetupTimeout` (20 s). When it fires `SendMessage` answers 504 without running |
 | `AllowWrites` | run tools that are not read-only |
@@ -914,7 +924,7 @@ for `/mcp`). Writes to documents require the admin role. Errors are
 | `GET /api/v1/ai/sessions` | the caller's `SessionSummary` list, newest first |
 | `POST /api/v1/ai/sessions` | create: `{title?, credential?}` (credential is a vault token name; empty picks the first); 201 with the session; 412 without a model credential |
 | `GET /api/v1/ai/sessions/{id}` | the session with its messages |
-| `PATCH /api/v1/ai/sessions/{id}` | `{title?, credential?}`, at least one. `title` renames (empty clears, at most `ai.MaxTitleRunes` 200 characters); `credential` switches the session to another model credential `GET status` lists, from the next message on (404 for one it does not list, 409 for another provider kind). 200 with the `SessionSummary` (which carries `credential`); 409 while a run is in progress on the session |
+| `PATCH /api/v1/ai/sessions/{id}` | `{title?, credential?}`, at least one. `title` renames (empty clears, at most `ai.MaxTitleRunes` 200 characters); `credential` switches the session to another model credential `GET status` lists, from the next message on (404 for one it does not list, 409 for another provider kind once the session has messages; a session with none takes the new credential's kind). 200 with the `SessionSummary` (which carries `credential`); 409 while a run is in progress on the session |
 | `DELETE /api/v1/ai/sessions/{id}` | delete; 204 |
 | `POST /api/v1/ai/sessions/{id}/messages` | `{content}`; responds `text/event-stream`, one frame per `ai.Event` (`event: {type}`, `data: {json}`), a `: ping` comment every 15 s while quiet, ending with `done` or `error`. 409 when a run is already in progress on the session or the credential now resolves to another provider; 412 without a model credential; 504 when preparing the run (tools, system, preamble) exceeds `SetupTimeout`. A client that disconnects cancels the run; what it produced is still persisted |
 | `POST /api/v1/ai/documents` | administrators: ingest `{documents: [{id, content, metadata}]}` into `documents:{accountID}`; answers `{"added": n}`; 412 without an embedding credential; 413 over 16 MiB |
@@ -928,9 +938,9 @@ for `/mcp`). Writes to documents require the admin role. Errors are
 ```json
 {
   "enabled": true,
-  "model": {"name": "anthropic", "provider": "anthropic", "model": "claude-opus-5-5"},
-  "models": [{"name": "anthropic", "provider": "anthropic", "model": "claude-opus-5-5"},
-             {"name": "local", "provider": "ollama", "model": "qwen3.6-35b-a3b"}],
+  "model": {"name": "anthropic", "provider": "anthropic", "model": "claude-opus-5-5", "kind": "anthropic"},
+  "models": [{"name": "anthropic", "provider": "anthropic", "model": "claude-opus-5-5", "kind": "anthropic"},
+             {"name": "local", "provider": "ollama", "model": "qwen3.6-35b-a3b", "kind": "ollama"}],
   "embedding": {"name": "voyage", "provider": "voyage", "model": "voyage-3"},
   "tools": ["admin_api_request", "admin_list_agents", "memory", "..."],
   "mcp_servers": [],
@@ -943,7 +953,12 @@ for `/mcp`). Writes to documents require the admin role. Errors are
 credential the caller may name in `POST /sessions` (`credential`), the
 default first, in the resolver's order (the vault's: the user's own, then
 the account's); a resolver that does not implement `ai.CredentialLister`
-(the vault and `ai.StaticCredentials` do) lists only the default. When `ai.enabled = false` the
+(the vault and `ai.StaticCredentials` do) lists only the default. Each
+entry's `kind` is the provider kind a session on it records (a session's
+`provider`, the wire format of its history): a gateway alias is
+`anthropic` (messages) or `openai_compat` (chat), never `gateway`; it is
+absent when the credential's provider cannot be built. A session with
+messages switches only to a credential of its own kind. When `ai.enabled = false` the
 routes are not registered at all.
 
 A session is owned by the user who created it; administrators do not

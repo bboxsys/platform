@@ -48,7 +48,8 @@ func (p namedProvider) Name() string  { return p.name }
 func (p namedProvider) Model() string { return p.model }
 
 // A conversation switches to another model credential of the same
-// provider kind; an unknown one is 404, another kind 409.
+// provider kind; an unknown one is 404. A session with no messages takes
+// another kind too; one with messages answers 409 for it.
 func TestSessionSwitchesModel(t *testing.T) {
 	res := listedResolver{models: []Credential{
 		{Name: "opus", ResourceType: ResourceTypeModel, Provider: ProviderAnthropic, Model: "claude-opus-5-5"},
@@ -60,10 +61,11 @@ func TestSessionSwitchesModel(t *testing.T) {
 			return namedProvider{scriptedProvider: &scriptedProvider{}, name: name, model: c.Model}, nil
 		}
 	}
+	store := NewMemorySessions()
 	svc, err := NewService(ServiceOptions{
 		Credentials: res,
 		Providers:   map[string]ProviderFactory{ProviderAnthropic: factory("anthropic"), "openai": factory("openai")},
-		Sessions:    NewMemorySessions(),
+		Sessions:    store,
 		Logger:      logger.NewLogger("test", "ai"),
 	})
 	if err != nil {
@@ -114,8 +116,33 @@ func TestSessionSwitchesModel(t *testing.T) {
 	if rr = do("alice", http.MethodPatch, path, `{"credential":"nope"}`); rr.Code != http.StatusNotFound {
 		t.Errorf("unknown credential = %d %s", rr.Code, rr.Body.String())
 	}
+	// Still empty: the session takes the other kind, and back again.
+	rr = do("alice", http.MethodPatch, path, `{"credential":"other"}`)
+	_ = json.Unmarshal(rr.Body.Bytes(), &sum)
+	if rr.Code != http.StatusOK || sum.Provider != "openai" || sum.Credential != "other" || sum.Model != "gpt-x" {
+		t.Errorf("empty session, other provider = %d %s", rr.Code, rr.Body.String())
+	}
+	rr = do("alice", http.MethodPatch, path, `{"credential":"haiku"}`)
+	_ = json.Unmarshal(rr.Body.Bytes(), &sum)
+	if rr.Code != http.StatusOK || sum.Provider != "anthropic" {
+		t.Errorf("empty session, back = %d %s", rr.Code, rr.Body.String())
+	}
+
+	// With a message, the conversation stays with its provider.
+	stored, err := store.Get(context.Background(), "ACCT", "alice", created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored.Messages = append(stored.Messages, Message{Role: RoleUser, Text: "hello"})
+	if err := store.Put(context.Background(), stored); err != nil {
+		t.Fatal(err)
+	}
 	if rr = do("alice", http.MethodPatch, path, `{"credential":"other"}`); rr.Code != http.StatusConflict {
 		t.Errorf("other provider = %d %s", rr.Code, rr.Body.String())
+	}
+	rr = do("alice", http.MethodGet, path, "")
+	if !strings.Contains(rr.Body.String(), `"provider":"anthropic"`) || !strings.Contains(rr.Body.String(), `"credential":"haiku"`) {
+		t.Errorf("a refused switch changed the session: %s", rr.Body.String())
 	}
 	// A title and a credential together.
 	rr = do("alice", http.MethodPatch, path, `{"title":"t","credential":"opus"}`)

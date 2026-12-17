@@ -760,8 +760,9 @@ export interface AISessionInput {
 }
 
 // A change to a session: any field may be left out. A new credential
-// switches the conversation's model from the next message on; it must be
-// of the same provider kind as the session's (409 otherwise).
+// switches the conversation's model from the next message on; once the
+// session has messages it must be of the same provider kind as the
+// session's (409 otherwise).
 export interface AISessionUpdate {
   // An empty title clears it.
   title?: string
@@ -792,6 +793,11 @@ export interface AICredentialRef {
   name: string
   provider: string
   model: string
+  // The provider kind a session on it records (a session's provider):
+  // a gateway alias is anthropic or openai_compat. A session with
+  // messages switches only to a model of its own kind. Absent from an
+  // older server, or when the provider cannot be built.
+  kind?: string
 }
 
 export interface AIStatus {

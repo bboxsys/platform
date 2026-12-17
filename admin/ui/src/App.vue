@@ -2,7 +2,7 @@
 import { computed, onMounted } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import {
-  ActivityIcon, BotIcon, BuildingIcon, CpuIcon, DatabaseIcon, ExternalLinkIcon, GaugeIcon, WaypointsIcon, KeyRoundIcon, ListChecksIcon, LogOutIcon, MonitorOffIcon,
+  BotIcon, BuildingIcon, CpuIcon, DatabaseIcon, ExternalLinkIcon, GaugeIcon, WaypointsIcon, KeyRoundIcon, ListChecksIcon, LogOutIcon, MonitorOffIcon,
   LockKeyholeIcon, ScrollTextIcon, ServerIcon, ShieldCheckIcon, SquareTerminalIcon, UserIcon,
 } from '@lucide/vue'
 import logo from '@/assets/logo.svg'
@@ -202,7 +202,6 @@ async function signOutEverywhere() {
         <Separator orientation="vertical" class="mr-1 h-4! data-[orientation=vertical]:self-center" />
         <h1 class="text-sm font-medium">{{ route.meta.title }}</h1>
         <div class="ml-auto flex items-center gap-1">
-          <ActivityIcon v-if="outstanding > 0" class="size-4 animate-pulse text-muted-foreground" />
           <TimeRangePicker v-if="route.meta.timeRange" v-model="timeRange" icon />
           <ThemeToggle />
         </div>

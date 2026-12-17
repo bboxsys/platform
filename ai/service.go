@@ -78,6 +78,13 @@ type ServiceOptions struct {
 	// (recalled memory, for example); nil or "" prepends nothing. The
 	// stored message keeps the user's own text for display.
 	Preamble func(ctx context.Context, c Caller, prompt string) string
+	// Memory returns what the caller's memory holds (the notes under
+	// /memories, for example), given before the first prompt of a
+	// session so that any model sees it, not only one that thinks to
+	// open its memory first; later turns see it in the history. nil or
+	// "" gives nothing. The stored message keeps the user's own text for
+	// display.
+	Memory func(ctx context.Context, c Caller) string
 	// MaxTurns bounds the model turns of one run; zero means
 	// DefaultMaxTurns.
 	MaxTurns int
@@ -204,6 +211,12 @@ type CredentialRef struct {
 	Name     string `json:"name"`
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
+	// Kind is the provider kind a session on this credential records,
+	// the wire format of its history (Session.Provider): a gateway alias
+	// is "anthropic" or "openai_compat", not "gateway". A session with
+	// messages switches only to a credential of its own kind. Empty when
+	// the credential's provider cannot be built.
+	Kind string `json:"kind,omitempty"`
 }
 
 // Status is the response of the status route.
@@ -363,15 +376,17 @@ func (s *Service) Status(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// ref projects a model credential: the provider defaults to anthropic and
-// the model to what the provider would use.
+// ref projects a model credential: the provider defaults to anthropic,
+// the model to what the provider would use, and the kind is the
+// provider's name (cached, as a run's is).
 func (s *Service) ref(cred Credential) *CredentialRef {
 	ref := &CredentialRef{Name: cred.Name, Provider: cred.Provider, Model: cred.Model}
 	if ref.Provider == "" {
 		ref.Provider = ProviderAnthropic
 	}
-	if ref.Model == "" {
-		if p, err := s.provider(cred); err == nil {
+	if p, err := s.provider(cred); err == nil {
+		ref.Kind = p.Name()
+		if ref.Model == "" {
 			ref.Model = p.Model()
 		}
 	}
@@ -518,10 +533,14 @@ func (s *Service) UpdateSession(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if session.Provider != "" && session.Provider != provider.Name() {
+		// A conversation is not moved between providers, but a session
+		// with no messages holds nothing of its provider's: it takes the
+		// new one's kind.
+		if session.Provider != "" && session.Provider != provider.Name() && len(session.Messages) > 0 {
 			writeError(w, http.StatusConflict, fmt.Sprintf("session was created with provider %s; start a new session for %s", session.Provider, provider.Name()))
 			return
 		}
+		session.Provider = provider.Name()
 		session.Credential = cred.Name
 		session.Model = provider.Model()
 		changed = true
@@ -641,7 +660,7 @@ func (s *Service) SendMessage(w http.ResponseWriter, r *http.Request) {
 	defer s.recordRun(r.Context(), caller, session, provider, cred, stats)
 	s.repair(session, provider)
 
-	setup, err := s.prepare(WithSessionRef(r.Context(), session.Ref), caller, prompt, runSetup{context: in.Context})
+	setup, err := s.prepare(WithSessionRef(r.Context(), session.Ref), caller, prompt, runSetup{context: in.Context, first: len(session.Messages) == 0})
 	if err != nil {
 		switch {
 		case r.Context().Err() != nil:
@@ -739,6 +758,8 @@ type runSetup struct {
 	plain        bool
 	instructions []string
 	rewrite      func([]Tool) []Tool
+	// first is the session's first message: Memory goes before it.
+	first bool
 }
 
 // prepare builds the run's tool set, system prompt and prompt. It reaches
@@ -777,6 +798,11 @@ func (s *Service) prepare(ctx context.Context, caller Caller, prompt string, rs 
 		if s.opts.Preamble != nil {
 			if pre := strings.TrimSpace(s.opts.Preamble(ctx, caller, prompt)); pre != "" {
 				out.prompt = pre + "\n\n" + out.prompt
+			}
+		}
+		if rs.first && s.opts.Memory != nil {
+			if mem := strings.TrimSpace(s.opts.Memory(ctx, caller)); mem != "" {
+				out.prompt = mem + "\n\n" + out.prompt
 			}
 		}
 		return out, nil

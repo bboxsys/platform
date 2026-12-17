@@ -411,6 +411,7 @@ func New(o Options) (*Instance, error) {
 		Sessions:     ai.NewStoreSessions(i.st),
 		Tools:        i.Tools,
 		Preamble:     i.preamble,
+		Memory:       i.memory,
 		MaxTurns:     o.MaxTurns,
 		SetupTimeout: o.SetupTimeout,
 		Charts:       o.Charts,

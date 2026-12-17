@@ -38,3 +38,20 @@ export function modelGroups(models: AICredentialRef[]): ModelGroup[] {
   ]
   return models[0]?.provider === GATEWAY_PROVIDER ? groups : groups.reverse()
 }
+
+// Whether switching an open session to the model target needs a new
+// session: the server keeps a conversation with the provider kind that
+// wrote it, so once a session has messages (stored, or sent in this run
+// and not reloaded yet) it moves only to a model of its own kind. A
+// session with none takes any kind, and a model whose kind the server
+// does not say (an older server) is left to the server to decide.
+export function needsNewSession(
+  target: AICredentialRef | undefined,
+  session: { provider?: string; messages?: unknown[]; message_count?: number } | null | undefined,
+  unsaved = 0,
+): boolean {
+  if (!target?.kind || !session?.provider) return false
+  if (target.kind === session.provider) return false
+  const messages = (session.messages?.length ?? session.message_count ?? 0) + unsaved
+  return messages > 0
+}

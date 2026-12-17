@@ -295,6 +295,17 @@ func TestGatewayBesideCredentials(t *testing.T) {
 	require.NotNil(t, st.Model)
 	assert.Equal(t, "claude-opus-5-5/gateway", st.Model.Name+"/"+st.Model.Provider, "Alias is the default")
 	assert.Equal(t, []string{"claude-opus-5-5/gateway", "claude-sonnet-5-5/gateway", "gemini-pro/gateway", "qwen-fast/gateway", "anthropic-direct/anthropic"}, refNames(st.Models))
+	// Each model's kind is the provider a session on it records: a
+	// messages alias anthropic, a chat alias openai_compat.
+	kinds := map[string]string{}
+	for _, m := range st.Models {
+		kinds[m.Name] = m.Kind
+	}
+	assert.Equal(t, map[string]string{
+		"claude-opus-5-5": ai.ProviderAnthropic, "claude-sonnet-5-5": ai.ProviderAnthropic,
+		"gemini-pro": ai.ProviderOpenAICompat, "qwen-fast": ai.ProviderOpenAICompat,
+		"anthropic-direct": ai.ProviderAnthropic,
+	}, kinds)
 	status(t, h) // a second listing warns no more
 	require.Eventually(t, func() bool { return logs.count("has the name of a model gateway alias") == 2 }, 2*time.Second, 10*time.Millisecond, logs.all())
 	require.Eventually(t, func() bool { return logs.count("names the model gateway as its provider") == 1 }, 2*time.Second, 10*time.Millisecond)

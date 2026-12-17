@@ -1733,6 +1733,10 @@
           },
           "model": {
             "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "The provider kind a session on this credential records (anthropic or openai_compat for a gateway alias); a session with messages switches only to its own kind. Absent when the provider cannot be built."
           }
         }
       },
@@ -3008,7 +3012,7 @@
           },
           "credential": {
             "type": "string",
-            "description": "Another model credential of the same provider."
+            "description": "Another model credential: of the same provider kind, or of any kind while the session has no messages."
           }
         },
         "description": "At least one of title and credential."
@@ -7449,7 +7453,7 @@
             }
           },
           "409": {
-            "description": "A run is in progress, or the credential is of another provider",
+            "description": "A run is in progress, or the credential is of another provider kind than a session with messages",
             "content": {
               "application/json": {
                 "schema": {

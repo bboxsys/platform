@@ -75,6 +75,7 @@ type serviceHarness struct {
 	resolver *fakeResolver
 	closed   chan struct{}
 	preamble string
+	memory   string
 }
 
 func newServiceHarness(t *testing.T) *serviceHarness {
@@ -100,6 +101,7 @@ func newServiceHarness(t *testing.T) *serviceHarness {
 			return []Tool{echo, closable}, nil
 		},
 		Preamble: func(_ context.Context, _ Caller, _ string) string { return h.preamble },
+		Memory:   func(_ context.Context, _ Caller) string { return h.memory },
 		Logger:   logger.NewLogger("test", "ai"),
 	})
 	if err != nil {
@@ -948,5 +950,43 @@ func TestServiceRecordsGatewayRunsWithoutCost(t *testing.T) {
 	}
 	if r.Usage != (Usage{InputTokens: 12, OutputTokens: 3}) || r.Turns != 1 {
 		t.Errorf("usage = %+v turns %d: tokens kept, cost left to the gateway", r.Usage, r.Turns)
+	}
+}
+
+// TestMemoryGoesBeforeTheFirstMessageAlone: the caller's memory reaches the
+// model with a session's first message and not again; the transcript shows
+// the user's own words.
+func TestMemoryGoesBeforeTheFirstMessageAlone(t *testing.T) {
+	h := newServiceHarness(t)
+	h.resolver.setModel(&Credential{Name: "claude", Provider: ProviderAnthropic, Bearer: "k"})
+	h.memory = "Your memory:\n<note path=\"/memories/a.md\">My manager is Pat.</note>"
+	rr := h.do("alice", http.MethodPost, "/api/v1/ai/sessions", `{}`)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", rr.Code, rr.Body.String())
+	}
+	var session Session
+	_ = json.Unmarshal(rr.Body.Bytes(), &session)
+	h.provider.steps = []scriptStep{{turn: endTurn("one")}, {turn: endTurn("two")}}
+	for _, prompt := range []string{"who is my boss", "and theirs?"} {
+		if rr = h.do("alice", http.MethodPost, "/api/v1/ai/sessions/"+session.ID+"/messages", `{"content":"`+prompt+`"}`); rr.Code != http.StatusOK {
+			t.Fatalf("send = %d %s", rr.Code, rr.Body.String())
+		}
+	}
+	rr = h.do("alice", http.MethodGet, "/api/v1/ai/sessions/"+session.ID, "")
+	if err := json.Unmarshal(rr.Body.Bytes(), &session); err != nil {
+		t.Fatal(err)
+	}
+	if len(session.Messages) != 4 {
+		t.Fatalf("messages = %d", len(session.Messages))
+	}
+	first, second := session.Messages[0], session.Messages[2]
+	if !strings.Contains(string(first.Content), "My manager is Pat.") {
+		t.Errorf("the first message must carry the memory: %s", first.Content)
+	}
+	if strings.Contains(string(second.Content), "My manager is Pat.") {
+		t.Errorf("a later message must not carry it again: %s", second.Content)
+	}
+	if first.Text != "who is my boss" || second.Text != "and theirs?" {
+		t.Errorf("display text: %q, %q", first.Text, second.Text)
 	}
 }

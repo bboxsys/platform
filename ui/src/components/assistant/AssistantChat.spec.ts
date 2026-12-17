@@ -262,6 +262,46 @@ describe('AssistantChat model picker', () => {
     expect(picker(wrapper).props('disabled')).toBe(false)
   })
 
+  // A gateway with a messages alias and a chat alias: two provider kinds.
+  const kinds: AIStatus = {
+    ...gateway,
+    models: [
+      { name: 'claude-opus-5-5', provider: 'gateway', model: 'claude-opus-5-5', kind: 'anthropic' },
+      { name: 'local-chat', provider: 'gateway', model: 'local-chat', kind: 'openai_compat' },
+    ],
+  }
+  const anthropicSession: AISessionSummary = { ...summary('one', 'claude-opus-5-5'), provider: 'anthropic' }
+
+  it('offers a new session for a model of another kind once the conversation has messages', async () => {
+    const fake = fakeApi(kinds, [anthropicSession])
+    const wrapper = mount(AssistantChat, { props: { api: fake.api, layout: 'page' }, attachTo: document.body })
+    await flushPromises()
+    await wrapper.find('textarea').setValue('Hello')
+    await wrapper.find('textarea').trigger('keydown.enter')
+    await flushPromises()
+    await pick(wrapper, 'local-chat')
+    expect(fake.updates).toEqual([])
+    expect(picker(wrapper).props('modelValue')).toBe('claude-opus-5-5')
+    const dialog = document.body.querySelector('[role="alertdialog"]')
+    expect(dialog?.textContent).toContain('local-chat uses another API')
+    const start = [...(dialog?.querySelectorAll('button') ?? [])].find(b => b.textContent?.trim() === 'New session')
+    expect(start).toBeDefined()
+    start!.click()
+    await flushPromises()
+    expect(fake.created.at(-1)?.credential).toBe('local-chat')
+    expect(fake.updates).toEqual([])
+    wrapper.unmount()
+  })
+
+  it('switches an empty session to another kind in place', async () => {
+    const fake = fakeApi(kinds, [anthropicSession])
+    const wrapper = mount(AssistantChat, { props: { api: fake.api, layout: 'page' } })
+    await flushPromises()
+    await pick(wrapper, 'local-chat')
+    expect(fake.updates).toEqual([['one', { credential: 'local-chat' }]])
+    expect(fake.created).toEqual([])
+  })
+
   it('shows a session model the status does not list as its own disabled entry', async () => {
     const fake = fakeApi(gateway, [summary('old', 'gateway', 'claude-opus-5-5')])
     const wrapper = mount(AssistantChat, { props: { api: fake.api, layout: 'page' } })

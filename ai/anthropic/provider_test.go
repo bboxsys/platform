@@ -591,3 +591,54 @@ func TestParamsMarkTheCallBeforeALongStep(t *testing.T) {
 		t.Errorf("first call: breakpoints %v", at)
 	}
 }
+
+// TestTheMemoryToolIsNativeForClaudeAlone: a Claude model gets the native
+// memory tool; any other model behind a Messages endpoint (a local
+// server's alias through the gateway) gets it as an ordinary tool with its
+// description and schema, which it could not otherwise know.
+func TestTheMemoryToolIsNativeForClaudeAlone(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}`)
+	memoryTool := ai.NewTool("memory", "Persistent notes under /memories.", schema, false, nil)
+	for _, tc := range []struct {
+		model  string
+		native bool
+	}{
+		{"claude-sonnet-5-5", true},
+		{"us.anthropic.claude-opus-5-5", true},
+		{"local-messages", false},
+		{"gemma-4-26b-a4b", false},
+	} {
+		p, err := New(ai.Credential{Bearer: "k", Endpoint: "http://127.0.0.1:1", Model: tc.model}, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		params, err := p.params(ai.TurnInput{Messages: []ai.Message{p.UserMessage("hi")}, Tools: []ai.Tool{memoryTool}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatal(err)
+		}
+		tool := body["tools"].([]any)[0]
+		if tc.native {
+			if dig(t, tool, "type") != "memory_20250818" || dig(t, tool, "name") != "memory" {
+				t.Errorf("%s: want the native memory tool, got %v", tc.model, tool)
+			}
+			continue
+		}
+		if dig(t, tool, "name") != "memory" || dig(t, tool, "description") != "Persistent notes under /memories." {
+			t.Errorf("%s: want an ordinary memory tool, got %v", tc.model, tool)
+		}
+		if dig(t, tool, "input_schema", "properties", "command", "type") != "string" {
+			t.Errorf("%s: the schema is missing: %v", tc.model, tool)
+		}
+		if typ, _ := dig(t, tool, "type").(string); typ == "memory_20250818" {
+			t.Errorf("%s: sent the native tool", tc.model)
+		}
+	}
+}

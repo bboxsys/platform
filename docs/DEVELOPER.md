@@ -1859,7 +1859,7 @@ ai.New(ai.Options{Provider, Tools, System, MaxTurns, Approve, MaxToolResultBytes
 ai.RepairDanglingToolCalls(session, provider) bool  // answer an interrupted run's tool_use with error results
 ai.WithStatus(err, status) error; ai.ErrorStatus(err) int  // a provider error's HTTP status; a Service logs a run the API
     // ended as one warning "ai: run failed" (session, provider, model, credential, status), never the error's text
-ai.NewService(ai.ServiceOptions{Credentials, Providers, Sessions, Tools, System, Preamble,
+ai.NewService(ai.ServiceOptions{Credentials, Providers, Sessions, Tools, System, Preamble, Memory,
     MaxTurns, SetupTimeout, AllowWrites, AllowTools, Usage, Logger}) (*Service, error)
 ai.StaticCredentials{ModelCredential, EmbeddingCredential *Credential; MCPServerCredentials []Credential}
     // a CredentialResolver without the vault: host agents, products with a key in their own config
@@ -1905,6 +1905,7 @@ rank.Reorder(n, results) []int                      // reranked first, the rest 
 
 // ai/memory
 memory.NewNotes(st *store.Store) *Notes; memory.NotesTool(notes) ai.Tool          // "memory"
+notes.Memory(ctx, accountID, userID, max) (string, error)  // the notes for a session's first message
 memory.NewRecall(index, embed) *Recall; Remember, Recall, Forget, Preamble
 memory.RememberTool(r) ai.Tool; memory.RecallTool(r) ai.Tool                      // "remember", "recall"
 

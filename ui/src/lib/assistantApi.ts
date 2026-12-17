@@ -36,8 +36,8 @@ export interface AssistantApi {
     // an older server answers the summary, so a caller reads only the
     // fields both carry (title, provider, model, credential). 409 while a
     // run is in progress or when the credential is of another provider
-    // kind; 404 for an unknown credential; an older server refuses a
-    // credential.
+    // kind than a session with messages; 404 for an unknown credential;
+    // an older server refuses a credential.
     update: (id: string, input: AISessionUpdate) => Promise<AISession | AISessionSummary>
     // Renames a session; an empty title clears it. 409 while a run is in progress.
     rename: (id: string, title: string) => Promise<AISessionSummary>

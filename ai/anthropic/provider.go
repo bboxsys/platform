@@ -346,7 +346,7 @@ func (p *Provider) params(in ai.TurnInput) (anthropic.BetaMessageNewParams, erro
 	if err != nil {
 		return anthropic.BetaMessageNewParams{}, err
 	}
-	tools, err := tools(in.Tools)
+	tools, err := tools(in.Tools, nativeMemory(model))
 	if err != nil {
 		return anthropic.BetaMessageNewParams{}, err
 	}
@@ -445,15 +445,27 @@ func history(msgs []ai.Message) ([]anthropic.BetaMessageParam, error) {
 	return out, nil
 }
 
-// tools converts the tool set. A tool named "memory" is sent as the native
-// memory tool, whose schema and prompting the model already knows.
-func tools(ts []ai.Tool) ([]anthropic.BetaToolUnionParam, error) {
+// nativeMemory reports whether model is a Claude model, the only kind
+// that knows the native memory tool: Claude was trained on its commands,
+// and Anthropic's API adds its prompting. Any other model behind a
+// Messages endpoint (a local server's, through the model gateway) would
+// see a tool with no description or schema. Through the gateway the model
+// is the alias, which is why a messages alias for Claude is named after
+// the Claude model it serves.
+func nativeMemory(model string) bool {
+	return strings.Contains(strings.ToLower(model), "claude")
+}
+
+// tools converts the tool set. With native, a tool named "memory" is sent
+// as the native memory tool, whose schema and prompting the model already
+// knows; without, it is an ordinary tool like the rest.
+func tools(ts []ai.Tool, native bool) ([]anthropic.BetaToolUnionParam, error) {
 	if len(ts) == 0 {
 		return nil, nil
 	}
 	out := make([]anthropic.BetaToolUnionParam, 0, len(ts))
 	for _, t := range ts {
-		if t.Name() == MemoryToolName {
+		if native && t.Name() == MemoryToolName {
 			out = append(out, anthropic.BetaToolUnionParam{OfMemoryTool20250818: &anthropic.BetaMemoryTool20250818Param{}})
 			continue
 		}

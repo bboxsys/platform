@@ -293,3 +293,37 @@ func TestNotesTool(t *testing.T) {
 		t.Errorf("tool wrote %q %v", got, err)
 	}
 }
+
+// TestNotesMemory: the block for the start of a conversation holds each
+// note whole, in path order, within the byte limit, names a note that
+// does not fit, and is empty without notes. Another user's notes never
+// appear.
+func TestNotesMemory(t *testing.T) {
+	n := NewNotes(newTestStore(t))
+	ctx := context.Background()
+	if got, err := n.Memory(ctx, "A", "u1", 4096); err != nil || got != "" {
+		t.Fatalf("no notes: %q, %v", got, err)
+	}
+	run(t, n, "A", "u1", `{"command":"create","path":"/memories/a.md","file_text":"My manager is Pat.\n"}`)
+	run(t, n, "A", "u1", `{"command":"create","path":"/memories/b.md","file_text":"`+strings.Repeat("x", 300)+`"}`)
+	run(t, n, "A", "u2", `{"command":"create","path":"/memories/other.md","file_text":"not yours"}`)
+
+	got, err := n.Memory(ctx, "A", "u1", 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(got, MemoryHeader) || !strings.Contains(got, "<note path=\"/memories/a.md\">\nMy manager is Pat.\n</note>") || !strings.Contains(got, "<note path=\"/memories/b.md\">") {
+		t.Errorf("both notes whole: %q", got)
+	}
+	if strings.Contains(got, "not yours") {
+		t.Error("another user's note appeared")
+	}
+
+	got, err = n.Memory(ctx, "A", "u1", len(MemoryHeader)+120)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "My manager is Pat.") || strings.Contains(got, "xxx") || !strings.HasSuffix(got, "read with the memory tool: /memories/b.md") {
+		t.Errorf("over the limit, b.md is named only: %q", got)
+	}
+}

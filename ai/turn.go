@@ -154,7 +154,7 @@ func (s *Service) Turn(ctx context.Context, caller Caller, in TurnRequest) (Turn
 	defer s.recordRun(ctx, caller, session, provider, cred, stats)
 	s.repair(session, provider)
 
-	setup, err := s.prepare(ctx, caller, prompt, runSetup{plain: in.Plain, instructions: in.Instructions, rewrite: in.Tools})
+	setup, err := s.prepare(ctx, caller, prompt, runSetup{plain: in.Plain, instructions: in.Instructions, rewrite: in.Tools, first: len(session.Messages) == 0})
 	if err != nil {
 		switch {
 		case ctx.Err() != nil:

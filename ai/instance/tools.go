@@ -168,6 +168,23 @@ func (i *Instance) preamble(ctx context.Context, c ai.Caller, prompt string) str
 	return pre
 }
 
+// MemoryBytes bounds the caller's notes given at the start of each
+// conversation (memory.Notes.Memory); a note past it is named only.
+const MemoryBytes = 4 * 1024
+
+// memory gives the caller's notes under /memories at the start of a
+// conversation, so a model that does not think to open its memory (any
+// model but Claude, which the native memory tool prompts) still sees what
+// was remembered.
+func (i *Instance) memory(ctx context.Context, c ai.Caller) string {
+	block, err := i.notes.Memory(ctx, c.AccountID, c.UserID, MemoryBytes)
+	if err != nil {
+		i.log.ErrorE().Err(err).Msg("ai: memory notes")
+		return ""
+	}
+	return block
+}
+
 // sharedCloser closes one remote MCP client once, however many of its
 // tools are closed.
 type sharedCloser struct {

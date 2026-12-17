@@ -210,7 +210,7 @@ func TestAIHandlers(t *testing.T) {
 		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &st))
 		assert.True(t, st.Enabled)
 		require.NotNil(t, st.Model)
-		assert.Equal(t, ai.CredentialRef{Name: "claude", Provider: "anthropic", Model: "claude-test"}, *st.Model)
+		assert.Equal(t, ai.CredentialRef{Name: "claude", Provider: "anthropic", Model: "claude-test", Kind: "fake"}, *st.Model)
 		assert.NotContains(t, rr.Body.String(), "sk-test-key")
 	})
 

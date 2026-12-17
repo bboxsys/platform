@@ -9,7 +9,7 @@ import { Button } from '../../ui/button'
 import { Input } from '../../ui/input'
 import { Textarea } from '../../ui/textarea'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '../../ui/select'
-import { modelGroups, modelOptionLabel } from '../../lib/assistantModels'
+import { modelGroups, modelOptionLabel, needsNewSession } from '../../lib/assistantModels'
 import AppNotice from '../AppNotice.vue'
 import ConfirmDialog from '../ConfirmDialog.vue'
 import AssistantMarkdown from './AssistantMarkdown.vue'
@@ -183,6 +183,15 @@ async function chooseModel(v: string) {
     return
   }
   if (v === s.credential || sending.value || switching.value) return
+  // A conversation stays with the provider kind that wrote it: a model of
+  // another kind starts a new session, once the owner agrees.
+  const target = models.value.find(m => m.name === v)
+  const unsaved = live.value.filter(i => i.kind === 'user').length
+  if (needsNewSession(target, s, unsaved)) {
+    pendingNewModel.value = target ?? null
+    newSessionOpen.value = true
+    return
+  }
   switching.value = true
   pendingModel.value = v
   try {
@@ -495,6 +504,19 @@ function stop() {
   controller?.abort()
 }
 
+// A model of another provider kind than the open conversation's, waiting
+// for the owner to start a new session on it.
+const pendingNewModel = ref<AICredentialRef | null>(null)
+const newSessionOpen = ref(false)
+
+async function startOnPendingModel() {
+  const m = pendingNewModel.value
+  if (!m) return
+  chosenModel.value = m.name
+  await create()
+  pendingNewModel.value = null
+}
+
 const pendingDelete = ref<AISessionSummary | null>(null)
 const confirmOpen = ref(false)
 
@@ -729,6 +751,14 @@ defineExpose({ modelLabel, ready, sessionId })
       </section>
     </div>
 
+    <ConfirmDialog
+      v-model:open="newSessionOpen"
+      title="Start a new session?"
+      :description="`${pendingNewModel ? modelOptionLabel(pendingNewModel) : 'This model'} uses another API than this conversation's model, so it cannot continue this conversation. A new session starts on it; this one stays in the list.`"
+      confirm-text="New session"
+      :action="startOnPendingModel"
+      @error="m => emit('error', m)"
+    />
     <ConfirmDialog
       v-model:open="confirmOpen"
       title="Delete session?"
