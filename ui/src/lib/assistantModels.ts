@@ -6,6 +6,10 @@ import type { AICredentialRef } from '../types/admin'
 // alias) and, beside them, the caller's model credentials from the vault;
 // see the model gateway in platform docs/AI.md. Keep the two in step.
 
+// The local storage key of the model a new conversation starts on, per
+// assistant (its service): the model chosen last in the picker.
+export const MODEL_STORAGE_PREFIX = 'bboxsys.assistant.model.'
+
 // The provider of a model the model gateway serves.
 export const GATEWAY_PROVIDER = 'gateway'
 

@@ -1250,7 +1250,11 @@ a gateway alias is its own name). When the list holds both the model
 gateway's aliases (provider `gateway`) and vault credentials, they sit
 under the headings Gateway and Credentials, the default's group first
 (`modelGroups` and `modelOptionLabel` in `src/lib/assistantModels.ts`). Before
-a session exists it sets the credential the next session is created on;
+a session exists it sets the credential the next session is created on,
+kept in local storage per assistant (`MODEL_STORAGE_PREFIX` plus the
+`AssistantApi`'s service), so a new conversation starts on the model chosen
+last after a reload too, and one no longer offered falls back to the
+server's default;
 with a session open it calls `sessions.update(id, {credential})` and
 shows the session's credential as the server answered it. A model whose
 `kind` (the provider kind a session on it records) differs from the

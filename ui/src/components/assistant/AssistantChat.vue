@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ChevronDownIcon, ChevronRightIcon, PencilIcon, PlusIcon, SendIcon, SquareIcon, Trash2Icon, WrenchIcon } from '@lucide/vue'
 import type { AICredentialRef, AIEvent, AISession, AISessionInput, AISessionSummary, AIStatus, AIToolCall, AIToolResult, AIUsage } from '../../types/admin'
+import { useStorage } from '@vueuse/core'
 import type { AssistantApi } from '../../lib/assistantApi'
 import { errorMessage, useAsync } from '../../composables/useAsync'
 import { fmtInt, fmtRelative } from '../../lib/format'
@@ -9,7 +10,7 @@ import { Button } from '../../ui/button'
 import { Input } from '../../ui/input'
 import { Textarea } from '../../ui/textarea'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '../../ui/select'
-import { modelGroups, modelOptionLabel, needsNewSession } from '../../lib/assistantModels'
+import { MODEL_STORAGE_PREFIX, modelGroups, modelOptionLabel, needsNewSession } from '../../lib/assistantModels'
 import AppNotice from '../AppNotice.vue'
 import ConfirmDialog from '../ConfirmDialog.vue'
 import AssistantMarkdown from './AssistantMarkdown.vue'
@@ -137,11 +138,13 @@ const ready = computed(() => !!status.data.value?.enabled && !!status.data.value
 const unconfigured = computed(() => status.data.value !== null && !status.loading.value && !ready.value)
 
 // Which model credential a new session is created on. The status lists
-// every credential the caller may name, the server's default first; the
-// choice lives here until a session is made from it, and a stale choice
-// (a credential deleted since) falls back to the default.
+// every credential the caller may name, the server's default first. The
+// model chosen last is kept in local storage per assistant (its service),
+// so a new conversation starts on it after a reload too; a stale choice
+// (a credential deleted since, or never offered here) falls back to the
+// server's default.
 const models = computed(() => status.data.value?.models ?? [])
-const chosenModel = ref('')
+const chosenModel = useStorage<string>(`${MODEL_STORAGE_PREFIX}${props.api.service}`, '')
 const newSessionModel = computed(() => {
   const list = models.value
   if (chosenModel.value && list.some(m => m.name === chosenModel.value)) return chosenModel.value

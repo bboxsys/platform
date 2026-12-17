@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import AssistantChat from './AssistantChat.vue'
 import { Select } from '../../ui/select'
+import { MODEL_STORAGE_PREFIX } from '../../lib/assistantModels'
 import type { AssistantApi } from '../../lib/assistantApi'
 import type { AIEvent, AISession, AISessionInput, AISessionSummary, AISessionUpdate, AIStatus } from '../../types/admin'
 
@@ -300,6 +301,39 @@ describe('AssistantChat model picker', () => {
     await pick(wrapper, 'local-chat')
     expect(fake.updates).toEqual([['one', { credential: 'local-chat' }]])
     expect(fake.created).toEqual([])
+  })
+
+  it('starts a new conversation on the model chosen last, after a remount too', async () => {
+    // happy-dom has no localStorage: a Map stands in for this test alone.
+    const m = new Map<string, string>()
+    const storage = {
+      get length() { return m.size }, clear: () => m.clear(), key: (i: number) => [...m.keys()][i] ?? null,
+      getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => { m.set(k, v) }, removeItem: (k: string) => { m.delete(k) },
+    } as Storage
+    Object.defineProperty(window, 'localStorage', { value: storage, configurable: true })
+    try {
+      const fake = fakeApi(gateway)
+      fake.api.service = 'remember'
+      const first = mount(AssistantChat, { props: { api: fake.api, layout: 'page' } })
+      await flushPromises()
+      await pick(first, 'claude-sonnet-5-5')
+      first.unmount()
+      expect(m.get(`${MODEL_STORAGE_PREFIX}remember`)).toBe('claude-sonnet-5-5')
+
+      const again = mount(AssistantChat, { props: { api: fake.api, layout: 'page' } })
+      await flushPromises()
+      expect(picker(again).props('modelValue')).toBe('claude-sonnet-5-5')
+      again.unmount()
+
+      // A remembered model the status no longer offers is the default again.
+      m.set(`${MODEL_STORAGE_PREFIX}remember`, 'retired-model')
+      const stale = mount(AssistantChat, { props: { api: fake.api, layout: 'page' } })
+      await flushPromises()
+      expect(picker(stale).props('modelValue')).toBe('claude-opus-5-5')
+      stale.unmount()
+    } finally {
+      delete (window as { localStorage?: Storage }).localStorage
+    }
   })
 
   it('shows a session model the status does not list as its own disabled entry', async () => {
