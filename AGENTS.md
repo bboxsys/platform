@@ -326,7 +326,9 @@ wiring a new service or changing any exported surface.
   a missing key or credential file never fails the start (503 until
   fixed). An upstream 401/403 answers 502. An upstream whose `base_url`
   is `nats://{service}/api/v1` goes through `natsapi.Transport` on the
-  gateway's messenger connection with its `timeout` per message; no
+  gateway's messenger connection with its `timeout` per message, inside
+  the host's `Options.NATSTransport` when it gives one (a host signs
+  its requests there); no
   connection or no instance is a 503 `unreachable`. No error, log line or usage
   record carries a text, a query, a document, an upstream answer, a URL
   with its query, or a key. One usage record per call (`ai.RunRecord`

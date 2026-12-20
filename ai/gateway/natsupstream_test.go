@@ -423,3 +423,60 @@ func TestValidateNATSBaseURL(t *testing.T) {
 	}
 	assert.NotContains(t, err.Error(), "gateway_server.upstreams.none")
 }
+
+// headerTransport is a host's wrapper: it marks each request and hands it
+// on, and counts what it carried by the service it went to.
+type headerTransport struct {
+	next http.RoundTripper
+	mu   sync.Mutex
+	seen []string
+}
+
+func (h *headerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	h.mu.Lock()
+	h.seen = append(h.seen, req.URL.Scheme+"://"+req.URL.Host+req.URL.Path)
+	h.mu.Unlock()
+	req = req.Clone(req.Context())
+	req.Header.Set("X-Host-Signature", "signed")
+	return h.next.RoundTrip(req)
+}
+
+// A host's NATSTransport wraps the calls of the upstreams over NATS, and
+// of no other: what it adds reaches the natsapi service, the request names
+// the service as its host, and a call over HTTPS never passes through it.
+func TestNATSTransportWrapsTheUpstreamsOverNATS(t *testing.T) {
+	connect := testNATS(t)
+	llm := newNATSLLM(t, connect())
+	httpChat := newPassStub(t)
+	httpChat.set(func(w http.ResponseWriter, r *http.Request, n int) {
+		if r.Header.Get("X-Host-Signature") != "" {
+			t.Error("the wrapper carried a call over HTTPS")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"h1","choices":[],"usage":{"prompt_tokens":5,"completion_tokens":1}}`)
+	})
+	wrapper := &headerTransport{}
+	f := newFixture(t, func(o *Options) {
+		o.Config.Upstreams["llm"] = Upstream{Kind: KindOpenAICompatible, BaseURL: "nats://" + natsLLMService + "/api/v1", ProviderPolicy: new(false), Timeout: 2 * time.Second}
+		o.Config.Upstreams["chat-http"] = Upstream{Kind: KindOpenAICompatible, BaseURL: httpChat.URL + "/v1", ProviderPolicy: new(false), Timeout: 2 * time.Second}
+		o.Config.Aliases["local-chat"] = Alias{Type: TypeChat, Upstream: "llm", Model: "qwen3-local"}
+		o.Config.Aliases["http-chat"] = Alias{Type: TypeChat, Upstream: "chat-http", Model: "http-model"}
+		o.NATSTransport = func(next http.RoundTripper) http.RoundTripper {
+			wrapper.next = next
+			return wrapper
+		}
+	})
+	mc, err := messenger.NewClientFromConn(connect(), "unit_testing", ServiceName)
+	require.NoError(t, err)
+	f.gw.MessengerClient = mc
+
+	resp, out := f.post(t, f.admin, "/v1/chat/completions", `{"model":"local-chat","messages":[{"role":"user","content":"hi"}]}`, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, out)
+	assert.Equal(t, "signed", llm.last().header.Get("X-Host-Signature"))
+	resp, out = f.post(t, f.admin, "/v1/chat/completions", `{"model":"http-chat","messages":[{"role":"user","content":"hi"}]}`, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, out)
+
+	wrapper.mu.Lock()
+	defer wrapper.mu.Unlock()
+	assert.Equal(t, []string{"nats://" + natsLLMService + "/api/v1/chat/completions"}, wrapper.seen)
+}

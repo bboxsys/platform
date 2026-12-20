@@ -2785,7 +2785,12 @@ is served over), in the gateway's account: a request for
 `{base}/chat/completions` goes to `nats://{service}/api/v1/chat/completions`
 through `natsapi.Transport` (`natsTransport` in `upstream.go`, which looks
 the connection up for each call, so a host may attach its messenger after
-`NewServer`; `Options.HTTPClient` is never used for it). The upstream's
+`NewServer`; `Options.HTTPClient` is never used for it). A host wraps
+that transport with `Options.NATSTransport` (v0.49.0): it is given the
+gateway's natsapi transport and answers the one every upstream over NATS
+calls through, which is where a host signs its requests for a service
+that takes its own callers alone; the request's URL host is the service.
+Over HTTPS nothing is wrapped. The upstream's
 `timeout` is the transport's `Timeout`, the wait for each message: before
 the first one it is the call's 504 `timeout`, and between two messages of
 a stream a wait that runs out breaks the stream (`stream_broken`), so a

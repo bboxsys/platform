@@ -207,7 +207,7 @@ func (s *Server) buildCatalog(ups map[string]consoleUpstream, als map[string]con
 				continue
 			}
 		}
-		up := newUpstream(name, u, s.opts.HTTPClient, s.natsConn)
+		up := newUpstream(name, u, s.opts.HTTPClient, s.natsConn, s.opts.NATSTransport)
 		if prev != nil {
 			s.attachUpstreamState(name, up)
 		}

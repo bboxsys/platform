@@ -127,6 +127,14 @@ type Options struct {
 	// timeout either way. An upstream over NATS never uses it: its calls
 	// go through natsapi on the server's messenger connection.
 	HTTPClient *http.Client
+	// NATSTransport, when set, wraps the transport of every upstream
+	// reached over NATS: it is given the gateway's natsapi transport and
+	// answers the one the upstream's calls go through. A host signs its
+	// requests there, for a service that takes its own callers alone.
+	// The request's URL is nats://{service}/api/v1/..., its host the
+	// service. It must hand every request on to next or answer it
+	// itself, and close the body of one it does not hand on.
+	NATSTransport func(next http.RoundTripper) http.RoundTripper
 }
 
 // Server is the model gateway: a platform HTTPS service, optionally served

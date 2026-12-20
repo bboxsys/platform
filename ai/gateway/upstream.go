@@ -96,9 +96,10 @@ type keyFile struct {
 
 // newUpstream builds an upstream. Over HTTPS its calls go through a copy
 // of client (a new one when nil); over NATS through natsapi on the
-// connection conn returns at each call. No client follows a redirect: a
-// 3xx is the upstream's answer (noRedirects).
-func newUpstream(name string, u Upstream, client *http.Client, conn func() *nats.Conn) *upstream {
+// connection conn returns at each call, inside wrap when the host gave
+// one (Options.NATSTransport). No client follows a redirect: a 3xx is
+// the upstream's answer (noRedirects).
+func newUpstream(name string, u Upstream, client *http.Client, conn func() *nats.Conn, wrap func(http.RoundTripper) http.RoundTripper) *upstream {
 	up := &upstream{
 		name:    name,
 		cfg:     u,
@@ -108,7 +109,13 @@ func newUpstream(name string, u Upstream, client *http.Client, conn func() *nats
 	}
 	switch {
 	case up.nats:
-		up.http = &http.Client{Transport: &natsTransport{conn: conn, timeout: up.timeout}}
+		var rt http.RoundTripper = &natsTransport{conn: conn, timeout: up.timeout}
+		if wrap != nil {
+			if wrapped := wrap(rt); wrapped != nil {
+				rt = wrapped
+			}
+		}
+		up.http = &http.Client{Transport: rt}
 	case client != nil:
 		// A copy: the host's own client is left as it is.
 		c := *client
