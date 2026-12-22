@@ -1,0 +1,6 @@
+# Findings read and known not to be secrets.
+# A key type's constant, certcrypto.EC256.
+eeb7b0c893be6a4ac09cfecfdad602ea4e6634b6:letsencrypt/manager.go:generic-api-key:141
+# Made-up reply tokens of the tests.
+4c6e84f43599bd5b0b3ac1d11d87a85670e45fc7:natsapi/reply_test.go:generic-api-key:371
+4c6e84f43599bd5b0b3ac1d11d87a85670e45fc7:natsapi/reply_test.go:generic-api-key:599
