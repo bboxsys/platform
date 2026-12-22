@@ -487,6 +487,29 @@ labelled `ssoLabel(cfg)` from `GET /api/v1/oidc/config`: "Continue with
 single sign-on to {account_name} ({issuer_host})", so the page says whose
 sign-in a link starts.
 
+A product console gets all of this from two pieces. `<LoginCard sso>`
+offers single sign-on for the connection the page's address names
+(`/login?sso={slug}`), else the one this browser last signed in through
+(`rememberSSO`, key `SSO_SLUG_KEY`): a button labelled `SSO_BUTTON_LABEL`
+("Single sign-on") whose tooltip is `ssoLabel(cfg)`, which starts the
+sign-in with `startSSO(base, slug, callbackPath)`. `<SignInCallback
+:session @success @back>` is the page it returns to, mounted by the app at
+`SSO_CALLBACK_PATH` (`/oauth/callback`, or LoginCard's `ssoCallbackPath`)
+on a public route: it takes the session with `takeSignInFragment` and
+adopts it.
+
+```ts
+{ path: '/oauth/callback', component: () => import('@/views/SignInCallbackView.vue'), meta: { public: true } }
+```
+
+The sign-in returns to a path on the origin of the connection's redirect
+URI. A console served apart from the admin therefore has its deployment
+forward `/api/v1/oidc/` on the console's origin to the admin server, and
+the connection's redirect URI is
+`https://{console}/api/v1/oidc/{slug}/callback`. One connection returns to
+one origin: with the redirect URI on the product console, the admin
+console's own `/login?sso=` link no longer completes.
+
 ## ServiceApiExplorer
 
 ```vue

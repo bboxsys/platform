@@ -50,6 +50,10 @@ lib functions, consumer contract). Read it before changing exports.
 - `createSessionStore` is the one session store. Apps wrap it with their
   own `storageKey`; only the admin console passes `adminBase` (same-origin
   API), every other SPA discovers `login_service` from `/serviceendpoints/`.
+- A product console's single sign-on is `<LoginCard sso>` and
+  `<SignInCallback>`; products do not build their own button or callback
+  page. The button's label is short (`SSO_BUTTON_LABEL`) and its tooltip
+  is `ssoLabel(cfg)`.
 - Sign-in through Google or an account's OIDC connection is
   `lib/signin.ts`: `googleAuthorize` and `oidcAuthorize` POST the
   authorize routes with the invitation token in the body (never in a URL),

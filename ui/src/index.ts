@@ -74,6 +74,7 @@ export { default as ApiExplorer } from './components/api-explorer/ApiExplorer.vu
 export type { ApiService } from './components/api-explorer/ApiExplorer.vue'
 export type { OpenAPISpec } from './components/api-explorer/openapi'
 export { default as LoginCard } from './components/LoginCard.vue'
+export { default as SignInCallback } from './components/SignInCallback.vue'
 export { default as ServiceApiExplorer } from './components/ServiceApiExplorer.vue'
 export { default as ApiTokenAuthFields } from './components/ApiTokenAuthFields.vue'
 export { default as ThemeToggle } from './components/ThemeToggle.vue'

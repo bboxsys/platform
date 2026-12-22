@@ -53,6 +53,57 @@ export function ssoLabel(cfg: Pick<OIDCPublicConfig, 'account_name' | 'issuer_ho
   return label
 }
 
+// The label of the login page's single sign-on button. It is short so
+// that it fits; ssoLabel, which names the account and the provider, is the
+// button's tooltip.
+export const SSO_BUTTON_LABEL = 'Single sign-on'
+
+// Where an OIDC sign-in a login page started returns to: the route of the
+// app's callback page (SignInCallback).
+export const SSO_CALLBACK_PATH = '/oauth/callback'
+
+// The localStorage key of the connection this browser last signed in
+// through, so that the plain login page offers it again.
+export const SSO_SLUG_KEY = 'bboxsys.sso'
+
+// oidcConfig answers what GET /api/v1/oidc/config says of the connection
+// named slug: whether it is enabled, its account and its provider's host.
+export function oidcConfig(base: string, slug: string): Promise<OIDCPublicConfig> {
+  return request<OIDCPublicConfig>(`${base}/api/v1/oidc/config`, { query: { slug } })
+}
+
+// rememberedSSO answers the slug rememberSSO kept, or ''.
+export function rememberedSSO(): string {
+  try {
+    return localStorage.getItem(SSO_SLUG_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+// rememberSSO keeps slug for the next visit of the login page; '' forgets
+// it.
+export function rememberSSO(slug: string): void {
+  try {
+    if (slug) localStorage.setItem(SSO_SLUG_KEY, slug)
+    else localStorage.removeItem(SSO_SLUG_KEY)
+  } catch {
+    // Storage is unavailable: the link still works.
+  }
+}
+
+// startSSO starts the sign-in of the connection named slug at the admin at
+// base and answers the provider's address to navigate to. The sign-in
+// returns to callbackPath on the origin of the connection's redirect URI,
+// so that URI must be on the origin of the page that calls this: a product
+// console served apart from the admin has /api/v1/oidc/ forwarded to the
+// admin on its own origin.
+export async function startSSO(base: string, slug: string, callbackPath = SSO_CALLBACK_PATH): Promise<string> {
+  const nonce = newSignInNonce()
+  const res = await oidcAuthorize(base, slug, { return_to: signInReturnTo(callbackPath, nonce) })
+  return beginSignIn(res, nonce)
+}
+
 // newSignInNonce answers a random value that binds an OIDC sign-in to this
 // tab: it goes into return_to (signInReturnTo) and into the pending record
 // (beginSignIn), and the callback page takes a session only when the two

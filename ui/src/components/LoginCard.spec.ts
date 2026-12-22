@@ -100,3 +100,98 @@ describe('LoginCard', () => {
     expect(slot.find('img').exists()).toBe(false)
   })
 })
+
+describe('LoginCard single sign-on', () => {
+  // happy-dom does not expose localStorage: a Map stands in.
+  const kept = new Map<string, string>()
+  const storage = {
+    getItem: (k: string) => kept.get(k) ?? null,
+    setItem: (k: string, v: string) => { kept.set(k, v) },
+    removeItem: (k: string) => { kept.delete(k) },
+    clear: () => kept.clear(),
+  }
+
+  function stub(fetchMock: unknown) {
+    vi.unstubAllGlobals()
+    vi.stubGlobal('localStorage', storage)
+    vi.stubGlobal('fetch', fetchMock)
+  }
+
+  function ssoSession() {
+    return reactive({
+      endpoint: () => 'https://admin.example',
+      loginBase: () => 'https://admin.example',
+      bootstrapEndpoints: vi.fn().mockResolvedValue(undefined),
+      login: vi.fn(),
+    }) as unknown as SessionStore
+  }
+
+  function answer(body: unknown) {
+    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+
+  async function mounted(search: string, config: unknown, props: Record<string, unknown> = { sso: true }) {
+    kept.clear()
+    sessionStorage.clear()
+    window.history.replaceState(null, '', `/login${search}`)
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input)
+      if (url.includes('/api/v1/oidc/config')) return answer(config)
+      if (url.includes('/authorize')) return answer({ url: 'https://idp.example/authorize?state=s1' })
+      return new Response('', { status: 404 })
+    })
+    stub(fetchMock)
+    const wrapper = mount(LoginCard, { props: { session: ssoSession(), title: 'T', ...props } })
+    await flushPromises()
+    return { wrapper, fetchMock }
+  }
+
+  it('offers the connection the address names, with a short label and the account in the tooltip', async () => {
+    const { wrapper, fetchMock } = await mounted('?sso=lab', { enabled: true, slug: 'lab', account_name: 'Home', issuer_host: 'id.example' })
+    const button = wrapper.find('[data-slot="login-sso"]')
+    expect(button.exists()).toBe(true)
+    expect(button.text()).toBe('Single sign-on')
+    expect(button.attributes('title')).toBe('Continue with single sign-on to Home (id.example)')
+    expect(String(fetchMock.mock.calls[0][0])).toContain('https://admin.example/api/v1/oidc/config?slug=lab')
+  })
+
+  it('offers nothing unless asked to, for a disabled connection, or without a slug', async () => {
+    const enabled = { enabled: true, slug: 'lab' }
+    expect((await mounted('?sso=lab', enabled, {})).wrapper.find('[data-slot="login-sso"]').exists()).toBe(false)
+    expect((await mounted('?sso=lab', { enabled: false })).wrapper.find('[data-slot="login-sso"]').exists()).toBe(false)
+    const none = await mounted('', enabled)
+    expect(none.wrapper.find('[data-slot="login-sso"]').exists()).toBe(false)
+    expect(none.fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('starts the sign-in, records it for the callback page, and remembers the connection', async () => {
+    const { wrapper, fetchMock } = await mounted('?sso=lab', { enabled: true, slug: 'lab' })
+    const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {})
+    await wrapper.find('[data-slot="login-sso"]').trigger('click')
+    await flushPromises()
+    const post = fetchMock.mock.calls.find(c => String(c[0]).includes('/authorize'))!
+    const body = JSON.parse(String((post[1] as RequestInit).body))
+    expect(body.return_to).toMatch(/^\/oauth\/callback\?signin=[0-9a-f]{32}$/)
+    expect(assign).toHaveBeenCalledWith('https://idp.example/authorize?state=s1')
+    expect(JSON.parse(sessionStorage.getItem('bboxsys.oauth.state')!).nonce).toBe(body.return_to.split('signin=')[1])
+    expect(kept.get('bboxsys.sso')).toBe('lab')
+    assign.mockRestore()
+  })
+
+  it('offers a remembered connection on the plain login page, and forgets one that is gone', async () => {
+    kept.clear()
+    window.history.replaceState(null, '', '/login')
+    kept.set('bboxsys.sso', 'lab')
+    stub(vi.fn(async () => answer({ enabled: true, slug: 'lab' })))
+    let wrapper = mount(LoginCard, { props: { session: ssoSession(), title: 'T', sso: true } })
+    await flushPromises()
+    expect(wrapper.find('[data-slot="login-sso"]').exists()).toBe(true)
+
+    stub(vi.fn(async () => answer({ enabled: false })))
+    wrapper = mount(LoginCard, { props: { session: ssoSession(), title: 'T', sso: true } })
+    await flushPromises()
+    expect(wrapper.find('[data-slot="login-sso"]').exists()).toBe(false)
+    expect(kept.has('bboxsys.sso')).toBe(false)
+    vi.unstubAllGlobals()
+  })
+})

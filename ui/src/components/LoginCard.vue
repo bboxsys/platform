@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { KeyRoundIcon } from '@lucide/vue'
 import { HttpError } from '../lib/http'
+import { SSO_BUTTON_LABEL, SSO_CALLBACK_PATH, oidcConfig, rememberSSO, rememberedSSO, ssoLabel, startSSO } from '../lib/signin'
 import type { SessionStore } from '../session/createSessionStore'
 import { Button } from '../ui/button'
 import { Input } from '../ui/input'
@@ -23,12 +25,20 @@ const props = withDefaults(defineProps<{
   // Shows a "Continue with ..." button that emits "oauth" when clicked.
   oauthEnabled?: boolean
   oauthLabel?: string
+  // Offers single sign-on through an account's OIDC connection: the one the
+  // page's address names (?sso={slug}), else the one this browser last
+  // signed in through. The sign-in returns to ssoCallbackPath, where the app
+  // mounts SignInCallback.
+  sso?: boolean
+  ssoCallbackPath?: string
 }>(), {
   description: '',
   logo: '',
   logoAlt: '',
   oauthEnabled: false,
   oauthLabel: 'Continue with Google',
+  sso: false,
+  ssoCallbackPath: SSO_CALLBACK_PATH,
 })
 
 const emit = defineEmits<{
@@ -41,7 +51,42 @@ const password = ref('')
 const error = ref('')
 const busy = ref(false)
 
-onMounted(() => props.session.bootstrapEndpoints())
+// The connection the single sign-on button starts, and the button's
+// tooltip, which names its account and provider so the page says whose
+// sign-in it starts.
+const ssoSlug = ref('')
+const ssoTitle = ref('')
+
+onMounted(async () => {
+  await props.session.bootstrapEndpoints()
+  if (!props.sso) return
+  const named = new URLSearchParams(window.location.search).get('sso')?.trim() ?? ''
+  const slug = named || rememberedSSO()
+  if (!slug) return
+  try {
+    const cfg = await oidcConfig(props.session.loginBase(), slug)
+    if (cfg.enabled && cfg.slug) {
+      ssoSlug.value = cfg.slug
+      ssoTitle.value = ssoLabel(cfg)
+      return
+    }
+  } catch {
+    // No answer: no button.
+  }
+  // A remembered connection that is gone is forgotten.
+  if (!named) rememberSSO('')
+})
+
+async function singleSignOn() {
+  error.value = ''
+  try {
+    const url = await startSSO(props.session.loginBase(), ssoSlug.value, props.ssoCallbackPath)
+    rememberSSO(ssoSlug.value)
+    window.location.assign(url)
+  } catch (e) {
+    error.value = signInError(e)
+  }
+}
 
 // waitText says how long Retry-After asks to wait: seconds under a minute,
 // whole minutes (rounded up) from there.
@@ -118,6 +163,18 @@ async function submit() {
           </div>
           <Button variant="outline" class="w-full" @click="emit('oauth')">{{ oauthLabel }}</Button>
         </template>
+        <Button
+          v-if="ssoSlug"
+          type="button"
+          variant="outline"
+          class="mt-4 w-full"
+          :title="ssoTitle"
+          data-slot="login-sso"
+          @click="singleSignOn"
+        >
+          <KeyRoundIcon />
+          {{ SSO_BUTTON_LABEL }}
+        </Button>
         <slot />
         <p
           v-if="session.endpoint('login_service')"

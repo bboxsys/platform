@@ -29,7 +29,8 @@ Contents:
 
 ## v0.51.0
 
-v0.51.0 adds `pki/servicecerts` and changes nothing else: every exported
+v0.51.0 adds `pki/servicecerts` and single sign-on in the kit, and changes
+nothing else: every exported
 name of v0.50.0 is kept, and a product that does not call the package
 behaves as before.
 
@@ -54,6 +55,20 @@ stores. A product that carried this logic itself (`security.ca_files`,
 `issue_client_certificate`, `controller.external_hosts`) moves to the
 package: the keys and their meaning are the same, and the intermediate
 authority no longer has to be listed in `security.ca_files`.
+
+The kit 0.51.0 adds single sign-on for product consoles: `<LoginCard
+sso>` and `<SignInCallback>` ([the kit's
+guide](../ui/docs/DEVELOPER.md#sign-in-through-an-identity-provider)),
+with `oidcConfig`, `startSSO`, `rememberSSO`, `rememberedSSO`,
+`SSO_BUTTON_LABEL`, `SSO_CALLBACK_PATH` and `SSO_SLUG_KEY`. The admin
+console's own single sign-on button takes the short label, with the
+account and provider in its tooltip. A product that built its own button
+replaces it with the prop and the component.
+
+```sh
+go get github.com/bboxsys/platform@v0.51.0
+npm install @bboxsys/ui@0.51.0
+```
 
 ## v0.41.0
 
