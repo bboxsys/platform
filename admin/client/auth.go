@@ -328,20 +328,26 @@ func (auth *Auth) userOnRecord(r *http.Request) (*user.User, bool) {
 	return u, true
 }
 
+// IsSuperAdmin reports whether the caller of a request the Bearer middleware
+// passed is a super administrator: a user on record of the ADMIN account
+// with the administrator role. Being in the ADMIN account is not enough, and
+// agents and services never are, whatever their account or roles. The role
+// is the record's, read now, never the token's. False without a store.
+func (auth *Auth) IsSuperAdmin(r *http.Request, adminAccountID string) bool {
+	if adminAccountID == "" || AccountIDFromContext(r.Context()) != adminAccountID {
+		return false
+	}
+	u, ok := auth.userOnRecord(r)
+	return ok && user.HasRole(u.Roles, user.RoleAdministrator)
+}
+
 // RequireSuperAdmin wraps a Bearer-authenticated handler and only allows
-// users on record of the ADMIN account. Agents and services are never super
-// administrators, whatever their account or roles. Without a store every
-// caller gets 403.
+// super administrators (IsSuperAdmin): users on record of the ADMIN account
+// with the administrator role. Without a store every caller gets 403.
 func (auth *Auth) RequireSuperAdmin(adminAccountID string, h http.HandlerFunc) http.HandlerFunc {
 	return auth.Bearer(func(w http.ResponseWriter, r *http.Request) {
-		accountID := AccountIDFromContext(r.Context())
-		if accountID != adminAccountID {
-			auth.l.InfoE().Str("accountID", accountID).Msg("authorization failed: super admin required")
-			http.Error(w, forbidden, http.StatusForbidden)
-			return
-		}
-		if _, ok := auth.userOnRecord(r); !ok {
-			auth.l.InfoE().Str("accountID", accountID).Msg("authorization failed: a user on record is required")
+		if !auth.IsSuperAdmin(r, adminAccountID) {
+			auth.l.InfoE().Str("accountID", AccountIDFromContext(r.Context())).Msg("authorization failed: super admin required")
 			http.Error(w, forbidden, http.StatusForbidden)
 			return
 		}
@@ -349,9 +355,9 @@ func (auth *Auth) RequireSuperAdmin(adminAccountID string, h http.HandlerFunc) h
 	})
 }
 
-// RequireRole wraps a Bearer-authenticated handler and allows users on record
-// of the ADMIN account (super admins) or users on record with the specified
-// role in their own account. Agents and services never pass, whatever their
+// RequireRole wraps a Bearer-authenticated handler and allows super
+// administrators (IsSuperAdmin) or users on record with the specified role in
+// their own account, the ADMIN account included. Agents and services never pass, whatever their
 // roles. Uses user.HasRole which accepts both singular and legacy plural role
 // names. Returns 403 for all other callers, and for every caller without a
 // store.
@@ -364,11 +370,7 @@ func (auth *Auth) RequireRole(adminAccountID string, role string, h http.Handler
 			http.Error(w, forbidden, http.StatusForbidden)
 			return
 		}
-		if accountID == adminAccountID {
-			h(w, r)
-			return
-		}
-		if !user.HasRole(u.Roles, role) {
+		if !auth.IsSuperAdmin(r, adminAccountID) && !user.HasRole(u.Roles, role) {
 			auth.l.InfoE().Str("userID", u.PublicKey).Str("role", role).Msg("authorization failed: user does not have required role")
 			http.Error(w, forbidden, http.StatusForbidden)
 			return
@@ -378,8 +380,8 @@ func (auth *Auth) RequireRole(adminAccountID string, role string, h http.Handler
 }
 
 // RequireAdmin wraps a Bearer-authenticated handler and allows users on
-// record of the ADMIN account (super admins) or users on record with the
-// administrator role in their own account. Returns 403 for all other callers.
+// record with the administrator role in their own account; those of the ADMIN
+// account are the super administrators. Returns 403 for all other callers.
 func (auth *Auth) RequireAdmin(adminAccountID string, h http.HandlerFunc) http.HandlerFunc {
 	return auth.RequireRole(adminAccountID, user.RoleAdministrator, h)
 }

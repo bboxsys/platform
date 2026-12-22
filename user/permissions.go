@@ -162,6 +162,13 @@ func AgentLogSubject(publicKey string) string { return "sys.log." + AgentLogServ
 // cannot publish under another identity's key either.
 func UserPublishDeny() []string { return []string{"sys.log.>", "sys.ai.>"} }
 
+// UserSubscribeDeny are the subjects the JWT of a user without the
+// administrator role is denied to subscribe to: the API's requests
+// (api.{service}.{METHOD}.{resource}, package natsapi), which carry the
+// bearer of whoever makes them. A user calls the API and never serves it, so
+// one who listens there could only collect the tokens of others.
+func UserSubscribeDeny() []string { return []string{"api.>"} }
+
 // UserSessionPermissions returns the permissions written into a user's
 // JWT: its own, and when they have no publish allow list (nil included),
 // UserPublishDeny added to the publish deny list. A list that exists is

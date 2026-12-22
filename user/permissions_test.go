@@ -379,6 +379,39 @@ func TestNewKeepsNoToken(t *testing.T) {
 // TestUserSessionPermissions: a user's JWT without a publish allow list is
 // denied the log and usage subjects; one with a list keeps it (it is bound
 // to the key when issued) and nothing is denied in its place.
+// TestAUserHearsNoAPIRequests: the requests on api.> carry their caller's
+// bearer. Only an administrator's session may subscribe to them; a deny wins
+// over a user's own allow list.
+func TestAUserHearsNoAPIRequests(t *testing.T) {
+	kp, err := nkeys.CreateAccount()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		roles  []string
+		perms  *NATSPermissions
+		denied bool
+	}{
+		{roles: nil, denied: true},
+		{roles: []string{RoleUser}, denied: true},
+		{roles: []string{RoleViewer}, perms: &NATSPermissions{SubscribeAllow: []string{">"}}, denied: true},
+		{roles: []string{RoleAdministrator}},
+		{roles: []string{"administrators"}},
+	} {
+		u, _, err := NewUser(&UserConfig{Email: "u@example.com", Roles: tc.roles, Permissions: tc.perms}, kp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tok, err := u.MintToken(kp, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := slices.Contains([]string(decode(t, tok).Permissions.Sub.Deny), "api.>"); got != tc.denied {
+			t.Errorf("roles %v: api.> denied %v, want %v", tc.roles, got, tc.denied)
+		}
+	}
+}
+
 func TestUserSessionPermissions(t *testing.T) {
 	if got := UserSessionPermissions(nil); !slices.Equal(got.PublishDeny, []string{"sys.log.>", "sys.ai.>"}) || got.PublishAllow != nil {
 		t.Fatalf("nil: %+v", got)

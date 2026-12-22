@@ -58,7 +58,7 @@ var (
 // TelegramOptions configures EnableTelegram.
 type TelegramOptions struct {
 	// MayLink decides who may make a link code and keep a link; nil is
-	// super administrators (users of the admin account) only. It is
+	// super administrators (administrators of the admin account) only. It is
 	// checked when a code is made, when it is spent and on every lookup.
 	MayLink func(u *user.User) bool
 }
@@ -150,8 +150,8 @@ func (st *telegramState) botName() string {
 	return st.bot
 }
 
-// mayLinkUser applies MayLink, or by default lets users of the admin
-// account through.
+// mayLinkUser applies MayLink, or by default lets super administrators
+// through.
 func (adminServer *AdminServer) mayLinkUser(st *telegramState, accountID string, u *user.User) bool {
 	if u == nil || u.Email == "" {
 		return false
@@ -162,7 +162,7 @@ func (adminServer *AdminServer) mayLinkUser(st *telegramState, accountID string,
 	if st.mayLink != nil {
 		return st.mayLink(u)
 	}
-	return accountID == adminServer.AdminAccountID()
+	return adminServer.superAdministrator(accountID, u)
 }
 
 // newTelegramCode is 10 characters of TelegramCodeAlphabet from

@@ -593,6 +593,7 @@ func NewAdminServer(options *server.ServerOptions) (*AdminServer, error) {
 		adminServer.SetOperatorID(initializerData.OperatorID)
 		adminServer.SetAdminAccountID(initializerData.AdminAccountID)
 		adminServer.Logger.InfoE().Str("operatorID", adminServer.OperatorID()).Str("adminAccountID", adminServer.AdminAccountID()).Msg("initialize: already initialized")
+		adminServer.warnWithoutSuperAdministrator()
 	} else {
 		adminServer.Logger.Info("initializing: first run.... initializing admin server")
 		operator, err := adminServer.st.NewOperator(user.OperatorConfig{
@@ -1059,10 +1060,37 @@ const maxRequestBodySize = 10 * 1024 * 1024 // 10MB
 // forbidden is the JSON body returned for 403 responses.
 const forbidden = `{"result":"error", "message": "forbidden"}`
 
-// isSuperAdmin reports whether the authenticated caller belongs to the ADMIN
-// account, which is how the platform designates super admins.
+// superAdministrator is the one rule for who is a super administrator: a
+// user of the ADMIN account with the administrator role. The other users of
+// that account have the rights their roles give them in it and no more, as
+// in any account. client.Auth.IsSuperAdmin is the same rule for a request.
+func (adminServer *AdminServer) superAdministrator(accountID string, u *user.User) bool {
+	admin := adminServer.AdminAccountID()
+	return u != nil && u.Email != "" && admin != "" && accountID == admin && user.HasRole(u.Roles, user.RoleAdministrator)
+}
+
+// warnWithoutSuperAdministrator logs an error when no user of the ADMIN
+// account has the administrator role: nobody can manage the installation
+// then. It changes nothing, since who should have the role is a person's
+// decision.
+func (adminServer *AdminServer) warnWithoutSuperAdministrator() {
+	users, err := adminServer.st.GetUsers(adminServer.AdminAccountID())
+	if err != nil {
+		adminServer.Logger.ErrorE().Err(err).Msg("initialize: the admin account's users could not be read")
+		return
+	}
+	for i := range *users {
+		if adminServer.superAdministrator(adminServer.AdminAccountID(), &(*users)[i]) {
+			return
+		}
+	}
+	adminServer.Logger.ErrorE().Int("users", len(*users)).Msg("initialize: no user of the admin account has the administrator role, so nobody is a super administrator")
+}
+
+// isSuperAdmin reports whether the authenticated caller is a super
+// administrator (superAdministrator).
 func (adminServer *AdminServer) isSuperAdmin(r *http.Request) bool {
-	return AccountIDFromContext(r.Context()) == adminServer.AdminAccountID()
+	return adminServer.callerOf(r).Super
 }
 
 // resolveTargetAccountID returns the account ID a handler should operate on.
@@ -1073,7 +1101,7 @@ func (adminServer *AdminServer) isSuperAdmin(r *http.Request) bool {
 // to the caller's own account.
 func (adminServer *AdminServer) resolveTargetAccountID(r *http.Request, requestedAccountID string) string {
 	callerAccountID := AccountIDFromContext(r.Context())
-	if callerAccountID == adminServer.AdminAccountID() && requestedAccountID != "" {
+	if requestedAccountID != "" && adminServer.isSuperAdmin(r) {
 		return requestedAccountID
 	}
 	return callerAccountID
@@ -1527,7 +1555,7 @@ func (adminServer *AdminServer) GetUsers(w http.ResponseWriter, r *http.Request)
 	accountID := AccountIDFromContext(r.Context())
 
 	// Super admins can query users for any account
-	if accountID == adminServer.AdminAccountID() {
+	if adminServer.isSuperAdmin(r) {
 		if queryAccountID := r.URL.Query().Get("account_id"); queryAccountID != "" {
 			accountID = queryAccountID
 		}
@@ -1815,7 +1843,7 @@ func (adminServer *AdminServer) GetUser(w http.ResponseWriter, r *http.Request) 
 	accountID := AccountIDFromContext(r.Context())
 
 	// Super admins can query users for any account
-	if accountID == adminServer.AdminAccountID() {
+	if adminServer.isSuperAdmin(r) {
 		if queryAccountID := r.URL.Query().Get("account_id"); queryAccountID != "" {
 			accountID = queryAccountID
 		} else if idx := strings.Index(userID, ":"); idx > 0 {
@@ -2253,7 +2281,7 @@ func (adminServer *AdminServer) GetActivities(w http.ResponseWriter, r *http.Req
 	accountID := AccountIDFromContext(r.Context())
 
 	// Super admins can query activities for any account
-	if accountID == adminServer.AdminAccountID() {
+	if adminServer.isSuperAdmin(r) {
 		if queryAccountID := r.URL.Query().Get("account_id"); queryAccountID != "" {
 			accountID = queryAccountID
 		}
@@ -3573,7 +3601,7 @@ func (adminServer *AdminServer) issueSession(u *user.User, r *http.Request, isNe
 		Activity:         activity,
 		ServiceEndpoints: serviceEndpoints,
 		IsNewUser:        isNew,
-		IsSuperAdmin:     u.AccountID == adminServer.AdminAccountID(),
+		IsSuperAdmin:     adminServer.superAdministrator(u.AccountID, u),
 		InviteToken:      inviteToken,
 	}, nil
 }

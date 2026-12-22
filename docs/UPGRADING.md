@@ -18,6 +18,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.53.0](#v0530)
 - [v0.52.0](#v0520)
 - [v0.51.0](#v0510)
 - [v0.41.0](#v0410)
@@ -27,6 +28,41 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.53.0
+
+A super administrator is now a user of the ADMIN account **with the
+administrator role**. Until v0.52.0 every user of that account was one,
+whatever its role: a person whose identity provider group maps to `user`
+or `viewer` there could manage the whole installation. Those users now
+have what their role gives them in that account, as in any other.
+
+Before you upgrade, look at the ADMIN account's users: those who should
+manage the installation need the administrator role. The first
+administrator has it. A start that finds none logs `no user of the admin
+account has the administrator role`; nothing is changed by itself.
+
+What a product should look at:
+
+- `RequireSuperAdmin`, `RequireRole` and `RequireAdmin` answer 403 to the
+  ADMIN account's users without the role. The signatures are the same.
+- A service that compares the caller's account with the ADMIN account
+  itself, to take `?account_id=` for example, has the old rule still: use
+  the new `Auth.IsSuperAdmin(r, adminAccountID)`.
+- `is_super_admin` of a sign-in follows the rule. A console keeps the flag
+  of a session made before the upgrade until the next sign-in; the server
+  refuses the requests either way.
+- Without `TelegramOptions.MayLink`, only super administrators link the
+  bot; a link of another user of the ADMIN account stops being answered.
+- The NATS JWT of a user without the administrator role is denied to
+  subscribe to `api.>` (`user.UserSubscribeDeny`), where requests carry
+  the bearer of others. A program that serves an API over NATS uses a
+  service or an agent, not a user.
+
+```sh
+go get github.com/bboxsys/platform@v0.53.0
+npm install @bboxsys/ui@0.53.0
+```
 
 ## v0.52.0
 

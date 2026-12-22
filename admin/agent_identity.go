@@ -194,8 +194,8 @@ type idCaller struct {
 	// ID is a user's store id, else the public key.
 	ID   string
 	Name string
-	// Admin is a user with the administrator role in Account; Super a
-	// user of the ADMIN account. Agents and services are neither,
+	// Admin is a user with the administrator role in Account; Super is
+	// one whose Account is the ADMIN account. Agents and services are neither,
 	// whatever their roles.
 	Admin bool
 	Super bool
@@ -222,7 +222,7 @@ func (adminServer *AdminServer) callerOf(r *http.Request) idCaller {
 		}
 		c.Name = UserDisplayName(u)
 		c.Admin = user.HasRole(u.Roles, user.RoleAdministrator)
-		c.Super = account == adminServer.AdminAccountID()
+		c.Super = adminServer.superAdministrator(account, u)
 		return c
 	}
 	if a, err := adminServer.st.GetAgentByPublicKey(account, pk); err == nil {

@@ -580,7 +580,7 @@ func (adminServer *AdminServer) Nodes() ([]Node, error) {
 	return out, nil
 }
 
-// nodesCaller lets a super administrator (a user of the admin account)
+// nodesCaller lets a super administrator (superAdministrator)
 // through to an enabled hub, and answers every other request itself.
 func (adminServer *AdminServer) nodesCaller(w http.ResponseWriter, r *http.Request) (idCaller, *nodeHub, bool) {
 	c := adminServer.callerOf(r)

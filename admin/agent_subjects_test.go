@@ -132,3 +132,56 @@ func TestUserJWTPublishesNoLogOrUsage(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, claims.Permissions.Pub.Deny)
 }
+
+// TestAPlainUserCollectsNoBearer: a request over natsapi carries its caller's
+// bearer, so a user without the administrator role receives none, neither on
+// api.> nor through a wildcard over everything; its own calls still go out.
+func TestAPlainUserCollectsNoBearer(t *testing.T) {
+	f := newVaultFixture(t)
+	hub := startOperatorHub(t, f.as)
+	kp, err := f.as.Store().GetAccountKeyPair(f.adminAccount)
+	require.NoError(t, err)
+	connect := func(email string, roles ...string) *nats.Conn {
+		t.Helper()
+		made := makeTokenTestUser(t, f.as, f.adminAccount, email, roles)
+		u, err := f.as.Store().GetUserByPublicKey(f.adminAccount, made.user.PublicKey)
+		require.NoError(t, err)
+		token, err := u.MintToken(kp, time.Hour)
+		require.NoError(t, err)
+		nc, err := nats.Connect(hub.ClientURL(), nats.UserJWTAndSeed(token, u.Seed), nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}))
+		require.NoError(t, err)
+		t.Cleanup(nc.Close)
+		return nc
+	}
+	member := connect("listener@example.com", user.RoleUser)
+	admin := connect("admin2@example.com", user.RoleAdministrator)
+	listen := func(nc *nats.Conn, subject string) *nats.Subscription {
+		t.Helper()
+		sub, err := nc.SubscribeSync(subject)
+		require.NoError(t, err)
+		require.NoError(t, nc.Flush())
+		return sub
+	}
+	narrow, wide, control := listen(member, "api.>"), listen(member, ">"), listen(admin, "api.>")
+
+	request := func(from *nats.Conn) {
+		t.Helper()
+		m := nats.NewMsg("api.admin_service.GET.accounts")
+		m.Header.Set("Authorization", "Bearer made-up")
+		require.NoError(t, from.PublishMsg(m))
+		require.NoError(t, from.Publish("other.subject", nil))
+		require.NoError(t, from.Flush())
+	}
+	request(admin)
+	_, err = control.NextMsg(5 * time.Second)
+	require.NoError(t, err, "the request was sent")
+	got, err := wide.NextMsg(5 * time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, "other.subject", got.Subject, "the wildcard hears everything but the request before it")
+	_, err = narrow.NextMsg(300 * time.Millisecond)
+	assert.Error(t, err)
+
+	request(member)
+	_, err = control.NextMsg(5 * time.Second)
+	assert.NoError(t, err, "a member's own call goes out")
+}

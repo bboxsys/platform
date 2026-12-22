@@ -35,7 +35,8 @@ var routeVar = regexp.MustCompile(`\{([^}:]+)(:[^}]+)?\}`)
 // TestWrappedRoutesRefuseAgentsAndServices walks the admin's router and sends
 // every route behind RequireSuperAdmin or RequireAdmin an agent's and a
 // service's bearer, of the admin account and of a tenant, with the
-// administrator role: each must answer 403. A route is taken as wrapped when
+// administrator role, and the bearers of users of the admin account without
+// that role: each must answer 403. A route is taken as wrapped when
 // it answers 401 without a bearer and 403 to a tenant's member (role user),
 // which both wrappers refuse; the bearer-only list is left to its handlers.
 func TestWrappedRoutesRefuseAgentsAndServices(t *testing.T) {
@@ -71,6 +72,14 @@ func TestWrappedRoutesRefuseAgentsAndServices(t *testing.T) {
 			caller{"service of " + account[:6], account, bearer(account, svc.UserBase)},
 		)
 	}
+	// The ADMIN account's other users are no administrators: what a tenant's
+	// member may not do, they may not either.
+	for _, role := range []string{user.RoleUser, user.RoleViewer} {
+		u := makeTokenTestUser(t, as, admin, role+"@admin-walk.example.com", []string{role})
+		callers = append(callers, caller{role + " of the admin account", admin, u.bearer})
+	}
+	none := makeTokenTestUser(t, as, admin, "none@admin-walk.example.com", nil)
+	callers = append(callers, caller{"user without a role of the admin account", admin, none.bearer})
 
 	send := func(method, path, account, token string) int {
 		r := httptest.NewRequest(method, path, strings.NewReader("{}"))

@@ -89,6 +89,7 @@ Authorization credential (Bearer: token subject; Basic with
 func (auth *Auth) Basic(h http.HandlerFunc) http.HandlerFunc
 func (auth *Auth) Bearer(h http.HandlerFunc) http.HandlerFunc
 func (auth *Auth) BasicOrBearer(h http.HandlerFunc) http.HandlerFunc
+func (auth *Auth) IsSuperAdmin(r *http.Request, adminAccountID string) bool  // after Bearer
 func (auth *Auth) RequireSuperAdmin(adminAccountID string, h http.HandlerFunc) http.HandlerFunc
 func (auth *Auth) RequireRole(adminAccountID, role string, h http.HandlerFunc) http.HandlerFunc
 func (auth *Auth) RequireAdmin(adminAccountID string, h http.HandlerFunc) http.HandlerFunc  // == RequireRole(..., user.RoleAdministrator, ...)
@@ -101,14 +102,14 @@ func (auth *Auth) IsPublicKeyTrusted(publicKey string) bool
   `user.ValidateUserToken(credential, publicKey)`; on success overwrites
   the context userID with `claims.Subject`.
 - `RequireSuperAdmin`/`RequireRole`/`RequireAdmin`: a user on record only
-  (`GetUserByPublicKey`, Email set). The ADMIN account's users pass all
-  three; otherwise `user.HasRole` in the user's own account decides.
-  Agents and services: 403. No store: 403 for everyone. So every user of
-  the ADMIN account is a super administrator whatever its roles: a
-  `viewer` there mints service credentials, generates agent
-  configurations and creates administrators like anyone else of that
-  account. Put only administrators in the ADMIN account; a read-only
-  user belongs in a tenant account.
+  (`GetUserByPublicKey`, Email set). A super administrator is a user of
+  the ADMIN account with the administrator role, and passes all three;
+  otherwise `user.HasRole` in the user's own account decides, the ADMIN
+  account's other users included. The role is the record's at the
+  request, never the token's. Agents and services: 403. No store: 403 for
+  everyone. A service that lets the ADMIN account name another tenant
+  (`?account_id=`) asks `IsSuperAdmin` and never compares the account
+  alone.
 - Basic paths: a per-address bucket (10, 10 a minute, 429 with
   Retry-After) before any password check; 5 failures within 15 min lock
   password sign-in for 15 min (403 `{"error":"account locked"}` with
@@ -332,8 +333,9 @@ adminServer.Close()
 
 First boot creates operator, the ADMIN account, the default admin user
 (role `administrator`), and the SYS account, persisting
-`InitializerData{OperatorID, AdminAccountID}`. Super-admin == membership
-in the ADMIN account.
+`InitializerData{OperatorID, AdminAccountID}`. Super admin == a user of the
+ADMIN account with the administrator role. A start that finds none logs an
+error.
 
 Every account the admin issues carries JetStream limits,
 `user.JetStreamLimits()`, except SYS, where NATS refuses JetStream
@@ -798,7 +800,7 @@ TTL, newest first). Writes serialize on `AdminServer.vaultMu`.
 | `GET /api/v1/agents/me/secrets` | any identity on record | `[{name, version}]`; not audited |
 
 "Account administrators" are users with the administrator role in the
-account; super administrators (users of the ADMIN account) act on any
+account; super administrators (administrators of the ADMIN account) act on any
 account with `?account_id=`, which account administrators cannot use.
 Agents and services never manage, whatever their roles, and a person
 never reads a value. An earlier version stays readable for the overlap
@@ -1852,6 +1854,10 @@ through `micro.AddService`, and only to an inbox (`ValidInbox`), like every
 other reply. A discovery request with any other reply is dropped with the
 request line's `reason=reply`. The controller keeps the JetStream API
 strict (nats-server's default; `controller/jetstream_test.go` checks it).
+
+**Who may listen.** A request on `api.>` carries its caller's bearer. The
+JWT of a user without the administrator role is denied to subscribe there
+(`user.UserSubscribeDeny`); it still calls the API.
 
 **Scoping a caller.** A JWT with a publish allow list is limited to those
 subjects by the controller itself, before any handler runs.

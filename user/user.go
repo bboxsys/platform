@@ -193,12 +193,17 @@ func (userBase *UserBase) MintToken(signingKeyPair nkeys.KeyPair, ttl time.Durat
 
 // MintUserToken is MintToken for a user: the JWT carries
 // UserSessionPermissions, so a user without a publish allow list still
-// publishes on no log or AI usage subject.
+// publishes on no log or AI usage subject, and one without the administrator
+// role hears no API request of others (UserSubscribeDeny).
 func (userBase *UserBase) MintUserToken(signingKeyPair nkeys.KeyPair, ttl time.Duration) (string, error) {
 	if ttl <= 0 {
 		return "", errors.New("user: a minted token needs a lifetime")
 	}
-	return userBase.IssueToken(signingKeyPair, UserSessionPermissions(userBase.Permissions), time.Now().Add(ttl))
+	permissions := UserSessionPermissions(userBase.Permissions)
+	if !HasRole(userBase.Roles, RoleAdministrator) {
+		permissions.SubscribeDeny = appendMissing(permissions.SubscribeDeny, UserSubscribeDeny()...)
+	}
+	return userBase.IssueToken(signingKeyPair, permissions, time.Now().Add(ttl))
 }
 
 // MintToken of a User is MintUserToken.

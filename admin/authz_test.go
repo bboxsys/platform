@@ -17,7 +17,9 @@ import (
 // real ID middleware, exactly as it would be for a live request. The
 // X-Blackbox-AccountID header is how the ID middleware learns the caller's
 // account, so setting it here reproduces an authenticated caller in that
-// account without minting a full bearer token.
+// account without minting a full bearer token. In the ADMIN account the caller
+// is the first administrator, since the account alone makes nobody a super
+// administrator.
 func requestWithAccount(t *testing.T, adminServer *AdminServer, method, target, accountID string, body []byte, vars map[string]string) *http.Request {
 	t.Helper()
 	var r *http.Request
@@ -27,6 +29,11 @@ func requestWithAccount(t *testing.T, adminServer *AdminServer, method, target, 
 		r = httptest.NewRequest(method, target, nil)
 	}
 	r.Header.Set("X-Blackbox-AccountID", accountID)
+	if accountID == adminServer.AdminAccountID() {
+		u, _, err := adminServer.Store().GetUserByEmail(testAdminEmail)
+		require.NoError(t, err)
+		r.Header.Set("X-Blackbox-UserID", u.PublicKey)
+	}
 	if vars != nil {
 		r = mux.SetURLVars(r, vars)
 	}

@@ -133,8 +133,11 @@ func TestAgentAndServiceTokensFailRoleGates(t *testing.T) {
 	assert.Equal(t, http.StatusOK, gate(t, adminServer, tenant, tenantAdmin.bearer, requireAdmin(adminServer)))
 	assert.Equal(t, http.StatusForbidden, gate(t, adminServer, tenant, tenantAdmin.bearer, requireSuperAdmin(adminServer)))
 	assert.Equal(t, http.StatusForbidden, gate(t, adminServer, tenant, member.bearer, requireAdmin(adminServer)))
-	assert.Equal(t, http.StatusOK, gate(t, adminServer, admin, viewer.bearer, requireAdmin(adminServer)))
-	assert.Equal(t, http.StatusOK, gate(t, adminServer, admin, viewer.bearer, requireSuperAdmin(adminServer)))
+	superUser := makeTokenTestUser(t, adminServer, admin, "super@admin.example.com", []string{user.RoleAdministrator})
+	assert.Equal(t, http.StatusOK, gate(t, adminServer, admin, superUser.bearer, requireAdmin(adminServer)))
+	assert.Equal(t, http.StatusOK, gate(t, adminServer, admin, superUser.bearer, requireSuperAdmin(adminServer)))
+	assert.Equal(t, http.StatusForbidden, gate(t, adminServer, admin, viewer.bearer, requireAdmin(adminServer)))
+	assert.Equal(t, http.StatusForbidden, gate(t, adminServer, admin, viewer.bearer, requireSuperAdmin(adminServer)))
 
 	// An untrusted-account or garbage token is still refused outright.
 	assert.Equal(t, http.StatusUnauthorized, gate(t, adminServer, tenant, "not-a-jwt", requireAdmin(adminServer)))

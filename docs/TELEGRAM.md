@@ -75,7 +75,7 @@ ways unique. The admin keeps them in its store; a host enables them.
 ```go
 adminServer.EnableTelegram(admin.TelegramOptions{
     // MayLink decides who may make a link code; nil is super
-    // administrators (users of the admin account) only.
+    // administrators (administrators of the admin account) only.
     MayLink func(u *user.User) bool,
 }) error
 adminServer.SetTelegramBot(username string)   // shown to the console once getMe answered

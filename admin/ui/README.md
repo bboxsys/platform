@@ -53,5 +53,5 @@ src/
 
 Auth model: bearer tokens are NATS user JWTs from `/api/v1/login`; every
 request also carries `X-Blackbox-AccountID`. `is_super_admin` means the user
-is in the ADMIN account; tenant administrators are confined to their own
+is an administrator of the ADMIN account; tenant administrators are confined to their own
 account by the router guard and by the server.

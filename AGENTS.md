@@ -22,9 +22,11 @@ wiring a new service or changing any exported surface.
   with `GetUserByPublicKey(accountID, publicKey)`.
 - `RequireSuperAdmin`, `RequireRole` and `RequireAdmin` let through users
   on record only, meaning a record found with `GetUserByPublicKey` that
-  has an e-mail address. `RequireSuperAdmin` takes any user of the ADMIN
-  account; the other two take a user of the ADMIN account or a user with
-  the role in its own account. Agents and services never pass, whatever
+  has an e-mail address. `RequireSuperAdmin` takes a user of the ADMIN
+  account with the administrator role (`Auth.IsSuperAdmin`,
+  `AdminServer.superAdministrator`: the one rule, never the account
+  alone); the other two take a super administrator or a user with the
+  role in its own account. Agents and services never pass, whatever
   their roles or account; their bearer-only routes (`agents/me/*`,
   `agents/renew`, `secrets/{name}/value`, own `apitokens`, `roles`) use
   `Bearer`. The wrappers need an `IdentityStore` (AuthConfig.Store, or

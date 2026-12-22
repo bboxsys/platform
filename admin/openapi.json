@@ -859,7 +859,8 @@
             }
           },
           "is_super_admin": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "The user is an administrator of the ADMIN account"
           },
           "is_new_user": {
             "type": "boolean",
@@ -3228,7 +3229,7 @@
           "Accounts"
         ],
         "summary": "List NATS operators",
-        "description": "Super admin only (ADMIN account). Streamed array; always 200 once streaming starts.",
+        "description": "Super admin only (an administrator of the ADMIN account). Streamed array; always 200 once streaming starts.",
         "security": [
           {
             "bearerAuth": []
@@ -3269,7 +3270,7 @@
           "Accounts"
         ],
         "summary": "List accounts",
-        "description": "Super admin only (ADMIN account). Ordered by name. Without limit or offset the complete collection is returned; with either, one page (Page).",
+        "description": "Super admin only (an administrator of the ADMIN account). Ordered by name. Without limit or offset the complete collection is returned; with either, one page (Page).",
         "security": [
           {
             "bearerAuth": []
@@ -3336,7 +3337,7 @@
           "Accounts"
         ],
         "summary": "Create an account",
-        "description": "Super admin only (ADMIN account).",
+        "description": "Super admin only (an administrator of the ADMIN account).",
         "security": [
           {
             "bearerAuth": []
@@ -3428,7 +3429,7 @@
           "Accounts"
         ],
         "summary": "Per-account user statistics",
-        "description": "Super admin only (ADMIN account). Map keyed by account ID.",
+        "description": "Super admin only (an administrator of the ADMIN account). Map keyed by account ID.",
         "security": [
           {
             "bearerAuth": []
@@ -3473,7 +3474,7 @@
           "Accounts"
         ],
         "summary": "Get an account by name",
-        "description": "Super admin only (ADMIN account). Returns a zero-valued account when the name is unknown.",
+        "description": "Super admin only (an administrator of the ADMIN account). Returns a zero-valued account when the name is unknown.",
         "security": [
           {
             "bearerAuth": []
@@ -3523,7 +3524,7 @@
           "Accounts"
         ],
         "summary": "Delete an account",
-        "description": "Super admin only (ADMIN account). Deletes the account with everything scoped to it, its users' e-mail and OAuth index entries and its invitations; its tokens are refused at once and every JWT it signed is revoked on NATS. The system, admin and nodes accounts answer 409. An ID that names no account answers 404 and deletes nothing. The X-Blackbox-AccountID header still carries the caller's own account.",
+        "description": "Super admin only (an administrator of the ADMIN account). Deletes the account with everything scoped to it, its users' e-mail and OAuth index entries and its invitations; its tokens are refused at once and every JWT it signed is revoked on NATS. The system, admin and nodes accounts answer 409. An ID that names no account answers 404 and deletes nothing. The X-Blackbox-AccountID header still carries the caller's own account.",
         "security": [
           {
             "bearerAuth": []
@@ -4512,7 +4513,7 @@
           "Services"
         ],
         "summary": "Create a service identity",
-        "description": "Super admin only (ADMIN account).",
+        "description": "Super admin only (an administrator of the ADMIN account).",
         "security": [
           {
             "bearerAuth": []
@@ -4563,7 +4564,7 @@
           "Services"
         ],
         "summary": "Delete a service identity",
-        "description": "Super admin only (ADMIN account). The service's tokens are refused from the next request, and its key is written into the account's NATS revocations.",
+        "description": "Super admin only (an administrator of the ADMIN account). The service's tokens are refused from the next request, and its key is written into the account's NATS revocations.",
         "security": [
           {
             "bearerAuth": []
@@ -4673,7 +4674,7 @@
           "Agents"
         ],
         "summary": "Register an agent",
-        "description": "Super admin only (ADMIN account). The agent is named name (a free DNS label) or, without one, a free name made from its hostname or host id.",
+        "description": "Super admin only (an administrator of the ADMIN account). The agent is named name (a free DNS label) or, without one, a free name made from its hostname or host id.",
         "security": [
           {
             "bearerAuth": []
@@ -4744,7 +4745,7 @@
           "Agents"
         ],
         "summary": "Delete an agent",
-        "description": "Super admin only (ADMIN account). Deletes the agent, its secret grants and its pairing tokens. A managed agent answers 409. The agent's tokens are refused from the next request, and its key is written into the account's NATS revocations.",
+        "description": "Super admin only (an administrator of the ADMIN account). Deletes the agent, its secret grants and its pairing tokens. A managed agent answers 409. The agent's tokens are refused from the next request, and its key is written into the account's NATS revocations.",
         "security": [
           {
             "bearerAuth": []
@@ -4797,7 +4798,7 @@
           "Agents"
         ],
         "summary": "Generate a full agent configuration",
-        "description": "Super admin only (ADMIN account). NATS credentials plus TLS material for installing on a host. The JWT is minted at the call and expires after the agent kind's lifetime (jwt_expires_at); the agent renews it.",
+        "description": "Super admin only (an administrator of the ADMIN account). NATS credentials plus TLS material for installing on a host. The JWT is minted at the call and expires after the agent kind's lifetime (jwt_expires_at); the agent renews it.",
         "security": [
           {
             "bearerAuth": []
@@ -4858,7 +4859,7 @@
           "Accounts"
         ],
         "summary": "Name stored identities",
-        "description": "Super admin only (ADMIN account). The kind and display name of each identity, for showing a name where a store keeps a user's store id ({accountID}:{email}) or the NATS public key of a user, an agent or a service; identities of every account are answered. 1 to 500 id parameters; duplicates are answered once, in the order of first appearance. An id with ':' is a user's store id, looked up in that account; anything else is a public key, looked up in every account. A malformed id or one found nowhere is kind unknown with no name. The ids are not written to the access log.",
+        "description": "Super admin only (an administrator of the ADMIN account). The kind and display name of each identity, for showing a name where a store keeps a user's store id ({accountID}:{email}) or the NATS public key of a user, an agent or a service; identities of every account are answered. 1 to 500 id parameters; duplicates are answered once, in the order of first appearance. An id with ':' is a user's store id, looked up in that account; anything else is a public key, looked up in every account. A malformed id or one found nowhere is kind unknown with no name. The ids are not written to the access log.",
         "security": [
           {
             "bearerAuth": []
@@ -4918,7 +4919,7 @@
           "ServiceEndpoints"
         ],
         "summary": "List registered service endpoints",
-        "description": "Super admin only (ADMIN account). Ordered by kind. Without limit or offset the complete collection is returned; with either, one page (Page). The complete form is the map keyed by kind; the page form lists the endpoints.",
+        "description": "Super admin only (an administrator of the ADMIN account). Ordered by kind. Without limit or offset the complete collection is returned; with either, one page (Page). The complete form is the map keyed by kind; the page form lists the endpoints.",
         "security": [
           {
             "bearerAuth": []
@@ -4985,7 +4986,7 @@
           "ServiceEndpoints"
         ],
         "summary": "Register a service endpoint",
-        "description": "Super admin only (ADMIN account).",
+        "description": "Super admin only (an administrator of the ADMIN account).",
         "security": [
           {
             "bearerAuth": []
@@ -5036,7 +5037,7 @@
           "ServiceEndpoints"
         ],
         "summary": "List endpoints of one kind",
-        "description": "Super admin only (ADMIN account). Streamed array.",
+        "description": "Super admin only (an administrator of the ADMIN account). Streamed array.",
         "security": [
           {
             "bearerAuth": []
@@ -5086,7 +5087,7 @@
           "ServiceEndpoints"
         ],
         "summary": "Delete a service endpoint",
-        "description": "Super admin only (ADMIN account). Known quirk: the handler reads a `kind` variable that this route does not define, so the delete targets an empty key. Prefer re-registering endpoints.",
+        "description": "Super admin only (an administrator of the ADMIN account). Known quirk: the handler reads a `kind` variable that this route does not define, so the delete targets an empty key. Prefer re-registering endpoints.",
         "security": [
           {
             "bearerAuth": []
@@ -5129,7 +5130,7 @@
           "Services"
         ],
         "summary": "Mint NATS credentials for a service",
-        "description": "Super admin only (ADMIN account). Get-or-create on the account by name, then a per-service NATS user under it. The JWT is minted at the call and expires after 24 hours (expires); nothing stores it. TLS fields are always null.",
+        "description": "Super admin only (an administrator of the ADMIN account). Get-or-create on the account by name, then a per-service NATS user under it. The JWT is minted at the call and expires after 24 hours (expires); nothing stores it. TLS fields are always null.",
         "security": [
           {
             "bearerAuth": []
@@ -5189,7 +5190,7 @@
           "PKI"
         ],
         "summary": "PKI status",
-        "description": "Super admin only (ADMIN account).",
+        "description": "Super admin only (an administrator of the ADMIN account).",
         "security": [
           {
             "bearerAuth": []
@@ -5227,7 +5228,7 @@
           "PKI"
         ],
         "summary": "List certificates",
-        "description": "Super admin only (ADMIN account). Ordered by configured certificates first, then agents. Without limit or offset the complete collection is returned; with either, one page (Page).",
+        "description": "Super admin only (an administrator of the ADMIN account). Ordered by configured certificates first, then agents. Without limit or offset the complete collection is returned; with either, one page (Page).",
         "security": [
           {
             "bearerAuth": []
@@ -5296,7 +5297,7 @@
           "PKI"
         ],
         "summary": "PKI settings",
-        "description": "Super admin only (ADMIN account). Currently always zero-valued.",
+        "description": "Super admin only (an administrator of the ADMIN account). Currently always zero-valued.",
         "security": [
           {
             "bearerAuth": []
@@ -5334,7 +5335,7 @@
           "Proxy"
         ],
         "summary": "Get the TCP proxy configuration",
-        "description": "Super admin only (ADMIN account).",
+        "description": "Super admin only (an administrator of the ADMIN account).",
         "security": [
           {
             "bearerAuth": []
@@ -5370,7 +5371,7 @@
           "Proxy"
         ],
         "summary": "Store the TCP proxy configuration",
-        "description": "Super admin only (ADMIN account).",
+        "description": "Super admin only (an administrator of the ADMIN account).",
         "security": [
           {
             "bearerAuth": []
@@ -5422,7 +5423,7 @@
           "Proxy"
         ],
         "summary": "Update the TCP proxy configuration",
-        "description": "Super admin only (ADMIN account).",
+        "description": "Super admin only (an administrator of the ADMIN account).",
         "security": [
           {
             "bearerAuth": []
@@ -5476,7 +5477,7 @@
           "Proxy"
         ],
         "summary": "Proxy status",
-        "description": "Super admin only (ADMIN account). backends is always empty today; running mirrors config.enabled.",
+        "description": "Super admin only (an administrator of the ADMIN account). backends is always empty today; running mirrors config.enabled.",
         "security": [
           {
             "bearerAuth": []
@@ -6109,7 +6110,7 @@
           "Logs"
         ],
         "summary": "Query centralized logs",
-        "description": "Super admin only (ADMIN account). Returns the newest entries first unless sort=asc. Page with limit and offset, or narrow by time with since and until; the count route gives the total for the same filters.",
+        "description": "Super admin only (an administrator of the ADMIN account). Returns the newest entries first unless sort=asc. Page with limit and offset, or narrow by time with since and until; the count route gives the total for the same filters.",
         "security": [
           {
             "bearerAuth": []
@@ -6262,7 +6263,7 @@
           "Logs"
         ],
         "summary": "Count matching logs",
-        "description": "Super admin only (ADMIN account). Counts every entry the same filters select on the logs route, ignoring paging.",
+        "description": "Super admin only (an administrator of the ADMIN account). Counts every entry the same filters select on the logs route, ignoring paging.",
         "security": [
           {
             "bearerAuth": []
@@ -6377,7 +6378,7 @@
           "Logs"
         ],
         "summary": "Count logs grouped by one field",
-        "description": "Super admin only (ADMIN account). Counts the entries the same filters select on the logs route, grouped by one field, largest group first. One call answers which messages, services, levels, hosts, or components are most common; use it for rankings instead of counting each value separately.",
+        "description": "Super admin only (an administrator of the ADMIN account). Counts the entries the same filters select on the logs route, grouped by one field, largest group first. One call answers which messages, services, levels, hosts, or components are most common; use it for rankings instead of counting each value separately.",
         "security": [
           {
             "bearerAuth": []
@@ -6533,7 +6534,7 @@
           "Logs"
         ],
         "summary": "Get the global log level",
-        "description": "Super admin only (ADMIN account).",
+        "description": "Super admin only (an administrator of the ADMIN account).",
         "security": [
           {
             "bearerAuth": []
@@ -6574,7 +6575,7 @@
           "Logs"
         ],
         "summary": "Set the global log level",
-        "description": "Super admin only (ADMIN account).",
+        "description": "Super admin only (an administrator of the ADMIN account).",
         "security": [
           {
             "bearerAuth": []
@@ -6645,7 +6646,7 @@
           "Logs"
         ],
         "summary": "Get log retention",
-        "description": "Super admin only (ADMIN account).",
+        "description": "Super admin only (an administrator of the ADMIN account).",
         "security": [
           {
             "bearerAuth": []
@@ -6689,7 +6690,7 @@
           "Logs"
         ],
         "summary": "Set log retention",
-        "description": "Super admin only (ADMIN account).",
+        "description": "Super admin only (an administrator of the ADMIN account).",
         "security": [
           {
             "bearerAuth": []
@@ -6757,7 +6758,7 @@
           "Metrics"
         ],
         "summary": "Latest store metrics snapshot",
-        "description": "Super admin only (ADMIN account). Latest entry per service and store.",
+        "description": "Super admin only (an administrator of the ADMIN account). Latest entry per service and store.",
         "security": [
           {
             "bearerAuth": []
@@ -6804,7 +6805,7 @@
           "Metrics"
         ],
         "summary": "Store metrics history",
-        "description": "Super admin only (ADMIN account).",
+        "description": "Super admin only (an administrator of the ADMIN account).",
         "security": [
           {
             "bearerAuth": []
@@ -6900,7 +6901,7 @@
           "Metrics"
         ],
         "summary": "Count store metrics history",
-        "description": "Super admin only (ADMIN account).",
+        "description": "Super admin only (an administrator of the ADMIN account).",
         "security": [
           {
             "bearerAuth": []
@@ -6962,7 +6963,7 @@
           "Monitoring"
         ],
         "summary": "NATS connection info (connz)",
-        "description": "Super admin only (ADMIN account). Proxied verbatim from the NATS monitoring endpoint with subs=1; upstream status is echoed.",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied verbatim from the NATS monitoring endpoint with subs=1; upstream status is echoed.",
         "security": [
           {
             "bearerAuth": []
@@ -7006,7 +7007,7 @@
           "Monitoring"
         ],
         "summary": "NATS server info (varz)",
-        "description": "Super admin only (ADMIN account). Proxied verbatim from the NATS monitoring endpoint.",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied verbatim from the NATS monitoring endpoint.",
         "security": [
           {
             "bearerAuth": []
@@ -7050,7 +7051,7 @@
           "Monitoring"
         ],
         "summary": "Job queue: every job with its latest status",
-        "description": "Super admin only (ADMIN account). Proxied from the queue service named by the queue_service endpoint with the caller's bearer token; upstream status is echoed. Oldest job first.",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied from the queue service named by the queue_service endpoint with the caller's bearer token; upstream status is echoed. Oldest job first.",
         "security": [
           {
             "bearerAuth": []
@@ -7088,7 +7089,7 @@
           "Monitoring"
         ],
         "summary": "Job queue: one job with its latest status",
-        "description": "Super admin only (ADMIN account). Proxied from the queue service with the caller's bearer token.",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied from the queue service with the caller's bearer token.",
         "security": [
           {
             "bearerAuth": []
@@ -7894,7 +7895,7 @@
           "AI"
         ],
         "summary": "AI instances that report usage",
-        "description": "Super admin only (ADMIN account). Every AI instance ({instance}@{host}) the collectors have seen, sorted by instance then host. Online means a heartbeat or run within three heartbeat intervals.",
+        "description": "Super admin only (an administrator of the ADMIN account). Every AI instance ({instance}@{host}) the collectors have seen, sorted by instance then host. Online means a heartbeat or run within three heartbeat intervals.",
         "security": [
           {
             "bearerAuth": []
@@ -7942,7 +7943,7 @@
           "AI"
         ],
         "summary": "Collected AI runs",
-        "description": "Super admin only (ADMIN account). Run records reported by every AI instance, newest first: one page, whether another record matching the filters follows it (more), and the number matching the filters (total).",
+        "description": "Super admin only (an administrator of the ADMIN account). Run records reported by every AI instance, newest first: one page, whether another record matching the filters follows it (more), and the number matching the filters (total).",
         "security": [
           {
             "bearerAuth": []
@@ -8067,7 +8068,7 @@
           "AI"
         ],
         "summary": "AI usage totals by group",
-        "description": "Super admin only (ADMIN account). Totals of the runs since a time, grouped by one field or a comma-separated list of up to 8, each at most once: instance ({instance}@{host}), model, account (the account a record arrived from over NATS, else the run's account), day (UTC, YYYY-MM-DD), identity (the caller: user_id; a record that arrived over NATS counts apart, under {source_account}/{sender}/{user_id}, since the identity it names is its publisher's word), alias (the model gateway alias), operation (the gateway operation), provider (the provider or the gateway's upstream) or sender (the public key a record arrived under over NATS). A group's key is its values joined with | in the order asked; values maps each field asked to its value; first_at and last_at are its earliest and latest record. Days sort ascending when day is the only field, other groupings by runs descending. Totals carry the cost (usage.cost_micros) and the thinking tokens the runs reported.",
+        "description": "Super admin only (an administrator of the ADMIN account). Totals of the runs since a time, grouped by one field or a comma-separated list of up to 8, each at most once: instance ({instance}@{host}), model, account (the account a record arrived from over NATS, else the run's account), day (UTC, YYYY-MM-DD), identity (the caller: user_id; a record that arrived over NATS counts apart, under {source_account}/{sender}/{user_id}, since the identity it names is its publisher's word), alias (the model gateway alias), operation (the gateway operation), provider (the provider or the gateway's upstream) or sender (the public key a record arrived under over NATS). A group's key is its values joined with | in the order asked; values maps each field asked to its value; first_at and last_at are its earliest and latest record. Days sort ascending when day is the only field, other groupings by runs descending. Totals carry the cost (usage.cost_micros) and the thinking tokens the runs reported.",
         "security": [
           {
             "bearerAuth": []
@@ -8149,7 +8150,7 @@
           "AI"
         ],
         "summary": "Model gateway spend per client session",
-        "description": "Super admin only (ADMIN account). The model gateway's calls (instance gateway) that carry a session id (Claude Code's x-claude-code-session-id), totaled per identity and session since a time: the aliases called, the number of distinct agent ids, calls, errors, tokens and cost (usage.cost_micros), and the first and last call. Newest last call first, at most 200 sessions. Calls without a session id and assistant runs are not counted.",
+        "description": "Super admin only (an administrator of the ADMIN account). The model gateway's calls (instance gateway) that carry a session id (Claude Code's x-claude-code-session-id), totaled per identity and session since a time: the aliases called, the number of distinct agent ids, calls, errors, tokens and cost (usage.cost_micros), and the first and last call. Newest last call first, at most 200 sessions. Calls without a session id and assistant runs are not counted.",
         "security": [
           {
             "bearerAuth": []
@@ -8241,7 +8242,7 @@
           "AI"
         ],
         "summary": "Model gateway: upstreams and their state",
-        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Name, kind, base URL, credential name, whether a key is present and the kind of the last failure; never the key.",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Name, kind, base URL, credential name, whether a key is present and the kind of the last failure; never the key.",
         "security": [
           {
             "bearerAuth": []
@@ -8304,7 +8305,7 @@
           "AI"
         ],
         "summary": "Model gateway: aliases",
-        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Each alias's type, upstream, upstream model, fixed dimensions and input type, data policy, providers, prices (USD per million tokens) and fallback.",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Each alias's type, upstream, upstream model, fixed dimensions and input type, data policy, providers, prices (USD per million tokens) and fallback.",
         "security": [
           {
             "bearerAuth": []
@@ -8367,7 +8368,7 @@
           "AI"
         ],
         "summary": "Model gateway: grants",
-        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Stored grants and the host's static grants (static: true, read-only), by identity, with their budgets.",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Stored grants and the host's static grants (static: true, read-only), by identity, with their budgets.",
         "security": [
           {
             "bearerAuth": []
@@ -8429,7 +8430,7 @@
           "AI"
         ],
         "summary": "Model gateway: set an identity's grant",
-        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Records who changed it and when. A static grant answers 409; an unknown alias 400.",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Records who changed it and when. A static grant answers 409; an unknown alias 400.",
         "security": [
           {
             "bearerAuth": []
@@ -8508,7 +8509,7 @@
           "AI"
         ],
         "summary": "Model gateway: remove an identity's stored grant",
-        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. A static grant answers 409.",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. A static grant answers 409.",
         "security": [
           {
             "bearerAuth": []
@@ -8556,7 +8557,7 @@
           "AI"
         ],
         "summary": "Model gateway: the caller's gateway keys",
-        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. The keys of the caller's own identity: id, name, identity, account, created_at, expires_at and last_used_at; never a key's secret.",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. The keys of the caller's own identity: id, name, identity, account, created_at, expires_at and last_used_at; never a key's secret.",
         "security": [
           {
             "bearerAuth": []
@@ -8616,7 +8617,7 @@
           "AI"
         ],
         "summary": "Model gateway: create a gateway key",
-        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Creates a key for the caller's own identity. The answer (id, name, identity, account, created_at, expires_at, key) carries the secret once; it is not kept by the proxy and cannot be read again.",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Creates a key for the caller's own identity. The answer (id, name, identity, account, created_at, expires_at, key) carries the secret once; it is not kept by the proxy and cannot be read again.",
         "security": [
           {
             "bearerAuth": []
@@ -8678,7 +8679,7 @@
           "AI"
         ],
         "summary": "Model gateway: revoke a gateway key",
-        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Answers {id, deleted}.",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Answers {id, deleted}.",
         "security": [
           {
             "bearerAuth": []
@@ -8726,7 +8727,7 @@
           "AI"
         ],
         "summary": "Model gateway: spend against budgets",
-        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Today's and this month's spend per identity (day, month, daily_micros, monthly_micros), its budget (daily_usd, monthly_usd), where the budget comes from (budget_source: override, grant, static, default or empty), the configured budget an override replaced (configured, configured_source), the override's author and time (override) and the agent definition of a managed grant (managed_by).",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Today's and this month's spend per identity (day, month, daily_micros, monthly_micros), its budget (daily_usd, monthly_usd), where the budget comes from (budget_source: override, grant, static, default or empty), the configured budget an override replaced (configured, configured_source), the override's author and time (override) and the agent definition of a managed grant (managed_by).",
         "security": [
           {
             "bearerAuth": []
@@ -12652,7 +12653,7 @@
           "AI"
         ],
         "summary": "Model gateway: budget overrides",
-        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. The configuration's default budget (configured), the default override (default), the default in effect (effective), whether overrides apply (overrides_enabled), and every identity's override (identities), each with who set it and when.",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. The configuration's default budget (configured), the default override (default), the default in effect (effective), whether overrides apply (overrides_enabled), and every identity's override (identities), each with who set it and when.",
         "security": [
           {
             "bearerAuth": []
@@ -12690,7 +12691,7 @@
           "AI"
         ],
         "summary": "Model gateway: override the default budget",
-        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Applies at once to every caller without a budget of its own; the configuration stays the default to return to. While the gateway's budget_overrides is false, a write answers 409.",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Applies at once to every caller without a budget of its own; the configuration stays the default to return to. While the gateway's budget_overrides is false, a write answers 409.",
         "security": [
           {
             "bearerAuth": []
@@ -12746,7 +12747,7 @@
           "AI"
         ],
         "summary": "Model gateway: return the default budget to the configuration's",
-        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Answers deleted: false when no override was set. While the gateway's budget_overrides is false, a write answers 409.",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Answers deleted: false when no override was set. While the gateway's budget_overrides is false, a write answers 409.",
         "security": [
           {
             "bearerAuth": []
@@ -12784,7 +12785,7 @@
           "AI"
         ],
         "summary": "Model gateway: override an identity's budget",
-        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Wins at once over the identity's stored, managed (an agent's) or static grant budget and over the default; an override with no limit exempts the identity. While the gateway's budget_overrides is false, a write answers 409.",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Wins at once over the identity's stored, managed (an agent's) or static grant budget and over the default; an override with no limit exempts the identity. While the gateway's budget_overrides is false, a write answers 409.",
         "security": [
           {
             "bearerAuth": []
@@ -12849,7 +12850,7 @@
           "AI"
         ],
         "summary": "Model gateway: return an identity's budget to the configured one",
-        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Answers deleted: false when no override was set. While the gateway's budget_overrides is false, a write answers 409.",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. Answers deleted: false when no override was set. While the gateway's budget_overrides is false, a write answers 409.",
         "security": [
           {
             "bearerAuth": []
@@ -12896,7 +12897,7 @@
           "AI"
         ],
         "summary": "Model gateway: what of the console's upstreams and aliases does not apply",
-        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. shadowed names the console entries whose names the configuration took (kept, not applied); problem says why none applies, when the configuration and the console's entries together fail the gateway's check.",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. shadowed names the console entries whose names the configuration took (kept, not applied); problem says why none applies, when the configuration and the console's entries together fail the gateway's check.",
         "security": [
           {
             "bearerAuth": []
@@ -12935,7 +12936,7 @@
           "AI"
         ],
         "summary": "Model gateway: add or change a console upstream",
-        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. An upstream kept in the gateway's store beside the configuration's and applied at once, without a restart. A configured name answers 409; the whole configuration with the console's entries is checked (400 naming the key). api_key is passed through once and imported into the vault.",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. An upstream kept in the gateway's store beside the configuration's and applied at once, without a restart. A configured name answers 409; the whole configuration with the console's entries is checked (400 naming the key). api_key is passed through once and imported into the vault.",
         "security": [
           {
             "bearerAuth": []
@@ -13039,7 +13040,7 @@
           "AI"
         ],
         "summary": "Model gateway: delete a console upstream",
-        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. A configured upstream, or one an alias still calls, answers 409. The vault credential stays. Answers deleted: false when there was none.",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. A configured upstream, or one an alias still calls, answers 409. The vault credential stays. Answers deleted: false when there was none.",
         "security": [
           {
             "bearerAuth": []
@@ -13086,7 +13087,7 @@
           "AI"
         ],
         "summary": "Model gateway: add or change a console alias",
-        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. An alias kept in the gateway's store beside the configuration's, callable at once. A configured name answers 409; the whole configuration with the console's entries is checked (400 naming the key).",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. An alias kept in the gateway's store beside the configuration's, callable at once. A configured name answers 409; the whole configuration with the console's entries is checked (400 naming the key).",
         "security": [
           {
             "bearerAuth": []
@@ -13195,7 +13196,7 @@
           "AI"
         ],
         "summary": "Model gateway: delete a console alias",
-        "description": "Super admin only (ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. A configured alias answers 409, one another alias names as its fallback 400. Answers deleted: false when there was none.",
+        "description": "Super admin only (an administrator of the ADMIN account). Proxied to the model gateway named by the model_gateway endpoint with the caller's bearer token and account header; the gateway applies its own rule (administrators of its account) and its status is echoed, except a 401, which answers 502. A configured alias answers 409, one another alias names as its fallback 400. Answers deleted: false when there was none.",
         "security": [
           {
             "bearerAuth": []

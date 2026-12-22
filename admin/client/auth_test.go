@@ -236,12 +236,31 @@ func TestBearerTrust(t *testing.T) {
 }
 
 func TestRequireSuperAdmin(t *testing.T) {
-	accountPK, userPK, u, token := makeAccountUserToken(t, nil, 60)
+	accountPK, userPK, u, token := makeAccountUserToken(t, []string{user.RoleAdministrator}, 60)
 	store := newFakeStore()
 	store.usersByPubKey[key(accountPK, userPK)] = u
 	auth := NewAuth(AuthConfig{Logger: testLogger(), Store: store, TrustedAccounts: []string{accountPK}})
 
-	t.Run("user of the admin account allowed", func(t *testing.T) {
+	// The role that counts is the record's: the token still says
+	// administrator in each of these.
+	for name, roles := range map[string][]string{"none": nil, "user": {user.RoleUser}, "viewer": {user.RoleViewer}} {
+		t.Run("user of the admin account without the role forbidden/"+name, func(t *testing.T) {
+			demoted := *u
+			demoted.Roles = roles
+			st := newFakeStore()
+			st.usersByPubKey[key(accountPK, userPK)] = &demoted
+			a := NewAuth(AuthConfig{Logger: testLogger(), Store: st, TrustedAccounts: []string{accountPK}})
+			called := false
+			r := ctxReq(accountPK, accountPK, "")
+			r.Header.Set("authorization", "Bearer "+token)
+			rr := httptest.NewRecorder()
+			a.RequireSuperAdmin(accountPK, okHandler(&called)).ServeHTTP(rr, r)
+			assert.Equal(t, http.StatusForbidden, rr.Code)
+			assert.False(t, called)
+		})
+	}
+
+	t.Run("administrator of the admin account allowed", func(t *testing.T) {
 		called := false
 		r := ctxReq(accountPK, accountPK, "")
 		r.Header.Set("authorization", "Bearer "+token)
@@ -277,8 +296,22 @@ func TestRequireSuperAdmin(t *testing.T) {
 func TestRequireRole(t *testing.T) {
 	const adminAccountID = "ADMIN-ACCT"
 
-	t.Run("user of the admin account allowed whatever its role", func(t *testing.T) {
-		accountPK, userPK, u, token := makeAccountUserToken(t, nil, 60)
+	t.Run("user of the admin account without the role forbidden", func(t *testing.T) {
+		accountPK, userPK, u, token := makeAccountUserToken(t, []string{user.RoleUser}, 60)
+		store := newFakeStore()
+		store.usersByPubKey[key(adminAccountID, userPK)] = u
+		auth := NewAuth(AuthConfig{Logger: testLogger(), Store: store, TrustedAccounts: []string{accountPK}})
+		called := false
+		r := ctxReq(adminAccountID, accountPK, "")
+		r.Header.Set("authorization", "Bearer "+token)
+		rr := httptest.NewRecorder()
+		auth.RequireRole(adminAccountID, user.RoleAdministrator, okHandler(&called)).ServeHTTP(rr, r)
+		assert.Equal(t, http.StatusForbidden, rr.Code)
+		assert.False(t, called)
+	})
+
+	t.Run("super administrator allowed whatever the role asked for", func(t *testing.T) {
+		accountPK, userPK, u, token := makeAccountUserToken(t, []string{user.RoleAdministrator}, 60)
 		// Caller is in the ADMIN account (accountID == adminAccountID); the
 		// token is validated against the account public key.
 		store := newFakeStore()
@@ -288,7 +321,7 @@ func TestRequireRole(t *testing.T) {
 		r := ctxReq(adminAccountID, accountPK, "")
 		r.Header.Set("authorization", "Bearer "+token)
 		rr := httptest.NewRecorder()
-		auth.RequireRole(adminAccountID, user.RoleAdministrator, okHandler(&called)).ServeHTTP(rr, r)
+		auth.RequireRole(adminAccountID, user.RoleViewer, okHandler(&called)).ServeHTTP(rr, r)
 		assert.Equal(t, http.StatusOK, rr.Code)
 		assert.True(t, called)
 	})
