@@ -416,6 +416,11 @@ map publishes (it, not the proxy, decides where a SPA signs in). Both come
 from `@bboxsys/ui/vite` and work in every consumer SPA -- see
 `docs/DEVELOPER.md` section 11.
 
+## Commit checks
+
+`.githooks/pre-commit` runs gitleaks on the staged changes. Enable it once
+per clone with `git config core.hooksPath .githooks`, and do not bypass it.
+
 ## Release
 
 Apache-2.0, public module. Tag `v0.x.y` on main; the tag also publishes

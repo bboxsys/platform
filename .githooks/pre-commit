@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Pre-commit gate: no secrets in the staged changes.
+# Enable once per clone with: git config core.hooksPath .githooks
+set -uo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+    echo "pre-commit: gitleaks is required (brew install gitleaks)" >&2
+    exit 1
+fi
+if ! gitleaks git --staged --redact --no-banner --exit-code 1 . ; then
+    echo "pre-commit: gitleaks found a secret in the staged changes. Fix it; do not bypass with --no-verify." >&2
+    exit 1
+fi
