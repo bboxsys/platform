@@ -44,6 +44,7 @@ import (
 	"github.com/bboxsys/platform/controller"
 	"github.com/bboxsys/platform/logger"
 	"github.com/bboxsys/platform/messenger"
+	"github.com/bboxsys/platform/pki/servicecerts"
 	"github.com/bboxsys/platform/queue"
 	"github.com/bboxsys/platform/server"
 	"github.com/rs/zerolog"
@@ -78,7 +79,24 @@ func main() {
 		}
 	}
 
-	keyBytes, certBytes, caBytes, err := credentials(c)
+	// The certificates of this start (pki/servicecerts): the bundle of
+	// certificate authorities and, with security.issue_client_certificate,
+	// the certificate the NATS clients present.
+	certConfig := servicecerts.FromViper(c.V, embeddedController(c))
+	if created, err := certConfig.EnsureAuthority(); err != nil {
+		l.Fatal(err.Error())
+	} else if created {
+		l.InfoE().Str("dir", servicecerts.AuthorityDir).Msg("made the certificate authority in app.root_path")
+	}
+	prepared, err := servicecerts.Prepare(certConfig)
+	if err != nil {
+		l.Fatal(err.Error())
+	}
+	certs = prepared
+	if certs.Issued != nil {
+		l.InfoE().Time("notAfter", certs.Issued.NotAfter).Msg("issued the certificate the NATS clients of this start present")
+	}
+	keyBytes, certBytes, caBytes, err := certs.Client()
 	if err != nil {
 		l.Fatal(err.Error())
 	}
@@ -98,9 +116,9 @@ func main() {
 			"operatorServiceURL":           c.V.GetString("admin_server.url"),
 			"defaultAdminEmail":            c.V.GetString("admin_server.admin_email"),
 			"defaultAdminPassword":         c.V.GetString("admin_server.admin_temp_password"),
-			"intermediate_ca_file":         c.V.GetString("admin_server.intermediate_ca_file"),
-			"intermediate_cert_file":       c.V.GetString("admin_server.intermediate_cert_file"),
-			"intermediate_key_file":        c.V.GetString("admin_server.intermediate_key_file"),
+			"intermediate_ca_file":         certConfig.IntermediateCAFile,
+			"intermediate_cert_file":       certConfig.IntermediateCertFile,
+			"intermediate_key_file":        certConfig.IntermediateKeyFile,
 			"oauth_enabled":                c.V.GetBool("admin_server.oauth_enabled"),
 			"google_client_id":             c.V.GetString("admin_server.google_client_id"),
 			"google_client_secret":         c.V.GetString("admin_server.google_client_secret"),
@@ -118,6 +136,7 @@ func main() {
 		},
 	}
 
+	serveFromFiles(c, opts)
 	adminServer, err := admin.NewAdminServer(opts)
 	if err != nil {
 		l.Fatal(fmt.Sprintf("error creating admin server: %v", err))
@@ -158,7 +177,7 @@ func main() {
 	l.InfoE().Int("port", opts.HTTPPort).Msg("admin server ready")
 
 	var controllerServer *controller.Controller
-	if c.V.GetBool("controller.embedded") && c.V.GetInt("controller.port") > 0 {
+	if embeddedController(c) {
 		controllerServer = startController(c, l, adminServer)
 	}
 	if c.V.IsSet("controller") && c.V.GetInt("controller.port") > 0 && c.V.GetBool("admin_server.messenger") {
@@ -242,14 +261,14 @@ func startController(c *config.Config, l *logger.Logger, adminServer *admin.Admi
 		resolverURL = c.V.GetString("admin_server.url") + "/jwt/v1/accounts/"
 	}
 
-	ctrl := controller.NewController(controller.ControllerConfig{
+	cfg := controller.ControllerConfig{
 		Application:          c.V.GetString("app.name"),
 		Port:                 c.V.GetInt("controller.port"),
 		MonitorPort:          c.V.GetInt("controller.monitoring_port"),
 		MonitorHost:          c.V.GetString("controller.monitoring_host"),
 		KeyFile:              c.V.GetString("security.key_file"),
 		CertFile:             c.V.GetString("security.cert_file"),
-		CAFile:               c.V.GetString("security.ca_file"),
+		CAFile:               certs.CAFile(),
 		OperatorJWT:          operatorJWT,
 		SystemAccountID:      systemAccountID,
 		ResolverURL:          resolverURL,
@@ -261,7 +280,12 @@ func startController(c *config.Config, l *logger.Logger, adminServer *admin.Admi
 		JetStreamMaxMemory:   c.V.GetInt64("controller.jetstream_max_memory"),
 		JetStreamMaxStore:    c.V.GetInt64("controller.jetstream_max_store"),
 		JetStreamDomain:      c.V.GetString("controller.jetstream_domain"),
-	})
+	}
+	if certs.External != nil {
+		cfg.ExternalCertPEM, cfg.ExternalKeyPEM = certs.External.Cert, certs.External.Key
+		l.InfoE().Time("notAfter", certs.External.NotAfter).Msg("issued the certificate the NATS server presents for controller.external_hosts")
+	}
+	ctrl := controller.NewController(cfg)
 	ctrl.Start() // blocks until ready; Fatal after 10s
 	l.InfoE().Int("port", c.V.GetInt("controller.port")).Int("monitoringPort", c.V.GetInt("controller.monitoring_port")).Msg("embedded controller ready")
 	return ctrl
@@ -276,22 +300,22 @@ func jetStreamStoreDir(c *config.Config) string {
 	return c.V.GetString("app.root_path") + "/jetstream"
 }
 
-func credentials(c *config.Config) (key, cert, ca []byte, err error) {
-	read := func(k string) ([]byte, error) {
-		b, err := os.ReadFile(c.V.GetString(k))
-		if err != nil {
-			return nil, fmt.Errorf("reading %s: %w", k, err)
-		}
-		return b, nil
+// certs is what servicecerts.Prepare made of this start's configuration.
+var certs *servicecerts.Certificates
+
+// embeddedController reports whether this process runs the NATS server.
+func embeddedController(c *config.Config) bool {
+	return c.V.GetBool("controller.embedded") && c.V.GetInt("controller.port") > 0
+}
+
+// serveFromFiles makes a server serve the [security] pair from its files
+// when its PrivateKey and Certificate are the issued client pair, which a
+// server cannot present.
+func serveFromFiles(c *config.Config, o *server.ServerOptions) {
+	if certs != nil && certs.Issued != nil {
+		o.CertificateFile = c.V.GetString("security.cert_file")
+		o.PrivateKeyFile = c.V.GetString("security.key_file")
 	}
-	if key, err = read("security.key_file"); err != nil {
-		return
-	}
-	if cert, err = read("security.cert_file"); err != nil {
-		return
-	}
-	ca, err = read("security.ca_file")
-	return
 }
 
 // serviceEndpoints builds the endpoint map a product binary publishes so the

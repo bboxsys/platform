@@ -64,6 +64,12 @@ wiring a new service or changing any exported surface.
   `Store.UpdateUser` (one lock; `TokensValidAfter` never moves back). New
   tenants created at runtime reach services via the `tenant.notify.*` NATS
   subjects + `Auth.AddTrustedAccount` / server `AddTrustedAccount`.
+- A process that hosts the controller gets its certificates from
+  `pki/servicecerts` (`Prepare`, then `Client()` for every NATS client and
+  `CAFile()` for the controller): with `security.issue_client_certificate`
+  the NATS clients present a certificate issued from the admin's
+  intermediate authority, never the `[security]` pair. Products do not
+  carry this themselves. An issued key is never written to a file.
 - `ui/` is the shared Vue kit, published to npm as
   `@bboxsys/ui` on every `v*` tag (`.github/workflows/release.yml`). The
   session store, login card, and admin API types that product

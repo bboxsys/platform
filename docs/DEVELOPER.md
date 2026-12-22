@@ -1588,6 +1588,40 @@ serverAuth and clientAuth), `Intermediate.NewClientCertificate(cn, sans)`
 `CertInfoFromFile` (+`Status()` valid/expiring/expired, `DaysRemaining`),
 OS trust store `InstallCA`/`UninstallCA` (darwin/linux).
 
+`pki/servicecerts` is the certificates of a process that hosts platform
+services. The pair in `[security]` is what its servers present. The NATS
+server asks every client for a certificate besides its JWT, and a pair from
+a public authority (Let's Encrypt) or an OpenShift service-serving
+certificate may only be used by a server, so its own NATS clients are
+refused. With `security.issue_client_certificate = true` they present a
+certificate issued at each start, in memory only, from the admin server's
+intermediate authority (`admin_server.intermediate_ca_file`,
+`intermediate_cert_file`, `intermediate_key_file`); without those three
+keys `Config.EnsureAuthority` makes the authority in `{app.root_path}/pki`
+on first use. A product calls, once per start and before any service reads
+a certificate:
+
+```go
+cfg := servicecerts.FromViper(c.V, runsController)
+if _, err := cfg.EnsureAuthority(); err != nil { ... }
+certs, err := servicecerts.Prepare(cfg)
+// every NATS client (messenger.ClientOptions, CollectorOptions,
+// ServerOptions with Messenger):
+key, cert, ca, err := certs.Client()
+// the controller: ControllerConfig.CAFile = certs.CAFile(), and
+// ExternalCertPEM/ExternalKeyPEM = certs.External when not nil
+// the admin server's metadata: intermediate_*_file = cfg.Intermediate*File
+```
+
+`certs.CAFile()` is `security.ca_file`, or a bundle (`ca-bundle.pem` in the
+data directory) of `security.ca_files` or `security.ca_file` followed by
+the intermediate authority when certificates are issued, so the authority
+needs no listing. A server whose `PrivateKey` and `Certificate` are the
+issued pair must serve from `CertificateFile` and `PrivateKeyFile`: the
+issued certificate is for clients alone. `servicecerts.WriteAuthority(dir,
+name, org)` writes a root and an intermediate for a product's `pki init`.
+`cmd/admin` is the example.
+
 `pki.NewFilePair(pki.FilePairOptions{CertFile, KeyFile, Interval, OnReload,
 OnError})` is a TLS pair that follows its files: it loads at once (an
 error on a bad pair), `Start()` reads the files every `Interval` (default

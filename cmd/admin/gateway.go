@@ -40,6 +40,7 @@ func startGateway(c *config.Config, l *logger.Logger, adminServer *admin.AdminSe
 		HTTPPort:           c.V.GetInt("gateway_server.port"),
 		NATSAPIDescription: "model gateway API over NATS",
 	}
+	serveFromFiles(c, so)
 	var session *admin.ServiceSession
 	if haveController && boolOr(c, "gateway_server.nats_api", true) {
 		acct, err := adminServer.Store().GetAccountByID(adminID)

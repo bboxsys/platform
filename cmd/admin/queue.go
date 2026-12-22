@@ -24,7 +24,7 @@ func startQueue(c *config.Config, l *logger.Logger, adminServer *admin.AdminServ
 		l.Fatal(fmt.Sprintf("queue: error creating service credentials: %v", err))
 	}
 	sc := session.Credentials()
-	qs, err := queue.NewQueueServer(&server.ServerOptions{
+	qo := &server.ServerOptions{
 		Application:        c.V.GetString("app.name"),
 		Component:          "queue_server",
 		PrivateKey:         key,
@@ -42,7 +42,9 @@ func startQueue(c *config.Config, l *logger.Logger, adminServer *admin.AdminServ
 		Metadata: map[string]interface{}{
 			"storeLocation": fmt.Sprintf("%s/%s", c.V.GetString("app.root_path"), "queue.db"),
 		},
-	}, queue.WithIdentities(adminServer.Store()))
+	}
+	serveFromFiles(c, qo)
+	qs, err := queue.NewQueueServer(qo, queue.WithIdentities(adminServer.Store()))
 	if err != nil {
 		l.Fatal(fmt.Sprintf("queue: error creating queue server: %v", err))
 	}

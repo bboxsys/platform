@@ -18,6 +18,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.51.0](#v0510)
 - [v0.41.0](#v0410)
 - [v0.40.0](#v0400)
 - [Before you start](#before-you-start)
@@ -25,6 +26,34 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.51.0
+
+v0.51.0 adds `pki/servicecerts` and changes nothing else: every exported
+name of v0.50.0 is kept, and a product that does not call the package
+behaves as before.
+
+A product whose `[security]` pair may only be used by a server (a public
+certificate, an OpenShift service-serving certificate) has every NATS
+client of its own refused by its NATS server: the log says `TLS handshake
+error ... certificate specifies an incompatible key usage`, the
+controller's `/connz` shows no connection, and the Logs page, stored
+metrics and the assistant relays stay empty while HTTPS works. Call
+`servicecerts.Prepare` at each start ([the developer
+guide](DEVELOPER.md#10-pki-and-lets-encrypt)) and set
+
+```toml
+[security]
+issue_client_certificate = true
+```
+
+The NATS clients then present a certificate from the admin server's own
+authority, made in `{app.root_path}/pki` on first use unless
+`admin_server.intermediate_*` names one. Back that directory up with the
+stores. A product that carried this logic itself (`security.ca_files`,
+`issue_client_certificate`, `controller.external_hosts`) moves to the
+package: the keys and their meaning are the same, and the intermediate
+authority no longer has to be listed in `security.ca_files`.
 
 ## v0.41.0
 
