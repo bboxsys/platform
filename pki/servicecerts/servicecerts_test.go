@@ -462,3 +462,101 @@ func TestEnsureAuthority(t *testing.T) {
 		t.Error("the authority changed")
 	}
 }
+
+func TestCheckWritesNothing(t *testing.T) {
+	c, _ := process(t)
+	c.IssueClientCertificate = true
+	c.ExternalHosts = []string{"nats.example"}
+	if err := c.Check(); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _ := os.ReadDir(c.DataDir); len(entries) != 0 {
+		t.Fatalf("Check wrote %d files into the data directory", len(entries))
+	}
+
+	// The key of another authority: what a start would refuse, refused.
+	other, err := WriteAuthority(filepath.Join(c.DataDir, "..", "other"), "other-ca", "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongKey := c
+	wrongKey.IntermediateKeyFile = other.IntermediateKey
+	if err := wrongKey.Check(); err == nil {
+		t.Error("an intermediate with another authority's key was accepted")
+	}
+	// An intermediate that the named root did not sign.
+	wrongRoot := c
+	wrongRoot.IntermediateCAFile = other.RootCert
+	if err := wrongRoot.Check(); err == nil {
+		t.Error("an intermediate under another root was accepted")
+	}
+	missing := c
+	missing.CAFile = filepath.Join(c.DataDir, "missing.pem")
+	if err := missing.Check(); err == nil || err.Error() != "security.ca_file: the file cannot be read" {
+		t.Errorf("a missing CA file: %v", err)
+	}
+}
+
+func TestExisting(t *testing.T) {
+	c, _ := process(t)
+	p := Existing(c)
+	if p.Issued != nil || p.External != nil || p.CAFile() != c.CAFile {
+		t.Fatal("Existing prepared something")
+	}
+	key, cert, ca, err := p.Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKey, _ := os.ReadFile(c.KeyFile)
+	if !bytes.Equal(key, wantKey) || len(cert) == 0 || len(ca) == 0 {
+		t.Error("the client credentials are not the [security] files")
+	}
+	if entries, _ := os.ReadDir(c.DataDir); len(entries) != 0 {
+		t.Error("Existing wrote into the data directory")
+	}
+}
+
+func TestIssuedNames(t *testing.T) {
+	for hostname, want := range map[string]int{"": 1, "localhost": 1, "host.example": 2} {
+		c, _ := process(t)
+		c.IssueClientCertificate = true
+		c.Hostname = hostname
+		p, err := Prepare(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := certificates(t, p.Issued.Cert)[0].DNSNames; len(got) != want {
+			t.Errorf("hostname %q: DNS names %v", hostname, got)
+		}
+	}
+}
+
+func TestBundleKeepsTheOldOneWhenItCannotBeWritten(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	c, _ := process(t)
+	c.IssueClientCertificate = true
+	p, err := Prepare(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(p.CAFile())
+	// Another authority to trust, and a data directory that takes no file.
+	other := newPublicAuthority(t)
+	extra := filepath.Join(c.DataDir, "..", "extra.pem")
+	if err := os.WriteFile(extra, other.pem, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c.CAFiles = []string{c.CAFile, extra}
+	if err := os.Chmod(c.DataDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(c.DataDir, 0o700)
+	if _, err := Prepare(c); err == nil {
+		t.Fatal("a bundle was written into a directory that takes no file")
+	}
+	if after, _ := os.ReadFile(p.CAFile()); !bytes.Equal(before, after) {
+		t.Error("the earlier bundle did not survive")
+	}
+}

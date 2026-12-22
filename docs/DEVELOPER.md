@@ -1620,7 +1620,9 @@ needs no listing. A server whose `PrivateKey` and `Certificate` are the
 issued pair must serve from `CertificateFile` and `PrivateKeyFile`: the
 issued certificate is for clients alone. `servicecerts.WriteAuthority(dir,
 name, org)` writes a root and an intermediate for a product's `pki init`.
-`cmd/admin` is the example.
+`cfg.Check()` does what `Prepare` would and writes nothing, for a
+command that validates a configuration; `servicecerts.Existing(cfg)` is the
+certificates of a process that prepares none. `cmd/admin` is the example.
 
 `pki.NewFilePair(pki.FilePairOptions{CertFile, KeyFile, Interval, OnReload,
 OnError})` is a TLS pair that follows its files: it loads at once (an

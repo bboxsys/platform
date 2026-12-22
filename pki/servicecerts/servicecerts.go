@@ -388,6 +388,42 @@ func Prepare(c Config) (*Certificates, error) {
 	return out, nil
 }
 
+// Check does what Prepare would and keeps nothing: it reads the
+// certificate authorities, and issues and verifies the certificates a
+// start would issue. It writes no file. It is for a command that validates
+// a configuration.
+func (c Config) Check() error {
+	var roots []byte
+	if c.bundled() || (c.IssueClientCertificate && c.Controller && c.ClientCertificates) {
+		b, err := c.Trusted()
+		if err != nil {
+			return err
+		}
+		if c.Controller && c.ClientCertificates {
+			roots = b
+		}
+	}
+	if c.Controller {
+		if _, err := c.issueExternal(); err != nil {
+			return err
+		}
+	}
+	if c.IssueClientCertificate {
+		if _, err := c.issueClient(roots); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Existing is the certificates of a process that prepares none: nothing is
+// written and nothing issued. Its Client reads the pair in [security] and
+// the file CAFilePath names, which another process's Prepare wrote when it
+// is the bundle.
+func Existing(c Config) *Certificates {
+	return &Certificates{cfg: c}
+}
+
 // CAFile is the file of certificate authorities to give every server and
 // the controller (ControllerConfig.CAFile).
 func (p *Certificates) CAFile() string { return p.cfg.CAFilePath() }
