@@ -129,10 +129,6 @@ type Certificates struct {
 	External *Pair
 }
 
-// ErrNotTrusted is an issued certificate that the NATS server of this
-// process would refuse. Its message names keys only.
-var ErrNotTrusted = errors.New("security.issue_client_certificate: the NATS server would refuse the certificate: security.ca_file or security.ca_files does not lead to admin_server.intermediate_ca_file")
-
 // ErrExternalHosts is a configuration that cannot issue the external
 // certificate. Its message names keys only.
 var ErrExternalHosts = errors.New("controller.external_hosts: no certificate can be issued from admin_server.intermediate_ca_file, intermediate_cert_file and intermediate_key_file")
@@ -305,10 +301,12 @@ func (c Config) issueClient(roots []byte) (*Pair, error) {
 		return nil, fmt.Errorf("security.issue_client_certificate: a certificate issued from %s does not verify as a client's: %w", intermediateKeys, err)
 	}
 	if roots != nil {
+		// The bundle holds the authority whenever certificates are issued,
+		// so this fails only for a bundle that is not what Trusted answers.
 		asClient.Roots = x509.NewCertPool()
 		asClient.Roots.AppendCertsFromPEM(roots)
 		if _, err := leaf.Verify(asClient); err != nil {
-			return nil, ErrNotTrusted
+			return nil, fmt.Errorf("security.issue_client_certificate: the NATS server would refuse the certificate: %w", err)
 		}
 	}
 	return &Pair{Cert: chain, Key: key, NotAfter: leaf.NotAfter}, nil
