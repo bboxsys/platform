@@ -2859,7 +2859,16 @@
             "description": "Write only: never answered. Omitted on a PUT, the stored secret is kept."
           },
           "redirect_uri": {
-            "type": "string"
+            "type": "string",
+            "description": "The callback address of a sign-in started from any origin additional_redirect_uris does not name"
+          },
+          "additional_redirect_uris": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "string"
+            },
+            "description": "Callback addresses of the other consoles that sign in through this connection, one per origin. A sign-in started from a page of one of these origins (the request's Origin) returns there. https, or http for localhost; no user, query or fragment."
           },
           "scopes": {
             "type": "array",
@@ -11773,7 +11782,7 @@
           "Auth"
         ],
         "summary": "Create or replace the account's OIDC connection",
-        "description": "Requires the administrator role (or super admin). Defaults are applied before validation; a slug another account uses is a 409. Body at most 64 KiB. A body without client_secret keeps the stored one, unless it changes issuer_url, client_id or redirect_uri: then it is a 400 {error, fields} naming the fields, and nothing is stored. Answers the connection without the client secret.",
+        "description": "Requires the administrator role (or super admin). Defaults are applied before validation; a slug another account uses is a 409. Body at most 64 KiB. A body without client_secret keeps the stored one, unless it changes issuer_url, client_id or redirect_uri or adds an address to additional_redirect_uris: then it is a 400 {error, fields} naming the fields, and nothing is stored. Answers the connection without the client secret.",
         "security": [
           {
             "bearerAuth": []
@@ -11889,7 +11898,7 @@
           "Auth"
         ],
         "summary": "Start OIDC sign-in",
-        "description": "Unauthenticated. The invitation token, if any, and the return path are in the body, at most 4 KiB (an empty body is an empty request); the answer is the identity provider's authorize URL for an enabled connection, to navigate to. An invitation must be one that can be accepted, to the connection's account; the sign-in it carries creates the invited user alone, whose e-mail the provider asserts as verified, whatever the connection's auto_provision, and never signs in a user already on record.",
+        "description": "Unauthenticated. The invitation token, if any, and the return path are in the body, at most 4 KiB (an empty body is an empty request); the answer is the identity provider's authorize URL for an enabled connection, to navigate to. The request's Origin chooses the callback address among the connection's own: the additional_redirect_uris address of that origin, else redirect_uri. An invitation must be one that can be accepted, to the connection's account; the sign-in it carries creates the invited user alone, whose e-mail the provider asserts as verified, whatever the connection's auto_provision, and never signs in a user already on record.",
         "parameters": [
           {
             "name": "slug",

@@ -10,6 +10,7 @@ import { adminBase } from '@/stores/session'
 import { ROLES, type OIDCConnectionInput } from '@bboxsys/ui'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -28,6 +29,7 @@ const form = reactive({
   client_id: '',
   client_secret: '',
   redirect_uri: '',
+  additional_redirect_uris: '', // one address a line
   groups_claim: 'groups',
   auto_provision: true,
   default_roles: ['user'] as string[],
@@ -58,6 +60,16 @@ const loginUrl = computed(() =>
 )
 const suggestedRedirect = computed(() => (form.slug.trim() ? `${adminBase()}/api/v1/oidc/${form.slug.trim()}/callback` : ''))
 
+const additionalRedirects = computed(() => form.additional_redirect_uris.split(/\s+/).filter(Boolean))
+// This console's callback is offered as an additional one while the
+// connection returns somewhere else.
+const canAddRedirect = computed(() =>
+  !!suggestedRedirect.value && !!form.redirect_uri.trim() &&
+  form.redirect_uri.trim() !== suggestedRedirect.value && !additionalRedirects.value.includes(suggestedRedirect.value))
+function addSuggestedRedirect() {
+  form.additional_redirect_uris = [...additionalRedirects.value, suggestedRedirect.value].join('\n')
+}
+
 function resetForm() {
   form.slug = ''
   form.enabled = false
@@ -65,6 +77,7 @@ function resetForm() {
   form.client_id = ''
   form.client_secret = ''
   form.redirect_uri = ''
+  form.additional_redirect_uris = ''
   form.groups_claim = 'groups'
   form.auto_provision = true
   form.default_roles = ['user']
@@ -85,6 +98,7 @@ async function load() {
     form.client_id = c.client_id
     form.client_secret = '' // the server never returns the secret
     form.redirect_uri = c.redirect_uri
+    form.additional_redirect_uris = (c.additional_redirect_uris ?? []).join('\n')
     form.groups_claim = c.groups_claim || 'groups'
     form.auto_provision = c.auto_provision
     form.default_roles = c.default_roles?.length ? [...c.default_roles] : ['user']
@@ -138,6 +152,7 @@ async function save() {
       issuer_url: form.issuer_url.trim(),
       client_id: form.client_id.trim(),
       redirect_uri: form.redirect_uri.trim(),
+      additional_redirect_uris: additionalRedirects.value,
       scopes: scopesText.value.split(/[\s,]+/).map(s => s.trim()).filter(Boolean),
       groups_claim: form.groups_claim.trim() || 'groups',
       group_role_mappings: Object.fromEntries(
@@ -217,6 +232,14 @@ async function doDelete() {
             <p v-if="suggestedRedirect" class="flex items-center gap-1 text-xs text-muted-foreground">
               Suggested: <code class="rounded bg-muted px-1">{{ suggestedRedirect }}</code>
               <button type="button" class="hover:text-foreground" @click="form.redirect_uri = suggestedRedirect">use</button>
+            </p>
+          </div>
+          <div class="grid gap-1.5">
+            <Label for="moreRedirects">Additional redirect URIs</Label>
+            <Textarea id="moreRedirects" v-model="form.additional_redirect_uris" rows="2" class="font-mono text-xs" />
+            <p class="text-xs text-muted-foreground">
+              One per line, for other consoles that share this connection. A sign-in returns to the console it started from.
+              <button v-if="canAddRedirect" type="button" class="underline hover:text-foreground" @click="addSuggestedRedirect">Add this console</button>
             </p>
           </div>
         </CardContent>

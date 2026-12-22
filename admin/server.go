@@ -3328,7 +3328,7 @@ func readAuthorizeRequest(w http.ResponseWriter, r *http.Request) (authorizeRequ
 // authorize answers a POST authorize route for conn: a state bound to the
 // invitation and the return path, and the identity provider's URL.
 func (adminServer *AdminServer) authorize(w http.ResponseWriter, r *http.Request, conn *user.OIDCConnection, req authorizeRequest) {
-	url, _, err := adminServer.oidc.AuthorizationURL(r.Context(), conn, req.InviteToken, req.ReturnTo)
+	url, _, err := adminServer.oidc.AuthorizationURL(r.Context(), conn, req.InviteToken, req.ReturnTo, r.Header.Get("Origin"))
 	if err != nil {
 		adminServer.Logger.ErrorE().Str("slug", conn.Slug).Err(err).Msg("oidc authorize")
 		writeErrorJSON(w, http.StatusInternalServerError, "the sign-in could not be started")
@@ -4039,7 +4039,9 @@ func (adminServer *AdminServer) PutOIDCConnection(w http.ResponseWriter, r *http
 
 // oidcDestinationChanges names the fields of an OIDC connection that say
 // where its client secret is sent and differ between the stored connection
-// and an update: issuer_url, client_id and redirect_uri, in that order.
+// and an update: issuer_url, client_id, redirect_uri and
+// additional_redirect_uris, in that order. Of the last only an address the
+// stored connection does not have counts: taking one away needs no secret.
 func oidcDestinationChanges(existing, updated *user.OIDCConnection) []string {
 	var fields []string
 	if existing.IssuerURL != updated.IssuerURL {
@@ -4050,6 +4052,12 @@ func oidcDestinationChanges(existing, updated *user.OIDCConnection) []string {
 	}
 	if existing.RedirectURI != updated.RedirectURI {
 		fields = append(fields, "redirect_uri")
+	}
+	for _, uri := range updated.AdditionalRedirectURIs {
+		if !existing.HasRedirectURI(uri) {
+			fields = append(fields, "additional_redirect_uris")
+			break
+		}
 	}
 	return fields
 }

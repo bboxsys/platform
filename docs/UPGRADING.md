@@ -18,6 +18,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.52.0](#v0520)
 - [v0.51.0](#v0510)
 - [v0.41.0](#v0410)
 - [v0.40.0](#v0400)
@@ -26,6 +27,35 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.52.0
+
+v0.52.0 lets one OIDC connection return to more than one console. Every
+exported name of v0.51.0 is kept but the signature of
+`admin.OIDCProvider.AuthorizationURL`, which takes the origin of the page
+that starts the sign-in as its last argument (`""` for none).
+
+A connection has `additional_redirect_uris` beside `redirect_uri`: the
+callback addresses of the other consoles, one per origin. A sign-in
+returns to the console it started from, chosen by the request's `Origin`.
+A connection without the key behaves as before. To let the admin console
+of a product sign in through the product's connection:
+
+1. Register `https://{admin console}/api/v1/oidc/{slug}/callback` at the
+   identity provider, beside the callback already there.
+2. Add the same address under Additional redirect URIs of the account's
+   identity provider tab (with the client secret: adding an address asks
+   for it), or as `additional_redirect_uris` of `PUT
+   /api/v1/oidc/connection`.
+3. Sign in at `https://{admin console}/login?sso={slug}`.
+
+A `PUT` replaces the connection: a script that writes it and leaves the key
+out removes the addresses.
+
+```sh
+go get github.com/bboxsys/platform@v0.52.0
+npm install @bboxsys/ui@0.52.0
+```
 
 ## v0.51.0
 

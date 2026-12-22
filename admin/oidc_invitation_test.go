@@ -34,6 +34,7 @@ type signingIdP struct {
 	mu       sync.Mutex
 	clientID string
 	claims   map[string]any
+	redirect string // the redirect_uri of the last code exchange
 }
 
 // newSigningIdP serves a provider whose id_tokens name issuer and puts it
@@ -53,6 +54,9 @@ func newSigningIdP(t *testing.T, as *AdminServer, issuer string) *signingIdP {
 				"n": b64(key.N.Bytes()), "e": b64(big.NewInt(int64(key.E)).Bytes()),
 			}}})
 		case "/token":
+			p.mu.Lock()
+			p.redirect = r.PostFormValue("redirect_uri")
+			p.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "made-up-access", "token_type": "Bearer", "expires_in": 60, "id_token": p.idToken(t)})
 		default:
 			http.NotFound(w, r)

@@ -84,6 +84,19 @@ func TestOIDCConnectionSecretStaysWithItsDestination(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, rr.Code)
 	assert.Contains(t, rr.Body.String(), `"fields":["issuer_url","redirect_uri"]`)
 
+	// Another console's address is a destination too; taking one away is not.
+	more := []string{"https://admin.example.com/callback"}
+	rr = put(map[string]any{"additional_redirect_uris": more})
+	require.Equal(t, http.StatusBadRequest, rr.Code)
+	assert.Contains(t, rr.Body.String(), `"fields":["additional_redirect_uris"]`)
+	assert.Empty(t, stored().AdditionalRedirectURIs)
+	require.Equal(t, http.StatusOK, put(map[string]any{"additional_redirect_uris": more, "client_secret": secret}).Code)
+	assert.Equal(t, more, stored().AdditionalRedirectURIs)
+	require.Equal(t, http.StatusOK, put(map[string]any{"additional_redirect_uris": more}).Code)
+	require.Equal(t, http.StatusOK, put(map[string]any{}).Code)
+	assert.Empty(t, stored().AdditionalRedirectURIs)
+	assert.Equal(t, secret, stored().ClientSecret)
+
 	// The same destination without the secret keeps it.
 	require.Equal(t, http.StatusOK, put(map[string]any{"enabled": false}).Code)
 	assert.Equal(t, secret, stored().ClientSecret)

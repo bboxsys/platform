@@ -437,8 +437,20 @@ update that changes `id`, `metadata.resource_type`, `metadata.endpoint`,
 `metadata.tags.ai_provider` or an `oidc_*` tag of a credential with a
 secret must carry the secret (`destinationChanges`, 400 with `fields`).
 So must a `PUT /api/v1/oidc/connection` that changes `issuer_url`,
-`client_id` or `redirect_uri` of a connection with a client secret
-(`oidcDestinationChanges`, the same 400).
+`client_id` or `redirect_uri`, or adds an `additional_redirect_uris`
+address, of a connection with a client secret (`oidcDestinationChanges`,
+the same 400).
+
+One connection can serve several consoles, each on its own origin (a
+product's console and the platform admin console). `redirect_uri` is the
+callback of the first, `additional_redirect_uris` those of the others, one
+per origin, each registered at the identity provider and each served by an
+address that reaches the admin server's `/api/v1/oidc/`. `POST
+/api/v1/oidc/{slug}/authorize` reads the request's `Origin` and picks the
+additional address of exactly that origin, else `redirect_uri`
+(`OIDCConnection.RedirectURIFor`); the single-use state keeps the choice,
+the code exchange repeats it, and an address taken off the connection
+meanwhile ends the sign-in. A reverse proxy must pass `Origin` on.
 
 Every `/api/v1` route is in `admin/openapi.json` (written by hand,
 embedded, exported as `admin.OpenAPI()`) but the document's own route:

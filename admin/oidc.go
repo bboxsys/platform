@@ -104,7 +104,8 @@ func (p *OIDCProvider) invalidate(issuerURL string) {
 
 // oauth2Config assembles the oauth2 config for a connection from the discovered
 // provider endpoints and the connection's credentials/scopes.
-func (p *OIDCProvider) oauth2Config(conn *user.OIDCConnection, prov *oidc.Provider) *oauth2.Config {
+// callbackURI is the callback address of this sign-in, one of the connection's.
+func (p *OIDCProvider) oauth2Config(conn *user.OIDCConnection, prov *oidc.Provider, callbackURI string) *oauth2.Config {
 	scopes := conn.Scopes
 	if len(scopes) == 0 {
 		scopes = user.DefaultOIDCScopes
@@ -112,7 +113,7 @@ func (p *OIDCProvider) oauth2Config(conn *user.OIDCConnection, prov *oidc.Provid
 	return &oauth2.Config{
 		ClientID:     conn.ClientID,
 		ClientSecret: conn.ClientSecret,
-		RedirectURL:  conn.RedirectURI,
+		RedirectURL:  callbackURI,
 		Endpoint:     prov.Endpoint(),
 		Scopes:       scopes,
 	}
@@ -124,8 +125,10 @@ func (p *OIDCProvider) oauth2Config(conn *user.OIDCConnection, prov *oidc.Provid
 // authorization URL carrying state + nonce. returnTo is the same-origin SPA path
 // the callback should send the browser to after login; it is stored on the state
 // so the redirect is keyed off the single-use state, not off client input at
-// callback time.
-func (p *OIDCProvider) AuthorizationURL(ctx context.Context, conn *user.OIDCConnection, inviteToken, returnTo string) (string, string, error) {
+// callback time. origin is the origin of the page that starts the sign-in (the
+// request's Origin header, "" for none): it chooses the callback address among
+// the connection's own, and the state keeps the choice for the exchange.
+func (p *OIDCProvider) AuthorizationURL(ctx context.Context, conn *user.OIDCConnection, inviteToken, returnTo, origin string) (string, string, error) {
 	prov, err := p.provider(ctx, conn)
 	if err != nil {
 		return "", "", err
@@ -141,11 +144,12 @@ func (p *OIDCProvider) AuthorizationURL(ctx context.Context, conn *user.OIDCConn
 	}
 
 	stateRecord := user.NewOIDCState(state, conn.AccountID, nonce, safeReturnTo(returnTo), inviteToken)
+	stateRecord.CallbackURI = conn.RedirectURIFor(origin)
 	if err := p.st.PutOAuthState(stateRecord); err != nil {
 		return "", "", err
 	}
 
-	cfg := p.oauth2Config(conn, prov)
+	cfg := p.oauth2Config(conn, prov, stateRecord.CallbackURI)
 	return cfg.AuthCodeURL(state, oidc.Nonce(nonce)), state, nil
 }
 
@@ -193,12 +197,20 @@ func (p *OIDCProvider) ExchangeAndVerify(ctx context.Context, conn *user.OIDCCon
 	if stateRecord.IsExpired(p.stateTTL) {
 		return nil, nil, ErrOIDCStateExpired
 	}
+	callbackURI := stateRecord.CallbackURI
+	if callbackURI == "" {
+		callbackURI = conn.RedirectURI
+	}
+	// An address taken off the connection since the sign-in started ends it.
+	if !conn.HasRedirectURI(callbackURI) {
+		return nil, nil, ErrOIDCStateInvalid
+	}
 
 	prov, err := p.provider(ctx, conn)
 	if err != nil {
 		return nil, nil, err
 	}
-	cfg := p.oauth2Config(conn, prov)
+	cfg := p.oauth2Config(conn, prov, callbackURI)
 
 	token, err := cfg.Exchange(ctx, code)
 	if err != nil {

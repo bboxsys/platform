@@ -58,6 +58,11 @@ type OAuthState struct {
 	InviteToken string    `json:"invite_token,omitempty"` // Optional invitation token
 	AccountID   string    `json:"account_id,omitempty"`   // Account whose connection issued this state
 	Nonce       string    `json:"nonce,omitempty"`        // OIDC nonce, checked against id_token
+
+	// CallbackURI is the callback address sent to the identity provider, which
+	// the code exchange must repeat; empty in a state of an earlier version,
+	// which used the connection's redirect_uri.
+	CallbackURI string `json:"callback_uri,omitempty"`
 }
 
 // NewOAuthState creates a new OAuth state record (legacy, no nonce/account).

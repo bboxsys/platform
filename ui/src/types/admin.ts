@@ -14,6 +14,8 @@ export interface OIDCConnection {
   issuer_url: string
   client_id: string
   redirect_uri: string
+  // The callbacks of other consoles of this connection, one per origin.
+  additional_redirect_uris?: string[]
   scopes: string[]
   groups_claim: string
   group_role_mappings: Record<string, string>
@@ -32,6 +34,8 @@ export interface OIDCConnectionInput {
   client_id: string
   client_secret?: string
   redirect_uri: string
+  // The callbacks of other consoles of this connection, one per origin.
+  additional_redirect_uris?: string[]
   scopes: string[]
   groups_claim: string
   group_role_mappings: Record<string, string>
