@@ -364,6 +364,7 @@ func TestNodeStatus(t *testing.T) {
 		require.NoError(t, pub.Publish(subject, data))
 		require.NoError(t, pub.Flush())
 	}
+	console := func(u string) func(*node.Status) { return func(st *node.Status) { st.ConsoleURL = u } }
 	waitDrops := func(reason string, want int64) {
 		t.Helper()
 		require.Eventually(t, func() bool { return f.as.NodeStatusDrops()[reason] == want }, 2*time.Second, 10*time.Millisecond, "%s drops: %v", reason, f.as.NodeStatusDrops())
@@ -458,6 +459,16 @@ func TestNodeStatus(t *testing.T) {
 
 	// No status body reaches the log.
 	f.noLeak(t, []string{"v1.2.3", "notes_2", "{not json"})
+
+	// A console's address is kept when it is one; a status with another
+	// is kept without it.
+	publish(node.Subject("edge-1"), status("edge-1", console("https://edge-1.example.com:9880")))
+	require.Eventually(t, func() bool {
+		st := get("edge-1").Status
+		return st != nil && st.ConsoleURL == "https://edge-1.example.com:9880"
+	}, 2*time.Second, 10*time.Millisecond)
+	publish(node.Subject("edge-1"), status("edge-1", console("javascript:alert(1)")))
+	require.Eventually(t, func() bool { return get("edge-1").Status.ConsoleURL == "" }, 2*time.Second, 10*time.Millisecond)
 }
 
 // TestAccountRoutesAnswerNoSeed fails if any route under /api/v1/accounts
@@ -553,6 +564,7 @@ func TestNodeTypesMatch(t *testing.T) {
 	}
 	assert.Equal(t, fields(node.Status{}), fields(NodeStatus{}))
 	assert.Equal(t, fields(node.Config{}), fields(NodeConfig{}))
+	assert.Equal(t, node.MaxConsoleURL, NodeMaxConsoleURL)
 
 	tok := node.NewToken("https://a.example.com", "A", "s")
 	assert.Equal(t, tok, newNodeToken("https://a.example.com", "A", "s"))
@@ -565,12 +577,24 @@ func TestNodeTypesMatch(t *testing.T) {
 	}
 
 	in := node.Status{Node: "n", Version: "v", At: time.Now().UTC(), Interval: "60s",
-		Services: []node.ServiceState{{Name: "s", Ready: true}}, Totals: map[string]int64{"a": 1}}
+		Services: []node.ServiceState{{Name: "s", Ready: true}}, Totals: map[string]int64{"a": 1}, ConsoleURL: "https://n.example.com:9880"}
 	b, _ := json.Marshal(in)
 	var mid NodeStatus
 	require.NoError(t, json.Unmarshal(b, &mid))
 	b2, _ := json.Marshal(mid)
 	assert.JSONEq(t, string(b), string(b2))
+}
+
+// TestNodeConsoleURL: only a plain https address of a host is kept.
+func TestNodeConsoleURL(t *testing.T) {
+	for _, ok := range []string{"https://n.example.com:9880", "https://n.example.com/", "https://192.0.2.7:9880", "https://[2001:db8::1]:9880"} {
+		assert.Equal(t, ok, nodeConsoleURL(ok))
+	}
+	for _, bad := range []string{"", "http://n.example.com", "javascript:alert(1)", "https://", "https://:9880", "//n.example.com", "n.example.com",
+		"https://user:pw@n.example.com", "https://n.example.com/?next=x", "https://n.example.com/#x", "https://n.example.com/\n",
+		"https://n.example.com/" + strings.Repeat("a", NodeMaxConsoleURL)} {
+		assert.Empty(t, nodeConsoleURL(bad), bad)
+	}
 }
 
 // TestQueuedRevocationIsPushedWithoutARestart: a removal whose push the

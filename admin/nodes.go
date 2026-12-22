@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -62,6 +63,8 @@ const NodeTokenPrefix = "bbn1."
 const (
 	NodeMaxStatusBytes = 16 << 10
 	NodeMaxTotals      = 32
+	// NodeMaxConsoleURL is node.MaxConsoleURL.
+	NodeMaxConsoleURL = 300
 )
 
 // NodeStatus is node.Status: what a node publishes on node.{name}.status.
@@ -73,6 +76,9 @@ type NodeStatus struct {
 	Interval  string             `json:"interval"`
 	Services  []NodeServiceState `json:"services"`
 	Totals    map[string]int64   `json:"totals"`
+	// ConsoleURL is where a person opens the node's own console. The hub
+	// keeps only what nodeConsoleURL lets through.
+	ConsoleURL string `json:"console_url,omitempty"`
 }
 
 // NodeServiceState is node.ServiceState.
@@ -468,6 +474,7 @@ func (adminServer *AdminServer) handleNodeStatus(h *nodeHub, subject string, dat
 			return
 		}
 	}
+	st.ConsoleURL = nodeConsoleURL(st.ConsoleURL)
 	var rec nodeRecord
 	if err := adminServer.st.GetScoped(h.accountID, nodeRecordPrefix, name, &rec); err != nil {
 		drop(NodeDropUnknown)
@@ -478,6 +485,21 @@ func (adminServer *AdminServer) handleNodeStatus(h *nodeHub, subject string, dat
 	h.last[name] = nodeLast{status: st, at: now}
 	h.mu.Unlock()
 	_ = adminServer.st.PutScoped(h.accountID, nodeSeenPrefix, name, agentSeen{At: now})
+}
+
+// nodeConsoleURL is u when it can be shown as a link to a node's console:
+// an https address of a host, with no user, query or fragment, of at most
+// NodeMaxConsoleURL bytes. Anything else is "", and the status stands
+// without it: a node's word is not a reason to open any address.
+func nodeConsoleURL(u string) string {
+	if u == "" || len(u) > NodeMaxConsoleURL {
+		return ""
+	}
+	p, err := url.Parse(u)
+	if err != nil || p.Scheme != "https" || p.Hostname() == "" || p.User != nil || p.RawQuery != "" || p.ForceQuery || p.Fragment != "" {
+		return ""
+	}
+	return p.String()
 }
 
 // NodeStatusDrops counts the status messages dropped since EnableNodes, by

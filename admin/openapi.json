@@ -2599,6 +2599,10 @@
               "format": "int64"
             },
             "description": "At most 32, keys ^[a-z][a-z0-9_]{0,39}$"
+          },
+          "console_url": {
+            "type": "string",
+            "description": "Where a person opens the node's own console: an https address. Absent when the node has none others reach"
           }
         }
       },

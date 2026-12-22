@@ -247,6 +247,7 @@ type Status struct {
     Interval  string            `json:"interval"`   // e.g. "60s"
     Services  []ServiceState    `json:"services"`   // name, ready
     Totals    map[string]int64  `json:"totals"`     // keys ^[a-z][a-z0-9_]{0,39}$, at most 32
+    ConsoleURL string           `json:"console_url,omitempty"` // https, at most 300 bytes
 }
 type ServiceState struct { Name string `json:"name"`; Ready bool `json:"ready"` }
 ```
@@ -262,6 +263,12 @@ that is not paired. `Connected` is true when the last status was received
 less than three of its `Interval` ago (60 s when it does not parse, at
 most an hour). After a restart a node has its `LastSeen` and no status
 until it publishes again.
+
+`ConsoleURL` is where a person opens the node's own console; a product
+leaves it out when only the node's machine reaches it. The hub keeps an
+`https` address of a host with no user, query or fragment, and keeps the
+status without any other. Nothing on the hub calls it: it is a link. A hub
+from before v0.50.0 ignores the field.
 
 ## 5. The `node` package (the node's side)
 

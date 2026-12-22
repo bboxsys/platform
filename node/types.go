@@ -40,6 +40,9 @@ type Status struct {
 	Interval  string           `json:"interval"`
 	Services  []ServiceState   `json:"services"`
 	Totals    map[string]int64 `json:"totals"`
+	// ConsoleURL is where a person opens the node's own console, when it
+	// has an address others reach: https, no more than MaxConsoleURL.
+	ConsoleURL string `json:"console_url,omitempty"`
 }
 
 // ServiceState is one service of a node and whether it is ready.
@@ -50,6 +53,9 @@ type ServiceState struct {
 
 // MaxStatusBytes bounds a status message; a larger one is dropped.
 const MaxStatusBytes = 16 << 10
+
+// MaxConsoleURL bounds Status.ConsoleURL, in bytes.
+const MaxConsoleURL = 300
 
 // MaxTotals bounds the number of totals in a status.
 const MaxTotals = 32
