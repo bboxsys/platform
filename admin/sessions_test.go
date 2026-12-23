@@ -565,9 +565,14 @@ func TestServiceSessionRenews(t *testing.T) {
 	s.Attach(mc)
 
 	require.Eventually(t, func() bool { return mints.Load() >= 3 }, 6*time.Second, 50*time.Millisecond, "renewed after a failure")
-	renewed, err := s.Token()
-	require.NoError(t, err)
-	assert.NotEqual(t, first, renewed)
+	// The count rises when a mint starts; the session holds the new token
+	// only once that mint has returned.
+	var renewed string
+	require.Eventually(t, func() bool {
+		tok, err := s.Token()
+		renewed = tok
+		return err == nil && tok != first
+	}, time.Second, 10*time.Millisecond, "the session holds the renewed token")
 	assert.Equal(t, renewed, s.Credentials().JWT)
 	require.Eventually(t, func() bool { return mc.JWT() != first }, time.Second, 20*time.Millisecond, "the client has the new JWT")
 	assert.Equal(t, s.Credentials().JWT, mc.JWT())
