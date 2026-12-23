@@ -39,12 +39,16 @@ const props = withDefaults(defineProps<{
   identityLabel?: (key: APIKeyView) => string
   // Any CSS length, or 'available'; as ObjectTable.
   maxHeight?: string
+  // A new key starts as read-only; the user can still switch it off. For a
+  // console whose keys should read unless someone decides otherwise.
+  defaultReadOnly?: boolean
 }>(), {
   owner: () => ({ kind: 'me' }),
   base: undefined,
   title: 'API keys',
   identityLabel: undefined,
   maxHeight: '24rem',
+  defaultReadOnly: false,
 })
 
 const emit = defineEmits<{
@@ -128,7 +132,7 @@ function dropSecret() {
 }
 
 function openCreate() {
-  form.value = emptyAPIKeyForm(viewerOnly.value)
+  form.value = emptyAPIKeyForm(viewerOnly.value || props.defaultReadOnly)
   submitted.value = false
   createError.value = ''
   made.value = null

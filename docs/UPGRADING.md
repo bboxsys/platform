@@ -30,6 +30,19 @@ Contents:
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
 
+## v0.54.1
+
+Two changes in the kit; nothing to do in Go. `refreshUser()` applies the
+theme saved on the user's record only when it changed there, so a refresh
+when the page comes back into view no longer undoes a theme picked on the
+page. `ApiKeysCard` takes `defaultReadOnly`: a new key starts as
+read-only and the user can switch it off.
+
+```sh
+go get github.com/bboxsys/platform@v0.54.1
+npm install @bboxsys/ui@0.54.1
+```
+
 ## v0.54.0
 
 Five changes: the `viewer` role is enforced; there are API keys; a user

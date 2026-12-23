@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
+import { useDark } from '@vueuse/core'
 import { createSessionStore } from './createSessionStore'
 import { request } from '../lib/http'
 import type { LoginResponse } from '../types/admin'
@@ -326,6 +327,28 @@ describe('createSessionStore (the roles of now)', () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ user: { id: 'acct:me@example.com', roles: ['administrator'] }, is_super_admin: true }))
     expect(await s.refreshUser()).toBe(true)
     expect(s.isSuperAdmin).toBe(true)
+  })
+
+  it('applies the saved theme only when it changed on the record', async () => {
+    const html = document.documentElement.classList
+    const s = signedIn(['user']) // the record says dark
+    await nextTick()
+    expect(html.contains('dark')).toBe(true)
+    // The user picks light on the page; the record still says dark.
+    useDark().value = false
+    await nextTick()
+    expect(html.contains('dark')).toBe(false)
+    fetchMock.mockResolvedValueOnce(me(['user'], { theme_preference: 'dark' }))
+    expect(await s.refreshUser()).toBe(true)
+    await nextTick()
+    expect(html.contains('dark')).toBe(false)
+    // A preference changed on the record is taken over.
+    fetchMock.mockResolvedValueOnce(me(['user'], { theme_preference: 'light' }))
+    expect(await s.refreshUser()).toBe(true)
+    fetchMock.mockResolvedValueOnce(me(['user'], { theme_preference: 'dark' }))
+    expect(await s.refreshUser()).toBe(true)
+    await nextTick()
+    expect(html.contains('dark')).toBe(true)
   })
 
   it('changes nothing for a server without the route, another user, or nobody signed in', async () => {

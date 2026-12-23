@@ -434,7 +434,8 @@ not heard. A role gained is seen at the next sign-in.
 administrator flag over: call it once per page load and when the page
 comes back into view, so a role given or taken since the sign-in shows
 without a new one. It resolves false and changes nothing against an older
-server. Between two refreshes, a write refused as a viewer's (403 `read
+server. The theme saved on the record is applied only when it changed
+there, never over one picked on the page since. Between two refreshes, a write refused as a viewer's (403 `read
 only`) makes the session a viewer's at once.
 
 Actions: `endpoint(kind)` (URL or ''), `loginBase()`, `bootstrapEndpoints()`
@@ -703,6 +704,7 @@ profile page and does not build its own.
 | `title` | string | 'API keys' |
 | `identityLabel` | `(key: APIKeyView) => string` | the stored id without its account -- names the identity in the account's list; an empty answer falls back to the default |
 | `maxHeight` | string | '24rem' -- as `ObjectTable` |
+| `defaultReadOnly` | boolean | `false` -- a new key starts as read-only, and the user can switch it off; for a console whose keys should read unless someone decides otherwise |
 
 Emits `created: [key: APIKeyView]` (without the secret) and `revoked: [keys:
 APIKeyView[]]`, for an app's toast; the card reads its list again by itself.

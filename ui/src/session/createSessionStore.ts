@@ -208,8 +208,11 @@ export function createSessionStore(opts: SessionStoreOptions) {
         const res = await request<{ user?: User; is_super_admin?: boolean }>(`${sessionBase()}/api/v1/users/me`, { auth: auth.value })
         const cur = session.value
         if (!cur || cur.token !== s.token || !res?.user || res.user.id !== cur.user.id) return false
+        const themeBefore = cur.user.theme_preference ?? ''
         session.value = { ...cur, isSuperAdmin: !!res.is_super_admin, user: { ...cur.user, ...res.user } }
-        applyTheme()
+        // The saved theme is applied only when it changed on the record: a
+        // refresh must not undo a theme the user picked on this page since.
+        if ((res.user.theme_preference ?? '') !== themeBefore) applyTheme()
         return true
       } catch {
         return false

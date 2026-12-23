@@ -215,6 +215,15 @@ describe('ApiKeysCard', () => {
     w.unmount()
   })
 
+  it('starts a new key as read-only where the console asks, and lets the user decide', async () => {
+    const w = await mountCard({ defaultReadOnly: true })
+    await openCreate(w)
+    const readOnly = slot<HTMLButtonElement>('api-key-read-only')!
+    expect(readOnly.getAttribute('aria-checked')).toBe('true')
+    expect(readOnly.disabled).toBe(false)
+    w.unmount()
+  })
+
   async function confirmRevoke(w: Wrapper) {
     await w.find('[data-slot="select-row"]').trigger('click')
     await w.find('button[data-action="delete"]').trigger('click')
