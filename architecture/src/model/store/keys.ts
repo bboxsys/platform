@@ -39,7 +39,7 @@ export const keysModule: Module = {
         rel('to-account', 'st-key-builders', 'st-key-account', 'builds', 'Every record of an account under one prefix.'),
         rel('to-global', 'st-single', 'st-key-global', 'writes', 'System configuration, and records that belong to no account.'),
         rel('to-index', 'st-single', 'st-key-index', 'writes', 'The consumer writes and removes its own index keys.'),
-        rel('to-time', 'st-query', 'st-key-time', 'reads two times', 'A TimeRange compares the second segment with its start and the third with its end.'),
+        rel('to-time', 'st-query', 'st-key-time', 'reads two times', 'A TimeRange compares the segment after the prefix with its start and the next with its end.'),
         rel('to-lease', 'st-sequence', 'st-lease', 'keeps', '8 binary bytes under a prefix nothing reads as JSON.'),
       ],
     },
@@ -92,7 +92,8 @@ export const keysModule: Module = {
         cell('scoped', 'bare', 'right', SCOPED),
         cell('scoped', 'checked', 'right', 'Returns an error when the account ID or the prefix is empty or holds a colon, so a nested prefix such as media:camera is refused.'),
         cell('scopedstream', 'bare', 'right', SCOPED),
-        cell('scopedstream', 'colon', 'wrong', 'Not refused, and finds nothing: the scan is for a doubled colon.'),
+        cell('scopedstream', 'colon', 'wrong', 'Refused: the reader gets an empty array and the error goes to the log.'),
+        cell('scopedstream', 'checked', 'right', 'An account ID or a prefix that is empty or holds a colon is refused without reading a key. A stream returns nothing, so the reader gets an empty array and the log gets the error. Releases up to v0.7.2 did not check.'),
       ],
     },
     {
@@ -124,9 +125,9 @@ export const keysModule: Module = {
         {
           id: 'time', element: 'st-key-time',
           cells: { name: 'Time range', shape: 'prefix:startMillis:endMillis', example: 'flow:1000000:1060000' },
-          summary: 'For Query.TimeRange with GetWithQuery.',
-          notes: ['The segments are counted from the start of the whole key. In an account-scoped key the second segment is the prefix, so a TimeRange with a start matches nothing through ListScopedWithQuery.'],
-          sources: ['store:store.go', 'store:store_test.go'],
+          summary: 'For Query.TimeRange, in every query method. An account-scoped key carries the same two segments after its account ID and prefix.',
+          notes: ['Releases up to v0.7.2 counted the segments from the start of the whole key, so in an account-scoped key the prefix was read as the start and a range with a start matched nothing.'],
+          sources: ['store:store.go', 'store:store_test.go', 'store:store_timerange_test.go'],
         },
         {
           id: 'index', element: 'st-key-index',

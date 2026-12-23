@@ -132,7 +132,8 @@ export const STORE_ELEMENTS: Element[] = [
     facts: [
       fact('Key', '{accountID}:{prefix}:{key}', true),
       fact('Refused', 'An account ID or prefix that is empty or contains a colon'),
-      fact('Not checked by', 'GetScopedStream and GetScopedStreamProjected', true),
+      fact('The scoped streams', 'Return nothing, so they write an empty array and log the error'),
+      fact('Before', 'Releases up to v0.7.2 did not check in GetScopedStream and GetScopedStreamProjected'),
     ],
     notes: ['A colon in an account ID or prefix would shift the segments and could cross into another tenant. The key itself may contain colons.'],
     sources: ['store:store.go', 'store:store_regression_test.go'],
@@ -451,7 +452,10 @@ export const STORE_ELEMENTS: Element[] = [
     summary: 'prefix:startMillis:endMillis: the shape a TimeRange query reads its two times from.',
     facts: [
       fact('Shape', 'prefix:startMillis:endMillis', true),
-      fact('Read from', 'The second and third segments of the whole key'),
+      fact('Account-scoped', '{accountID}:{prefix}:startMillis:endMillis', true),
+      fact('Read from', 'The two segments after the prefix: the second and third of a global key, the third and fourth of a scoped one'),
+      fact('Matches', 'A start not before the range\'s Start, an end not after its End'),
+      fact('Before', 'Releases up to v0.7.2 read the second and third segments of a scoped key too, so a range with a start matched nothing there'),
     ],
     notes: ['Both segments are Unix milliseconds. A key whose segment is not a number never matches.'],
     sources: ['store:store.go', 'store:store_test.go'],

@@ -65,7 +65,7 @@ export const overview: Module = {
         rel('c-metrics', 'st-caller', 'st-metrics', 'CollectMetrics', 'Sizes and counts, on request.'),
         rel('s-single', 'st-scoped', 'st-single', 'one key', 'PutScoped is PutOne on ScopedKey.'),
         rel('s-query', 'st-scoped', 'st-query', 'a prefix', 'ListScoped is Get on ScopedPrefix.'),
-        rel('s-stream', 'st-scoped', 'st-stream', 'a prefix', 'GetScopedStream is GetStream on {accountID}:{prefix}, and checks neither part.'),
+        rel('s-stream', 'st-scoped', 'st-stream', 'a prefix', 'GetScopedStream is GetStream on {accountID}:{prefix}, once both parts pass the scope check.'),
         rel('s-bulk', 'st-scoped', 'st-bulk', 'a prefix', 'DeleteScopedByPrefix is DeleteByPrefix on ScopedPrefix.'),
         rel('b-single', 'st-single', 'st-badger', 'one transaction', 'Reads in a View, writes in an Update.'),
         rel('b-query', 'st-query', 'st-badger', 'one iterator', 'In one read transaction.'),
