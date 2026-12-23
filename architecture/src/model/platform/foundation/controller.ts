@@ -1,0 +1,110 @@
+import type { Module } from '../../types'
+import { call, fact, inZone, nodes, rel, reply, self, send } from '../../build'
+
+export const controller: Module = {
+  id: 'controller',
+  title: 'NATS and accounts',
+  group: 'Foundation',
+  icon: 'network',
+  summary: 'The embedded NATS server: one account per tenant, account JWTs from the admin server, and the ports it listens on.',
+  artifacts: [
+    {
+      type: 'graph',
+      id: 'accounts',
+      title: 'The controller and its accounts',
+      summary: 'The controller trusts one operator and learns every account from the admin server. A message stays in the account it was published in.',
+      zones: [{ id: 'z-product' }, { id: 'z-fd-nats' }],
+      nodes: [
+        ...nodes('fd-nats-client', 'node'),
+        ...inZone('z-product', 'admin', 'fd-resolver', 'fd-claims-push', 'controller', 'jetstream', 'fd-monitoring'),
+        ...inZone('z-fd-nats', 'fd-acct-sys', 'fd-acct-admin', 'fd-acct-tenant'),
+      ],
+      relations: [
+        rel('operator', 'admin', 'controller', 'operator, system account', 'Handed over when the controller starts. An account counts only when this operator signed it.'),
+        rel('serve', 'admin', 'fd-resolver', 'serves', 'From the admin store.'),
+        rel('resolve', 'controller', 'fd-resolver', 'asks for a JWT', 'The first time it meets an account.'),
+        rel('push', 'admin', 'fd-claims-push', 'a changed account', 'New limits, a new signing key or a revoked user.'),
+        rel('claims', 'fd-claims-push', 'fd-acct-sys', 'publishes in', 'The controller takes account changes in the system account alone.'),
+        rel('connect', 'fd-nats-client', 'controller', 'connects', 'With a user JWT and a signature. The JWT\'s issuer is the account.'),
+        rel('h-sys', 'controller', 'fd-acct-sys', 'keeps', 'It never has JetStream.'),
+        rel('h-admin', 'controller', 'fd-acct-admin', 'keeps', 'The installation\'s own services are here.'),
+        rel('h-tenant', 'controller', 'fd-acct-tenant', 'keeps', 'One for each tenant.'),
+        rel('js', 'controller', 'jetstream', 'stores', 'Within the limits of each account\'s JWT.', { status: 'optional' }),
+        rel('leaf', 'node', 'controller', 'leaf link', 'Another product process joins one account of this controller, when the leaf port is open.', { status: 'optional' }),
+        rel('mon', 'admin', 'fd-monitoring', 'reads', 'For the Services page.', { status: 'optional' }),
+      ],
+    },
+    {
+      type: 'sequence',
+      id: 'connect',
+      title: 'A client connects',
+      summary: 'The controller holds no list of users. A chain of signatures from the operator to the user is enough.',
+      participants: ['fd-nats-client', 'controller', 'fd-resolver'],
+      messages: [
+        call('fd-nats-client', 'controller', 'TLS', 'On the client port the client shows a certificate signed by an authority the controller trusts.', [
+          fact('Switched off by', 'controller.no_client_certificates', true),
+        ]),
+        reply('controller', 'fd-nats-client', 'a nonce', 'New for each connection.'),
+        call('fd-nats-client', 'controller', 'user JWT, signed nonce', 'The seed stays with the client. The signature proves it has it.'),
+        call('controller', 'fd-resolver', 'the account\'s JWT', 'Only when the account is not known yet.'),
+        reply('fd-resolver', 'controller', 'account JWT', 'Signed by the operator, with the account\'s limits and revocations.'),
+        self('controller', 'verify', 'The operator signed the account, the account signed the user, and the user is not revoked.'),
+        reply('controller', 'fd-nats-client', 'connected', 'In that account, with the subjects its JWT allows.'),
+      ],
+    },
+    {
+      type: 'sequence',
+      id: 'account-change',
+      title: 'An account is made or changed',
+      summary: 'A controller does not ask twice for an account, so a change has to reach it. A notice tells the services.',
+      participants: ['admin', 'fd-collectors', 'fd-claims-push', 'controller', 'product-service'],
+      frames: [
+        { tag: 'alt', title: 'A new account', from: 1, to: 3 },
+        { tag: 'else', title: 'A changed one', from: 4, to: 6 },
+      ],
+      messages: [
+        self('admin', 'write the account', 'Sign its JWT with the operator\'s key and store it.'),
+        call('admin', 'fd-collectors', 'add the account', 'A connection in the new account, which also serves the admin API there.'),
+        send('admin', 'product-service', 'tenant.notify.created', 'A service in the same process is called directly. One elsewhere follows the subject.'),
+        call('product-service', 'controller', 'connect in it', 'The controller asks the resolver for the new account then.'),
+        call('admin', 'fd-claims-push', 'the new JWT', 'For new limits or a revocation.'),
+        call('fd-claims-push', 'controller', 'CLAIMS.UPDATE', 'Waits at most 5 s for the answer.', [fact('Subject', '$SYS.REQ.ACCOUNT.{id}.CLAIMS.UPDATE', true)]),
+        self('fd-claims-push', 'until it is taken', 'Failed pushes are looked at every 2 s and sent again after a reconnect.'),
+      ],
+    },
+    {
+      type: 'reference',
+      id: 'listeners',
+      title: 'The ports of the controller',
+      summary: 'Each listener is off without its port. All of them use the service\'s certificate files.',
+      columns: [
+        { key: 'port', label: 'Listener' },
+        { key: 'option', label: 'Option', mono: true },
+        { key: 'asks', label: 'Asks a client for' },
+      ],
+      rows: [
+        { id: 'client', element: 'fd-nats-client', cells: { port: 'Clients', option: 'Port', asks: 'A certificate, a user JWT and a signature' }, summary: 'With the handshake first setting, TLS starts at once. A client that waits for the server\'s greeting gets it after 300 ms.' },
+        { id: 'ws', cells: { port: 'WebSocket', option: 'WebsocketPort', asks: 'A user JWT and a signature' }, summary: 'TLS without a client certificate, for clients behind a proxy. It takes leaf links on /leafnode too when the leaf port is open.' },
+        { id: 'leaf', element: 'node', cells: { port: 'Leaf links', option: 'LeafPort', asks: 'What the client port asks for' }, summary: 'For the NATS servers of other processes. The nodes module has the whole of it.' },
+        { id: 'mon', element: 'fd-monitoring', cells: { port: 'Monitoring', option: 'MonitorPort', asks: 'Nothing' }, summary: 'For that reason it is on 127.0.0.1 unless a host is set.' },
+      ],
+    },
+    {
+      type: 'reference',
+      id: 'behaviour',
+      title: 'Settings and limits',
+      summary: 'What the controller does by default, and why.',
+      columns: [
+        { key: 'what', label: 'What' },
+        { key: 'value', label: 'Value', mono: true },
+      ],
+      rows: [
+        { id: 'js', element: 'jetstream', cells: { what: 'JetStream', value: 'off' }, summary: 'On, it needs a store directory. A limit of 0 lets the server choose.' },
+        { id: 'external', element: 'fd-servicecerts', cells: { what: 'External host names', value: 'controller.external_hosts' }, summary: 'A second certificate for the names agents reach it by from outside. The name the client asks for decides which one it gets, and the service\'s own stays the default.' },
+        { id: 'leaf-again', element: 'node', cells: { what: 'A lost leaf link', value: 'tried every second' }, summary: 'It is pinged every 15 s and given up after two pings without an answer, so a dead link is noticed within a minute.' },
+        { id: 'verify', cells: { what: 'insecure_skip_verify', value: 'false' }, summary: 'It turns off the check of the resolver\'s certificate, and is warned about loudly.' },
+        { id: 'log', element: 'fd-logger', cells: { what: 'The server\'s own log', value: '10 lines a second per kind' }, summary: 'Refused permissions, refused sign-ins, connections and the rest are counted apart. What was dropped is said once a minute, and inbox subjects are cut out of every line.', sources: ['controller/serverlog.go'] },
+      ],
+    },
+  ],
+}

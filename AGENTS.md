@@ -490,6 +490,25 @@ map publishes (it, not the proxy, decides where a SPA signs in). Both come
 from `@bboxsys/ui/vite` and work in every consumer SPA -- see
 `docs/DEVELOPER.md` section 11.
 
+## Architecture views
+
+`architecture/` is an interactive viewer of how the platform, the UI kit
+and `bboxsys/store` work (`architecture/README.md`). It is a static Vue
+app of its own, not part of any binary; its model is TypeScript under
+`architecture/src/model/` (`platform/`, `ui/`, `store/`).
+
+```
+cd architecture && npm install && npm run dev   # http://localhost:4360
+cd architecture && npm test                     # the model's cross-references; no host but example.com
+cd architecture && npm run build                # type check, build, a page per address
+```
+
+- A change to how a part works changes its module there in the same
+  change: the element in its area's catalog, the views that name it.
+- It names no installation: defaults, `example.com`, what the code does.
+- It takes `@bboxsys/ui` from npm, not from `../ui`, so it builds from a
+  checkout of `architecture/` alone.
+
 ## Commit checks
 
 `.githooks/pre-commit` runs gitleaks on the staged changes. Enable it once

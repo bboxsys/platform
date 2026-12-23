@@ -1,0 +1,146 @@
+import type { Fact, Module, ReferenceRow } from '../types'
+import { call, fact, inZone, nodes, rel, reply, self } from '../build'
+
+function method(id: string, name: string, does: string, summary: string, extra: { facts?: Fact[]; notes?: string[]; source?: string } = {}): ReferenceRow {
+  return { id, cells: { name, does }, summary, facts: extra.facts, notes: extra.notes, sources: [extra.source ?? 'store:tx.go'] }
+}
+
+export const transactionsModule: Module = {
+  id: 'transactions',
+  title: 'Transactions and sequences',
+  group: 'Data',
+  icon: 'workflow',
+  summary: 'Several reads and writes as one, over raw bytes; and numbers that only increase, taken outside any transaction.',
+  artifacts: [
+    {
+      type: 'graph',
+      id: 'structure',
+      title: 'Structure',
+      summary: 'Update and View hand the caller a Tx. It counts what it writes the way Badger does, so a large write can ask whether the next part fits. A Sequence stands beside transactions, not inside them.',
+      zones: [{ id: 'z-st-package' }, { id: 'z-st-badger' }],
+      nodes: [
+        ...nodes('st-caller'),
+        ...inZone('z-st-package', 'st-store', 'st-tx', 'st-scan', 'st-fits', 'st-keyset', 'st-memwrites', 'st-sequence'),
+        ...inZone('z-st-badger', 'st-badger', 'st-lease'),
+      ],
+      relations: [
+        rel('open', 'st-caller', 'st-store', 'Update, View', 'With a function that takes the Tx.'),
+        rel('make', 'st-store', 'st-tx', 'opens', 'One Badger transaction, read-write or read-only.'),
+        rel('scan', 'st-tx', 'st-scan', 'Scan', 'Visits keys in order inside this transaction\'s snapshot.'),
+        rel('fits', 'st-tx', 'st-fits', 'Fits', 'Compares its own count with Badger\'s limits.'),
+        rel('distinct', 'st-tx', 'st-keyset', 'each write', 'A key written twice commits once, and counts once in the metrics.'),
+        rel('commit', 'st-tx', 'st-badger', 'commits', 'When the function returns nil.'),
+        rel('note', 'st-store', 'st-memwrites', 'notes', 'The entries written, after the commit succeeds.'),
+        rel('next', 'st-caller', 'st-sequence', 'Next', 'A memory operation most of the time.'),
+        rel('lease', 'st-sequence', 'st-lease', 'leases a block', 'One transaction of its own per bandwidth numbers.'),
+      ],
+    },
+    {
+      type: 'sequence',
+      id: 'update',
+      title: 'Check, then act',
+      summary: 'Reading in one call and writing in another leaves a gap for someone else. Inside one Update, Badger remembers what was read and refuses the commit if any of it changed.',
+      participants: ['st-caller', 'st-tx', 'st-badger', 'st-memwrites'],
+      messages: [
+        call('st-caller', 'st-tx', 'Store.Update(fn)', 'fn runs once, on the caller\'s goroutine, with a snapshot of the store.'),
+        call('st-tx', 'st-badger', 'Get(key)', 'A key that is missing is remembered as read too, so create-if-absent is safe here.', [fact('Missing key', 'badger.ErrKeyNotFound', true)]),
+        reply('st-badger', 'st-tx', 'a copy of the value', 'Of the snapshot, or of this transaction\'s own earlier write.'),
+        self('st-caller', 'decide', 'On what this transaction read, and nothing read before it.'),
+        call('st-caller', 'st-tx', 'Put, Delete', 'Buffered until the commit. Put keeps a reference to the value: do not change it before the transaction ends.'),
+        call('st-tx', 'st-badger', 'commit', 'When fn returns nil.'),
+        reply('st-badger', 'st-caller', 'nil', 'Every write is visible, together.'),
+        self('st-memwrites', 'note the entries', 'For NumKeys: the distinct keys written, at the commit\'s version.'),
+        reply('st-badger', 'st-caller', 'badger.ErrConflict', 'A key that fn read was written by a transaction that committed first. Nothing of this one is written.'),
+        self('st-caller', 'run it again', 'Only if fn is safe to repeat: Update does not retry.'),
+        reply('st-tx', 'st-caller', 'fn\'s own error', 'Nothing is written, and the error comes back as it is.'),
+      ],
+      frames: [
+        { tag: 'alt', title: 'nothing read has changed', from: 6, to: 7 },
+        { tag: 'alt', title: 'a key read was written meanwhile', from: 8, to: 9 },
+        { tag: 'alt', title: 'fn returned an error', from: 10, to: 10 },
+      ],
+    },
+    {
+      type: 'sequence',
+      id: 'split',
+      title: 'A write too large for one transaction',
+      summary: 'Badger bounds a transaction by entries and by bytes. A write that grows with its input asks before each part and commits what it has. What is split is no longer atomic: the caller needs its own way to finish after a stop.',
+      participants: ['st-caller', 'st-fits', 'st-tx', 'st-badger'],
+      messages: [
+        call('st-caller', 'st-fits', 'EntrySize(key, n)', 'What one write counts, by Badger\'s estimate under this store\'s threshold. Sum it over the next part. A Delete is EntrySize(key, 0).'),
+        call('st-caller', 'st-fits', 'tx.Fits(entries, bytes)', 'Whether that many more writes still fit in this transaction.', [
+          fact('Entries', 'Fewer than 104,857 at the defaults, one of them the commit marker'),
+          fact('Bytes', 'Fewer than 10,066,329 at the defaults: 15 percent of a memory table'),
+        ]),
+        reply('st-fits', 'st-caller', 'true', 'The part fits.'),
+        call('st-caller', 'st-tx', 'Put the part', 'Each accepted write is added to the transaction\'s count, a key written twice included.'),
+        reply('st-fits', 'st-caller', 'false', 'The next part would cross a limit.'),
+        call('st-tx', 'st-badger', 'commit', 'Return nil from this Update.'),
+        call('st-caller', 'st-tx', 'the next Update', 'And go on from there.'),
+        reply('st-tx', 'st-caller', 'ErrTxnTooBig', 'Without asking, the Put or Delete that crosses the limit fails, and returning its error drops the whole transaction.'),
+      ],
+      frames: [
+        { tag: 'loop', title: 'while parts fit', from: 0, to: 3 },
+        { tag: 'then', title: 'the transaction is full', from: 4, to: 6 },
+        { tag: 'alt', title: 'nobody asked', from: 7, to: 7 },
+      ],
+    },
+    {
+      type: 'sequence',
+      id: 'numbers',
+      title: 'The life of a sequence',
+      summary: 'Numbers are leased in blocks, so Next rarely touches the disk. A clean stop gives the rest of the block back; a crash skips it. Either way no number comes twice.',
+      participants: ['st-caller', 'st-sequence', 'st-lease'],
+      messages: [
+        call('st-caller', 'st-sequence', 'Sequence(key, 100)', 'Opens it, and leases the first block at once.', [fact('bandwidth 0', 'An error')]),
+        call('st-sequence', 'st-lease', 'write the lease', 'The end of the block: 100 on a new key.'),
+        call('st-caller', 'st-sequence', 'Next()', 'From any goroutine.'),
+        reply('st-sequence', 'st-caller', '1, 2, 3', 'From memory. When the block is used up the next one is leased first.'),
+        call('st-caller', 'st-sequence', 'Release, or Store.Close', 'Close releases every sequence still open.'),
+        call('st-sequence', 'st-lease', 'write the next number', 'The unused part goes back: the next process continues without a gap.'),
+        self('st-sequence', 'the process dies', 'The lease on disk still covers the whole block.'),
+        call('st-caller', 'st-sequence', 'Sequence(key, 100)', 'In the next process: numbering starts after the old block. A gap, never a repeat.'),
+      ],
+      frames: [
+        { tag: 'alt', title: 'a clean stop', from: 4, to: 5 },
+        { tag: 'alt', title: 'a crash', from: 6, to: 7 },
+      ],
+    },
+    {
+      type: 'reference',
+      id: 'tx-methods',
+      title: 'Tx and Sequence methods',
+      summary: 'What each does and what it returns when things go wrong. Values are raw bytes; GetJSON and PutJSON are the JSON shortcuts.',
+      columns: [{ key: 'name', label: 'Method', mono: true }, { key: 'does', label: 'Does' }],
+      rows: [
+        method('update', 'Store.Update(fn)', 'A read-write transaction', 'Commits when fn returns nil; otherwise writes nothing and returns fn\'s error.'),
+        method('view', 'Store.View(fn)', 'A read-only transaction', 'Every read sees one snapshot. A write inside it is refused.', { source: 'store:tx_test.go' }),
+        method('get', 'Tx.Get(key)', 'A copy of the value', 'badger.ErrKeyNotFound when it is missing. The copy may be kept.'),
+        method('getjson', 'Tx.GetJSON(key, v)', 'Unmarshals the value', 'badger.ErrKeyNotFound when it is missing.'),
+        method('has', 'Tx.Has(key)', 'Whether the key exists', 'Reads no value. An empty value is still a key.'),
+        method('put', 'Tx.Put(key, value)', 'Stores bytes as they are', 'Keeps a reference to value until the transaction ends.'),
+        method('putttl', 'Tx.PutWithTTL(key, value, ttl)', 'Stores bytes with an expiry', 'The expiry is absolute, in whole seconds.'),
+        method('putjson', 'Tx.PutJSON(key, v)', 'Stores the JSON of v', 'Marshals, then Put.'),
+        method('delete', 'Tx.Delete(key)', 'Removes a key', 'A missing key is not an error, and still counts as an entry.'),
+        method('scan', 'Tx.Scan(opts, fn)', 'Visits keys in order', 'Options: Prefix, Start, End, Reverse, KeysOnly, Limit.', {
+          facts: [
+            fact('Prefix', 'Taken as given, colon included'),
+            fact('Start, End', 'Whole keys, half-open: Start is visited, End is not'),
+            fact('KeysOnly', 'Passes nil for the value; much faster when values are large'),
+            fact('ErrStop', 'Ends the scan early, and Scan returns nil'),
+          ],
+          notes: [
+            'The value is valid only until the callback returns: copy it to keep it.',
+            'Inside an Update, do not write keys the scan has yet to reach. Collect them and write after Scan returns.',
+            'In an Update every key visited counts as read, so a long scan is more likely to end in a conflict.',
+          ],
+        }),
+        method('fits', 'Tx.Fits(entries, bytes)', 'Whether more writes fit', 'By Badger\'s limits on this transaction, exactly.'),
+        method('entrysize', 'Store.EntrySize(key, n)', 'What one write counts', 'Key, value and 12 bytes; a value at or above the threshold counts as a 12-byte pointer.', { source: 'store:store.go' }),
+        method('sequence', 'Store.Sequence(key, bandwidth)', 'Opens a sequence', 'Leases the first block.', { source: 'store:sequence.go' }),
+        method('next', 'Sequence.Next()', 'The next number, from 1', 'An error after Release or Close.', { source: 'store:sequence.go' }),
+        method('release', 'Sequence.Release()', 'Gives the unused numbers back', 'A second call does nothing.', { source: 'store:sequence_test.go' }),
+      ],
+    },
+  ],
+}

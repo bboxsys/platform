@@ -87,6 +87,7 @@ config file, self-signed certificates and a development CA.
 | [Documentation sites](docs/DOCSITE.md) | Embedding a Starlight site behind sign-in |
 | [OIDC API tokens](docs/OIDC_API_TOKENS.md) | API tokens that mint and renew their bearer through OIDC |
 | [UI kit](ui/README.md) | `@bboxsys/ui`, the Vue kit for product consoles |
+| [Architecture views](architecture/README.md) | An interactive viewer of how the platform, the UI kit and the store work: structure graphs, sequence diagrams, who-may-do-what matrices and reference tables |
 
 ## Development
 

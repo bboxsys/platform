@@ -1,0 +1,95 @@
+import type { Module } from '../../types'
+import { call, fact, inZone, rel, reply, self, send } from '../../build'
+
+export const usageModule: Module = {
+  id: 'usage',
+  title: 'Usage',
+  group: 'AI',
+  icon: 'chart',
+  summary: 'Every run and every gateway call leaves a record where it ran, and the admin server collects them all.',
+  artifacts: [
+    {
+      type: 'graph',
+      id: 'structure',
+      title: 'Structure',
+      summary: 'An instance keeps its own records and publishes them. The key that ends a record\'s subject names its sender: an identity with a publish list may write under its own key alone.',
+      zones: [{ id: 'z-ai-instance' }, { id: 'z-product' }],
+      nodes: [
+        ...inZone('z-ai-instance', 'ai-loop', 'ai-recorder', 'ai-instance-store'),
+        { id: 'gateway' },
+        ...inZone('z-product', 'controller', 'ai-collector', 'ai-usage-store', 'ai-usage-index', 'ai-usage-routes'),
+        { id: 'admin-console' },
+      ],
+      relations: [
+        rel('run', 'ai-loop', 'ai-recorder', 'a run', 'Tokens, turns, tool calls, duration and outcome. Never a text.'),
+        rel('gateway', 'gateway', 'ai-recorder', 'a model call', 'The gateway has a recorder of its own, with the cost.', { facts: [fact('Instance', 'gateway', true), fact('Retention', '35 days')] }),
+        rel('keep', 'ai-recorder', 'ai-instance-store', 'record, outbox', 'Stored first, whatever becomes of the network.'),
+        rel('publish', 'ai-recorder', 'controller', 'publishes', 'Records as they come, and a heartbeat every 60 seconds.', { facts: [fact('Record', 'sys.ai.usage.{instance}.{publicKey}', true), fact('Heartbeat', 'sys.ai.heartbeat.{instance}.{publicKey}', true)] }),
+        rel('subscribe', 'controller', 'ai-collector', 'sys.ai.>', 'One connection for each account.'),
+        rel('accept', 'ai-collector', 'ai-usage-store', 'accepted', 'Stamped with the account it came from and the key it came under.'),
+        rel('local', 'ai-recorder', 'ai-usage-store', 'in process', 'For the admin server\'s own assistant, or a gateway beside it.', { status: 'optional' }),
+        rel('index', 'ai-usage-store', 'ai-usage-index', 'counts', 'In the same transaction as the record.'),
+        rel('routes', 'ai-usage-routes', 'ai-usage-index', 'summaries', 'Whole hours come from the totals; the edges are read record by record.'),
+        rel('console', 'admin-console', 'ai-usage-routes', 'GET', 'The AI usage page.'),
+      ],
+    },
+    {
+      type: 'sequence',
+      id: 'record',
+      title: 'A record from a run to the console',
+      summary: 'A record is stored before it is sent and has an id of its own, so losing the network delays it and sending it twice counts it once.',
+      participants: ['ai-loop', 'ai-recorder', 'ai-instance-store', 'controller', 'ai-collector', 'ai-usage-store'],
+      messages: [
+        call('ai-loop', 'ai-recorder', 'RecordRun', 'Returns at once. The id is a ULID.'),
+        send('ai-recorder', 'ai-instance-store', 'store', 'With its hour\'s totals, up to 256 records in a commit.'),
+        send('ai-recorder', 'controller', 'publish', 'Under the publisher\'s own public key.'),
+        self('ai-recorder', 'to the outbox', 'The record could not be published or queued. Up to 500 are tried again at each heartbeat.'),
+        send('controller', 'ai-collector', 'deliver', 'In the account the publisher belongs to.'),
+        self('ai-collector', 'accept or drop', 'Its size, its rate, that it decodes, that it names the instance of its subject, and its times.', [fact('Too old', 'past the store\'s retention: dropped')]),
+        call('ai-collector', 'ai-usage-store', 'PutRecord', 'Ignored when the id is there already.'),
+        reply('ai-usage-store', 'ai-collector', 'refused', 'While an instance is online under one sender, a record of another sender for it is refused.'),
+      ],
+      frames: [
+        { tag: 'alt', title: 'publishing fails', from: 3, to: 3 },
+        { tag: 'alt', title: 'another sender', from: 7, to: 7 },
+      ],
+    },
+    {
+      type: 'reference',
+      id: 'routes',
+      title: 'Usage routes',
+      summary: 'Reads for super administrators, under /api/v1/ai/usage.',
+      columns: [{ key: 'route', label: 'Route', mono: true }, { key: 'answers', label: 'Answers' }],
+      rows: [
+        { id: 'instances', cells: { route: 'GET instances', answers: 'Each running assistant and gateway' }, summary: 'With its totals, its version and whether it is online: three missed heartbeats and it is not.', sources: ['admin/ai_usage_handlers.go', 'admin/ai_usage_store.go'] },
+        { id: 'runs', cells: { route: 'GET runs', answers: 'The records, newest first' }, summary: 'Filtered by instance, host, account and model.', facts: [fact('A page', '100 by default, 500 at most')], sources: ['admin/ai_usage_handlers.go'] },
+        { id: 'summary', cells: { route: 'GET summary', answers: 'Totals by one to eight fields' }, summary: 'From 30 days ago unless since says otherwise.', facts: [fact('Group by', 'instance, model, account, day, identity, alias, operation, provider, sender', true)], sources: ['admin/ai_usage_handlers.go'] },
+        { id: 'sessions', cells: { route: 'GET sessions', answers: 'Gateway calls by the client\'s session' }, summary: 'For a coding tool that names its session in a header.', facts: [fact('At most', '200')], sources: ['admin/ai_usage_handlers.go', 'ai/gateway/passthrough.go'] },
+      ],
+    },
+    {
+      type: 'reference',
+      id: 'kept',
+      title: 'What is kept, and for how long',
+      summary: 'Three places hold usage, each with a retention of its own.',
+      columns: [{ key: 'where', label: 'Where' }, { key: 'what', label: 'What' }, { key: 'long', label: 'Kept' }],
+      rows: [
+        { id: 'instance', cells: { where: 'An assistant\'s store', what: 'Its own records and hourly totals', long: '30 days' }, summary: 'Options.UsageRetention sets another.', element: 'ai-instance-store', sources: ['ai/usage/usage.go'] },
+        { id: 'gateway', cells: { where: 'The gateway\'s store', what: 'Its calls', long: '35 days' }, summary: 'Longer than a month, so a month\'s spend can be seeded from its records.', element: 'ai-gw-store', sources: ['ai/gateway/server.go'] },
+        { id: 'admin', cells: { where: 'The admin server\'s usage store', what: 'Every record collected', long: '90 days' }, summary: 'InitAIUsageStore takes another retention.', element: 'ai-usage-store', sources: ['admin/ai_usage_store.go'] },
+      ],
+    },
+    {
+      type: 'reference',
+      id: 'cost',
+      title: 'Whose record carries the cost',
+      summary: 'An assistant\'s call through the gateway is seen twice, once by each. Only one of the two counts money.',
+      columns: [{ key: 'record', label: 'Record' }, { key: 'provider', label: 'Provider field' }, { key: 'cost', label: 'Cost' }],
+      rows: [
+        { id: 'direct', cells: { record: 'A run on a model credential', provider: 'the credential\'s provider', cost: 'none known' }, summary: 'The tokens are there, and no price list is.', element: 'assistant', sources: ['ai/service.go', 'ai/usage_sink.go'] },
+        { id: 'routed', cells: { record: 'A run through the gateway', provider: 'gateway', cost: '0' }, summary: 'It names the alias and no credential. The gateway\'s own records hold the cost.', element: 'ai-model-choice', sources: ['ai/service.go'] },
+        { id: 'call', cells: { record: 'A gateway call', provider: 'the upstream\'s name', cost: 'reported, priced or estimated' }, summary: 'One for each model turn, under the calling identity.', element: 'gateway', sources: ['ai/gateway/handlers.go'] },
+      ],
+    },
+  ],
+}

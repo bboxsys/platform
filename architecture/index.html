@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Platform Architecture</title>
+    <script>
+      // Apply the saved appearance, or the system's, before the first paint,
+      // so the page never flashes the wrong theme. The key and values are the
+      // ones the app's theme state uses (see ThemeMenu.vue).
+      (function () {
+        try {
+          var saved = localStorage.getItem('vueuse-color-scheme')
+          var system = window.matchMedia('(prefers-color-scheme: dark)').matches
+          if (saved === 'dark' || (saved !== 'light' && system)) document.documentElement.classList.add('dark')
+        } catch (e) { /* storage unavailable: the app applies the system theme */ }
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

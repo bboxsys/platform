@@ -1,0 +1,102 @@
+// What a console has to do to use the kit, and the build and development
+// helpers it gets for it.
+import type { Module } from '../types'
+import { call, fact, inZone, nodes, rel, reply, self } from '../build'
+
+export const setup: Module = {
+  id: 'setup',
+  title: 'Consumer contract',
+  group: 'Foundations',
+  icon: 'plug',
+  summary: 'What an app wires to use the kit: stylesheets, build settings, brand and development servers.',
+  artifacts: [
+    {
+      type: 'graph',
+      id: 'wiring',
+      title: 'Wiring',
+      summary: 'The pieces of a console that name the kit, and what each one takes from it.',
+      zones: nodes('z-ui-app', 'z-ui-kit', 'z-ui-build'),
+      nodes: [
+        ...inZone('z-ui-app', 'ui-app-shell', 'ui-app-css', 'ui-brand-file'),
+        ...inZone('z-ui-build', 'ui-vite-build', 'ui-brand-plugin', 'ui-dev-proxy', 'ui-dev-endpoints', 'ui-linked-kit'),
+        ...inZone('z-ui-kit', 'ui-barrel', 'ui-theme-css'),
+        ...nodes('ui-brand-out', 'ui-host-branding', 'admin-console'),
+      ],
+      relations: [
+        rel('shell-kit', 'ui-app-shell', 'ui-barrel', 'imports', 'Views, router and stores import from the package root alone.'),
+        rel('css-theme', 'ui-app-css', 'ui-theme-css', '@import', 'After Tailwind and before the brand, so the brand wins.'),
+        rel('css-brand', 'ui-app-css', 'ui-brand-file', '@import', 'The product\'s own tokens override the theme\'s defaults.', { status: 'optional' }),
+        rel('build-shell', 'ui-vite-build', 'ui-app-shell', 'compiles', 'The kit\'s Vue and TypeScript source is compiled with the app\'s.'),
+        rel('build-css', 'ui-vite-build', 'ui-app-css', 'compiles', 'Tailwind scans the kit\'s source for the classes it uses.'),
+        rel('build-plugin', 'ui-vite-build', 'ui-brand-plugin', 'on build', 'The plugin runs when the app is built and never in development.', { status: 'optional' }),
+        rel('build-proxy', 'ui-vite-build', 'ui-dev-proxy', 'on serve', 'The entries of server.proxy.'),
+        rel('build-endpoints', 'ui-vite-build', 'ui-dev-endpoints', 'on serve', 'It answers the endpoint map ahead of the proxy.', { status: 'optional' }),
+        rel('build-linked', 'ui-vite-build', 'ui-linked-kit', 'on serve', 'For an app that links the kit by path, as the admin console does.'),
+        rel('plugin-reads', 'ui-brand-plugin', 'ui-brand-file', 'reads', 'It takes the token blocks and leaves the rest.', { status: 'optional' }),
+        rel('plugin-writes', 'ui-brand-plugin', 'ui-brand-out', 'writes', 'Next to index.html in the build output.', { status: 'optional' }),
+        rel('branding-reads', 'ui-host-branding', 'ui-brand-out', 'reads', 'From the built console the product embeds in its binary.', { status: 'optional' }),
+        rel('branding-serves', 'ui-host-branding', 'admin-console', '/branding/', 'The embedded admin console takes the product\'s name, mark and brand.', { status: 'optional' }),
+      ],
+    },
+    {
+      type: 'sequence',
+      id: 'brand-to-admin',
+      title: 'A brand reaches the admin console',
+      summary: 'The admin console is a separate build that cannot import a product\'s stylesheet, so the brand travels as a file in the product\'s binary.',
+      participants: ['ui-vite-build', 'ui-brand-plugin', 'product-service', 'admin', 'admin-console'],
+      messages: [
+        call('ui-vite-build', 'ui-brand-plugin', 'generateBundle', 'The product\'s console is built with brandTokens() among its plugins.'),
+        self('ui-brand-plugin', 'extract tokens', 'It keeps the custom properties of :root and .dark in src/brand.css.', [fact('Left behind', 'comments, imports, fonts, every other rule, any url() value')]),
+        reply('ui-brand-plugin', 'ui-vite-build', 'brand-tokens.css', 'The file goes into dist/ beside index.html, and the product embeds dist/ in its binary.'),
+        call('product-service', 'admin', 'HostBranding', 'At start the product hands its embedded console to the admin server\'s options as HostBranding.UI.', [fact('Becomes', 'branding_name, branding_logo_url, branding_css', true)]),
+        call('admin-console', 'admin', 'GET /branding/', 'The console reads the brand before anyone signs in, so the login page has it.'),
+        reply('admin', 'admin-console', 'name, mark, css', 'With a token block the answer carries css. With a preset it carries the preset\'s name.'),
+        self('admin-console', 'apply', 'It puts the block in a style element after its own stylesheet and sets data-brand on <html>.', [fact('data-brand', 'custom, or the preset\'s name'), fact('Kept', 'for the next load, so a reload does not flash blue')]),
+      ],
+    },
+    {
+      type: 'sequence',
+      id: 'dev-endpoints',
+      title: 'Developing against another server',
+      summary: 'The addresses inside the endpoint map decide where a console signs in, so the development server can change the map and not only the proxy.',
+      participants: ['browser', 'ui-vite-build', 'ui-dev-endpoints', 'admin'],
+      messages: [
+        self('ui-dev-endpoints', 'read overrides', 'At start it reads the project\'s dev-endpoints.json, then BBOX_DEV_ENDPOINTS over it.', [fact('File', '~/.config/{project}-test/dev-endpoints.json', true), fact('A bare address', 'login_service and admin_service')]),
+        call('browser', 'ui-vite-build', 'GET /serviceendpoints/', 'The page asks the development server, as it would ask the real one.'),
+        call('ui-vite-build', 'ui-dev-endpoints', 'middleware', 'The plugin runs ahead of the proxy.'),
+        call('ui-dev-endpoints', 'admin', 'GET /serviceendpoints/', 'It reads the real map from the proxy\'s target.'),
+        reply('admin', 'ui-dev-endpoints', 'the map', 'Kinds and addresses.'),
+        reply('ui-dev-endpoints', 'browser', 'map with overrides', 'The code in the browser is the same as in production.'),
+        call('ui-vite-build', 'admin', 'proxied', 'With no override the plugin adds nothing, and the proxy forwards the request.'),
+        reply('admin', 'browser', 'the map', 'As the server answers it.'),
+      ],
+      frames: [
+        { tag: 'alt', title: 'with an override', from: 2, to: 5 },
+        { tag: 'alt', title: 'without one', from: 6, to: 7 },
+      ],
+    },
+    {
+      type: 'reference',
+      id: 'checklist',
+      title: 'What an app sets up',
+      summary: 'Each piece of the contract, where it goes and what happens without it.',
+      columns: [
+        { key: 'what', label: 'What' },
+        { key: 'where', label: 'Where', mono: true },
+        { key: 'without', label: 'Without it' },
+      ],
+      rows: [
+        { id: 'peers', element: 'ui-peers', cells: { what: 'Peer dependencies', where: 'package.json', without: 'The kit\'s imports do not resolve' }, summary: 'The app installs the libraries the kit runs on.', sources: ['ui/package.json'] },
+        { id: 'source', element: 'ui-app-css', cells: { what: '@source of the kit', where: 'src/style.css', without: 'The kit\'s classes have no styles' }, summary: 'Tailwind does not scan node_modules by itself.', sources: ['admin/ui/src/style.css'] },
+        { id: 'theme', element: 'ui-theme-css', cells: { what: 'theme.css, then the brand', where: 'src/style.css', without: 'No tokens, no colors' }, summary: 'The brand comes last so that it wins the cascade.', sources: ['admin/ui/src/style.css'] },
+        { id: 'dedupe', element: 'ui-vite-build', cells: { what: 'resolve.dedupe', where: 'vite.config.ts', without: 'A second copy of a library can be bundled' }, summary: 'One copy of each shared library, so that state shared through them is shared.', facts: [fact('Admin console\'s list', 'vue, pinia, @vueuse/core, reka-ui, @lucide/vue, class-variance-authority, clsx, tailwind-merge')], sources: ['admin/ui/vite.config.ts'] },
+        { id: 'exclude', element: 'ui-vite-build', cells: { what: 'optimizeDeps.exclude', where: 'vite.config.ts', without: 'Vite prebundles source files' }, summary: 'The kit ships source, so the development server compiles it like the app\'s own files.', sources: ['admin/ui/vite.config.ts'] },
+        { id: 'symlinks', element: 'ui-linked-kit', cells: { what: 'resolve.preserveSymlinks', where: 'vite.config.ts', without: 'A linked kit resolves its peers from its own folder' }, summary: 'Only for an app that links the kit by path. watchLinkedKit() expects it.', sources: ['admin/ui/vite.config.ts', 'ui/src/vite/devProxy.mjs'] },
+        { id: 'store', element: 'ui-session-store', cells: { what: 'A session store', where: 'src/stores/session.ts', without: 'Nothing to sign in with' }, summary: 'One call of createSessionStore with the app\'s own storage key.', sources: ['admin/ui/src/stores/session.ts'] },
+        { id: 'unauthorized', element: 'ui-app-shell', cells: { what: 'setUnauthorizedHandler', where: 'src/main.ts', without: 'An expired session leaves a page of errors' }, summary: 'The app signs out and goes to its login page when the server refuses the bearer.', sources: ['admin/ui/src/main.ts'] },
+        { id: 'stale', element: 'ui-stale-build', cells: { what: 'recoverFromStaleBuild', where: 'src/router.ts', without: 'After an upgrade a click can do nothing' }, summary: 'One call where the router is made.', sources: ['admin/ui/src/router.ts'] },
+        { id: 'band', element: 'ui-notice-band', cells: { what: 'AppNoticeBand', where: 'src/App.vue', without: 'Notices have nowhere to appear' }, summary: 'Mounted once in the shell. AppNotice moves its content there.', sources: ['admin/ui/src/App.vue', 'ui/src/components/AppNotice.vue'] },
+      ],
+    },
+  ],
+}

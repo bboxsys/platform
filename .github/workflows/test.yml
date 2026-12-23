@@ -71,6 +71,29 @@ jobs:
         working-directory: admin/ui
         run: npm run build
 
+  # The architecture viewer: its model's cross-references, then the type
+  # check and the build. It takes the kit from the registry, as a product's
+  # console does.
+  architecture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: architecture/package-lock.json
+      - name: Dependencies
+        working-directory: architecture
+        run: npm ci
+      - name: Model
+        working-directory: architecture
+        run: npm test
+      - name: Build
+        working-directory: architecture
+        run: npm run build
+
   # gitleaks over the whole history, as .githooks/pre-commit runs it over
   # the staged changes. The release binary is checked against the SHA-256
   # here: raise the version and its sum together. .gitleaksignore names the

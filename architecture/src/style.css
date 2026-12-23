@@ -1,0 +1,51 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@source "../node_modules/@bboxsys/ui/src";
+@import "shadcn-vue/tailwind.css";
+
+/* The palette, the chrome, the face and both themes are the kit's. See the
+   Theme section of @bboxsys/ui's docs/DEVELOPER.md. */
+@import "@bboxsys/ui/theme.css";
+@import "@bboxsys/ui/brands/blue.css";
+
+/* What a diagram node is. Three hues and a neutral, taken from the kit's
+   series slots: this set passes the all-pairs color-vision checks in both
+   themes (any two nodes can sit side by side), and a fourth hue does not.
+   People, devices and outside services share the neutral and are told apart
+   by icon and shape. Canvas code reads these through token(). */
+:root,
+.dark {
+  --kind-service: var(--chart-1);
+  --kind-store: var(--chart-2);
+  --kind-agent: var(--chart-3);
+  --kind-neutral: var(--chart-7);
+}
+
+/* Opaque diagram chrome: a canvas cannot resolve a token that carries alpha. */
+:root {
+  --graph-zone: oklch(0.975 0.005 var(--brand-hue));
+  --graph-zone-border: oklch(0.9 0.01 var(--brand-hue));
+  --graph-line: oklch(0.66 0.02 var(--brand-hue));
+}
+
+.dark {
+  --graph-zone: oklch(0.185 0.014 var(--brand-hue));
+  --graph-zone-border: oklch(0.27 0.018 var(--brand-hue));
+  --graph-line: oklch(0.56 0.025 var(--brand-hue));
+}
+
+@theme inline {
+  --color-kind-service: var(--kind-service);
+  --color-kind-store: var(--kind-store);
+  --color-kind-agent: var(--kind-agent);
+  --color-kind-neutral: var(--kind-neutral);
+  --color-graph-zone: var(--graph-zone);
+  --color-graph-zone-border: var(--graph-zone-border);
+  --color-graph-line: var(--graph-line);
+}
+
+/* echarts creates its tooltip element up front and styles it only on first
+   use; until then the themed border would draw as a line under the chart. */
+.themed-tooltip:empty {
+  display: none !important;
+}
