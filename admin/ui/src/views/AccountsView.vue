@@ -12,6 +12,7 @@ import { PageHeader } from '@bboxsys/ui'
 import { DataTable, type Column } from '@bboxsys/ui'
 import { ConfirmDialog } from '@bboxsys/ui'
 import { Button } from '@/components/ui/button'
+import WriteGate from '@/components/WriteGate.vue'
 import { Badge } from '@/components/ui/badge'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
@@ -82,9 +83,11 @@ async function doDelete() {
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuItem @click="router.push(`/accounts/${row.id}`)">Open</DropdownMenuItem>
-            <DropdownMenuItem variant="destructive" :disabled="row.id === session.accountId" @click="askDelete(row)">
-              <Trash2Icon /> Delete
-            </DropdownMenuItem>
+            <WriteGate needs="superAdministrator" :unavailable="row.id === session.accountId ? 'You cannot delete your own account' : ''" class="w-full">
+              <DropdownMenuItem variant="destructive" class="w-full" @click="askDelete(row)">
+                <Trash2Icon /> Delete
+              </DropdownMenuItem>
+            </WriteGate>
           </DropdownMenuContent>
         </DropdownMenu>
       </template>

@@ -25,9 +25,20 @@ func hasAssetExt(name string) bool {
 // SPAHandler serves a single-page application from fsys: static files with
 // long-lived caching for hashed assets, index.html as the fallback for
 // client-side routes, and precompressed variants (file.br, file.gz) when
-// the build produced them and the client accepts the encoding.
+// the build produced them and the client accepts the encoding. /api and
+// every path under it belong to an API, never to the application: one that
+// reaches this handler matched no route and answers 404 with a JSON error,
+// whatever the method, so a client that calls a route that does not exist
+// is not answered 200 with the application's document.
 func SPAHandler(fsys fs.FS) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p := path.Clean("/" + r.URL.Path); p == "/api" || strings.HasPrefix(p, "/api/") {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, `{"error":"not found"}`)
+			return
+		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return

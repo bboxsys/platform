@@ -169,6 +169,59 @@ func UserPublishDeny() []string { return []string{"sys.log.>", "sys.ai.>"} }
 // one who listens there could only collect the tokens of others.
 func UserSubscribeDeny() []string { return []string{"api.>"} }
 
+// MemberPublishSubjects are what a user without the administrator role may
+// publish when it has no publish allow list: calls of the API (api.>), the
+// messages of a call's body and its pulls (_INBOX.>) and service discovery
+// ($SRV.>). The JetStream API ($JS.API.>) is not among them: through it a
+// user could have the messages it may not subscribe to read back to its own
+// inbox out of a stream.
+func MemberPublishSubjects() []string { return []string{"api.>", "_INBOX.>", "$SRV.>"} }
+
+// MemberSessionPermissions returns the permissions written into the JWT of
+// a user without the administrator role, with the public key: those of
+// UserSessionPermissions, and
+//
+//   - it subscribes to its own inbox (AgentInboxPrefix) and to the subjects
+//     its subscribe allow list names, nothing else. A subject of the list
+//     that takes in the inboxes of others (_INBOX.>, >, *.>) is left out,
+//     since NATS cannot allow it without them; UserSubscribeDeny holds
+//     whatever the list says.
+//   - it publishes on MemberPublishSubjects, or on its own publish allow
+//     list, as an administrator wrote it, when it has one.
+func MemberSessionPermissions(p *NATSPermissions, publicKey string) *NATSPermissions {
+	out := UserSessionPermissions(p)
+	if len(out.PublishAllow) == 0 {
+		out.PublishAllow = MemberPublishSubjects()
+	}
+	own := AgentInboxPrefix(publicKey) + ".>"
+	allow := []string{own}
+	for _, s := range out.SubscribeAllow {
+		if !reachesInboxes(s) {
+			allow = appendMissing(allow, s)
+		}
+	}
+	out.SubscribeAllow = allow
+	out.SubscribeDeny = appendMissing(out.SubscribeDeny, UserSubscribeDeny()...)
+	return out
+}
+
+// reachesInboxes reports whether a subscribe subject, which may name a queue
+// group after a space, matches subjects under _INBOX.
+func reachesInboxes(subject string) bool {
+	first, _, _ := strings.Cut(strings.TrimSpace(subject), " ")
+	first, _, _ = strings.Cut(first, ".")
+	return first == "_INBOX" || first == "*" || first == ">"
+}
+
+// inboxSubject reports whether a subscribe subject, which may name a queue
+// group after a space, is under _INBOX: _INBOX.>, _INBOX.*.> or the inbox of
+// another identity.
+func inboxSubject(subject string) bool {
+	first, _, _ := strings.Cut(strings.TrimSpace(subject), " ")
+	first, _, _ = strings.Cut(first, ".")
+	return first == "_INBOX"
+}
+
 // UserSessionPermissions returns the permissions written into a user's
 // JWT: its own, and when they have no publish allow list (nil included),
 // UserPublishDeny added to the publish deny list. A list that exists is
@@ -232,60 +285,142 @@ const AgentConfigSubjectPrefix = "agents.config."
 func AgentConfigSubject(publicKey string) string { return AgentConfigSubjectPrefix + publicKey }
 
 // AgentSessionPermissions is AgentSessionPermissionsFor without a public
-// key: no config notice subject is added.
+// key: no inbox or config notice subject is named, and an agent with no
+// permissions stays unrestricted. A JWT is issued with
+// AgentSessionPermissionsFor.
 func AgentSessionPermissions(p *NATSPermissions) *NATSPermissions {
 	return AgentSessionPermissionsFor(p, "")
 }
 
+// MachinePublishSubjects are what an agent, or the holder of a service's
+// credentials file, may publish when it has no publish allow list of its
+// own: what a user without the administrator role may (MemberPublishSubjects:
+// calls of the API, the messages of a call and service discovery) and its
+// store metrics. Its log and usage subjects are added bound to its key when
+// the JWT is issued (OwnPublishAllow). The JetStream API is not among them,
+// for the reason MemberPublishSubjects gives.
+func MachinePublishSubjects() []string {
+	return append(MemberPublishSubjects(), "sys.metrics.>")
+}
+
 // AgentSessionPermissionsFor returns the permissions written into the JWT
-// that pairing, sign-in or renewal issues to the agent with the public
-// key: the agent's own, with AgentSessionPublishSubjects added to a
-// publish allow list that exists and its log and usage subjects bound to
-// the key, its logs to AgentLogSubject alone (OwnPublishAllow), and AgentSessionSubscribeSubjects and
-// AgentConfigSubject(publicKey) (when publicKey is set) to a subscribe
-// allow list that exists. An unrestricted agent (nil or empty) stays
-// unrestricted, since it may use those subjects already. Deny lists are
-// kept as they are.
+// that pairing, sign-in, registration or renewal issues to the agent with
+// the public key. The JWT always has both allow lists, so an agent hears
+// its own messages and no other client's:
+//
+//   - it publishes on its own publish allow list, or on
+//     MachinePublishSubjects when it has none, with
+//     AgentSessionPublishSubjects added and its log and usage subjects bound
+//     to the key, its logs to AgentLogSubject alone (OwnPublishAllow);
+//   - it subscribes to its own subscribe allow list (without any subject under
+//     _INBOX, which would take in the replies sent to other clients of its
+//     account),
+//     with secrets.rotated.>, its own inbox (AgentInboxPrefix) and
+//     AgentConfigSubject(publicKey) added. An agent without a list
+//     subscribes to those three alone.
+//
+// Deny lists are kept as they are. An administrator who means an agent to
+// use every subject writes ">" in its lists. Without a public key (""), as
+// AgentSessionPermissions calls it, no inbox or config subject can be named:
+// the session subjects are added to the lists that exist, and an agent with
+// no permissions stays unrestricted.
 func AgentSessionPermissionsFor(p *NATSPermissions, publicKey string) *NATSPermissions {
-	if p.IsEmpty() {
+	if publicKey == "" && p.IsEmpty() {
 		return nil
 	}
-	out := &NATSPermissions{
-		PublishAllow:   append([]string(nil), p.PublishAllow...),
-		PublishDeny:    append([]string(nil), p.PublishDeny...),
-		SubscribeAllow: append([]string(nil), p.SubscribeAllow...),
-		SubscribeDeny:  append([]string(nil), p.SubscribeDeny...),
-	}
-	if len(out.PublishAllow) > 0 {
-		allow := appendMissing(out.PublishAllow, AgentSessionPublishSubjects...)
-		if publicKey != "" {
-			allow = appendMissing(allow, AgentLogSubject(publicKey))
+	out := &NATSPermissions{}
+	if p != nil {
+		out = &NATSPermissions{
+			PublishAllow:   append([]string(nil), p.PublishAllow...),
+			PublishDeny:    append([]string(nil), p.PublishDeny...),
+			SubscribeAllow: append([]string(nil), p.SubscribeAllow...),
+			SubscribeDeny:  append([]string(nil), p.SubscribeDeny...),
 		}
-		out.PublishAllow = OwnPublishAllow(allow, publicKey)
 	}
-	if len(out.SubscribeAllow) > 0 {
-		if publicKey == "" {
+	if publicKey == "" {
+		if len(out.PublishAllow) > 0 {
+			out.PublishAllow = appendMissing(out.PublishAllow, AgentSessionPublishSubjects...)
+		}
+		if len(out.SubscribeAllow) > 0 {
 			out.SubscribeAllow = appendMissing(out.SubscribeAllow, AgentSessionSubscribeSubjects...)
-		} else {
-			// Replies come to the agent's own inbox alone: with the whole
-			// of _INBOX.> it could read the replies sent to every other
-			// client of its account.
-			kept := out.SubscribeAllow[:0]
-			for _, s := range out.SubscribeAllow {
-				if s != "_INBOX.>" {
-					kept = append(kept, s)
-				}
-			}
-			out.SubscribeAllow = appendMissing(kept, "secrets.rotated.>", AgentInboxPrefix(publicKey)+".>", AgentConfigSubject(publicKey))
+		}
+		return out
+	}
+	if len(out.PublishAllow) == 0 {
+		out.PublishAllow = MachinePublishSubjects()
+	}
+	allow := appendMissing(out.PublishAllow, AgentSessionPublishSubjects...)
+	out.PublishAllow = OwnPublishAllow(appendMissing(allow, AgentLogSubject(publicKey)), publicKey)
+	// Replies come to the agent's own inbox alone: with the whole of
+	// _INBOX.> it could read the replies sent to every other client of its
+	// account.
+	kept := out.SubscribeAllow[:0]
+	for _, s := range out.SubscribeAllow {
+		if !inboxSubject(s) {
+			kept = append(kept, s)
 		}
 	}
+	out.SubscribeAllow = appendMissing(kept, "secrets.rotated.>", AgentInboxPrefix(publicKey)+".>", AgentConfigSubject(publicKey))
 	return out
 }
 
-// AgentInboxPrefix is the inbox prefix of the agent with the public key:
-// its connections ask for replies under it (messenger.ClientOptions
-// InboxPrefix), and a JWT that restricts subscribing allows only that
-// inbox (AgentSessionPermissionsFor).
+// ServiceFilePermissions returns the permissions written into the JWT of a
+// service's credentials file (POST /api/v1/services/{id}/credentials), for
+// the service with the public key and the name. The file leaves the
+// process, so its JWT always has both allow lists:
+//
+//   - it publishes on the service's own publish allow list, or on
+//     MachinePublishSubjects when it has none, its log and usage subjects
+//     bound to the key (OwnPublishAllow);
+//   - it subscribes to the service's own subscribe allow list (without
+//     any subject under _INBOX), or, when it has none, to the API of its own name
+//     (api.{name}.>, with its cancel subject) and service discovery
+//     ($SRV.>), and always to its own inbox (AgentInboxPrefix).
+//
+// A name that is not one subject token serves no API. Deny lists are kept.
+// The JWT a service session mints inside the admin's process
+// (AdminServer.NewServiceSession) is not this one: it carries the service's
+// permissions as they are written.
+func ServiceFilePermissions(p *NATSPermissions, publicKey, name string) *NATSPermissions {
+	out := &NATSPermissions{}
+	if p != nil {
+		out = &NATSPermissions{
+			PublishAllow:   append([]string(nil), p.PublishAllow...),
+			PublishDeny:    append([]string(nil), p.PublishDeny...),
+			SubscribeAllow: append([]string(nil), p.SubscribeAllow...),
+			SubscribeDeny:  append([]string(nil), p.SubscribeDeny...),
+		}
+	}
+	if len(out.PublishAllow) == 0 {
+		out.PublishAllow = MachinePublishSubjects()
+	}
+	if len(out.SubscribeAllow) == 0 {
+		if subjectToken(name) {
+			out.SubscribeAllow = append(out.SubscribeAllow, "api."+name+".>")
+		}
+		out.SubscribeAllow = append(out.SubscribeAllow, "$SRV.>")
+	}
+	kept := out.SubscribeAllow[:0]
+	for _, s := range out.SubscribeAllow {
+		if !inboxSubject(s) {
+			kept = append(kept, s)
+		}
+	}
+	out.SubscribeAllow = appendMissing(kept, AgentInboxPrefix(publicKey)+".>")
+	return out
+}
+
+// subjectToken reports whether s is one literal token of a NATS subject.
+func subjectToken(s string) bool {
+	return s != "" && !strings.ContainsAny(s, ".*> \t\r\n")
+}
+
+// AgentInboxPrefix is the inbox prefix of the agent, the user or the
+// holder of a service's credentials file with the public key: its
+// connections ask for replies under it (messenger.ClientOptions
+// InboxPrefix), and its JWT allows only that inbox
+// (AgentSessionPermissionsFor, MemberSessionPermissions,
+// ServiceFilePermissions).
 func AgentInboxPrefix(publicKey string) string { return "_INBOX." + publicKey }
 
 func appendMissing(list []string, subjects ...string) []string {

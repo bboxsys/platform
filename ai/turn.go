@@ -173,12 +173,16 @@ func (s *Service) Turn(ctx context.Context, caller Caller, in TurnRequest) (Turn
 	defer closeTools(setup.tools)
 
 	approve := func(_ context.Context, _ ToolCall, t Tool) bool {
-		return t.ReadOnly() || s.opts.AllowWrites || s.allowed(t.Name())
+		return caller.MayRun(t, s.opts.AllowWrites, s.allowed(t.Name()))
 	}
 	if in.Approve != nil {
 		approve = func(ctx context.Context, call ToolCall, t Tool) bool {
 			if t.ReadOnly() || s.allowed(t.Name()) {
 				return true
+			}
+			// A caller that reads only runs no write, whoever approves.
+			if caller.ReadOnly {
+				return false
 			}
 			// A press that comes after the turn ended runs nothing.
 			return in.Approve(ctx, call, t) && ctx.Err() == nil

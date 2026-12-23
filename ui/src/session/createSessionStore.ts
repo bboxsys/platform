@@ -1,7 +1,8 @@
-import { computed, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { useDark } from '@vueuse/core'
 import { request, type RequestAuth } from '../lib/http'
+import { onReadOnlyRefusal } from '../lib/readOnlyRefusal'
 import type { LoginResponse, RevokeSessionsResponse, ServiceEndpoint, User } from '../types/admin'
 
 export interface StoredSession {
@@ -83,6 +84,16 @@ export function createSessionStore(opts: SessionStoreOptions) {
       (user.value?.roles ?? []).some(r => r === 'administrator' || r === 'administrators'),
     )
     const canAdminister = computed(() => isSuperAdmin.value || isTenantAdmin.value)
+    // A viewer reads only: the viewer role and neither user nor
+    // administrator (the server's user.ReadOnly; it refuses the writes
+    // itself, by the role on record at each request). A console hides or
+    // disables what writes with canWrite.
+    const isViewer = computed(() => {
+      const roles = user.value?.roles ?? []
+      const has = (role: string) => roles.some(r => r === role || r === role + 's')
+      return has('viewer') && !has('user') && !has('administrator')
+    })
+    const canWrite = computed(() => isAuthenticated.value && !isViewer.value)
 
     const auth = computed<RequestAuth>(() => ({
       token: session.value?.token,
@@ -182,6 +193,39 @@ export function createSessionStore(opts: SessionStoreOptions) {
       if (session.value) session.value.user = { ...session.value.user, ...patch }
     }
 
+    // refreshUser reads the signed-in user's own record as it is now (GET
+    // users/me) and takes its roles and its super administrator flag over,
+    // so a role given or taken since the sign-in shows without a new one. A
+    // console calls it once per page load, and may call it again when the
+    // page comes back into view. It resolves false, changing nothing, when
+    // nobody is signed in, the answer is not the session's own user, the
+    // token changed meanwhile, or the server does not have the route (one
+    // older than v0.54.0).
+    async function refreshUser(): Promise<boolean> {
+      const s = session.value
+      if (!s?.token) return false
+      try {
+        const res = await request<{ user?: User; is_super_admin?: boolean }>(`${sessionBase()}/api/v1/users/me`, { auth: auth.value })
+        const cur = session.value
+        if (!cur || cur.token !== s.token || !res?.user || res.user.id !== cur.user.id) return false
+        session.value = { ...cur, isSuperAdmin: !!res.is_super_admin, user: { ...cur.user, ...res.user } }
+        applyTheme()
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    // Between two refreshes the roles are those last read. A write refused
+    // as a viewer's says them too: the caller holds viewer and neither user
+    // nor administrator now, so the session takes that over and the controls
+    // that write go at once. Only the refusal of this session's own token
+    // counts.
+    onScopeDispose(onReadOnlyRefusal(token => {
+      if (!session.value || token !== session.value.token || (isViewer.value && !isSuperAdmin.value)) return
+      session.value = { ...session.value, isSuperAdmin: false, user: { ...session.value.user, roles: ['viewer'] } }
+    }))
+
     // The theme preference lives on the user record in the admin service.
     // 'system' and '' leave the browser preference alone.
     function applyTheme() {
@@ -193,8 +237,8 @@ export function createSessionStore(opts: SessionStoreOptions) {
     applyTheme()
 
     return {
-      session, endpoints, user, accountId, isSuperAdmin, isTenantAdmin, canAdminister, isAuthenticated, auth,
-      endpoint, loginBase, bootstrapEndpoints, login, adopt, logout, signOutEverywhere, changePassword, patchUser, applyTheme,
+      session, endpoints, user, accountId, isSuperAdmin, isTenantAdmin, canAdminister, isViewer, canWrite, isAuthenticated, auth,
+      endpoint, loginBase, bootstrapEndpoints, login, adopt, logout, signOutEverywhere, changePassword, patchUser, refreshUser, applyTheme,
     }
   })
 }

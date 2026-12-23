@@ -4,13 +4,16 @@ package logger
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -47,7 +50,10 @@ func NewLogger(application string, component string) *Logger {
 	// Human-readable console output for stderr, plus the capture writer that
 	// receives the raw JSON event so structured fields can be lifted out.
 	mw := zerolog.MultiLevelWriter(zerolog.ConsoleWriter{Out: os.Stderr}, cw)
-	l := zerolog.New(mw).
+	// Every event passes redactingWriter first: a platform key in any field
+	// of any line is cut to its prefix before a writer, the capture or a
+	// hook's publisher sees it.
+	l := zerolog.New(redactingWriter{mw}).
 		With().
 		Timestamp().
 		Str("application", application).
@@ -191,7 +197,9 @@ const MaxLoggedPathBytes = 2048
 // validRequestID reports whether an inbound X-Request-Id may be kept: 1 to
 // MaxRequestIDLength characters of [A-Za-z0-9._-].
 func validRequestID(id string) bool {
-	if id == "" || len(id) > MaxRequestIDLength {
+	// A platform key fits the alphabet; one sent as a request id is not
+	// kept, so no line or answer repeats it.
+	if id == "" || len(id) > MaxRequestIDLength || platformKey.MatchString(id) {
 		return false
 	}
 	for i := 0; i < len(id); i++ {
@@ -205,7 +213,51 @@ func validRequestID(id string) bool {
 	return true
 }
 
+// platformKey matches the secret of a platform API key (bbk_, package
+// admin/client) or of a model gateway key (bgw_, package ai/gateway), or a
+// part of one: a prefix of the two and at least eight characters of base64url.
+var platformKey = regexp.MustCompile(`(bbk|bgw)_[A-Za-z0-9_-]{8,}`)
+
+// RedactKeys returns s with every platform key in it cut to its prefix
+// ("bbk_...", "bgw_..."), for a caller's own words on their way to a log:
+// a secret pasted where a name or an id belongs.
+func RedactKeys(s string) string {
+	if !strings.Contains(s, "bbk_") && !strings.Contains(s, "bgw_") {
+		return s
+	}
+	return platformKey.ReplaceAllString(s, "${1}_...")
+}
+
+// redactingWriter cuts the platform keys out of each event (RedactKeys)
+// on its way to the writers below it. It is the net under every log line:
+// a handler that logs a caller's own words (a name, an id, a header) need
+// not know that a key may have been put there.
+type redactingWriter struct{ w zerolog.LevelWriter }
+
+func (r redactingWriter) Write(p []byte) (int, error) {
+	if _, err := r.w.Write(redactKeyBytes(p)); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (r redactingWriter) WriteLevel(level zerolog.Level, p []byte) (int, error) {
+	if _, err := r.w.WriteLevel(level, redactKeyBytes(p)); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+// redactKeyBytes is RedactKeys for an encoded event.
+func redactKeyBytes(p []byte) []byte {
+	if !bytes.Contains(p, []byte("bbk_")) && !bytes.Contains(p, []byte("bgw_")) {
+		return p
+	}
+	return platformKey.ReplaceAll(p, []byte("${1}_..."))
+}
+
 // LoggablePath returns path as a log line may carry it: its query dropped,
+// a platform key in it cut to its prefix (RedactKeys),
 // every byte that JSON would escape or that is not printable ASCII
 // percent-encoded (so the line's JSON is as long as the path), and cut to
 // MaxLoggedPathBytes without splitting an escape. A path from
@@ -214,6 +266,14 @@ func LoggablePath(path string) string {
 	if i := strings.IndexByte(path, '?'); i >= 0 {
 		path = path[:i]
 	}
+	// A key whose prefix is percent-encoded (%62bk_...) is a key to the
+	// handler that unescapes the path, so it is one here too.
+	if un, err := url.PathUnescape(path); err == nil && un != path {
+		if red := RedactKeys(un); red != un {
+			path = red
+		}
+	}
+	path = RedactKeys(path)
 	const hexDigits = "0123456789ABCDEF"
 	var b strings.Builder
 	for i := 0; i < len(path) && b.Len() < MaxLoggedPathBytes; i++ {

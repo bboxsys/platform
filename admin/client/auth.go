@@ -25,7 +25,11 @@ type AuthConfig struct {
 	// Identities, when set, makes every bearer check ask whether the
 	// token's identity is on record (IdentityLookup). Without it a bearer
 	// is checked as before: signature, issuer, lifetime, trusted account.
-	Identities      IdentityLookup
+	Identities IdentityLookup
+	// Keys, when set, lets a bearer be an API key (KeyLookup). A Store or
+	// Identities that is also a KeyLookup serves as Keys when this is nil.
+	// Keys are taken only together with Identities.
+	Keys            KeyLookup
 	Logger          *logger.Logger
 	TrustedAccounts []string
 }
@@ -47,6 +51,7 @@ type Auth struct {
 	basicAuth       bool
 	st              IdentityStore
 	identities      IdentityLookup
+	keys            KeyLookup
 	l               *logger.Logger
 	trustedAccounts []string
 	mu              sync.RWMutex
@@ -85,6 +90,14 @@ func NewAuth(authConfig AuthConfig) *Auth {
 	if auth.identities == nil && authConfig.Store != nil {
 		auth.identities = authConfig.Store
 	}
+	auth.keys = authConfig.Keys
+	if auth.keys == nil {
+		if keys, ok := authConfig.Store.(KeyLookup); ok {
+			auth.keys = keys
+		} else if keys, ok := authConfig.Identities.(KeyLookup); ok {
+			auth.keys = keys
+		}
+	}
 	auth.trustedAccounts = authConfig.TrustedAccounts
 	auth.l = authConfig.Logger
 	return auth
@@ -122,6 +135,9 @@ func (auth *Auth) SetStore(st IdentityStore) {
 	auth.st = st
 	if st != nil {
 		auth.identities = st
+		if keys, ok := st.(KeyLookup); ok {
+			auth.keys = keys
+		}
 	}
 }
 
@@ -136,12 +152,16 @@ func (auth *Auth) lookup() IdentityLookup {
 // the token is signed by it and within its lifetime, and with Identities
 // the token has an expiry, its subject is an identity of the account on
 // record, and it was not issued before that identity's TokensValidAfter.
+// A credential that is an API key (IsAPIKey) is checked by keyBearer.
 // On success it returns r with the token's subject as the context's user,
 // ValidTokenFromContext true and the claims; otherwise it has answered 401.
 func (auth *Auth) bearer(w http.ResponseWriter, r *http.Request, credential string) (*http.Request, bool) {
+	if IsAPIKey(credential) {
+		return auth.keyBearer(w, r, credential)
+	}
 	publicKey := AccountPublicKeyFromContext(r.Context())
 	if !auth.IsPublicKeyTrusted(publicKey) {
-		auth.l.InfoE().Str("publicKey", publicKey).Msg("authorization failed: account public key is not trusted")
+		auth.l.InfoE().Str("publicKey", logName(publicKey)).Msg("authorization failed: account public key is not trusted")
 		http.Error(w, unauthorized, http.StatusUnauthorized)
 		return nil, false
 	}
@@ -151,6 +171,9 @@ func (auth *Auth) bearer(w http.ResponseWriter, r *http.Request, credential stri
 		http.Error(w, unauthorized, http.StatusUnauthorized)
 		return nil, false
 	}
+	// Without Identities the roles are the token's own tags, as they were
+	// when it was issued.
+	roles := []string(claims.Tags)
 	if ids := auth.lookup(); ids != nil {
 		if claims.Expires == 0 {
 			auth.l.InfoE().Str("subject", claims.Subject).Msg("authorization failed: the token has no expiry")
@@ -168,11 +191,45 @@ func (auth *Auth) bearer(w http.ResponseWriter, r *http.Request, credential stri
 			http.Error(w, unauthorized, http.StatusUnauthorized)
 			return nil, false
 		}
+		// The record's roles, read now: a role changed since the token
+		// was issued counts at once.
+		roles = id.Roles
 	}
 	ctx := context.WithValue(r.Context(), idContextUserID, claims.Subject)
 	ctx = context.WithValue(ctx, authContextValidTokenKey, true)
 	ctx = context.WithValue(ctx, authContextClaimsKey, claims)
+	ctx = context.WithValue(ctx, authContextReadOnlyKey, user.ReadOnly(roles))
 	return r.WithContext(ctx), true
+}
+
+// readOnlyBody is the body of the 403 a viewer's write is answered with.
+const readOnlyBody = `{"result":"error", "message": "read only"}`
+
+// readMethod reports whether an HTTP method reads: GET, HEAD and OPTIONS.
+func readMethod(method string) bool {
+	return method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
+}
+
+// refuseViewerWrite answers 403 "read only" and reports true when r, which
+// the bearer check passed, is a viewer's (ReadOnlyFromContext) and its
+// method does not read.
+func (auth *Auth) refuseViewerWrite(w http.ResponseWriter, r *http.Request) bool {
+	if readMethod(r.Method) || !ReadOnlyFromContext(r.Context()) {
+		return false
+	}
+	auth.l.InfoE().Str("subject", UserIDFromContext(r.Context())).Str("method", logName(r.Method)).Msg("authorization failed: a viewer reads only")
+	http.Error(w, readOnlyBody, http.StatusForbidden)
+	return true
+}
+
+// ReadOnlyFromContext reports whether the caller of a request the bearer
+// check passed is a viewer (user.ReadOnly): with Identities by the roles of
+// its record at the request, otherwise by the role tags of its token. Bearer
+// refuses a viewer's writes itself; a handler behind BearerViewer asks this
+// when part of what it does is a write.
+func ReadOnlyFromContext(ctx context.Context) bool {
+	readOnly, _ := ctx.Value(authContextReadOnlyKey).(bool)
+	return readOnly
 }
 
 type AuthContextKey struct {
@@ -184,6 +241,8 @@ var (
 	authContextValidTokenKey     AuthContextKey = AuthContextKey{Key: "validtoken"}
 	authContextClaimsKey         AuthContextKey = AuthContextKey{Key: "claims"}
 	authContextValidBasicAuthKey AuthContextKey = AuthContextKey{Key: "validbasicauth"}
+	authContextReadOnlyKey       AuthContextKey = AuthContextKey{Key: "readonly"}
+	authContextAPIKeyKey         AuthContextKey = AuthContextKey{Key: "apikey"}
 	unauthorized                                = `{"result":"error", "message": "unauthorized"}`
 )
 
@@ -217,8 +276,25 @@ func (auth *Auth) Basic(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// Bearer Auth Only
+// Bearer Auth Only. A viewer (user.ReadOnly: the viewer role and neither
+// user nor administrator) reads only: a request of its that is not GET,
+// HEAD or OPTIONS is answered 403 "read only" before the handler runs. A
+// route a viewer may call whatever its method takes BearerViewer.
 func (auth *Auth) Bearer(h http.HandlerFunc) http.HandlerFunc {
+	return auth.BearerViewer(func(w http.ResponseWriter, r *http.Request) {
+		if !auth.refuseViewerWrite(w, r) {
+			h(w, r)
+		}
+	})
+}
+
+// BearerViewer is Bearer for a route a viewer may call whatever its
+// method: one that changes only the caller's own sign-in or profile (its
+// password, its preferences, its sessions), a read that takes a body (a
+// search), or one whose handler runs each step through routes that check
+// for themselves (a conversation whose tools call the API with the
+// caller's bearer). Anything that writes what others read takes Bearer.
+func (auth *Auth) BearerViewer(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		authorizationHeader := r.Header.Get("authorization")
 		if authorizationHeader == "" {
@@ -247,7 +323,9 @@ func (auth *Auth) Bearer(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// Basic -or- Bearer
+// Basic -or- Bearer: the routes of a sign-in (a session's token, the
+// sign-out). The viewer check of Bearer is not applied here, and an API key
+// is refused (403): a key never mints a session.
 func (auth *Auth) BasicOrBearer(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		authorizationHeader := r.Header.Get("authorization")
@@ -268,7 +346,7 @@ func (auth *Auth) BasicOrBearer(h http.HandlerFunc) http.HandlerFunc {
 				h(w, rr)
 			}
 		case "Bearer":
-			if rr, ok := auth.bearer(w, r, credential); ok {
+			if rr, ok := auth.bearer(w, r, credential); ok && !auth.refuseKey(w, rr) {
 				h(w, rr)
 			}
 		default:
@@ -332,9 +410,10 @@ func (auth *Auth) userOnRecord(r *http.Request) (*user.User, bool) {
 // passed is a super administrator: a user on record of the ADMIN account
 // with the administrator role. Being in the ADMIN account is not enough, and
 // agents and services never are, whatever their account or roles. The role
-// is the record's, read now, never the token's. False without a store.
+// is the record's, read now, never the token's. False without a store, and
+// for a request an API key authenticated: a key never administers.
 func (auth *Auth) IsSuperAdmin(r *http.Request, adminAccountID string) bool {
-	if adminAccountID == "" || AccountIDFromContext(r.Context()) != adminAccountID {
+	if adminAccountID == "" || AccountIDFromContext(r.Context()) != adminAccountID || APIKeyFromContext(r.Context()) != "" {
 		return false
 	}
 	u, ok := auth.userOnRecord(r)
@@ -345,7 +424,7 @@ func (auth *Auth) IsSuperAdmin(r *http.Request, adminAccountID string) bool {
 // super administrators (IsSuperAdmin): users on record of the ADMIN account
 // with the administrator role. Without a store every caller gets 403.
 func (auth *Auth) RequireSuperAdmin(adminAccountID string, h http.HandlerFunc) http.HandlerFunc {
-	return auth.Bearer(func(w http.ResponseWriter, r *http.Request) {
+	return auth.BearerViewer(func(w http.ResponseWriter, r *http.Request) {
 		if !auth.IsSuperAdmin(r, adminAccountID) {
 			auth.l.InfoE().Str("accountID", AccountIDFromContext(r.Context())).Msg("authorization failed: super admin required")
 			http.Error(w, forbidden, http.StatusForbidden)
@@ -360,9 +439,13 @@ func (auth *Auth) RequireSuperAdmin(adminAccountID string, h http.HandlerFunc) h
 // their own account, the ADMIN account included. Agents and services never pass, whatever their
 // roles. Uses user.HasRole which accepts both singular and legacy plural role
 // names. Returns 403 for all other callers, and for every caller without a
-// store.
+// store. The role named is the whole rule: the viewer check of Bearer is not
+// applied on top of it, but for an API key: a read-only one, a viewer's
+// included, is refused a write (403 "read only"). An API key never passes for the administrator role
+// (403 "a sign-in is required"), so RequireAdmin and RequireSuperAdmin take
+// a sign-in's token alone.
 func (auth *Auth) RequireRole(adminAccountID string, role string, h http.HandlerFunc) http.HandlerFunc {
-	return auth.Bearer(func(w http.ResponseWriter, r *http.Request) {
+	return auth.BearerViewer(func(w http.ResponseWriter, r *http.Request) {
 		accountID := AccountIDFromContext(r.Context())
 		u, ok := auth.userOnRecord(r)
 		if !ok {
@@ -373,6 +456,14 @@ func (auth *Auth) RequireRole(adminAccountID string, role string, h http.Handler
 		if !auth.IsSuperAdmin(r, adminAccountID) && !user.HasRole(u.Roles, role) {
 			auth.l.InfoE().Str("userID", u.PublicKey).Str("role", role).Msg("authorization failed: user does not have required role")
 			http.Error(w, forbidden, http.StatusForbidden)
+			return
+		}
+		// A key never administers, whatever its holder's roles, and a
+		// read-only key never writes, whatever the role named.
+		if role == user.RoleAdministrator && auth.refuseKey(w, r) {
+			return
+		}
+		if APIKeyFromContext(r.Context()) != "" && auth.refuseViewerWrite(w, r) {
 			return
 		}
 		h(w, r)
@@ -578,13 +669,33 @@ func (auth *Auth) CheckPassword(accountID, userID, password string) (bool, error
 }
 
 // splitAuthorization splits an Authorization header into its scheme and
-// credential; ok is false unless the header is exactly two fields.
+// credential; ok is false unless the header is exactly two fields. A scheme
+// is matched whatever its case (RFC 9110, section 11.1): "bearer" and
+// "BASIC" are answered as "Bearer" and "Basic", any other scheme as it came.
 func splitAuthorization(header string) (scheme, credential string, ok bool) {
-	field := strings.Split(header, " ")
+	field := strings.Fields(header)
 	if len(field) != 2 {
 		return "", "", false
 	}
-	return field[0], field[1], true
+	scheme = field[0]
+	for _, known := range []string{"Basic", "Bearer"} {
+		if strings.EqualFold(scheme, known) {
+			scheme = known
+		}
+	}
+	return scheme, field[1], true
+}
+
+// BearerCredential returns the credential of an Authorization header whose
+// scheme is Bearer, in any case, and "" for any other header. It reads the
+// header as the wrappers of Auth do, so code that needs the bearer itself
+// (to pass it on, or to tell a key by its prefix) never disagrees with them.
+func BearerCredential(header string) string {
+	scheme, credential, ok := splitAuthorization(header)
+	if !ok || scheme != "Bearer" {
+		return ""
+	}
+	return credential
 }
 
 // decodeBasic decodes a Basic credential into its user name and password;
@@ -602,8 +713,10 @@ func decodeBasic(credential string) (name, password string, ok bool) {
 const maxLoggedName = 254
 
 // logName cuts an attempted user name (or any caller's word) to
-// maxLoggedName bytes, on a rune boundary, before it is logged.
+// maxLoggedName bytes, on a rune boundary, before it is logged. A key sent
+// in the place of a name (curl -u KEY:) is written as its prefix alone.
 func logName(s string) string {
+	s = logger.RedactKeys(s)
 	if len(s) <= maxLoggedName {
 		return s
 	}

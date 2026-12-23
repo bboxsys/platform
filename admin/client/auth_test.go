@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -539,4 +540,134 @@ func encodeAt(c *jwt.UserClaims, kp nkeys.KeyPair, iat time.Time) (string, error
 		return "", err
 	}
 	return signing + "." + base64.RawURLEncoding.EncodeToString(sig), nil
+}
+
+// The scheme of an Authorization header is matched whatever its case (RFC
+// 9110), for both schemes and by the ID middleware, the wrappers and
+// BearerCredential alike.
+func TestTheSchemeIsMatchedWhateverItsCase(t *testing.T) {
+	for _, tc := range []struct {
+		header, scheme, credential string
+		ok                         bool
+	}{
+		{"Bearer abc", "Bearer", "abc", true},
+		{"bearer abc", "Bearer", "abc", true},
+		{"BEARER  abc", "Bearer", "abc", true},
+		{"basic abc", "Basic", "abc", true},
+		{"BaSiC abc", "Basic", "abc", true},
+		{"Digest abc", "Digest", "abc", true},
+		{"Bearerabc", "", "", false},
+		{"Bearer", "", "", false},
+		{"Bearer ", "", "", false},
+		{"Bearer a b", "", "", false},
+		{"", "", "", false},
+	} {
+		scheme, credential, ok := splitAuthorization(tc.header)
+		assert.Equal(t, tc.ok, ok, tc.header)
+		assert.Equal(t, tc.scheme, scheme, tc.header)
+		assert.Equal(t, tc.credential, credential, tc.header)
+		want := ""
+		if tc.scheme == "Bearer" {
+			want = tc.credential
+		}
+		assert.Equal(t, want, BearerCredential(tc.header), tc.header)
+	}
+
+	accountPK, userPK, _, token := makeAccountUserToken(t, []string{user.RoleUser}, 5)
+	st := newFakeStore()
+	const email, password = "clerk@example.com", "right"
+	clerk := &user.User{Email: email}
+	clerk.ID, clerk.AccountID = accountPK+":"+email, accountPK
+	st.usersByEmail[email] = clerk
+	st.passwords[key(accountPK, accountPK+":"+email)] = password
+	id := NewID(IDConfig{Logger: testLogger(), Store: st, BasicAuth: true})
+	auth := NewAuth(AuthConfig{Logger: testLogger(), Store: st, TrustedAccounts: []string{accountPK}, BasicAuth: true})
+	bearerOnly := NewAuth(AuthConfig{Logger: testLogger(), TrustedAccounts: []string{accountPK}})
+	send := func(wrap func(http.HandlerFunc) http.HandlerFunc, header string) (int, string) {
+		seen := ""
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set("X-Blackbox-AccountID", accountPK)
+		r.Header.Set("Authorization", header)
+		rr := httptest.NewRecorder()
+		id.Middleware(wrap(func(w http.ResponseWriter, r *http.Request) { seen = UserIDFromContext(r.Context()) })).ServeHTTP(rr, r)
+		return rr.Code, seen
+	}
+	basic := strings.TrimPrefix(basicHeader(email, password), "Basic ")
+	for _, scheme := range []string{"Bearer ", "bearer ", "BEARER "} {
+		code, who := send(bearerOnly.Bearer, scheme+token)
+		assert.Equal(t, http.StatusOK, code, scheme)
+		assert.Equal(t, userPK, who, scheme)
+		code, _ = send(auth.Basic, scheme+token)
+		assert.Equal(t, http.StatusUnauthorized, code, scheme)
+	}
+	for _, scheme := range []string{"Basic ", "basic ", "BASIC "} {
+		code, who := send(auth.Basic, scheme+basic)
+		assert.Equal(t, http.StatusOK, code, scheme)
+		assert.Equal(t, accountPK+":"+email, who, scheme)
+		code, _ = send(auth.BasicOrBearer, scheme+basic)
+		assert.Equal(t, http.StatusOK, code, scheme)
+		code, _ = send(auth.Bearer, scheme+basic)
+		assert.Equal(t, http.StatusUnauthorized, code, scheme)
+	}
+}
+
+// logSink keeps what a logger publishes.
+type logSink struct {
+	mu        sync.Mutex
+	b         bytes.Buffer
+	publicKey string
+}
+
+func (s *logSink) PublishRaw(_ string, data []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.b.Write(data)
+	return nil
+}
+func (s *logSink) IsConnected() bool { return true }
+func (s *logSink) PublicKey() string { return s.publicKey }
+func (s *logSink) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// A key where a name belongs (curl -u KEY:, the account header, an unknown
+// scheme) is refused and reaches no log line.
+func TestAKeyInThePlaceOfANameIsNotLogged(t *testing.T) {
+	const secret = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+	kp, err := nkeys.CreateUser()
+	require.NoError(t, err)
+	pub, err := kp.PublicKey()
+	require.NoError(t, err)
+	sink := &logSink{publicKey: pub}
+	l := testLogger()
+	l.AttachPublisher(sink, "test", 1000)
+	st := newFakeStore()
+	auth := NewAuth(AuthConfig{Logger: l, Store: st, BasicAuth: true})
+	id := NewID(IDConfig{Logger: l, Store: st, BasicAuth: true})
+	for _, prefix := range []string{"bbk_", "bgw_"} {
+		for _, r := range []struct{ account, header string }{
+			{"", basicHeader(prefix+secret, "")},
+			{"", basicHeader("x"+prefix+secret, "pw")},
+			{"", prefix + secret + " x"},
+			{prefix + secret, "Bearer x"},
+		} {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set("Authorization", r.header)
+			if r.account != "" {
+				req.Header.Set("X-Blackbox-AccountID", r.account)
+			}
+			rr := httptest.NewRecorder()
+			called := false
+			id.Middleware(auth.BasicOrBearer(okHandler(&called))).ServeHTTP(rr, req)
+			assert.Equal(t, http.StatusUnauthorized, rr.Code)
+			assert.False(t, called)
+			assert.NotContains(t, rr.Body.String(), secret)
+		}
+	}
+	// Published off the caller's goroutine or not, the last line is awaited.
+	require.Eventually(t, func() bool { return strings.Count(sink.String(), "bgw_...") >= 4 }, 5*time.Second, 5*time.Millisecond)
+	assert.Contains(t, sink.String(), "bbk_...")
+	assert.NotContains(t, sink.String(), secret)
 }

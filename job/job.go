@@ -8,10 +8,19 @@
 //	job.queue.{service}.{name}    a job offered to the worker queue group;
 //	                              exactly one subscribed worker receives it
 //	job.status.{id}               a worker reports progress for one job
+//	job.request.{account}.{service}.{name}
+//	                              a request bound to an account
+//	                              (DispatchForAccount), for a relay that
+//	                              takes them (queue.WithAccountRequests)
 //
 // A queue relay (package queue is one) subscribes to every request,
 // records it, and republishes it with Enqueue. A producer that does not need
 // that bookkeeping can call Enqueue itself and skip the relay.
+//
+// A job may name the account it is for (Job.AccountID). The subjects do not
+// divide accounts, so whoever may publish on them is trusted with that name;
+// the account request subject does, for a producer whose NATS permissions
+// allow it that subject alone.
 //
 // Deprecated: core NATS loses a job no worker hears and never retries it.
 // Use package jobs, its JetStream form; this package goes one release
@@ -35,7 +44,14 @@ const (
 	RequestWildcard = "job.request.*.*"
 	// StatusWildcard matches every status update; a queue relay records them.
 	StatusWildcard = "job.status.*"
+	// AccountRequestWildcard matches every request bound to an account
+	// (AccountRequestSubject), and no other.
+	AccountRequestWildcard = "job.request.*.*.*"
 )
+
+// ErrNoAccount is returned by DispatchForAccount for a job that names no
+// account.
+var ErrNoAccount = errors.New("job: the job names no account")
 
 // ErrNotConnected is returned when the messenger client has no NATS connection.
 var ErrNotConnected = errors.New("job: messenger client is not connected")
@@ -48,6 +64,15 @@ type Job struct {
 	Service string      `json:"service"`
 	Name    string      `json:"name"`
 	Payload interface{} `json:"payload"`
+	// AccountID is the account the job is for and Identity the public key
+	// of who submitted it. The queue server writes both from the checked
+	// caller of POST /api/v1/queue. On a job a producer dispatches over
+	// NATS they are what the producer set, usually nothing: the subjects
+	// belong to the account the relay is connected in, and whoever may
+	// publish there is trusted to say for whom. A worker that acts on a
+	// tenant's data takes the tenant from AccountID, never from Payload.
+	AccountID string `json:"account_id,omitempty"`
+	Identity  string `json:"identity,omitempty"`
 }
 
 // State is the lifecycle stage a Status reports.
@@ -101,6 +126,14 @@ func RequestSubject(service, name string) string {
 	return fmt.Sprintf("job.request.%s.%s", service, name)
 }
 
+// AccountRequestSubject is where a producer of the account publishes a job
+// for service/name. With "*" for both it is what such a producer's NATS
+// publish allow list names: it can then ask for jobs of that account and of
+// no other.
+func AccountRequestSubject(accountID, service, name string) string {
+	return fmt.Sprintf("job.request.%s.%s.%s", accountID, service, name)
+}
+
 // QueueSubject is where workers for service/name take jobs from.
 func QueueSubject(service, name string) string {
 	return fmt.Sprintf("job.queue.%s.%s", service, name)
@@ -133,6 +166,16 @@ func (j *Job) DecodePayload(v interface{}) error {
 // Dispatch publishes the job request for a queue relay to pick up.
 func (j *Job) Dispatch(mc *messenger.Client) error {
 	return publish(mc, j.RequestSubject(), j)
+}
+
+// DispatchForAccount publishes the job request on the subject of the job's
+// account (AccountRequestSubject), for a relay built with
+// queue.WithAccountRequests; no other relay hears it.
+func (j *Job) DispatchForAccount(mc *messenger.Client) error {
+	if j.AccountID == "" {
+		return ErrNoAccount
+	}
+	return publish(mc, AccountRequestSubject(j.AccountID, j.Service, j.Name), j)
 }
 
 // Enqueue offers the job directly to the worker queue, bypassing any relay.

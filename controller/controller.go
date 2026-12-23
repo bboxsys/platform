@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,7 +22,13 @@ import (
 type ControllerConfig struct {
 	// Application names the hosting process in log lines (app.name in a
 	// service config). Empty falls back to "platform".
-	Application        string `json:"application"`
+	Application string `json:"application"`
+	// Host is the address the client listener (Port) binds: an IP address,
+	// "::1" with or without its brackets included, or a name that resolves
+	// to one of this machine. Empty, the default, binds every interface.
+	// The process's own NATS clients must then dial an address it answers
+	// at, and the server's certificate must name what they dial.
+	Host               string `json:"host"`
 	Port               int    `json:"port"`
 	MonitorPort        int    `json:"monitor_port"`
 	MonitorHost        string `json:"monitor_host"` // empty is DefaultMonitorHost
@@ -73,12 +80,18 @@ type ControllerConfig struct {
 	// and KeyFile (and the external pair, by SNI) and no client
 	// certificate.
 	WebsocketPort int `json:"websocket_port"`
+	// WebsocketHost is the address the WebSocket listener binds, as Host is
+	// the client listener's. Empty binds every interface, whatever Host is.
+	WebsocketHost string `json:"websocket_host"`
 
 	// LeafPort, when > 0, opens a leaf listener (docs/NODES.md) with the
 	// server's TLS: the pair from CertFile/KeyFile, the external pair by
 	// SNI, client certificates unless NoClientCertificates. The WebSocket
 	// port then also accepts leaf links (wss://, no client certificate).
 	LeafPort int `json:"leaf_port"`
+	// LeafHost is the address the leaf listener binds, as Host is the
+	// client listener's. Empty binds every interface, whatever Host is.
+	LeafHost string `json:"leaf_host"`
 	// LeafHandshakeFirst makes the leaf listener expect TLS first, with
 	// INFO after HandshakeFirstFallback for links that wait for it. Nil
 	// follows HandshakeFirst.
@@ -119,6 +132,7 @@ func NewController(controllerConfig ControllerConfig) *Controller {
 	}
 	l := logger.NewLogger(application, "nats-server")
 	options := &natsd.Options{}
+	options.Host = bindHost(controllerConfig.Host)
 	options.Port = controllerConfig.Port
 	options.HTTPPort = controllerConfig.MonitorPort
 	options.HTTPHost = controllerConfig.MonitorHost
@@ -203,6 +217,7 @@ func NewController(controllerConfig ControllerConfig) *Controller {
 		if external != nil {
 			wsTLS.Certificates = append(wsTLS.Certificates, *external)
 		}
+		options.Websocket.Host = bindHost(controllerConfig.WebsocketHost)
 		options.Websocket.Port = controllerConfig.WebsocketPort
 		options.Websocket.TLSConfig = wsTLS
 	}
@@ -212,6 +227,7 @@ func NewController(controllerConfig ControllerConfig) *Controller {
 		// authenticates with its JWT through the account resolver. The
 		// WebSocket port, when set, accepts leaf links too (nats-server
 		// routes an upgrade on /leafnode to the leaf listener's handling).
+		options.LeafNode.Host = bindHost(controllerConfig.LeafHost)
 		options.LeafNode.Port = controllerConfig.LeafPort
 		options.LeafNode.TLSConfig = tlsConfig.Clone()
 		if leafHandshakeFirst(controllerConfig) {
@@ -306,6 +322,17 @@ func (controller *Controller) SetReady() {
 	controller.mu.Lock()
 	defer controller.mu.Unlock()
 	controller.ready = true
+}
+
+// bindHost is a configured listener address as nats-server takes it: without
+// spaces around it and without an IPv6 address's brackets. Empty stays
+// empty, which nats-server binds on every interface.
+func bindHost(host string) string {
+	host = strings.TrimSpace(host)
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	return host
 }
 
 // DefaultMonitorHost is the address the monitoring listener (MonitorPort)

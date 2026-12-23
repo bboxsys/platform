@@ -528,14 +528,7 @@ func (adminServer *AdminServer) RemoveMyTOTP(w http.ResponseWriter, r *http.Requ
 func (adminServer *AdminServer) ResetUserTOTP(w http.ResponseWriter, r *http.Request) {
 	c := adminServer.callerOf(r)
 	userID := mux.Vars(r)["id"]
-	account := c.Account
-	if c.Super {
-		if q := r.URL.Query().Get("account_id"); q != "" {
-			account = q
-		} else if i := strings.Index(userID, ":"); i > 0 {
-			account = userID[:i]
-		}
-	}
+	account := adminServer.targetUserAccount(r, userID)
 	if !c.manages(account) {
 		writeErrorJSON(w, http.StatusForbidden, "an account administrator is required")
 		return

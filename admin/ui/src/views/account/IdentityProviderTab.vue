@@ -15,8 +15,9 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import WriteGate from '@/components/WriteGate.vue'
 
 const props = defineProps<{ accountId: string }>()
 
@@ -194,26 +195,21 @@ async function doDelete() {
       <Card>
         <CardHeader>
           <div class="flex items-center justify-between gap-4">
-            <div>
-              <CardTitle>Single sign-on (OIDC)</CardTitle>
-              <CardDescription>
-                Let this account's users sign in through your identity provider. Roles are re-synced from
-                the provider on every login.
-              </CardDescription>
-            </div>
+            <CardTitle title="Let this account's users sign in through your identity provider. Roles are read from the provider again at every sign-in.">Single sign-on (OIDC)</CardTitle>
             <label class="flex shrink-0 items-center gap-2 text-sm"><Switch v-model="form.enabled" /> Enabled</label>
           </div>
         </CardHeader>
         <CardContent class="grid gap-4">
           <div class="grid gap-1.5">
             <Label for="slug">Login slug</Label>
-            <Input id="slug" v-model="form.slug" placeholder="acme" required />
-            <p class="text-xs text-muted-foreground">Unique per-account. Used in the login URL below.</p>
+            <Input id="slug" v-model="form.slug" placeholder="acme" required title="Unique per account; part of the login URL" />
           </div>
           <div class="grid gap-1.5">
             <Label for="issuer">Issuer URL</Label>
-            <Input id="issuer" v-model="form.issuer_url" type="url" placeholder="https://idp.example.com" required />
-            <p class="text-xs text-muted-foreground">The provider's OIDC discovery base (must serve /.well-known/openid-configuration).</p>
+            <Input
+              id="issuer" v-model="form.issuer_url" type="url" placeholder="https://idp.example.com" required
+              title="The provider's OIDC discovery base: it serves /.well-known/openid-configuration"
+            />
           </div>
           <div class="grid gap-4 sm:grid-cols-2">
             <div class="grid gap-1.5">
@@ -236,10 +232,12 @@ async function doDelete() {
           </div>
           <div class="grid gap-1.5">
             <Label for="moreRedirects">Additional redirect URIs</Label>
-            <Textarea id="moreRedirects" v-model="form.additional_redirect_uris" rows="2" class="font-mono text-xs" />
-            <p class="text-xs text-muted-foreground">
-              One per line, for other consoles that share this connection. A sign-in returns to the console it started from.
-              <button v-if="canAddRedirect" type="button" class="underline hover:text-foreground" @click="addSuggestedRedirect">Add this console</button>
+            <Textarea
+              id="moreRedirects" v-model="form.additional_redirect_uris" rows="2" class="font-mono text-xs"
+              title="One per line, for other consoles that share this connection. A sign-in returns to the console it started from."
+            />
+            <p v-if="canAddRedirect" class="text-xs text-muted-foreground">
+              <button type="button" class="underline hover:text-foreground" @click="addSuggestedRedirect">Add this console</button>
             </p>
           </div>
         </CardContent>
@@ -254,22 +252,19 @@ async function doDelete() {
           <div class="grid gap-4 sm:grid-cols-2">
             <div class="grid gap-1.5">
               <Label for="scopes">Scopes</Label>
-              <Input id="scopes" v-model="scopesText" placeholder="openid email profile groups" />
-              <p class="text-xs text-muted-foreground">Space-separated.</p>
+              <Input id="scopes" v-model="scopesText" placeholder="openid email profile groups" title="Separated by spaces" />
             </div>
             <div class="grid gap-1.5">
               <Label for="groupsClaim">Groups claim</Label>
-              <Input id="groupsClaim" v-model="form.groups_claim" placeholder="groups" />
-              <p class="text-xs text-muted-foreground">ID-token claim carrying group membership.</p>
+              <Input id="groupsClaim" v-model="form.groups_claim" placeholder="groups" title="The claim of the ID token that lists the user's groups" />
             </div>
           </div>
           <label class="flex items-center gap-2 text-sm">
             <Switch v-model="form.auto_provision" /> Auto-provision users on first login
           </label>
           <div class="grid gap-1.5">
-            <Label>Default roles</Label>
-            <p class="text-xs text-muted-foreground">Applied when no group mapping matches.</p>
-            <div class="flex flex-wrap gap-4 pt-1">
+            <Label id="defaultRoles">Default roles</Label>
+            <div class="flex flex-wrap gap-4 pt-1" role="group" aria-labelledby="defaultRoles" title="Given when no group mapping matches">
               <label v-for="r in roleList" :key="r" class="flex items-center gap-2 text-sm">
                 <Checkbox :model-value="form.default_roles.includes(r)" @update:model-value="v => toggleDefaultRole(r, !!v)" />
                 {{ r }}
@@ -283,10 +278,7 @@ async function doDelete() {
       <Card>
         <CardHeader>
           <div class="flex items-center justify-between">
-            <div>
-              <CardTitle class="text-base">Group &rarr; role mappings</CardTitle>
-              <CardDescription>Map identity-provider groups to roles. The provider is authoritative.</CardDescription>
-            </div>
+            <CardTitle class="text-base" title="Roles by the provider's groups. The provider decides: a role given here in the console does not outlast the next sign-in.">Group &rarr; role mappings</CardTitle>
             <Button type="button" variant="outline" size="sm" @click="addMapping"><PlusIcon /> Add</Button>
           </div>
         </CardHeader>
@@ -316,8 +308,10 @@ async function doDelete() {
       </Card>
 
       <div class="flex items-center gap-2">
-        <Button type="submit" :disabled="saving">{{ saving ? 'Saving...' : 'Save' }}</Button>
-        <Button v-if="exists" type="button" variant="outline" class="text-destructive" @click="confirmDelete = true">Remove</Button>
+        <WriteGate needs="administrator" class="gap-2">
+          <Button type="submit" :disabled="saving">{{ saving ? 'Saving...' : 'Save' }}</Button>
+          <Button v-if="exists" type="button" variant="outline" class="text-destructive" @click="confirmDelete = true">Remove</Button>
+        </WriteGate>
       </div>
     </form>
 

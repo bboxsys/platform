@@ -145,8 +145,11 @@ func (g *AssistantGateway) ensureAll(inst *instance.Instance, opts AIOptions) er
 		return fmt.Errorf("all assistant: %w", err)
 	}
 	adminServer := g.adminServer
+	// A conversation is open to a viewer: BearerViewer. Each tool call
+	// that reaches the API goes through its route with the caller's bearer,
+	// where a viewer's write is refused.
 	bearer := func(h http.HandlerFunc) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) { adminServer.auth.Bearer(h)(w, r) }
+		return func(w http.ResponseWriter, r *http.Request) { adminServer.auth.BearerViewer(h)(w, r) }
 	}
 	requireAdmin := func(h http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {

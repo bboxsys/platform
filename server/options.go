@@ -3,7 +3,9 @@ package server
 import (
 	"crypto/tls"
 	"errors"
+	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/bboxsys/platform/config"
@@ -42,16 +44,31 @@ type ServerOptions struct {
 	// Shared Let's Encrypt manager (preferred over LetsEncrypt config for all-in-one deployments)
 	LetsEncryptManager *letsencrypt.Manager `json:"-"`
 
-	HTTPPort            int      `json:"http_port"`
-	PublicKey           string   `json:"public_key"`
-	Messenger           bool     `json:"messenger"`
-	MessengerAccountID  string   `json:"messenger_account_id"`
-	MessengerServerURL  string   `json:"messenger_server_url"`
-	MessengerServerName string   `json:"messenger_server_name"`
-	MessengerJWT        string   `json:"messenger_jwt"`
-	MessengerSeed       string   `json:"messenger_seed"`
-	TrustedAccounts     []string `json:"trusted_accounts"`
-	BasicAuth           bool     `json:"basic_auth"`
+	// HTTPHost is the address the listener binds: an IP address, "::1"
+	// with or without its brackets included, or a name that resolves to one
+	// of this machine. Empty, the default, binds every interface. It is the
+	// bind address alone: what the certificate names and what a service
+	// endpoint publishes are the host's to set.
+	HTTPHost            string `json:"http_host"`
+	HTTPPort            int    `json:"http_port"`
+	PublicKey           string `json:"public_key"`
+	Messenger           bool   `json:"messenger"`
+	MessengerAccountID  string `json:"messenger_account_id"`
+	MessengerServerURL  string `json:"messenger_server_url"`
+	MessengerServerName string `json:"messenger_server_name"`
+	MessengerJWT        string `json:"messenger_jwt"`
+	MessengerSeed       string `json:"messenger_seed"`
+	// MessengerInboxPrefix is the subject prefix under which the messenger
+	// connection asks for replies (messenger.ClientOptions.InboxPrefix),
+	// natsapi's included. It must be _INBOX or under it. When it is empty and
+	// MessengerJWT may subscribe to its own inbox by name (_INBOX.{publicKey}.>,
+	// as a service's downloaded credentials file since v0.54.0), the server
+	// uses that inbox; otherwise nats.go's _INBOX. An account connection of
+	// FollowAccounts has an identity of its own: it uses the inbox its own
+	// JWT names, and this prefix when it names none.
+	MessengerInboxPrefix string   `json:"messenger_inbox_prefix"`
+	TrustedAccounts      []string `json:"trusted_accounts"`
+	BasicAuth            bool     `json:"basic_auth"`
 	// NATSAPI serves the HTTP API over NATS as well (package natsapi):
 	// the same routes, verbs, payloads, and auth wrappers, reachable by
 	// any caller inside the messenger account with only the controller URL
@@ -114,8 +131,14 @@ func (options *ServerOptions) GetMetadata(key string) interface{} {
 }
 
 // This is for HTTP server
+// GetConnectionString returns the address Serve listens on: HTTPHost and
+// HTTPPort, and ":port", every interface, without a host.
 func (options *ServerOptions) GetConnectionString() string {
-	return ":" + strconv.Itoa(options.HTTPPort)
+	host := strings.TrimSpace(options.HTTPHost)
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	return net.JoinHostPort(host, strconv.Itoa(options.HTTPPort))
 }
 
 // GetCertificate parses the static pair in Certificate and PrivateKey. It

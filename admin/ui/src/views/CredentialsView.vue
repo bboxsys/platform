@@ -4,7 +4,6 @@ import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { LoaderCircleIcon, PencilIcon, PlugZapIcon, PlusIcon, Trash2Icon } from '@lucide/vue'
 import { accountTokensApi, aiApi, tokensApi } from '@/api/admin'
-import { useSessionStore } from '@/stores/session'
 import { useAsync, errorMessage, secretDestinationChanges } from '@bboxsys/ui'
 import { API_TOKEN_TYPES, type AICredentialCheck, type AICredentialKind, type AIModelOption, type APIToken, type APITokenInput, type APITokenScope, type APITokenType } from '@bboxsys/ui'
 import {
@@ -27,8 +26,10 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import WriteGate from '@/components/WriteGate.vue'
+import { useSessionStore } from '@/stores/session'
+import { refusal, type Need } from '@/lib/access'
 
-const session = useSessionStore()
 const route = useRoute()
 const router = useRouter()
 
@@ -156,11 +157,13 @@ function apiFor(scope: APITokenScope) {
   return scope === 'account' ? accountTokensApi : tokensApi
 }
 
-// A member can manage their own tokens; only an administrator can manage the
-// account's shared ones. The server enforces this too.
-function canManage(t: APIToken): boolean {
-  return t.scope === 'user' || session.canAdminister
+// A user who can write manages their own credentials; only an administrator
+// the account's shared ones. The server enforces this too.
+function manageNeeds(scope: APITokenScope): Need {
+  return scope === 'account' ? 'administrator' : 'write'
 }
+const session = useSessionStore()
+const sharedRefusal = computed(() => refusal(session, 'administrator'))
 
 function resourceLabel(t: APIToken): string {
   const ai = aiCredentialLabel(t)
@@ -249,6 +252,18 @@ const isEdit = computed(() => editing.value !== null)
 const moves = computed(() => (editing.value ? secretDestinationChanges(editing.value, toInput(form.value)) : []))
 const secretRequired = computed(() => !isEdit.value || moves.value.length > 0)
 const dialogSpec = computed(() => TABS[dialogTab.value])
+
+// What the dialog's credential is for: its title's tooltip.
+const ABOUT: Record<Tab, string> = {
+  tokens: '',
+  claude: 'An Anthropic API key from the Claude Console. The Assistant uses it to call Claude.',
+  models: 'A model served by Ollama, llama-server or any OpenAI-compatible API. The Assistant uses it instead of Claude.',
+  embeddings: 'A key for an embeddings API. It enables document search, remember and recall.',
+  rerankers: 'A reranking model behind a /rerank route (LiteLLM, llama.cpp, vLLM). Search uses it to reorder results by relevance.',
+  mcp: 'A remote MCP server whose tools the Assistant may use.',
+  gateway: "The API key the model gateway sends to one of its upstreams. Save it in the gateway's account under the name the upstream's credential key gives. Callers never see it.",
+}
+const about = computed(() => `${ABOUT[dialogTab.value]} The secret is encrypted at rest and never returned by the API.`.trim())
 
 // Switching the provider of a model or embedding credential moves a
 // prefilled endpoint along with it, but leaves an endpoint the user typed
@@ -437,7 +452,9 @@ async function doDelete() {
 
 <template>
   <PageHeader description="Third-party credentials the platform stores on your behalf. User credentials are private to you; account credentials are shared with everyone in the account. Secrets are never shown again after saving.">
-    <Button size="sm" @click="openCreate"><PlusIcon /> {{ spec.add }}</Button>
+    <WriteGate :needs="manageNeeds(formFor(tab).scope)">
+      <Button size="sm" @click="openCreate"><PlusIcon /> {{ spec.add }}</Button>
+    </WriteGate>
   </PageHeader>
 
   <div class="px-6 pb-6">
@@ -485,10 +502,10 @@ async function doDelete() {
           <LoaderCircleIcon v-if="testing[rowKey(row)]" class="animate-spin" />
           <PlugZapIcon v-else />
         </Button>
-        <template v-if="canManage(row)">
+        <WriteGate :needs="manageNeeds(row.scope)">
           <Button variant="ghost" size="icon-sm" aria-label="Edit" @click="openEdit(row)"><PencilIcon /></Button>
           <Button variant="ghost" size="icon-sm" aria-label="Delete" @click="pendingDelete = row; confirmOpen = true"><Trash2Icon /></Button>
-        </template>
+        </WriteGate>
       </template>
     </DataTable>
   </div>
@@ -496,30 +513,11 @@ async function doDelete() {
   <Dialog v-model:open="dialogOpen">
     <DialogContent class="sm:max-w-lg">
       <DialogHeader>
-        <DialogTitle>{{ isEdit ? `Edit ${dialogSpec.noun}` : dialogSpec.add }}</DialogTitle>
-        <DialogDescription>
-          <template v-if="dialogTab === 'claude'">
-            An Anthropic API key from the Claude Console. The Assistant uses it to call Claude.
-          </template>
-          <template v-else-if="dialogTab === 'models'">
-            A model served by Ollama, llama-server, or any OpenAI-compatible API. The Assistant uses it instead of Claude.
-          </template>
-          <template v-else-if="dialogTab === 'embeddings'">
-            A key for an embeddings API. It enables document search, remember, and recall.
-          </template>
-          <template v-else-if="dialogTab === 'rerankers'">
-            A reranking model behind a /rerank route (LiteLLM, llama.cpp, vLLM). Search uses it to reorder results by relevance.
-          </template>
-          <template v-else-if="dialogTab === 'mcp'">
-            A remote MCP server whose tools the Assistant may use.
-          </template>
-          <template v-else-if="dialogTab === 'gateway'">
-            The API key the model gateway sends to one of its upstreams. Save it in the gateway's account under the name the upstream's credential key gives. Callers never see it.
-          </template>
-          The secret is encrypted at rest and never returned by the API.
-          <template v-if="isEdit && moves.length"> This edit changes where the secret is sent, so enter the secret again.</template>
-          <template v-else-if="isEdit"> Leave the secret blank to keep the stored value.</template>
+        <DialogTitle :title="about">{{ isEdit ? `Edit ${dialogSpec.noun}` : dialogSpec.add }}</DialogTitle>
+        <DialogDescription v-if="isEdit">
+          {{ moves.length ? 'This edit changes where the secret is sent, so enter the secret again.' : 'Leave the secret blank to keep the stored value.' }}
         </DialogDescription>
+        <DialogDescription v-else class="sr-only">{{ about }}</DialogDescription>
       </DialogHeader>
       <form id="token-form" class="grid gap-4" @submit.prevent="save">
         <div class="grid grid-cols-2 items-start gap-4">
@@ -528,12 +526,13 @@ async function doDelete() {
             <Input id="tname" v-model="form.name" required :disabled="isEdit" :placeholder="dialogTab === 'tokens' ? 'thunderforest-outdoors' : 'name'" />
           </div>
           <div class="grid min-w-0 content-start gap-1.5">
-            <Label>Scope</Label>
+            <Label for="tscope">Scope</Label>
             <Select v-model="form.scope" :disabled="isEdit || dialogTab === 'gateway'">
-              <SelectTrigger class="w-full min-w-0 [&>span]:truncate"><SelectValue /></SelectTrigger>
+              <!-- An option that is off cannot be reached, so the field says why. -->
+              <SelectTrigger id="tscope" class="w-full min-w-0 [&>span]:truncate" :title="sharedRefusal ? `Shared with the account: ${sharedRefusal}` : undefined"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="user">user (only me)</SelectItem>
-                <SelectItem value="account" :disabled="!session.canAdminister">account (shared)</SelectItem>
+                <SelectItem value="account" :disabled="!!sharedRefusal">account (shared)</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -622,10 +621,7 @@ async function doDelete() {
                 type="button" variant="link" size="sm" class="h-auto p-0 text-xs" @click="resetClaudeEndpoint"
               >Use the public API</Button>
             </div>
-            <Input id="tclaudeendpoint" v-model="form.ai.endpoint" class="font-mono" autocomplete="off" />
-            <p class="text-xs text-muted-foreground">
-              The Claude API base URL. Change it only to route through a gateway or proxy that speaks the Anthropic API.
-            </p>
+            <Input id="tclaudeendpoint" v-model="form.ai.endpoint" class="font-mono" autocomplete="off" title="Change it only for a gateway or proxy that speaks the Anthropic API" />
           </div>
         </template>
 
@@ -674,16 +670,9 @@ async function doDelete() {
             <Input
               id="totherendpoint" v-model="form.ai.endpoint" class="font-mono" autocomplete="off"
               :placeholder="form.ai.provider === 'ollama' ? 'http://localhost:11434' : 'https://llm.example/v1 (required)'"
+              :title="form.ai.provider === 'ollama' ? 'The server root, as OLLAMA_HOST names it; a llama-server root works too' : 'The base URL of the OpenAI chat API, usually ending in /v1'"
               @blur="discoverModels"
             />
-            <p class="text-xs text-muted-foreground">
-              <template v-if="form.ai.provider === 'ollama'">
-                The Ollama server root, as OLLAMA_HOST names it. A llama-server root works too.
-              </template>
-              <template v-else>
-                The base URL the server mounts the OpenAI chat API under, usually ending in /v1.
-              </template>
-            </p>
           </div>
           <div class="grid min-w-0 content-start gap-1.5">
             <Label for="totherkey">API key</Label>
@@ -728,8 +717,7 @@ async function doDelete() {
           </div>
           <div class="grid min-w-0 content-start gap-1.5">
             <Label for="tembedendpoint">API endpoint</Label>
-            <Input id="tembedendpoint" v-model="form.ai.endpoint" class="font-mono" :placeholder="form.ai.provider === 'openai_compat' ? 'https://llm.example/v1 (required)' : ''" autocomplete="off" />
-            <p v-if="form.ai.provider === 'ollama'" class="text-xs text-muted-foreground">The Ollama server root; the embeddings route is added.</p>
+            <Input id="tembedendpoint" v-model="form.ai.endpoint" class="font-mono" :title="form.ai.provider === 'ollama' ? 'The Ollama server root; the embeddings route is added' : undefined" :placeholder="form.ai.provider === 'openai_compat' ? 'https://llm.example/v1 (required)' : ''" autocomplete="off" />
           </div>
         </template>
 
@@ -758,8 +746,7 @@ async function doDelete() {
           </div>
           <div class="grid min-w-0 content-start gap-1.5">
             <Label for="trerankendpoint">API endpoint</Label>
-            <Input id="trerankendpoint" v-model="form.ai.endpoint" required class="font-mono" placeholder="https://llm.example/v1" autocomplete="off" />
-            <p class="text-xs text-muted-foreground">The base URL; /rerank is added.</p>
+            <Input id="trerankendpoint" v-model="form.ai.endpoint" required title="The base URL; /rerank is added" class="font-mono" placeholder="https://llm.example/v1" autocomplete="off" />
           </div>
         </template>
 
@@ -781,21 +768,18 @@ async function doDelete() {
         <template v-else>
           <div class="grid min-w-0 content-start gap-1.5">
             <Label for="tmcpendpoint">Server URL</Label>
-            <Input id="tmcpendpoint" v-model="form.ai.endpoint" required placeholder="https://mcp.example/mcp" class="font-mono" autocomplete="off" />
-            <p class="text-xs text-muted-foreground">The server's streamable HTTP URL. The secret is sent as its bearer.</p>
+            <Input id="tmcpendpoint" v-model="form.ai.endpoint" required title="The server's streamable HTTP URL; the secret is sent as its bearer" placeholder="https://mcp.example/mcp" class="font-mono" autocomplete="off" />
           </div>
           <div class="grid min-w-0 content-start gap-1.5">
             <Label for="tmcpkey">Bearer token</Label>
             <Input id="tmcpkey" v-model="form.token" type="password" :required="moves.length > 0" class="font-mono" autocomplete="off" />
           </div>
-          <div class="flex items-start gap-2">
-            <Checkbox id="taitrust" :model-value="form.ai.trustReadOnly" class="mt-0.5" @update:model-value="v => (form.ai.trustReadOnly = v === true)" />
-            <div class="grid gap-1">
-              <Label for="taitrust">Trust the server's read-only hints</Label>
-              <p class="text-xs text-muted-foreground">
-                When off, every tool from this server is treated as a write and needs writes to be allowed.
-              </p>
-            </div>
+          <div class="flex items-center gap-2" title="When off, every tool of this server counts as a write and needs writes to be allowed">
+            <Checkbox
+              id="taitrust" :model-value="form.ai.trustReadOnly" title="When off, every tool of this server counts as a write"
+              @update:model-value="v => (form.ai.trustReadOnly = v === true)"
+            />
+            <Label for="taitrust">Trust the server's read-only hints</Label>
           </div>
         </template>
       </form>

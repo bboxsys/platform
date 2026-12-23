@@ -115,9 +115,11 @@ type AppConfig struct {
 type AdminServerConfig struct {
 	AdminEmail        string `json:"admin_email" toml:"admin_email"`
 	AdminTempPassword string `json:"admin_temp_password" toml:"admin_temp_password"`
-	Port              int    `json:"port" toml:"port"`
-	AccountServer     string `json:"account_server" toml:"account_server"`
-	URL               string `json:"url" toml:"url"`
+	// Host is the address the server binds; empty is every interface.
+	Host          string `json:"host,omitempty" toml:"host,omitempty"`
+	Port          int    `json:"port" toml:"port"`
+	AccountServer string `json:"account_server" toml:"account_server"`
+	URL           string `json:"url" toml:"url"`
 
 	// Messenger enables a NATS client on the admin service so it can
 	// publish tenant lifecycle events (tenant.notify.created/updated/deleted)
@@ -156,7 +158,9 @@ type ProxyServerConfig struct {
 }
 
 type QueueServerConfig struct {
-	Port int `json:"port" toml:"port"`
+	// Host is the address the server binds; empty is every interface.
+	Host string `json:"host,omitempty" toml:"host,omitempty"`
+	Port int    `json:"port" toml:"port"`
 }
 
 type HostServerConfig struct {
@@ -230,8 +234,11 @@ type ControllerConfig struct {
 	AccountServerName string `json:"account_server_name" toml:"account_server_name"` // SNI hostname for TCP proxy
 	ServerName        string `json:"server_name" toml:"server_name"`
 	URL               string `json:"url" toml:"url"`
-	Port              int    `json:"port" toml:"port"`
-	MonitoringPort    int    `json:"monitoring_port" toml:"monitoring_port"`
+	// Host is the address the embedded controller's client listener binds;
+	// empty is every interface.
+	Host           string `json:"host" toml:"host"`
+	Port           int    `json:"port" toml:"port"`
+	MonitoringPort int    `json:"monitoring_port" toml:"monitoring_port"`
 	// MonitoringHost is the address the monitoring listener binds; empty
 	// is 127.0.0.1 (controller.DefaultMonitorHost). Its pages need no
 	// credential.

@@ -25,7 +25,11 @@ import (
 // the account's, so the user's wins), as is any remote tool whose name is
 // already taken, so one misconfigured server cannot break the whole set.
 // A server's readOnlyHint is trusted only when its credential carries
-// ai.TagMCPTrustReadOnly = "true". The returned remote tools implement
+// ai.TagMCPTrustReadOnly = "true". A caller that reads only gets of the
+// remote tools only those it may run, the read-only ones of a trusted
+// server: a server whose credential carries no trust is not connected for
+// it, and one with nothing to offer is closed at once. The returned remote
+// tools implement
 // io.Closer; CloseTools releases them.
 func (i *Instance) Tools(ctx context.Context, c ai.Caller) ([]ai.Tool, error) {
 	tools := make([]ai.Tool, 0, len(i.apiTools)+8)
@@ -85,6 +89,11 @@ func (i *Instance) Tools(ctx context.Context, c ai.Caller) ([]ai.Tool, error) {
 			continue
 		}
 		servers[cred.Name] = true
+		// Without the trust every tool of the server is a write, so there
+		// is nothing to offer a caller that reads only.
+		if c.ReadOnly && !trustsReadOnly(cred) {
+			continue
+		}
 		remote, closer, err := connectMCP(ctx, cred)
 		if err != nil {
 			i.log.WarnE().Str("server", cred.Name).Err(err).Msg("ai: mcp server unavailable; skipped")
@@ -92,12 +101,15 @@ func (i *Instance) Tools(ctx context.Context, c ai.Caller) ([]ai.Tool, error) {
 		}
 		added := 0
 		for _, t := range remote {
+			if c.ReadOnly && !t.ReadOnly() {
+				continue
+			}
 			if taken[t.Name()] {
 				i.log.WarnE().Str("server", cred.Name).Str("tool", t.Name()).Msg("ai: mcp tool name already taken; skipped")
 				continue
 			}
 			taken[t.Name()] = true
-			tools = append(tools, &closingTool{Tool: t, closer: closer})
+			tools = append(tools, &closingTool{Tool: t, server: cred.Name, closer: closer})
 			added++
 		}
 		if added == 0 {
@@ -116,13 +128,19 @@ func CloseTools(tools []ai.Tool) {
 	}
 }
 
+// trustsReadOnly reports whether the credential says to believe the
+// server's readOnlyHint annotations.
+func trustsReadOnly(cred ai.Credential) bool {
+	return cred.Tag(ai.TagMCPTrustReadOnly) == "true"
+}
+
 // connectMCP connects one remote server and lists its tools, bounded by
 // MCPConnectTimeout. The session outlives that bound; closer ends it.
 func connectMCP(ctx context.Context, cred ai.Credential) ([]ai.Tool, *sharedCloser, error) {
 	cctx, cancel := context.WithTimeout(ctx, MCPConnectTimeout)
 	defer cancel()
 	client, err := mcp.ConnectWithOptions(cctx, cred.Name, cred.Endpoint, cred.Bearer, mcp.ClientOptions{
-		TrustReadOnly: cred.Tag(ai.TagMCPTrustReadOnly) == "true",
+		TrustReadOnly: trustsReadOnly(cred),
 	})
 	if err != nil {
 		return nil, nil, err
@@ -201,8 +219,13 @@ func (s *sharedCloser) Close() error {
 // closingTool is a remote tool that releases its client on Close.
 type closingTool struct {
 	ai.Tool
+	// server is the name of the server's credential.
+	server string
 	closer *sharedCloser
 }
+
+// MCPServer implements ai.ServerTool.
+func (t *closingTool) MCPServer() string { return t.server }
 
 func (t *closingTool) Close() error { return t.closer.Close() }
 

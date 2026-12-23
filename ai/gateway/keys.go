@@ -17,6 +17,7 @@ import (
 
 	admin "github.com/bboxsys/platform/admin/client"
 	"github.com/bboxsys/platform/apicontract"
+	"github.com/bboxsys/platform/logger"
 	"github.com/bboxsys/store"
 	"github.com/dgraph-io/badger/v4"
 	"github.com/gorilla/mux"
@@ -260,7 +261,7 @@ func (s *Server) noKey(h func(http.ResponseWriter, *http.Request, Caller)) http.
 			return
 		}
 		if c.KeyID != "" {
-			writeError(w, http.StatusForbidden, errPermission, "a gateway key cannot manage gateway keys")
+			writeError(w, http.StatusForbidden, errPermission, "a key cannot manage gateway keys; sign in")
 			return
 		}
 		h(w, r, c)
@@ -399,7 +400,9 @@ func (s *Server) handleDeleteKey(w http.ResponseWriter, r *http.Request, c Calle
 	id := mux.Vars(r)["id"]
 	if !validKeyID(id) {
 		// Not an id newKey makes, perhaps a secret pasted in its place:
-		// never logged.
+		// never logged, by this handler or by the request line, which
+		// names the route's template instead of the path.
+		logger.LogPath(r, adminBase+"/keys/{id}")
 		writeJSON(w, http.StatusOK, KeyDeleted{ID: id, Deleted: false})
 		return
 	}

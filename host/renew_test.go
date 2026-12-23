@@ -355,7 +355,9 @@ func ping(t *testing.T, a *host.Agent, ch chan *nats.Msg, subject string) error 
 // its seed, and its NATS connection outlives every JWT it was opened with.
 func TestAgentRenewsItsJWT(t *testing.T) {
 	f := newRenewFixture(t)
-	const subject = "renewal.ping"
+	// A subject an agent with no permissions on record may publish
+	// (user.MachinePublishSubjects): it has no other of its own.
+	const subject = "sys.metrics.renewal.ping"
 	ch := f.observer(subject)
 	cfg := f.configuration("renewing")
 	first := cfg.JWT
@@ -456,7 +458,9 @@ func (f *renewFixture) setDown(down bool) {
 // that succeeds afterwards brings it back.
 func TestAgentReconnectsAfterAnOutagePastExpiry(t *testing.T) {
 	f := newRenewFixture(t)
-	const subject = "outage.ping"
+	// A subject an agent with no permissions on record may publish
+	// (user.MachinePublishSubjects): it has no other of its own.
+	const subject = "sys.metrics.outage.ping"
 	ch := f.observer(subject)
 	cfg := f.configuration("outage")
 	_, expires := cfg.JWT, cfg.JWTExpiresAt

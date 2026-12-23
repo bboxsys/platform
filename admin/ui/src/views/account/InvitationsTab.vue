@@ -16,6 +16,7 @@ import { Badge } from '@/components/ui/badge'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import WriteGate from '@/components/WriteGate.vue'
 
 const props = defineProps<{ accountId: string }>()
 const router = useRouter()
@@ -65,7 +66,9 @@ async function copyLink(i: Invitation) {
     search-placeholder="Filter invitations..."
   >
     <template #toolbar>
-      <Button size="sm" @click="router.push(`/accounts/${accountId}/invitations/new`)"><PlusIcon /> New invitation</Button>
+      <WriteGate needs="administrator">
+        <Button size="sm" @click="router.push(`/accounts/${accountId}/invitations/new`)"><PlusIcon /> New invitation</Button>
+      </WriteGate>
     </template>
     <template #cell-roles="{ row }">
       <Badge v-for="r in row.roles" :key="r" variant="outline" class="mr-1 capitalize">{{ r }}</Badge>
@@ -79,10 +82,14 @@ async function copyLink(i: Invitation) {
           <Button variant="ghost" size="icon-sm" aria-label="Actions"><MoreHorizontalIcon /></Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem :disabled="row.status !== 'pending'" @click="copyLink(row)"><CopyIcon /> Copy link</DropdownMenuItem>
-          <DropdownMenuItem variant="destructive" :disabled="row.status !== 'pending'" @click="pendingRevoke = row; confirmOpen = true">
-            <XIcon /> Revoke
-          </DropdownMenuItem>
+          <WriteGate needs="administrator" :unavailable="row.status !== 'pending' ? 'Only for a pending invitation' : ''" class="w-full">
+            <DropdownMenuItem class="w-full" @click="copyLink(row)"><CopyIcon /> Copy link</DropdownMenuItem>
+          </WriteGate>
+          <WriteGate needs="administrator" :unavailable="row.status !== 'pending' ? 'Only for a pending invitation' : ''" class="w-full">
+            <DropdownMenuItem variant="destructive" class="w-full" @click="pendingRevoke = row; confirmOpen = true">
+              <XIcon /> Revoke
+            </DropdownMenuItem>
+          </WriteGate>
         </DropdownMenuContent>
       </DropdownMenu>
     </template>

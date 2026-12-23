@@ -12,6 +12,10 @@ import (
 // ErrNotFound is returned when a job ID is unknown to the store.
 var ErrNotFound = errors.New("queue: job not found")
 
+// ErrIDInUse is returned by AddJob for an ID the job's account may not
+// record a job under.
+var ErrIDInUse = errors.New("queue: the job id is in use")
+
 // Store records every job request and the latest status of each job.
 type Store struct {
 	*store.Store
@@ -46,7 +50,34 @@ func NewStore(options *StoreOptions) (*Store, error) {
 	return &Store{s}, nil
 }
 
-// PutJob records a job request.
+// AddJob records a job request unless its ID is that of a stored job of
+// another account (ErrIDInUse): a stored job keeps its owner, whose request
+// may be recorded again. A job without an account is an owner of its own
+// here, so nobody takes over such a job by its ID. An ID known by a status
+// alone is refused to a job that names an account: the status is that of a
+// job sent straight to the workers, whose result the account would then
+// read. The relay is the one writer and records one request at a time.
+func (s *Store) AddJob(j *job.Job) error {
+	stored, err := s.GetJob(j.ID)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		if j.AccountID == "" {
+			break
+		}
+		if st, err := s.GetJobStatus(j.ID); err != nil {
+			return err
+		} else if st != nil {
+			return ErrIDInUse
+		}
+	case err != nil:
+		return err
+	case stored.AccountID != j.AccountID:
+		return ErrIDInUse
+	}
+	return s.PutJob(j)
+}
+
+// PutJob records a job request, replacing any earlier one of its ID.
 func (s *Store) PutJob(j *job.Job) error {
 	return s.PutOne(jobKey(j.ID), j)
 }
@@ -92,6 +123,28 @@ func (s *Store) GetRecord(id string) (*Record, error) {
 		return nil, err
 	}
 	return &Record{Job: j, Status: st}, nil
+}
+
+// ListAccountRecords is ListRecords for the jobs of one account. A job
+// with no recorded account is no account's: it is in ListRecords alone.
+func (s *Store) ListAccountRecords(accountID string) ([]*Record, error) {
+	all, err := s.ListRecords()
+	if err != nil {
+		return nil, err
+	}
+	records := make([]*Record, 0, len(all))
+	for _, r := range all {
+		if ownedBy(r.Job, accountID) {
+			records = append(records, r)
+		}
+	}
+	return records, nil
+}
+
+// ownedBy reports whether the job is recorded as the account's. A job with
+// no account is nobody's, whatever accountID is.
+func ownedBy(j *job.Job, accountID string) bool {
+	return accountID != "" && j.AccountID == accountID
 }
 
 // ListRecords returns every stored job with its latest status, oldest first

@@ -17,6 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import InspectorSheet, { type Fact } from '@/components/InspectorSheet.vue'
 import ToneLabel from '@/components/ToneLabel.vue'
 import SecretValuesForm, { emptyRows, valuesOf, valuesProblem, type ValueRow } from '@/components/SecretValuesForm.vue'
+import WriteGate from '@/components/WriteGate.vue'
 import { useSessionStore } from '@/stores/session'
 
 const props = defineProps<{ accountId: string }>()
@@ -357,7 +358,9 @@ async function doDelete() {
     @row-click="open"
   >
     <template #toolbar>
-      <Button size="sm" @click="openCreate"><PlusIcon /> New secret</Button>
+      <WriteGate needs="administrator">
+        <Button size="sm" @click="openCreate"><PlusIcon /> New secret</Button>
+      </WriteGate>
       <Button variant="outline" size="icon-sm" aria-label="Refresh" title="Refresh" @click="secrets.run()"><RefreshCwIcon /></Button>
     </template>
     <template #cell-name="{ row }"><span class="font-medium">{{ row.name }}</span></template>

@@ -3071,6 +3071,166 @@
             "description": "The identity provider's authorize URL; the console navigates to it"
           }
         }
+      },
+      "APIKeyView": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "account_id",
+          "identity",
+          "kind",
+          "read_only",
+          "created_by",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "16 hex digits; names the key in lists, logs and revocation."
+          },
+          "name": {
+            "type": "string"
+          },
+          "account_id": {
+            "type": "string"
+          },
+          "identity": {
+            "type": "string",
+            "description": "The store id of the user or service the key acts as."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "user",
+              "service"
+            ]
+          },
+          "read_only": {
+            "type": "boolean",
+            "description": "The key reads and writes nothing."
+          },
+          "created_by": {
+            "type": "string",
+            "description": "The store id of the user who made the key."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the key stops working; absent for no expiry."
+          },
+          "last_used_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The key's last request, to the minute."
+          }
+        }
+      },
+      "APIKeyCreated": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "account_id",
+          "identity",
+          "kind",
+          "read_only",
+          "created_by",
+          "created_at",
+          "key"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "16 hex digits; names the key in lists, logs and revocation."
+          },
+          "name": {
+            "type": "string"
+          },
+          "account_id": {
+            "type": "string"
+          },
+          "identity": {
+            "type": "string",
+            "description": "The store id of the user or service the key acts as."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "user",
+              "service"
+            ]
+          },
+          "read_only": {
+            "type": "boolean",
+            "description": "The key reads and writes nothing."
+          },
+          "created_by": {
+            "type": "string",
+            "description": "The store id of the user who made the key."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the key stops working; absent for no expiry."
+          },
+          "last_used_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The key's last request, to the minute."
+          },
+          "key": {
+            "type": "string",
+            "description": "The secret (bbk_...), shown here and never again."
+          }
+        }
+      },
+      "APIKeyInput": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "What the key is for: 1 to 64 printable characters."
+          },
+          "expires_in_days": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3650,
+            "description": "The key's life; 0 or absent is no expiry."
+          },
+          "read_only": {
+            "type": "boolean",
+            "description": "Make a key that reads only."
+          }
+        }
+      },
+      "APIKeyDeleted": {
+        "type": "object",
+        "required": [
+          "id",
+          "deleted"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "deleted": {
+            "type": "boolean"
+          }
+        }
       }
     }
   },
@@ -3474,7 +3634,7 @@
           "Accounts"
         ],
         "summary": "Get an account by name",
-        "description": "Super admin only (an administrator of the ADMIN account). Returns a zero-valued account when the name is unknown.",
+        "description": "Super admin only (an administrator of the ADMIN account).",
         "security": [
           {
             "bearerAuth": []
@@ -3507,6 +3667,16 @@
           },
           "500": {
             "description": "Internal server error (JSON-shaped body served as text/plain)"
+          },
+          "404": {
+            "description": "No account has the name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "401": {
             "description": "Unauthorized (JSON-shaped body served as text/plain)"
@@ -3808,13 +3978,22 @@
             "$ref": "#/components/parameters/AccountID"
           },
           {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Super admins may name another account (default the account part of the user ID); ignored otherwise"
+          },
+          {
             "name": "userID",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string"
             },
-            "description": ""
+            "description": "User ID ({accountID}:{email})"
           }
         ],
         "responses": {
@@ -3823,6 +4002,16 @@
           },
           "500": {
             "description": "Internal server error (JSON-shaped body served as text/plain)"
+          },
+          "404": {
+            "description": "No such user in the account; nothing was deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "401": {
             "description": "Unauthorized (JSON-shaped body served as text/plain)"
@@ -4446,7 +4635,7 @@
           "Services"
         ],
         "summary": "List service identities",
-        "description": "Account administrators: their own account's services; super admins: the ADMIN account's. Streamed array scoped to the caller's account. Ordered by name. Without limit or offset the complete collection is returned; with either, one page (Page).",
+        "description": "Account administrators: their own account's services; super admins: the ADMIN account's, or those of the account account_id names. Ordered by name. Without limit or offset the complete collection is returned; with either, one page (Page).",
         "security": [
           {
             "bearerAuth": []
@@ -4455,6 +4644,15 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Super administrators: the account to act on (default their own). Ignored for account administrators."
           },
           {
             "$ref": "#/components/parameters/Limit"
@@ -4522,6 +4720,15 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The account to create it in when the body names none (default the caller's own)."
           }
         ],
         "requestBody": {
@@ -4575,6 +4782,15 @@
             "$ref": "#/components/parameters/AccountID"
           },
           {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The account it is in (default the caller's own)."
+          },
+          {
             "name": "id",
             "in": "path",
             "required": true,
@@ -4590,6 +4806,16 @@
           },
           "500": {
             "description": "Internal server error (JSON-shaped body served as text/plain)"
+          },
+          "404": {
+            "description": "No such service in the account; nothing was deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "401": {
             "description": "Unauthorized (JSON-shaped body served as text/plain)"
@@ -4607,7 +4833,7 @@
           "Agents"
         ],
         "summary": "List agents",
-        "description": "Account administrators: their own account's agents; super admins: the ADMIN account's. Ordered by name, else hostname; each with last_seen. Without limit or offset the complete collection is returned; with either, one page (Page).",
+        "description": "Account administrators: their own account's agents; super admins: the ADMIN account's, or those of the account account_id names. Ordered by name, else hostname; each with last_seen. Without limit or offset the complete collection is returned; with either, one page (Page).",
         "security": [
           {
             "bearerAuth": []
@@ -4616,6 +4842,15 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Super administrators: the account to act on (default their own). Ignored for account administrators."
           },
           {
             "$ref": "#/components/parameters/Limit"
@@ -4683,6 +4918,15 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The account to create it in when the body names none (default the caller's own)."
           }
         ],
         "requestBody": {
@@ -4756,6 +5000,15 @@
             "$ref": "#/components/parameters/AccountID"
           },
           {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The account it is in (default the caller's own)."
+          },
+          {
             "name": "id",
             "in": "path",
             "required": true,
@@ -4771,6 +5024,16 @@
           },
           "500": {
             "description": "Internal server error (JSON-shaped body served as text/plain)"
+          },
+          "404": {
+            "description": "No such agent in the account; nothing was deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "401": {
             "description": "Unauthorized (JSON-shaped body served as text/plain)"
@@ -5087,7 +5350,7 @@
           "ServiceEndpoints"
         ],
         "summary": "Delete a service endpoint",
-        "description": "Super admin only (an administrator of the ADMIN account). Known quirk: the handler reads a `kind` variable that this route does not define, so the delete targets an empty key. Prefer re-registering endpoints.",
+        "description": "Super admin only (an administrator of the ADMIN account). There is one endpoint per kind.",
         "security": [
           {
             "bearerAuth": []
@@ -5104,7 +5367,7 @@
             "schema": {
               "type": "string"
             },
-            "description": ""
+            "description": "The endpoint's kind, such as model_gateway, or its URL. A value with a slash does not reach the route, encoded or not: name an https:// endpoint by its kind."
           }
         ],
         "responses": {
@@ -5113,6 +5376,16 @@
           },
           "500": {
             "description": "Internal server error (JSON-shaped body served as text/plain)"
+          },
+          "404": {
+            "description": "No such endpoint; nothing was deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "401": {
             "description": "Unauthorized (JSON-shaped body served as text/plain)"
@@ -5130,7 +5403,7 @@
           "Services"
         ],
         "summary": "Mint NATS credentials for a service",
-        "description": "Super admin only (an administrator of the ADMIN account). Get-or-create on the account by name, then a per-service NATS user under it. The JWT is minted at the call and expires after 24 hours (expires); nothing stores it. TLS fields are always null.",
+        "description": "Super admin only (an administrator of the ADMIN account). The NATS user of the service in the account of that name, made on first use; an account that does not exist is not made (404). An API key is refused. The JWT is minted at the call and expires after 24 hours (expires); nothing stores it. TLS fields are always null.",
         "security": [
           {
             "bearerAuth": []
@@ -5166,6 +5439,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Credentials"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No account has the name; nothing is made",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -6093,6 +6376,16 @@
           },
           "500": {
             "description": "Internal server error (JSON-shaped body served as text/plain)"
+          },
+          "404": {
+            "description": "A super admin named an account that does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "401": {
             "description": "Unauthorized (JSON-shaped body served as text/plain)"
@@ -7060,6 +7353,15 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The jobs of this account alone; without it, every account's."
           }
         ],
         "responses": {
@@ -9597,6 +9899,15 @@
             "$ref": "#/components/parameters/AccountID"
           },
           {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Super administrators: the managed agents of this account alone. Ignored for account administrators."
+          },
+          {
             "$ref": "#/components/parameters/Limit"
           },
           {
@@ -11883,6 +12194,16 @@
           "500": {
             "description": "Internal server error (JSON-shaped body served as text/plain)"
           },
+          "404": {
+            "description": "The account has no connection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Unauthorized (JSON-shaped body served as text/plain)"
           },
@@ -12099,6 +12420,73 @@
         }
       }
     },
+    "/api/v1/users/me": {
+      "get": {
+        "operationId": "getMe",
+        "tags": [
+          "Users"
+        ],
+        "summary": "The caller's own user record, as it is now",
+        "description": "A user on record only; an agent or a service gets 403. The roles are the record's at the request, so a console learns a change of role without a new sign-in. With an API key the record is the key's holder's and is_super_admin is false.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The record and whether the caller is a super administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "user",
+                    "is_super_admin"
+                  ],
+                  "properties": {
+                    "user": {
+                      "$ref": "#/components/schemas/User"
+                    },
+                    "is_super_admin": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (JSON-shaped body served as text/plain)"
+          },
+          "403": {
+            "description": "Not a user on record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "User not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/users/me/credentials": {
       "post": {
         "operationId": "createMyCredentials",
@@ -12106,7 +12494,7 @@
           "Auth"
         ],
         "summary": "The caller's own NATS credentials file",
-        "description": "A user on record only; an agent or a service gets 403. Each call mints a new JWT; nothing keeps the file.",
+        "description": "A user on record only; an agent or a service gets 403. Each call mints a new JWT; nothing keeps the file. The JWT of a user without the administrator role subscribes to _INBOX.{publicKey}.> alone: its client must ask for replies under that prefix.",
         "security": [
           {
             "bearerAuth": []
@@ -13232,6 +13620,488 @@
           },
           "503": {
             "description": "No model_gateway endpoint is published"
+          }
+        }
+      }
+    },
+    "/api/v1/apikeys": {
+      "get": {
+        "operationId": "listMyAPIKeys",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "List the caller's own API keys",
+        "description": "Takes a sign-in's token alone: a request authenticated with an API key answers 403 `a sign-in is required`, since a key never lists, makes or revokes keys. A user on record only.",
+        "x-ai-read-only": false,
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The keys, oldest first; never a secret. With limit or offset, a page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/APIKeyView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (JSON-shaped body served as text/plain)"
+          },
+          "403": {
+            "description": "Not a user on record, or an API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The keys could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createMyAPIKey",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Make an API key for the caller's own identity",
+        "description": "Takes a sign-in's token alone: a request authenticated with an API key answers 403 `a sign-in is required`, since a key never lists, makes or revokes keys. An API key is `bbk_` and 43 base64url characters. It goes in `Authorization: Bearer` and needs no X-Blackbox-AccountID (one that names another account answers 401). It acts as its identity with the rights that identity has at each request and never more: a viewer's key reads only, a read-only key reads only whatever its holder may write, no key passes for an administrator, and a deleted identity's keys stop at once. Only the SHA-256 of the secret is stored. A user on record only. At most 20 keys per identity (409 after).",
+        "x-ai-read-only": false,
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/APIKeyInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The key. `key` is the secret, shown here and never again. Header Cache-Control no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIKeyCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not the expected JSON, or the name or expires_in_days is out of range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (JSON-shaped body served as text/plain)"
+          },
+          "403": {
+            "description": "Not a user on record, or an API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The identity already holds 20 keys",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The key could not be made",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/apikeys/{id}": {
+      "delete": {
+        "operationId": "deleteAPIKey",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Revoke an API key",
+        "description": "Takes a sign-in's token alone: a request authenticated with an API key answers 403 `a sign-in is required`, since a key never lists, makes or revokes keys. The key's holder, an administrator of its account or a super administrator. An unknown id and someone else's key both answer deleted: false.",
+        "x-ai-read-only": false,
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Whether a key was revoked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIKeyDeleted"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (JSON-shaped body served as text/plain)"
+          },
+          "403": {
+            "description": "Not a user on record, or an API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The key could not be deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/accounts/me/apikeys": {
+      "get": {
+        "operationId": "listAccountAPIKeys",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "List every API key of the account",
+        "description": "Takes a sign-in's token alone: a request authenticated with an API key answers 403 `a sign-in is required`, since a key never lists, makes or revokes keys. An administrator of the account: the keys of its users and of its services.",
+        "x-ai-read-only": false,
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "For a super administrator: the account to work on instead of its own."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The keys, oldest first; never a secret. With limit or offset, a page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/APIKeyView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (JSON-shaped body served as text/plain)"
+          },
+          "403": {
+            "description": "Not an administrator of the account, or an API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The keys could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/apikeys": {
+      "get": {
+        "operationId": "listServiceAPIKeys",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "List the API keys of a service",
+        "description": "Takes a sign-in's token alone: a request authenticated with an API key answers 403 `a sign-in is required`, since a key never lists, makes or revokes keys. An administrator of the service's account.",
+        "x-ai-read-only": false,
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "For a super administrator: the account to work on instead of its own."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The keys, oldest first; never a secret. With limit or offset, a page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/APIKeyView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (JSON-shaped body served as text/plain)"
+          },
+          "403": {
+            "description": "Not an administrator of the account, or an API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or service not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The keys could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createServiceAPIKey",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Make an API key for a program, held by a service identity",
+        "description": "Takes a sign-in's token alone: a request authenticated with an API key answers 403 `a sign-in is required`, since a key never lists, makes or revokes keys. An API key is `bbk_` and 43 base64url characters. It goes in `Authorization: Bearer` and needs no X-Blackbox-AccountID (one that names another account answers 401). It acts as its identity with the rights that identity has at each request and never more: a viewer's key reads only, a read-only key reads only whatever its holder may write, no key passes for an administrator, and a deleted identity's keys stop at once. Only the SHA-256 of the secret is stored. An administrator of the service's account. A service has no role: what its key may do is what the products grant that identity. At most 20 keys per identity (409 after).",
+        "x-ai-read-only": false,
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "For a super administrator: the account to work on instead of its own."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/APIKeyInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The key. `key` is the secret, shown here and never again. Header Cache-Control no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIKeyCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not the expected JSON, or the name or expires_in_days is out of range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (JSON-shaped body served as text/plain)"
+          },
+          "403": {
+            "description": "Not an administrator of the account, or an API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or service not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The identity already holds 20 keys",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The key could not be made",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }

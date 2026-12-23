@@ -326,6 +326,8 @@ func (h *handler) validate(r *http.Request, token string) (*Identity, error) {
 	return id, nil
 }
 
+// bearer reads the bearer as admin/client.BearerCredential does, which this
+// package does not import: the scheme in any case, exactly two fields.
 func bearer(r *http.Request) string {
 	field := strings.Fields(r.Header.Get("Authorization"))
 	if len(field) == 2 && strings.EqualFold(field[0], "Bearer") {

@@ -74,6 +74,9 @@ describe('errorMessage', () => {
   it('maps common status codes to friendly text', () => {
     expect(errorMessage(new HttpError(401, ''))).toContain('Sign in')
     expect(errorMessage(new HttpError(403, ''))).toContain('permission')
+    expect(errorMessage(new HttpError(403, JSON.stringify({ result: 'error', message: 'read only' })))).toBe('Your account is read-only.')
+    expect(errorMessage(new HttpError(403, JSON.stringify({ result: 'error', message: 'forbidden' })))).toBe('forbidden')
+    expect(errorMessage(new HttpError(400, JSON.stringify({ message: 'read only' })))).toBe('read only')
     expect(errorMessage(new HttpError(404, ''))).toBe('Not found.')
   })
 

@@ -223,10 +223,32 @@ func TestIssueTokenExpires(t *testing.T) {
 
 func TestAgentSessionPermissionsFor(t *testing.T) {
 	const pk = "UAGENTKEY"
-	if AgentSessionPermissionsFor(nil, pk) != nil {
-		t.Fatal("an unrestricted agent stays unrestricted")
+	// An agent with no permissions hears its own messages alone and calls
+	// the API; it is not left unrestricted.
+	for _, p := range []*NATSPermissions{nil, {}} {
+		out := AgentSessionPermissionsFor(p, pk)
+		if out == nil {
+			t.Fatal("an agent without permissions is left unrestricted")
+		}
+		wantSub := []string{"secrets.rotated.>", "_INBOX." + pk + ".>", AgentConfigSubject(pk)}
+		if !slices.Equal(out.SubscribeAllow, wantSub) {
+			t.Fatalf("subscribe allow %v, want %v", out.SubscribeAllow, wantSub)
+		}
+		for _, s := range append(MachinePublishSubjects(), "sys.log.agent."+pk, "sys.ai.usage.*."+pk, "sys.ai.heartbeat.*."+pk) {
+			if !slices.Contains(out.PublishAllow, s) {
+				t.Fatalf("publish allow %v lacks %s", out.PublishAllow, s)
+			}
+		}
+		for _, s := range out.PublishAllow {
+			if s == ">" || strings.HasPrefix(s, "$JS.") || s == "sys.log.>" {
+				t.Fatalf("publish allow has %s", s)
+			}
+		}
 	}
-	out := AgentSessionPermissionsFor(&NATSPermissions{PublishAllow: []string{"api.brian.>"}, SubscribeAllow: []string{"jobs.>", "_INBOX.>"}}, pk)
+	if AgentSessionPermissions(nil) != nil {
+		t.Fatal("without a key nothing can be named: nil stays nil")
+	}
+	out := AgentSessionPermissionsFor(&NATSPermissions{PublishAllow: []string{"api.brian.>"}, SubscribeAllow: []string{"jobs.>", "_INBOX.>", "_INBOX.*.>", "_INBOX.UOTHER.>", "_INBOX.> workers"}}, pk)
 	for _, s := range append(BaselinePublishSubjects(), "api.admin_service.GET.agents", "api.brian.>") {
 		if !slices.Contains(out.PublishAllow, s) {
 			t.Fatalf("publish allow %v lacks %s", out.PublishAllow, s)
@@ -239,7 +261,7 @@ func TestAgentSessionPermissionsFor(t *testing.T) {
 	}
 	// Replies come to the agent's own inbox alone, even when the product
 	// asked for every inbox.
-	if slices.Contains(out.SubscribeAllow, "_INBOX.>") {
+	if slices.ContainsFunc(out.SubscribeAllow, func(s string) bool { return inboxSubject(s) && s != "_INBOX."+pk+".>" }) {
 		t.Fatalf("subscribe allow %v has every inbox", out.SubscribeAllow)
 	}
 	if AgentInboxPrefix(pk) != "_INBOX."+pk {
@@ -248,10 +270,23 @@ func TestAgentSessionPermissionsFor(t *testing.T) {
 	if AgentConfigSubject(pk) != "agents.config."+pk {
 		t.Fatal(AgentConfigSubject(pk))
 	}
-	// Without a subscribe allow list nothing is added there.
+	// A list an administrator wrote stands; the half that is missing gets
+	// the agent's own subjects, never everything.
 	out = AgentSessionPermissionsFor(&NATSPermissions{PublishAllow: []string{"x"}}, pk)
-	if len(out.SubscribeAllow) != 0 {
-		t.Fatalf("subscribe stays unrestricted: %v", out.SubscribeAllow)
+	if !slices.Equal(out.SubscribeAllow, []string{"secrets.rotated.>", "_INBOX." + pk + ".>", AgentConfigSubject(pk)}) {
+		t.Fatalf("subscribe allow %v", out.SubscribeAllow)
+	}
+	if slices.Contains(out.PublishAllow, "api.>") {
+		t.Fatalf("a written publish list gained api.>: %v", out.PublishAllow)
+	}
+	out = AgentSessionPermissionsFor(&NATSPermissions{SubscribeAllow: []string{"jobs.>"}, PublishDeny: []string{"api.queue.>"}}, pk)
+	if !slices.Contains(out.PublishAllow, "api.>") || !slices.Equal(out.PublishDeny, []string{"api.queue.>"}) {
+		t.Fatalf("publish allow %v deny %v", out.PublishAllow, out.PublishDeny)
+	}
+	// An administrator who means everything writes it.
+	out = AgentSessionPermissionsFor(&NATSPermissions{PublishAllow: []string{">"}, SubscribeAllow: []string{">"}}, pk)
+	if !slices.Contains(out.PublishAllow, ">") || !slices.Contains(out.SubscribeAllow, ">") {
+		t.Fatalf("%v %v", out.PublishAllow, out.SubscribeAllow)
 	}
 	// Without a key, as AgentSessionPermissions: no config subject.
 	out = AgentSessionPermissions(&NATSPermissions{SubscribeAllow: []string{"jobs.>"}})
@@ -376,9 +411,6 @@ func TestNewKeepsNoToken(t *testing.T) {
 	}
 }
 
-// TestUserSessionPermissions: a user's JWT without a publish allow list is
-// denied the log and usage subjects; one with a list keeps it (it is bound
-// to the key when issued) and nothing is denied in its place.
 // TestAUserHearsNoAPIRequests: the requests on api.> carry their caller's
 // bearer. Only an administrator's session may subscribe to them; a deny wins
 // over a user's own allow list.
@@ -412,6 +444,58 @@ func TestAUserHearsNoAPIRequests(t *testing.T) {
 	}
 }
 
+// TestMemberSessionPermissions: a user without the administrator role
+// subscribes to its own inbox and to what its list names, never to a subject
+// that takes in the inboxes of others, and reaches no JetStream API.
+func TestMemberSessionPermissions(t *testing.T) {
+	const own = "_INBOX.UKEY.>"
+	for _, tc := range []struct {
+		name           string
+		perms          *NATSPermissions
+		publish, hears []string
+	}{
+		{"none of its own", nil, []string{"api.>", "_INBOX.>", "$SRV.>"}, []string{own}},
+		{"a subject by name", &NATSPermissions{SubscribeAllow: []string{"news.>", "work.* helpers"}}, []string{"api.>", "_INBOX.>", "$SRV.>"}, []string{own, "news.>", "work.* helpers"}},
+		{"wide subjects", &NATSPermissions{SubscribeAllow: []string{">", "*.>", "_INBOX.>", "_INBOX.UOTHER.>", "> helpers", "*", own}}, []string{"api.>", "_INBOX.>", "$SRV.>"}, []string{own}},
+		{"a publish list", &NATSPermissions{PublishAllow: []string{"api.x.>"}}, []string{"api.x.>"}, []string{own}},
+	} {
+		got := MemberSessionPermissions(tc.perms, "UKEY")
+		if !slices.Equal(got.PublishAllow, tc.publish) || !slices.Equal(got.SubscribeAllow, tc.hears) || !slices.Equal(got.SubscribeDeny, []string{"api.>"}) {
+			t.Errorf("%s: %+v", tc.name, got)
+		}
+	}
+	// Both ways to mint a user's token write them.
+	kp, err := nkeys.CreateAccount()
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _, err := NewUser(&UserConfig{Email: "u@example.com", Roles: []string{RoleUser}}, kp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	minted, err := u.MintToken(kp, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := u.CreateToken(60, kp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []string{minted, created.String()} {
+		if got := decode(t, token).Permissions.Sub.Allow; !slices.Equal([]string(got), []string{AgentInboxPrefix(u.PublicKey) + ".>"}) {
+			t.Errorf("a minted token hears %v", got)
+		}
+	}
+	// A deny list of its own is kept beside the lists.
+	got := MemberSessionPermissions(&NATSPermissions{PublishDeny: []string{"api.x.>"}, SubscribeDeny: []string{"news.secret"}}, "UKEY")
+	if !slices.Equal(got.PublishDeny, []string{"api.x.>", "sys.log.>", "sys.ai.>"}) || !slices.Equal(got.SubscribeDeny, []string{"news.secret", "api.>"}) {
+		t.Errorf("deny lists: %+v", got)
+	}
+}
+
+// TestUserSessionPermissions: a user's JWT without a publish allow list is
+// denied the log and usage subjects; one with a list keeps it (it is bound
+// to the key when issued) and nothing is denied in its place.
 func TestUserSessionPermissions(t *testing.T) {
 	if got := UserSessionPermissions(nil); !slices.Equal(got.PublishDeny, []string{"sys.log.>", "sys.ai.>"}) || got.PublishAllow != nil {
 		t.Fatalf("nil: %+v", got)
@@ -421,5 +505,34 @@ func TestUserSessionPermissions(t *testing.T) {
 	}
 	if got := UserSessionPermissions(&NATSPermissions{PublishAllow: []string{"api.x.>"}}); !slices.Equal(got.PublishAllow, []string{"api.x.>"}) || len(got.PublishDeny) != 0 {
 		t.Fatalf("an allow list: %+v", got)
+	}
+}
+
+// TestServiceFilePermissions: the JWT of a service's credentials file always
+// has both allow lists.
+func TestServiceFilePermissions(t *testing.T) {
+	const pk = "USERVICEKEY"
+	out := ServiceFilePermissions(nil, pk, "reports")
+	if !slices.Equal(out.SubscribeAllow, []string{"api.reports.>", "$SRV.>", "_INBOX." + pk + ".>"}) {
+		t.Fatalf("subscribe allow %v", out.SubscribeAllow)
+	}
+	if !slices.Equal(out.PublishAllow, MachinePublishSubjects()) {
+		t.Fatalf("publish allow %v", out.PublishAllow)
+	}
+	// A name that is not one token serves no API.
+	for _, name := range []string{"", "a.b", "*", ">", "a b", "api.>"} {
+		out := ServiceFilePermissions(nil, pk, name)
+		if !slices.Equal(out.SubscribeAllow, []string{"$SRV.>", "_INBOX." + pk + ".>"}) {
+			t.Fatalf("%q: subscribe allow %v", name, out.SubscribeAllow)
+		}
+	}
+	// Lists an administrator wrote stand, without every inbox.
+	p := &NATSPermissions{PublishAllow: []string{"jobs.>"}, SubscribeAllow: []string{"events.>", "_INBOX.>", "_INBOX.*.>"}, SubscribeDeny: []string{"events.secret.>"}}
+	out = ServiceFilePermissions(p, pk, "reports")
+	if !slices.Equal(out.PublishAllow, []string{"jobs.>"}) || !slices.Equal(out.SubscribeAllow, []string{"events.>", "_INBOX." + pk + ".>"}) || !slices.Equal(out.SubscribeDeny, []string{"events.secret.>"}) {
+		t.Fatalf("%+v", out)
+	}
+	if len(p.SubscribeAllow) != 3 || p.SubscribeAllow[1] != "_INBOX.>" {
+		t.Fatalf("the service's own permissions were changed: %v", p.SubscribeAllow)
 	}
 }

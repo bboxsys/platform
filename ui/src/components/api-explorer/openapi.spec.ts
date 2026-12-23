@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
-  listEndpoints, resolveParams, resolveSchema, exampleFor, schemaLabel, runnable, serverFor,
-  type EndpointRow, type OpenAPISpec,
+  listEndpoints, resolveParams, resolveSchema, exampleFor, schemaLabel, runnable, ruleRefusal, serverFor, sessionOperationRule,
+  type ApiOperation, type EndpointRow, type OpenAPISpec,
 } from './openapi'
 
 const spec: OpenAPISpec = {
@@ -166,5 +166,35 @@ describe('runnable', () => {
   it('does not run a GET marked as a write', () => {
     expect(runnable({ method: 'GET', op: { 'x-ai-read-only': false } }, true)).toBe(false)
     expect(runnable({ method: 'GET', op: { 'x-ai-read-only': false } }, false)).toBe(true)
+  })
+})
+
+describe('sessionOperationRule', () => {
+  const operation = (method: string, readOnly?: boolean): ApiOperation => ({
+    service: 's', method, path: '/x', op: readOnly === undefined ? {} : { 'x-ai-read-only': readOnly },
+  })
+  it('runs everything for a caller who can write', () => {
+    const rule = sessionOperationRule({ canWrite: true })
+    for (const o of [operation('GET'), operation('DELETE'), operation('POST', false)]) expect(ruleRefusal(rule, o)).toBe('')
+  })
+  it('runs what reads for a viewer and refuses the rest with the reason', () => {
+    const rule = sessionOperationRule({ canWrite: false })
+    // A GET the document keeps from an assistant is still a viewer's; a
+    // search that takes a body is a read when the document says so.
+    for (const o of [operation('GET'), operation('HEAD'), operation('GET', false), operation('POST', true)]) expect(ruleRefusal(rule, o)).toBe('')
+    for (const o of [operation('POST'), operation('PUT'), operation('PATCH'), operation('DELETE'), operation('POST', false)]) {
+      expect(ruleRefusal(rule, o)).toBe('Your account is read-only')
+    }
+  })
+})
+
+describe('ruleRefusal', () => {
+  const o: ApiOperation = { service: 's', method: 'GET', path: '/x', op: {} }
+  it('is empty without a rule or with true, and always names a reason otherwise', () => {
+    expect(ruleRefusal(undefined, o)).toBe('')
+    expect(ruleRefusal(() => true, o)).toBe('')
+    expect(ruleRefusal(() => 'Needs an administrator', o)).toBe('Needs an administrator')
+    expect(ruleRefusal(() => false, o)).not.toBe('')
+    expect(ruleRefusal(() => '', o)).not.toBe('')
   })
 })

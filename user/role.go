@@ -34,6 +34,15 @@ func HasRole(roles []string, target string) bool {
 	return false
 }
 
+// ReadOnly reports whether the roles make an identity a viewer, one that
+// reads and writes nothing: it holds the viewer role and neither the user
+// nor the administrator role. An identity with no role is not one: agents
+// and services have none, and their rights are their grants and their NATS
+// permissions. client.Auth.Bearer is where the rule is kept.
+func ReadOnly(roles []string) bool {
+	return HasRole(roles, RoleViewer) && !HasRole(roles, RoleUser) && !HasRole(roles, RoleAdministrator)
+}
+
 // IsValidRole returns true if the role is a known canonical role name.
 func IsValidRole(role string) bool {
 	for _, r := range AllRoles() {

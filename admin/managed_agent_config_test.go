@@ -223,15 +223,19 @@ func TestManagedAgentPermissions(t *testing.T) {
 	checkClaims(token, append(session(), "api.knowledge_server.>"), nil)
 	claims, _ = jwt.DecodeUserClaims(token)
 	assert.NotContains(t, claims.Permissions.Pub.Allow, "api.brian.>")
-	assert.Empty(t, claims.Permissions.Sub.Allow, "an empty subscribe allow list stays unrestricted")
+	own := []string{"secrets.rotated.>", user.AgentInboxPrefix(st.PublicKey) + ".>", user.AgentConfigSubject(st.PublicKey)}
+	assert.ElementsMatch(t, own, []string(claims.Permissions.Sub.Allow), "without a subscribe list the agent hears its own subjects alone")
 
-	// None: unrestricted again.
+	// None on record: the JWT still has both lists, the agent's own
+	// subjects and the calls of the API.
 	st3, err := f.as.ApplyManagedAgent(ManagedAgent{AccountID: f.tenant, Name: "pod", ManagedBy: by, Kind: AgentKindKubernetes})
 	require.NoError(t, err)
 	assert.Nil(t, st3.Permissions)
-	claims, _ = jwt.DecodeUserClaims(signIn())
-	assert.Empty(t, claims.Permissions.Pub.Allow)
-	assert.Empty(t, claims.Permissions.Sub.Allow)
+	token = signIn()
+	checkClaims(token, append(session(), user.MachinePublishSubjects()...), own)
+	claims, _ = jwt.DecodeUserClaims(token)
+	assert.ElementsMatch(t, own, []string(claims.Permissions.Sub.Allow))
+	assert.NotContains(t, claims.Permissions.Pub.Allow, ">")
 	stored, err := f.as.Store().GetAgentByName(f.tenant, "pod")
 	require.NoError(t, err)
 	assert.Nil(t, stored.Permissions)

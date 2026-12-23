@@ -190,6 +190,94 @@ describe('DataTable sticky header', () => {
   })
 })
 
+describe('DataTable sort headers from the keyboard', () => {
+  // happy-dom moves no focus on Tab and clicks no button on a key, as a
+  // browser does. These two do it by the browser's rules: Tab goes to the
+  // next element in the tab order, Enter (keydown) and Space (keyup) click
+  // a focused native button unless the key's default was prevented.
+  function tab() {
+    const stops = [...document.querySelectorAll<HTMLElement>('button, input, a[href], [tabindex]')]
+      .filter(el => el.tabIndex >= 0 && !el.hasAttribute('disabled'))
+    stops[stops.indexOf(document.activeElement as HTMLElement) + 1]?.focus()
+  }
+  async function press(key: 'Enter' | ' ') {
+    const el = document.activeElement as HTMLElement
+    const fire = (type: string) => el.dispatchEvent(new KeyboardEvent(type, { key, bubbles: true, cancelable: true }))
+    const down = fire('keydown')
+    const up = fire('keyup')
+    if (el.tagName === 'BUTTON' && down && (key === 'Enter' || up)) el.click()
+    await flushPromises()
+  }
+
+  const mixed: Column<Row>[] = [
+    { key: 'name', label: 'Name', sortable: true },
+    { key: 'id', label: 'ID' },
+    { key: 'size', label: 'Size', sortable: true },
+  ]
+  let w: ReturnType<typeof mountTable>
+  function attach(slots: Record<string, unknown> = {}) {
+    w = mount(DataTable as any, {
+      props: { columns: mixed, rows, rowKey: (r: Row) => r.id, searchable: false, clickable: true },
+      slots,
+      attachTo: document.body,
+    })
+  }
+  afterEach(() => w.unmount())
+  const sorts = () => w.findAll('thead th').map(h => h.attributes('aria-sort'))
+  const focused = () => document.activeElement?.closest('th')?.textContent?.trim()
+  const names = () => w.findAll('tbody tr').map(r => r.find('td').text())
+
+  it('reaches each sortable header by Tab, and no other', () => {
+    attach()
+    tab()
+    expect(focused()).toBe('Name')
+    tab()
+    expect(focused()).toBe('Size')
+    tab()
+    expect(document.activeElement?.tagName).toBe('TR')
+  })
+
+  it.each([['Enter', 'Enter'], ['Space', ' ']] as const)('sorts with %s, and aria-sort follows', async (_, key) => {
+    attach()
+    expect(sorts()).toEqual(['none', undefined, 'none'])
+    tab()
+    await press(key)
+    expect(names()).toEqual(['Alice', 'Bob', 'Charlie'])
+    expect(sorts()).toEqual(['ascending', undefined, 'none'])
+    await press(key)
+    expect(names()).toEqual(['Charlie', 'Bob', 'Alice'])
+    expect(sorts()).toEqual(['descending', undefined, 'none'])
+    await press(key)
+    expect(names()).toEqual(['Charlie', 'Alice', 'Bob'])
+    expect(sorts()).toEqual(['none', undefined, 'none'])
+    // The focus stays on the header through every sort.
+    expect(focused()).toBe('Name')
+    tab()
+    await press(key)
+    expect(sorts()).toEqual(['none', undefined, 'ascending'])
+    expect(w.emitted('rowClick')).toBeUndefined()
+  })
+
+  it('puts a plain button with a focus ring in a sortable header alone', () => {
+    attach()
+    const heads = w.findAll('thead th')
+    expect(heads.map(h => h.findAll('button').length)).toEqual([1, 0, 1])
+    // Not a submit button: a table may sit in a form.
+    expect(heads[0].find('button').attributes('type')).toBe('button')
+    expect(heads[0].find('button').classes()).toContain('focus-visible:ring-3')
+  })
+
+  it('keeps a replaced header content inside the button', async () => {
+    attach({ 'head-size': '<em class="custom">Bytes</em>', 'head-id': '<em class="plain">Key</em>' })
+    expect(w.find('thead button .custom').text()).toBe('Bytes')
+    expect(w.find('thead .plain').element.closest('button')).toBeNull()
+    tab()
+    tab()
+    await press('Enter')
+    expect(sorts()).toEqual(['none', undefined, 'ascending'])
+  })
+})
+
 describe('DataTable available height', () => {
   // happy-dom has no layout: the table's position and the viewport are
   // stubbed, resize observers are collected and fired by hand, and frames

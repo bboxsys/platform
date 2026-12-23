@@ -188,22 +188,15 @@ func (s *Service) Mount(router *mux.Router, prefix string, wrap func(http.Handle
 }
 
 // CallerFromRequest builds the Caller for a request that has passed the
-// ID and Bearer middleware: the account and user from the context and the
-// bearer from the Authorization header.
+// ID and Bearer middleware: the account and user from the context, the
+// bearer from the Authorization header, and whether the caller reads only.
 func CallerFromRequest(r *http.Request) Caller {
 	return Caller{
 		AccountID: admin.AccountIDFromContext(r.Context()),
 		UserID:    admin.UserIDFromContext(r.Context()),
-		Bearer:    bearerFromHeader(r.Header.Get("Authorization")),
+		Bearer:    admin.BearerCredential(r.Header.Get("Authorization")),
+		ReadOnly:  admin.ReadOnlyFromContext(r.Context()),
 	}
-}
-
-func bearerFromHeader(h string) string {
-	field := strings.SplitN(h, " ", 2)
-	if len(field) == 2 && strings.EqualFold(field[0], "Bearer") {
-		return strings.TrimSpace(field[1])
-	}
-	return ""
 }
 
 // CredentialRef is the public projection of a credential in Status.
@@ -226,11 +219,15 @@ type Status struct {
 	Model *CredentialRef `json:"model"`
 	// Models is every model credential the caller may name when creating
 	// a session, Model first; just Model when the resolver cannot list.
-	Models      []CredentialRef `json:"models"`
-	Embedding   *CredentialRef  `json:"embedding"`
-	Tools       []string        `json:"tools"`
-	MCPServers  []string        `json:"mcp_servers"`
-	AllowWrites bool            `json:"allow_writes"`
+	Models    []CredentialRef `json:"models"`
+	Embedding *CredentialRef  `json:"embedding"`
+	// Tools is what a run of the caller offers the model.
+	Tools []string `json:"tools"`
+	// MCPServers is every remote MCP server credential the caller may use;
+	// for a caller that reads only, those with a tool in Tools
+	// (ServerTool).
+	MCPServers  []string `json:"mcp_servers"`
+	AllowWrites bool     `json:"allow_writes"`
 }
 
 // SessionInput is the body of CreateSession.
@@ -349,6 +346,8 @@ func (s *Service) Status(w http.ResponseWriter, r *http.Request) {
 		s.logErr(err, "ai: status: embedding credential")
 	}
 
+	// offeredServers are the MCP servers with a tool this caller is offered.
+	offeredServers := map[string]bool{}
 	if s.opts.Tools != nil {
 		setupCtx, cancel := context.WithTimeout(WithCaller(ctx, caller), s.opts.SetupTimeout)
 		res, err := s.bounded(setupCtx, func(ctx context.Context) (setupResult, error) {
@@ -359,8 +358,11 @@ func (s *Service) Status(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			s.logErr(err, "ai: status: tools")
 		}
-		for _, t := range res.tools {
+		for _, t := range s.offered(caller, res.tools) {
 			out.Tools = append(out.Tools, t.Name())
+			if server := mcpServerOf(t); server != "" {
+				offeredServers[server] = true
+			}
 		}
 		closeTools(res.tools)
 		sort.Strings(out.Tools)
@@ -371,6 +373,9 @@ func (s *Service) Status(w http.ResponseWriter, r *http.Request) {
 		s.logErr(err, "ai: status: mcp servers")
 	}
 	for _, c := range servers {
+		if caller.ReadOnly && !offeredServers[c.Name] {
+			continue
+		}
 		out.MCPServers = append(out.MCPServers, c.Name)
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -680,7 +685,7 @@ func (s *Service) SendMessage(w http.ResponseWriter, r *http.Request) {
 	defer closeTools(setup.tools)
 
 	agent, err := s.newAgent(provider, setup, func(_ context.Context, _ ToolCall, t Tool) bool {
-		return t.ReadOnly() || s.opts.AllowWrites || s.allowed(t.Name())
+		return caller.MayRun(t, s.opts.AllowWrites, s.allowed(t.Name()))
 	})
 	if err != nil {
 		s.logErr(err, "ai: new agent")
@@ -785,6 +790,8 @@ func (s *Service) prepare(ctx context.Context, caller Caller, prompt string, rs 
 		if rs.rewrite != nil {
 			out.runTools = rs.rewrite(append([]Tool(nil), out.tools...))
 		}
+		// After the host's rewrite, so nothing it adds escapes the rule.
+		out.runTools = s.offered(caller, out.runTools)
 		out.system = s.system(ctx, caller)
 		for _, e := range rs.instructions {
 			if e = strings.TrimSpace(e); e != "" {
@@ -807,6 +814,23 @@ func (s *Service) prepare(ctx context.Context, caller Caller, prompt string, rs 
 		}
 		return out, nil
 	})
+}
+
+// offered returns the tools a run or Status of the caller names: all of
+// them, but for a caller that reads only the ones it may run (MayRun),
+// which the approval checks again at each call. The rest stay in the set
+// the service closes.
+func (s *Service) offered(caller Caller, tools []Tool) []Tool {
+	if !caller.ReadOnly {
+		return tools
+	}
+	out := make([]Tool, 0, len(tools))
+	for _, t := range tools {
+		if caller.MayRun(t, s.opts.AllowWrites, s.allowed(t.Name())) {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // newAgent builds the loop for one run.

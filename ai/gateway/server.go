@@ -411,12 +411,14 @@ func (s *Server) addRoutes() {
 type routeHandle func(method, path string, h http.HandlerFunc)
 
 // authenticate lets a request through with a gateway key (keys.go) or a
-// platform token (Auth.Bearer). A gateway key is recognised by its
+// platform token (Auth.BearerViewer). A gateway key is recognised by its
 // prefix; one that is unknown, revoked or expired answers 401.
 func (s *Server) authenticate(h http.HandlerFunc) http.HandlerFunc {
-	bearer := s.auth.Bearer(h)
+	// BearerViewer: a model call is a POST that writes nothing of the
+	// account's, and the grant decides who may make it, a viewer included.
+	bearer := s.auth.BearerViewer(h)
 	return func(w http.ResponseWriter, r *http.Request) {
-		token := bearerToken(r.Header.Get("Authorization"))
+		token := admin.BearerCredential(r.Header.Get("Authorization"))
 		if !IsGatewayKey(token) {
 			bearer(w, r)
 			return
@@ -465,7 +467,16 @@ func (s *Server) credentialsMiddleware(next http.Handler) http.Handler {
 			account = r.URL.Query().Get("accountID")
 		}
 		if account == "" {
-			if token := bearerToken(r.Header.Get("Authorization")); token != "" {
+			token := admin.BearerCredential(r.Header.Get("Authorization"))
+			if admin.IsAPIKey(token) {
+				// The key names its account; the bearer check resolves it
+				// again and takes it only in a trusted account.
+				if keys, ok := s.opts.IdentityStore.(admin.KeyLookup); ok && s.opts.TrustAllAccounts {
+					if k, ok := keys.LookupAPIKey(token); ok {
+						account = k.AccountID
+					}
+				}
+			} else if token != "" {
 				if claims, err := user.DecodeUserClaims(token); err == nil && claims.Issuer != "" {
 					account = claims.Issuer
 					clone()
@@ -476,14 +487,6 @@ func (s *Server) credentialsMiddleware(next http.Handler) http.Handler {
 		s.trustAccount(account)
 		next.ServeHTTP(w, r)
 	})
-}
-
-func bearerToken(header string) string {
-	scheme, token, ok := strings.Cut(header, " ")
-	if !ok || scheme != "Bearer" {
-		return ""
-	}
-	return strings.TrimSpace(token)
 }
 
 // trustAccount adds an account the identity store knows to the trusted

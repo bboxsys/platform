@@ -22,6 +22,7 @@ built on the platform.
 - [ServiceApiExplorer](#serviceapiexplorer)
 - [Admin API types (types/admin)](#admin-api-types)
 - [API token authentication (lib/apitokenAuth, ApiTokenAuthFields)](#api-token-authentication)
+- [API keys (ApiKeysCard, lib/apiKeysApi, lib/apiKeys)](#api-keys)
 - [AI credentials (lib/aiCredential)](#ai-credentials)
 - [HTTP client (lib/http)](#http-client)
 - [useAsync and errorMessage](#useasync)
@@ -411,8 +412,30 @@ embedded admin SPA).
 
 State and getters: `session` (the persisted `StoredSession` or null),
 `endpoints`, `user`, `accountId`, `isSuperAdmin`, `isTenantAdmin`,
-`canAdminister`, `isAuthenticated`, `auth` (a `RequestAuth` for
-`request()`).
+`canAdminister`, `isViewer`, `canWrite`, `isAuthenticated`, `auth` (a
+`RequestAuth` for `request()`). `isViewer` is the server's rule for a
+read-only user (the `viewer` role and neither `user` nor
+`administrator`), from the roles of the sign-in; `canWrite` is a signed-in
+user who is not one. A console hides or disables what writes with it. The
+server refuses a viewer's writes whatever the console shows (403 `read
+only`), by the role on record at the request.
+
+The roles in the session are those of the sign-in: no route of the admin
+answers a caller's own current ones. A write refused as a viewer's (403 with
+exactly `{"result": "error", "message": "read only"}`) does say them, so on
+one the store sets the roles to `viewer` and `isSuperAdmin` to false, and
+the controls that write go at once. It counts only for the token the session
+holds now, and from `request()`, `requestText()`, the assistant's stream and
+the API explorer; an app that sends the bearer with a `fetch` of its own is
+not heard. A role gained is seen at the next sign-in.
+
+`refreshUser()` reads the signed-in user's own record as it is now (`GET
+/api/v1/users/me`, platform v0.54.0) and takes its roles and its super
+administrator flag over: call it once per page load and when the page
+comes back into view, so a role given or taken since the sign-in shows
+without a new one. It resolves false and changes nothing against an older
+server. Between two refreshes, a write refused as a viewer's (403 `read
+only`) makes the session a viewer's at once.
 
 Actions: `endpoint(kind)` (URL or ''), `loginBase()`, `bootstrapEndpoints()`
 (once per page load), `login(email, password)`, `adopt(loginResponse)` (for
@@ -522,7 +545,9 @@ ws(s) URLs to http(s), points each at `/api/v1/openapi.json`, sorts
 `primary` first, prepends `include`, and renders `ApiExplorer` with the
 session's bearer token and account id as auth headers. The admin SPA passes
 `include` with its same-origin service and adds `admin_service` to `exclude`.
-`readOnly` is passed through to `ApiExplorer` (default false).
+`readOnly` is passed through to `ApiExplorer` (default false), and so is
+`mayRun`, which defaults to `sessionOperationRule(session)`: a viewer runs
+the operations that read, everyone else all of them.
 
 ## Admin API types
 
@@ -651,6 +676,75 @@ makes the secret required while the list is not empty. A form built on
 `ApiTokenAuthFields` passes `editing` as `isEdit && !moves.length` to the
 same end.
 
+## API keys
+
+The platform's API keys (its `docs/DEVELOPER.md`, "API keys"): a long-lived
+bearer for one identity, so a program can call the API without a sign-in.
+Not the API tokens above, which are credentials for other systems.
+`ApiKeysCard` lists, makes and revokes them; a console mounts it on its
+profile page and does not build its own.
+
+```vue
+<!-- The signed-in user's own keys -->
+<ApiKeysCard :session="session" />
+
+<!-- A service's (administrators); accountId for a super administrator -->
+<ApiKeysCard :session="session" :owner="{ kind: 'service', id: service.id, accountId }" />
+
+<!-- Every key of the account: list and revoke, no create -->
+<ApiKeysCard :session="session" :owner="{ kind: 'account', accountId }" title="Account API keys" />
+```
+
+| Prop | Type | Default |
+|---|---|---|
+| `session` | `SessionStore` | required -- the bearer, and the server it came from |
+| `owner` | `APIKeyOwner` | `{ kind: 'me' }` -- or `{ kind: 'service', id, accountId? }`, `{ kind: 'account', accountId? }`. The list is read again when what it names changes |
+| `base` | string | the session's `loginService`, else `loginBase()`; `''` is same-origin |
+| `title` | string | 'API keys' |
+| `identityLabel` | `(key: APIKeyView) => string` | the stored id without its account -- names the identity in the account's list; an empty answer falls back to the default |
+| `maxHeight` | string | '24rem' -- as `ObjectTable` |
+
+Emits `created: [key: APIKeyView]` (without the secret) and `revoked: [keys:
+APIKeyView[]]`, for an app's toast; the card reads its list again by itself.
+Exposes `reload()`. Failures show in the card: a list in the table's error,
+a create in its dialog, a revocation in the confirmation.
+
+- **The secret** is in the component's state while the dialog that made it
+  is open, and nowhere else: never in an event, a store, the browser's
+  storage, a log or the URL. Closing the dialog, a change of owner and
+  leaving the page drop it. A click outside does not close the dialog while
+  it shows a secret, nor does anything while a create is in flight.
+- **The keyboard** follows the dialog: to the secret once it is made, all of
+  it selected and described by the warning that it is shown once; to the
+  first field that is wrong; back to the name after a refusal. The copy
+  button keeps its name and "Copied" is said in a live region.
+- **Revoking** is `ObjectTable`'s delete: select, then type what is deleted.
+- **A viewer** may make keys of its own; they read only, so the switch is on
+  and cannot be turned off.
+- The service and account forms need an administrator. The card does not
+  hide itself: show it where `session.canAdminister`.
+
+`createAPIKeysClient({ base, auth })` (`src/lib/apiKeysApi.ts`) is the
+client behind it, for a view of its own:
+
+```ts
+mine(): Promise<APIKeyView[]>
+createMine(input: APIKeyInput): Promise<APIKeyCreated>
+ofAccount(opts?: { accountId?: string }): Promise<APIKeyView[]>
+ofService(serviceId, opts?): Promise<APIKeyView[]>
+createForService(serviceId, input, opts?): Promise<APIKeyCreated>
+remove(id): Promise<APIKeyDeleted>     // deleted: false for an unknown key
+```
+
+The rules are `src/lib/apiKeys.ts`: `validateAPIKeyName` (1 to
+`API_KEY_MAX_NAME`, 64, printable characters) and `validateAPIKeyDays`
+(empty, or a whole number from 0 to `API_KEY_MAX_DAYS`, 3650; empty and 0
+are no expiry), each the problem or null; `emptyAPIKeyForm` and
+`apiKeyInput` for the form and its request body; `apiKeyExpiry(key, now?)`
+(`never`, `active`, `soon` within `API_KEY_SOON_DAYS`, 14, or `expired`,
+with a tone, a label and the day) and `apiKeyAccess(key)`. The wire types
+are `APIKeyView`, `APIKeyInput`, `APIKeyCreated` and `APIKeyDeleted`.
+
 ## AI credentials
 
 `src/lib/aiCredential.ts` is the browser half of the AI credential
@@ -745,6 +839,8 @@ function useAsync<T>(fetcher: () => Promise<T>, initial: T): {
 }
 ```
 
+- A viewer's refused write (403 with the message `read only`) reads
+  `Your account is read-only.`, wherever `errorMessage` is shown.
 - `errorMessage` prefers an HttpError body's `.error`/`.message`, then
   friendly 401/403/404 text, then the body, then `Request failed (<status>)`.
   Note it is exported from useAsync.ts, not http.ts.
@@ -857,7 +953,9 @@ Slots:
 - `#cell-<key>` -- scoped `{ row, value }` per-column override
   (e.g. `#cell-name`, `#cell-modTime`).
 - `#head-<key>` -- scoped `{ column }`; replaces a header cell's content
-  (the label and sort arrows). The cell keeps its sort click.
+  (the label and sort arrows). The cell keeps its sort click. In a
+  `sortable` column the slot renders inside the header's sort button, so
+  give it no button, link or input of its own.
 - `#actions` -- scoped `{ row }`; adds a trailing column whose cell has
   `@click.stop`, so action buttons do not trigger `rowClick`.
 - `#expanded` -- scoped `{ row }`; giving it adds a leading caret column, and
@@ -923,6 +1021,13 @@ focus ring) and Enter or Space on the row itself activates it. Keys pressed
 in a button, link or checkbox inside the row reach that control only, and
 Space scrolls the page as usual anywhere a row is not activated.
 
+A `sortable` header is a native `<button type="button">` inside its `<th>`
+(`data-slot="sort-button"`, with a focus ring): Tab reaches it, Enter and
+Space step the sort as a click does, and a click anywhere in the cell still
+sorts. The `<th>` carries `aria-sort`: `ascending`, `descending`, or `none`
+while the table is not sorted by that column. A column that is not `sortable`
+has neither the button nor `aria-sort`.
+
 ```vue
 <DataTable :columns="columns" :rows="policies" :row-key="r => r.name"
            :expandable="r => r.rules.length > 1" clickable @row-click="open">
@@ -953,7 +1058,8 @@ row and forty are deleted the same way. A delete is confirmed by typing what
 is being deleted: the row's label for one row, `DELETE <n>` for several.
 Deletion runs a row at a time and continues past a failure; the rows that
 failed stay in the dialog with their messages and can be retried, and the
-rows that succeeded are not repeated.
+rows that succeeded are not repeated. When the dialog closes on an empty
+selection the focus goes to the toolbar, since the delete button is off.
 
 It takes every `DataTable` prop, plus:
 
@@ -1185,7 +1291,7 @@ interface ApiService {
 ```
 
 Props: `services: ApiService[]`, `authHeaders?: () => Record<string, string>`,
-`readOnly?: boolean`.
+`readOnly?: boolean`, `mayRun?: OperationRule`.
 Pass `authHeaders` as a FUNCTION so each request re-reads the current
 token. The wrapper must give it bounded height (`h-full min-h-0`) -- it
 scrolls internally. A typical mount
@@ -1208,6 +1314,43 @@ With `readOnly`, only `GET` and `HEAD` run, and not an operation the
 document marks `x-ai-read-only: false` (a `GET` with side effects); any
 other operation is shown with its parameters and body, and its button is
 off (`runnable` in `openapi.ts`).
+
+`mayRun` says which operations the signed-in caller may run. One it may not
+is muted and has a lock in the list, its button is off, and the reason
+stands beside the button and in the tooltip; nothing is sent. Without it
+every operation runs, and `readOnly` holds whatever it answers. A button
+that is off is `aria-disabled` and described by the reason, never natively
+`disabled`: it keeps its place in the tab order, so the reason is found with
+the keyboard. Test for `aria-disabled`, not for `disabled`.
+
+```ts
+interface ApiOperation { service: string; method: string; path: string; op: Operation }
+type OperationRule = (operation: ApiOperation) => boolean | string  // true, or why not
+function sessionOperationRule(session: { readonly canWrite: boolean }): OperationRule
+```
+
+`service` is the `ApiService.name` the operation is listed under, `method`
+is in capitals and `path` is the template. `false` refuses with a general
+reason. The rule is asked while rendering, so one that reads the session
+follows it.
+
+`sessionOperationRule` is the rule a session alone gives (the default of
+`ServiceApiExplorer`): with `canWrite` everything runs; without it `GET`,
+`HEAD` and `OPTIONS`, and any operation the document marks `x-ai-read-only:
+true`. A `GET` marked `false` still runs, since the server takes it from a
+viewer; the mark keeps it from the assistant and from `readOnly`. A host
+that knows more of a service's rules answers for that service itself and
+leaves the rest to the default, as the admin console does:
+
+```ts
+const ofSession = sessionOperationRule(session)
+const mayRun: OperationRule = o =>
+  o.service === 'admin_service' && o.path.startsWith('/api/v1/pki')
+    ? session.isSuperAdmin || 'Needs a super administrator'
+    : ofSession(o)
+```
+
+The rule is for the reader; the server decides at each request.
 
 Selecting another operation clears the last answer, its error and the
 running state; an answer that arrives after another operation was selected

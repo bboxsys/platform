@@ -33,7 +33,8 @@ export interface Operation {
   }
   responses?: Record<string, { description?: string; content?: Record<string, { schema?: Schema }> }>
   servers?: Server[]
-  // false marks an operation with side effects whatever its method.
+  // false marks an operation with side effects whatever its method; true a
+  // read whatever its method (a search that takes a body).
   'x-ai-read-only'?: boolean
 }
 
@@ -120,6 +121,38 @@ export function serverFor(
 export function runnable(row: Pick<EndpointRow, 'method' | 'op'>, readOnly: boolean): boolean {
   if (!readOnly) return true
   return (row.method === 'GET' || row.method === 'HEAD') && row.op['x-ai-read-only'] !== false
+}
+
+// An operation as a host's rule sees it: the service it is listed under
+// (ApiService.name), its method in capitals, its path template and the
+// document's own entry.
+export interface ApiOperation {
+  service: string
+  method: string
+  path: string
+  op: Operation
+}
+
+// Whether the signed-in caller may run an operation: true, or the reason
+// why not in a few words. false is a refusal without a reason of its own.
+export type OperationRule = (operation: ApiOperation) => boolean | string
+
+// sessionOperationRule is the rule a session alone gives, the server's for a
+// viewer: a caller who can write runs everything, any other the operations
+// that read. Those are GET, HEAD and OPTIONS (also marked x-ai-read-only:
+// false, since the server takes them from a viewer) and an operation the
+// document marks x-ai-read-only: true. The getters are read at each call, so
+// a rule made once follows the session.
+export function sessionOperationRule(session: { readonly canWrite: boolean }): OperationRule {
+  return ({ method, op }) =>
+    session.canWrite || ['GET', 'HEAD', 'OPTIONS'].includes(method) || op['x-ai-read-only'] === true || 'Your account is read-only'
+}
+
+// ruleRefusal is why rule keeps the caller from an operation, or ''.
+export function ruleRefusal(rule: OperationRule | undefined, operation: ApiOperation): string {
+  const answer = rule ? rule(operation) : true
+  if (answer === true) return ''
+  return answer || 'You may not run this operation'
 }
 
 export function resolveRef<T>(spec: OpenAPISpec, ref: string): T | undefined {

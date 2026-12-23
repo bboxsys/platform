@@ -46,6 +46,9 @@ type AdminServer struct {
 	tokenMinutes         int
 	mu                   sync.Mutex
 	serviceCredentialsMu sync.Mutex
+	// accountHooks are the host's callbacks for accounts made and deleted
+	// while it runs (OnAccountCreated, OnAccountDeleted).
+	accountHooks accountHooks
 	// accountClaimsMu orders the read, change and signing of an account's
 	// JWT by revokeIdentity.
 	accountClaimsMu sync.Mutex
@@ -306,6 +309,7 @@ func (adminServer *AdminServer) serviceCredentialsForAccount(accountID string, s
 // tokens, start collecting its logs and metrics, and notify services.
 func (adminServer *AdminServer) accountCreated(account user.Account) {
 	adminServer.auth.AddTrustedAccount(account.ID)
+	adminServer.accountHooks.created(account.ID, account.Name)
 	if adminServer.collectors != nil {
 		go adminServer.collectors.AddAccount(account.ID, account.Name)
 	}
@@ -764,10 +768,16 @@ func (adminServer *AdminServer) AddHandlers() {
 	/////////////////////////////////////////////////////////////////////////////////////////
 	adminServer.Router.HandleFunc("/api/v1/users", adminServer.auth.RequireAdmin(adminAccountID, adminServer.GetUsers)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/users", adminServer.auth.RequireAdmin(adminAccountID, adminServer.NewUser)).Methods("POST")
+	// The caller's own record as it is now (registered before {userID}).
+	adminServer.Router.HandleFunc("/api/v1/users/me", adminServer.auth.Bearer(adminServer.GetMe)).Methods("GET")
+	// The caller's own sign-in and profile (its credentials file, sessions,
+	// photo, password, theme and preferences) are open to a viewer whatever
+	// the method, and take a sign-in's token alone, never an API key:
+	// BearerSession. Everything else a viewer may only read.
 	// The caller's own credentials file (registered before {userID}).
-	adminServer.Router.HandleFunc("/api/v1/users/me/credentials", adminServer.auth.Bearer(adminServer.MyCredentials)).Methods("POST")
+	adminServer.Router.HandleFunc("/api/v1/users/me/credentials", adminServer.auth.BearerSession(adminServer.MyCredentials)).Methods("POST")
 	// Revoking sessions (tag Auth): the caller's own before {userID}.
-	adminServer.Router.HandleFunc("/api/v1/users/me/revoke-sessions", adminServer.auth.Bearer(adminServer.RevokeMySessions)).Methods("POST")
+	adminServer.Router.HandleFunc("/api/v1/users/me/revoke-sessions", adminServer.auth.BearerSession(adminServer.RevokeMySessions)).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/users/{userID}/revoke-sessions", adminServer.auth.RequireAdmin(adminAccountID, adminServer.RevokeUserSessions)).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/users/{userID}", adminServer.auth.RequireAdmin(adminAccountID, adminServer.DeleteUser)).Methods("DELETE")
 
@@ -776,19 +786,19 @@ func (adminServer *AdminServer) AddHandlers() {
 	adminServer.Router.HandleFunc("/api/v1/users/{userID}/token", adminServer.auth.BasicOrBearer(adminServer.CreateToken)).Methods("POST")
 
 	// Profile photo upload - users can upload their own photo
-	adminServer.Router.HandleFunc("/api/v1/users/me/photo", adminServer.auth.Bearer(adminServer.UploadProfilePhoto)).Methods("POST")
-	adminServer.Router.HandleFunc("/api/v1/users/me/photo", adminServer.auth.Bearer(adminServer.DeleteProfilePhoto)).Methods("DELETE")
+	adminServer.Router.HandleFunc("/api/v1/users/me/photo", adminServer.auth.BearerSession(adminServer.UploadProfilePhoto)).Methods("POST")
+	adminServer.Router.HandleFunc("/api/v1/users/me/photo", adminServer.auth.BearerSession(adminServer.DeleteProfilePhoto)).Methods("DELETE")
 
 	// Password change - users can change their own password
-	adminServer.Router.HandleFunc("/api/v1/users/me/password", adminServer.auth.Bearer(adminServer.ChangeUserPassword)).Methods("PUT")
+	adminServer.Router.HandleFunc("/api/v1/users/me/password", adminServer.auth.BearerSession(adminServer.ChangeUserPassword)).Methods("PUT")
 
 	// Theme preference - users can set their UI theme
-	adminServer.Router.HandleFunc("/api/v1/users/me/theme", adminServer.auth.Bearer(adminServer.UpdateThemePreference)).Methods("PUT")
+	adminServer.Router.HandleFunc("/api/v1/users/me/theme", adminServer.auth.BearerSession(adminServer.UpdateThemePreference)).Methods("PUT")
 
 	// User preferences - generic key-value store
 	adminServer.Router.HandleFunc("/api/v1/users/me/preferences", adminServer.auth.Bearer(adminServer.GetPreferences)).Methods("GET")
-	adminServer.Router.HandleFunc("/api/v1/users/me/preferences/{key}", adminServer.auth.Bearer(adminServer.SetPreference)).Methods("PUT")
-	adminServer.Router.HandleFunc("/api/v1/users/me/preferences/{key}", adminServer.auth.Bearer(adminServer.DeletePreference)).Methods("DELETE")
+	adminServer.Router.HandleFunc("/api/v1/users/me/preferences/{key}", adminServer.auth.BearerSession(adminServer.SetPreference)).Methods("PUT")
+	adminServer.Router.HandleFunc("/api/v1/users/me/preferences/{key}", adminServer.auth.BearerSession(adminServer.DeletePreference)).Methods("DELETE")
 
 	// Account unlock - account admin or super admin
 	adminServer.Router.HandleFunc("/api/v1/accounts/{accountID}/users/{userID}/unlock", adminServer.auth.RequireAdmin(adminAccountID, adminServer.UnlockUser)).Methods("POST")
@@ -803,7 +813,8 @@ func (adminServer *AdminServer) AddHandlers() {
 	// Service Management (super admin only)
 	/////////////////////////////////////////////////////////////////////////////////////////
 	// Account administrators list their own account's services (the grant
-	// picker of the secrets page); super admins the ADMIN account's.
+	// picker of the secrets page); super admins the ADMIN account's, or
+	// those of the account ?account_id= names.
 	adminServer.Router.HandleFunc("/api/v1/services", adminServer.auth.RequireAdmin(adminAccountID, adminServer.GetServices)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/services", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.NewService)).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/services/{id}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.DeleteService)).Methods("DELETE")
@@ -850,7 +861,7 @@ func (adminServer *AdminServer) AddHandlers() {
 
 	/////////////////////////////////////////////////////////////////////////////////////////
 	// Agent Management (super admin only; account administrators list
-	// their own account's agents)
+	// their own account's agents, super admins any account's)
 	/////////////////////////////////////////////////////////////////////////////////////////
 	adminServer.Router.HandleFunc("/api/v1/agents", adminServer.auth.RequireAdmin(adminAccountID, adminServer.GetAgents)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/agents", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.NewAgent)).Methods("POST")
@@ -939,7 +950,8 @@ func (adminServer *AdminServer) AddHandlers() {
 	adminServer.Router.HandleFunc("/api/v1/oauth/google/authorize", adminServer.OAuthGoogleAuthorizePost).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/oauth/google/authorize", adminServer.OAuthGoogleAuthorize).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/oauth/google/callback", adminServer.OAuthGoogleCallback).Methods("POST")
-	adminServer.Router.HandleFunc("/api/v1/oauth/accounts", adminServer.auth.Bearer(adminServer.OAuthCreateAccount)).Methods("POST")
+	// It answers a sign-in's token, so an API key is refused.
+	adminServer.Router.HandleFunc("/api/v1/oauth/accounts", adminServer.auth.Bearer(adminServer.auth.BearerSession(adminServer.OAuthCreateAccount))).Methods("POST")
 
 	/////////////////////////////////////////////////////////////////////////////////////////
 	// Invitations (admin role required for management, public for lookup/accept)
@@ -1030,6 +1042,7 @@ func (adminServer *AdminServer) AddHandlers() {
 	adminServer.Router.HandleFunc("/api/v1/config/logmaxentries", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.SetLogMaxEntries)).Methods("PUT")
 
 	adminServer.addTwoFactorHandlers()
+	adminServer.addAPIKeyHandlers()
 }
 
 func (adminServer *AdminServer) SetOperatorID(operatorID string) {
@@ -1105,6 +1118,20 @@ func (adminServer *AdminServer) resolveTargetAccountID(r *http.Request, requeste
 		return requestedAccountID
 	}
 	return callerAccountID
+}
+
+// targetUserAccount is the account of the user a route names by id
+// ({accountID}:{email}): the caller's own, and for a super administrator the
+// one ?account_id= names or, without it, the account part of the id.
+func (adminServer *AdminServer) targetUserAccount(r *http.Request, userID string) string {
+	if requested := r.URL.Query().Get("account_id"); requested != "" {
+		return adminServer.resolveTargetAccountID(r, requested)
+	}
+	account, _, _ := strings.Cut(userID, ":")
+	if account == userID {
+		account = ""
+	}
+	return adminServer.resolveTargetAccountID(r, account)
 }
 
 // SetConfigPersister sets the function used to persist runtime config changes to the config file.
@@ -1279,6 +1306,10 @@ func (adminServer *AdminServer) GetAccountByName(w http.ResponseWriter, r *http.
 		adminServer.Logger.ErrorE().Err(err).Msg("getAccountByName: error")
 		return
 	}
+	if account.ID == "" {
+		writeErrorJSON(w, http.StatusNotFound, "account not found")
+		return
+	}
 
 	json.NewEncoder(w).Encode(accountView(account))
 
@@ -1317,7 +1348,13 @@ func (adminServer *AdminServer) DeleteAccount(w http.ResponseWriter, r *http.Req
 		return
 	}
 	adminServer.auth.RemoveTrustedAccount(accountID)
+	adminServer.accountHooks.deleted(accountID)
 	adminServer.revokeDeletedAccount(accountID)
+	// The account's API keys are unscoped records: its data's deletion
+	// does not take them. One left behind authenticates nothing.
+	if _, err := adminServer.st.DeleteAPIKeysOf(accountID, ""); err != nil {
+		adminServer.Logger.ErrorE().Err(err).Str("accountID", accountID).Msg("api keys: removing a deleted account's keys failed")
+	}
 	err = adminServer.st.DeleteAccount(accountID)
 	if err != nil {
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
@@ -1712,13 +1749,13 @@ func (adminServer *AdminServer) Login(w http.ResponseWriter, r *http.Request) {
 		// so it is logged at Warn, not Error. A request with no Authorization
 		// header at all is a reachability probe (run-agent.sh, health checks),
 		// not a failed login, so it only logs at Debug.
-		attemptedEmail, _, _ := getEmailPassword(r)
+		attemptedEmail, _, _ := r.BasicAuth()
 		event := adminServer.Logger.WarnE()
 		if r.Header.Get("Authorization") == "" {
 			event = adminServer.Logger.DebugE()
 		}
 		event.
-			Str("email", attemptedEmail).
+			Str("email", logger.RedactKeys(attemptedEmail)).
 			Str("clientIP", getClientIP(r).String()).
 			Msg("login: invalid credentials")
 		http.Error(w, server.Unauthorized, http.StatusUnauthorized)
@@ -1815,12 +1852,20 @@ func (adminServer *AdminServer) CreateToken(w http.ResponseWriter, r *http.Reque
 		return
 	}
 }
+
+// DeleteUser deletes a user of the caller's account, or for a super
+// administrator of the account targetUserAccount names. A user that is not
+// there answers 404, and nothing is deleted.
 func (adminServer *AdminServer) DeleteUser(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id := vars["userID"]
-	accountID := AccountIDFromContext(r.Context())
-	deleted, _ := adminServer.st.GetUserByID(accountID, id)
-	err := adminServer.st.DeleteUser(accountID, id)
+	accountID := adminServer.targetUserAccount(r, id)
+	deleted, err := adminServer.st.GetUserByID(accountID, id)
+	if notOnRecord(err) {
+		writeErrorJSON(w, http.StatusNotFound, "user not found")
+		return
+	}
+	err = adminServer.st.DeleteUser(accountID, id)
 	if err != nil {
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		adminServer.Logger.ErrorE().Err(err).Msg("error deleting user")
@@ -1835,22 +1880,37 @@ func (adminServer *AdminServer) DeleteUser(w http.ResponseWriter, r *http.Reques
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// MeResponse is the answer of GET /api/v1/users/me: the caller's own
+// record and whether it is a super administrator, both as they are now.
+type MeResponse struct {
+	User         *UserView `json:"user"`
+	IsSuperAdmin bool      `json:"is_super_admin"`
+}
+
+// GetMe serves GET /api/v1/users/me: the caller's own user record, read
+// now, so a console learns a change of its roles without a new sign-in.
+// A user on record only. With an API key the record is the key's holder's
+// and is_super_admin is false: a key never administers.
+func (adminServer *AdminServer) GetMe(w http.ResponseWriter, r *http.Request) {
+	c := adminServer.callerOf(r)
+	if c.Kind != IdentityKindUser {
+		writeErrorJSON(w, http.StatusForbidden, "a user is required")
+		return
+	}
+	u, err := adminServer.st.GetUserByPublicKey(c.Account, c.PublicKey)
+	if err != nil || u == nil || u.PublicKey != c.PublicKey || u.Email == "" {
+		writeErrorJSON(w, http.StatusNotFound, "user not found")
+		return
+	}
+	writeJSONBody(w, http.StatusOK, MeResponse{User: userView(u), IsSuperAdmin: c.Super})
+}
+
 // GetUser returns a single user with their activity data
 // Super admins can pass ?account_id=XXX or the account ID is extracted from the userID
 func (adminServer *AdminServer) GetUser(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	userID := vars["userID"]
-	accountID := AccountIDFromContext(r.Context())
-
-	// Super admins can query users for any account
-	if adminServer.isSuperAdmin(r) {
-		if queryAccountID := r.URL.Query().Get("account_id"); queryAccountID != "" {
-			accountID = queryAccountID
-		} else if idx := strings.Index(userID, ":"); idx > 0 {
-			// Extract account ID from user ID (format: {accountID}:{email})
-			accountID = userID[:idx]
-		}
-	}
+	accountID := adminServer.targetUserAccount(r, userID)
 
 	u, err := adminServer.st.GetUserByID(accountID, userID)
 	if err != nil {
@@ -2425,10 +2485,11 @@ func (adminServer *AdminServer) GetAccountStats(w http.ResponseWriter, r *http.R
 // Service
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-// GetServices lists the account's service identities, by name. See
+// GetServices lists the service identities of the caller's account, or for
+// a super administrator of the account ?account_id= names, by name. See
 // writeList for paging.
 func (adminServer *AdminServer) GetServices(w http.ResponseWriter, r *http.Request) {
-	accountID := AccountIDFromContext(r.Context())
+	accountID := adminServer.resolveTargetAccountID(r, r.URL.Query().Get("account_id"))
 	services, err := adminServer.st.GetServices(accountID)
 	if err != nil {
 		adminServer.Logger.ErrorE().Str("accountID", accountID).Err(err).Msg("getServices: error getting services")
@@ -2438,6 +2499,8 @@ func (adminServer *AdminServer) GetServices(w http.ResponseWriter, r *http.Reque
 	writeViews(w, r, *services, func(a, b user.Service) bool { return nameOrder(a.Name, a.ID, b.Name, b.ID) }, serviceView)
 }
 
+// NewService makes a service identity in the account the body names, else in
+// the one ?account_id= names, else in the caller's.
 func (adminServer *AdminServer) NewService(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBodySize))
 	if err != nil {
@@ -2457,6 +2520,9 @@ func (adminServer *AdminServer) NewService(w http.ResponseWriter, r *http.Reques
 			}
 			if userConfig.Permissions != nil && userConfig.Permissions.IsEmpty() {
 				userConfig.Permissions = nil
+			}
+			if userConfig.AccountID == "" {
+				userConfig.AccountID = adminServer.resolveTargetAccountID(r, r.URL.Query().Get("account_id"))
 			}
 			u, err := adminServer.st.NewService(&userConfig)
 			if err != nil {
@@ -2601,7 +2667,8 @@ func (adminServer *AdminServer) NewServiceEndpoint(w http.ResponseWriter, r *htt
 		err = adminServer.st.PutServiceEndpoint(serviceEndpoint)
 		if err != nil {
 			http.Error(w, server.InternalServerError, http.StatusInternalServerError)
-			adminServer.Logger.ErrorE().Err(err).Msg("new account: error creating new account")
+			adminServer.Logger.ErrorE().Err(err).Msg("new serviceEndpoint: error storing serviceEndpoint")
+			return
 		}
 		adminServer.Logger.InfoE().Str("kind", serviceEndpoint.Kind).Str("url", serviceEndpoint.URL).Msg("new serviceEndpoint created")
 		w.WriteHeader(http.StatusCreated)
@@ -2611,14 +2678,32 @@ func (adminServer *AdminServer) NewServiceEndpoint(w http.ResponseWriter, r *htt
 
 }
 
-// DELETE /api/v1/serviceendpoint/{kind}/{serviceEndpoint}
+// DeleteServiceEndpoint serves DELETE /api/v1/serviceendpoints/{endpointURL}:
+// deletes the endpoint of that kind (there is one per kind), or the one with
+// that URL. The router takes no slash in the value, encoded or not, so an
+// https:// URL has to be named by its kind. 404 when there is none.
 func (adminServer *AdminServer) DeleteServiceEndpoint(w http.ResponseWriter, r *http.Request) {
-	kind := mux.Vars(r)["kind"]
-	endpointURL := mux.Vars(r)["endpointURL"]
-	var serviceEndpoint ServiceEndpoint
-	serviceEndpoint.Kind = kind
-	serviceEndpoint.URL = endpointURL
-	err := adminServer.st.DeleteServiceEndpoint(serviceEndpoint)
+	name := mux.Vars(r)["endpointURL"]
+	endpoints, err := adminServer.st.GetServiceEndpoints()
+	if err != nil {
+		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
+		adminServer.Logger.ErrorE().Err(err).Msg("error reading serviceEndpoints")
+		return
+	}
+	serviceEndpoint, found := endpoints[name]
+	if !found {
+		for _, e := range endpoints {
+			if e.URL == name {
+				serviceEndpoint, found = e, true
+				break
+			}
+		}
+	}
+	if !found {
+		writeErrorJSON(w, http.StatusNotFound, "service endpoint not found")
+		return
+	}
+	err = adminServer.st.DeleteServiceEndpoint(serviceEndpoint)
 	if err != nil {
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		adminServer.Logger.ErrorE().Str("url", serviceEndpoint.URL).Err(err).Msg("error deleting serviceEndpoint")
@@ -2632,10 +2717,19 @@ func (adminServer *AdminServer) DeleteServiceEndpoint(w http.ResponseWriter, r *
 // //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Service Credentials
 // //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+// GetServiceCredentials serves GET
+// /api/v1/servicecredentials/{accountName}/{serviceName}: what
+// ServiceCredentials answers in process, but for an account on record
+// alone. A name that is none's answers 404 and makes nothing.
 func (adminServer *AdminServer) GetServiceCredentials(w http.ResponseWriter, r *http.Request) {
 	accountName := mux.Vars(r)["accountName"]
 	serviceName := mux.Vars(r)["serviceName"]
-	serviceCredentials, err := adminServer.ServiceCredentials(accountName, serviceName)
+	serviceCredentials, err := adminServer.existingAccountCredentials(accountName, serviceName)
+	if errors.Is(err, errNoSuchAccount) {
+		writeErrorJSON(w, http.StatusNotFound, "account not found")
+		return
+	}
 	if err != nil {
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		adminServer.Logger.ErrorE().Err(err).Msg("getServiceCredentials: error")
@@ -2645,14 +2739,43 @@ func (adminServer *AdminServer) GetServiceCredentials(w http.ResponseWriter, r *
 	json.NewEncoder(w).Encode(serviceCredentials)
 }
 
+// existingAccountCredentials is ServiceCredentials for an account that
+// exists: errNoSuchAccount, and nothing written, for any other name.
+func (adminServer *AdminServer) existingAccountCredentials(accountName, serviceName string) (*user.Credentials, error) {
+	// Serialized with ServiceCredentials, so two first calls cannot make
+	// two identities of the same name.
+	adminServer.serviceCredentialsMu.Lock()
+	defer adminServer.serviceCredentialsMu.Unlock()
+	account, err := adminServer.st.GetAccountByName(accountName)
+	if err != nil {
+		return nil, err
+	}
+	if account.ID == "" {
+		return nil, errNoSuchAccount
+	}
+	credentials, err := adminServer.serviceCredentialsForAccount(account.ID, serviceName)
+	if err != nil {
+		return nil, err
+	}
+	// Every account is trusted, as ServiceCredentials answers.
+	if accounts, err := adminServer.st.GetAccounts(); err == nil {
+		for _, a := range *accounts {
+			credentials.AddTrustedAccount(a.ID)
+		}
+	}
+	credentials.AddTrustedAccount(account.ID)
+	return credentials, nil
+}
+
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Agent
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-// GetAgents lists the account's agents, by name (else hostname), each
-// with its last_seen. See writeList for paging.
+// GetAgents lists the agents of the caller's account, or for a super
+// administrator of the account ?account_id= names, by name (else hostname),
+// each with its last_seen. See writeList for paging.
 func (adminServer *AdminServer) GetAgents(w http.ResponseWriter, r *http.Request) {
-	accountID := AccountIDFromContext(r.Context())
+	accountID := adminServer.resolveTargetAccountID(r, r.URL.Query().Get("account_id"))
 	agents, err := adminServer.st.GetAgents(accountID)
 	if err != nil {
 		adminServer.Logger.ErrorE().Str("accountID", accountID).Err(err).Msg("getAgents: error getting agents")
@@ -2666,6 +2789,8 @@ func (adminServer *AdminServer) GetAgents(w http.ResponseWriter, r *http.Request
 	writeViews(w, r, *agents, func(a, b user.Agent) bool { return nameOrder(a.DisplayName(), a.HostID, b.DisplayName(), b.HostID) }, agentView)
 }
 
+// NewAgent registers an agent in the account the body names, else in the
+// one ?account_id= names, else in the caller's.
 func (adminServer *AdminServer) NewAgent(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBodySize))
 	if err != nil {
@@ -2685,6 +2810,9 @@ func (adminServer *AdminServer) NewAgent(w http.ResponseWriter, r *http.Request)
 			}
 			if userConfig.Permissions != nil && userConfig.Permissions.IsEmpty() {
 				userConfig.Permissions = nil
+			}
+			if userConfig.AccountID == "" {
+				userConfig.AccountID = adminServer.resolveTargetAccountID(r, r.URL.Query().Get("account_id"))
 			}
 			u, err := adminServer.st.NewAgent(&userConfig)
 			switch {
@@ -2718,12 +2846,18 @@ func (adminServer *AdminServer) NewAgent(w http.ResponseWriter, r *http.Request)
 
 }
 
-// DeleteService removes a service identity from the caller's account.
+// DeleteService deletes a service identity of the caller's account, or for
+// a super administrator of the account ?account_id= names (the route is
+// theirs alone). A service that is not there answers 404.
 func (adminServer *AdminServer) DeleteService(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id := vars["id"]
-	accountID := AccountIDFromContext(r.Context())
-	deleted, _ := adminServer.st.GetServiceByID(accountID, id)
+	accountID := adminServer.resolveTargetAccountID(r, r.URL.Query().Get("account_id"))
+	deleted, err := adminServer.st.GetServiceByID(accountID, id)
+	if notOnRecord(err) {
+		writeErrorJSON(w, http.StatusNotFound, "service not found")
+		return
+	}
 	if err := adminServer.st.DeleteService(accountID, id); err != nil {
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		adminServer.Logger.ErrorE().Err(err).Msg("error deleting service")
@@ -2737,11 +2871,13 @@ func (adminServer *AdminServer) DeleteService(w http.ResponseWriter, r *http.Req
 }
 
 // DeleteAgent deletes the agent with the host id, its secret grants and
-// its pairing tokens. A managed agent answers 409.
+// its pairing tokens, in the caller's account or for a super administrator
+// in the one ?account_id= names. A managed agent answers 409, and an agent
+// that is not there 404.
 func (adminServer *AdminServer) DeleteAgent(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id := vars["id"]
-	accountID := AccountIDFromContext(r.Context())
+	accountID := adminServer.resolveTargetAccountID(r, r.URL.Query().Get("account_id"))
 	adminServer.st.agentNames.Lock()
 	defer adminServer.st.agentNames.Unlock()
 	var err error
@@ -2750,6 +2886,9 @@ func (adminServer *AdminServer) DeleteAgent(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		err = adminServer.deleteAgentData(accountID, agent)
+	} else if notOnRecord(gerr) {
+		writeErrorJSON(w, http.StatusNotFound, "agent not found")
+		return
 	} else {
 		err = adminServer.st.DeleteAgent(accountID, id)
 	}
@@ -2796,23 +2935,6 @@ func (adminServer *AdminServer) NewAgentConfiguration(w http.ResponseWriter, r *
 // //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Utilities
 // //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-// Get username and password from HTTP request
-func getEmailPassword(r *http.Request) (string, string, error) {
-	s := strings.SplitN(r.Header.Get("Authorization"), " ", 2)
-	if len(s) != 2 {
-		return "", "", fmt.Errorf("error splitting http authorization header")
-	}
-	b, err := base64.StdEncoding.DecodeString(s[1])
-	if err != nil {
-		return "", "", err
-	}
-	pair := strings.SplitN(string(b), ":", 2)
-	if len(pair) != 2 {
-		return "", "", fmt.Errorf("error splitting http authorization header")
-	}
-	return pair[0], pair[1], nil
-}
-
 // getClientIP returns the client address of a request: clientip.FromRequest,
 // which believes X-Forwarded-For only from the trusted proxies.
 func getClientIP(r *http.Request) net.IP {
@@ -3732,6 +3854,28 @@ func (adminServer *AdminServer) invitationForLogin(conn *user.OIDCConnection, cl
 	return inv, http.StatusOK, nil
 }
 
+// setFederatedRoles gives the user the roles of its identity provider's
+// groups and reports whether that took the administrator role away.
+func setFederatedRoles(u *user.User, roles []string) bool {
+	was := user.HasRole(u.Roles, user.RoleAdministrator)
+	u.SetRoles(roles)
+	return was && !user.HasRole(roles, user.RoleAdministrator)
+}
+
+// endDemotedSessions ends the earlier sessions of a user the sign-in took
+// the administrator role from. The API reads the role from the record at
+// each request, but the NATS server goes by the JWT, and an administrator's
+// hears the whole account until it expires. The session this sign-in issues
+// is a new one and stands.
+func (adminServer *AdminServer) endDemotedSessions(accountID string, u *user.User, demoted bool) {
+	if !demoted {
+		return
+	}
+	if _, err := adminServer.revokeUserSessions(accountID, u); err != nil {
+		adminServer.Logger.ErrorE().Err(err).Str("userID", u.ID).Msg("sign-in: ending the sessions of a demoted administrator failed")
+	}
+}
+
 // syncFederatedUser resolves (or JIT-provisions) the user for a verified OIDC
 // login and makes the IdP authoritative over roles.
 //
@@ -3763,15 +3907,17 @@ func (adminServer *AdminServer) syncFederatedUser(conn *user.OIDCConnection, cla
 	// issuer from cross-linking on a shared (issuer, subject).
 	identity, foundKey, err := adminServer.st.ResolveFederatedIdentityScoped(provisionAccountID, conn.IssuerURL, claims.Subject)
 	if err == nil && identity != nil && identity.UserID != "" {
+		demoted := false
 		u, err := adminServer.st.UpdateUser(provisionAccountID, identity.UserID, func(cur *user.User) error {
 			if idpAuthoritative {
-				cur.SetRoles(roles)
+				demoted = setFederatedRoles(cur, roles)
 			}
 			return nil
 		})
 		if err != nil {
 			return nil, false, err
 		}
+		adminServer.endDemotedSessions(provisionAccountID, u, demoted)
 		adminServer.linkFederatedIdentity(provisionAccountID, providerKey, foundKey, claims, u.ID)
 		return u, false, nil
 	}
@@ -3793,9 +3939,10 @@ func (adminServer *AdminServer) syncFederatedUser(conn *user.OIDCConnection, cla
 			if !claims.EmailVerified {
 				return nil, false, fmt.Errorf("identity provider has not verified email %s", claims.Email)
 			}
+			demoted := false
 			existing, err := adminServer.st.UpdateUser(existingAccount, existing.ID, func(cur *user.User) error {
 				if idpAuthoritative {
-					cur.SetRoles(roles)
+					demoted = setFederatedRoles(cur, roles)
 				}
 				cur.OAuthProvider = providerKey
 				cur.OAuthSubject = claims.Subject
@@ -3804,6 +3951,7 @@ func (adminServer *AdminServer) syncFederatedUser(conn *user.OIDCConnection, cla
 			if err != nil {
 				return nil, false, err
 			}
+			adminServer.endDemotedSessions(existingAccount, existing, demoted)
 			adminServer.linkFederatedIdentity(existingAccount, providerKey, "", claims, existing.ID)
 			return existing, false, nil
 		}
@@ -4096,6 +4244,10 @@ func (adminServer *AdminServer) DeleteOIDCConnection(w http.ResponseWriter, r *h
 	w.Header().Set("Content-Type", "application/json")
 	accountID := adminServer.oidcConnectionAccountID(r)
 
+	if _, err := adminServer.st.GetOIDCConnectionByAccount(accountID); notOnRecord(err) {
+		writeErrorJSON(w, http.StatusNotFound, "no OIDC connection")
+		return
+	}
 	if err := adminServer.st.DeleteOIDCConnection(accountID); err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("oidc connection delete")
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
@@ -4162,6 +4314,18 @@ func (adminServer *AdminServer) CreateInvitation(w http.ResponseWriter, r *http.
 	// caller a client-supplied account_id is ignored, preventing a tenant
 	// admin from minting an administrator invitation into another tenant.
 	targetAccountID := adminServer.resolveTargetAccountID(r, config.AccountID)
+	if targetAccountID != accountID {
+		exists, err := adminServer.st.AccountExists(targetAccountID)
+		if err != nil {
+			adminServer.Logger.ErrorE().Err(err).Msg("create invitation: error reading account")
+			http.Error(w, server.InternalServerError, http.StatusInternalServerError)
+			return
+		}
+		if !exists {
+			writeErrorJSON(w, http.StatusNotFound, "account not found")
+			return
+		}
+	}
 
 	inv, err := user.NewInvitation(&config, targetAccountID, userID)
 	if err != nil {

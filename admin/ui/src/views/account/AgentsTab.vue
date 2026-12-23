@@ -18,18 +18,18 @@ import {
 } from '@/components/ui/dropdown-menu'
 import InspectorSheet, { type Fact } from '@/components/InspectorSheet.vue'
 import ToneLabel from '@/components/ToneLabel.vue'
-import { useSessionStore } from '@/stores/session'
+import WriteGate from '@/components/WriteGate.vue'
 import { useBrandingStore } from '@/stores/branding'
 
 const props = defineProps<{ accountId: string }>()
 const route = useRoute()
 const router = useRouter()
-const session = useSessionStore()
 const brand = useBrandingStore()
 
-// Registered agents are listed to super admins only (GET /api/v1/agents);
-// managed agents and pairing tokens to every administrator of the account.
-const agents = useAsync(() => (session.isSuperAdmin ? agentsApi.list() : Promise.resolve([] as Agent[])), [] as Agent[])
+// All three are lists for an administrator of the account. A registered
+// agent is made and deleted, and its configuration generated, by a super
+// administrator alone.
+const agents = useAsync(() => agentsApi.list(props.accountId), [] as Agent[])
 const managedAll = useAsync(() => managedAgentsApi.list(), [] as ManagedAgentState[])
 const tokens = useAsync(() => pairingApi.list(props.accountId), [] as PairingToken[])
 
@@ -39,7 +39,16 @@ function refresh() {
   tokens.run()
 }
 onMounted(refresh)
-watch(() => props.accountId, refresh)
+// Another account's rows are never shown, or acted on, under this one.
+watch(() => props.accountId, () => {
+  agents.data.value = []
+  tokens.data.value = []
+  managedOpen.value = false
+  mintOpen.value = false
+  confirmOpen.value = false
+  revokeOpen.value = false
+  refresh()
+})
 
 function when(iso?: string): string {
   return iso && !isZeroTime(iso) ? fmtRelative(iso) : ''
@@ -48,10 +57,10 @@ function when(iso?: string): string {
 // ---- Views, kept in ?view= -----------------------------------------------------
 
 type View = 'agents' | 'managed' | 'pairing'
-const views = computed<View[]>(() => (session.isSuperAdmin ? ['agents', 'managed', 'pairing'] : ['managed', 'pairing']))
+const VIEWS: View[] = ['agents', 'managed', 'pairing']
 const view = computed<View>({
-  get: () => (views.value.includes(route.query.view as View) ? route.query.view as View : views.value[0]),
-  set: v => { router.replace({ query: { ...route.query, view: v === views.value[0] ? undefined : v } }) },
+  get: () => (VIEWS.includes(route.query.view as View) ? route.query.view as View : VIEWS[0]),
+  set: v => { router.replace({ query: { ...route.query, view: v === VIEWS[0] ? undefined : v } }) },
 })
 
 // A super admin is answered every account's managed agents; this tab shows
@@ -60,7 +69,7 @@ const managed = computed(() => managedAll.data.value.filter(m => m.account_id ==
 const managedKeys = computed(() => new Set(managedAll.data.value.map(m => m.public_key).filter(Boolean)))
 
 const LABELS: Record<View, string> = { agents: 'Agents', managed: 'Managed', pairing: 'Pairing tokens' }
-const tabItems = computed(() => views.value.map(v => ({
+const tabItems = computed(() => VIEWS.map(v => ({
   value: v,
   label: LABELS[v],
   count: v === 'agents' ? agents.data.value.length : v === 'managed' ? managed.value.length : tokens.data.value.length,
@@ -103,7 +112,7 @@ const confirmOpen = ref(false)
 
 async function doDelete() {
   if (!pendingDelete.value) return
-  await agentsApi.remove(pendingDelete.value.id)
+  await agentsApi.remove(pendingDelete.value.id, props.accountId)
   toast.success(`Deleted agent ${pendingDelete.value.name || pendingDelete.value.hostname}`)
   agents.run()
 }
@@ -291,7 +300,9 @@ async function doRevoke() {
       search-placeholder="Filter agents..."
     >
       <template #toolbar>
-        <Button size="sm" @click="router.push(`/accounts/${accountId}/agents/new`)"><PlusIcon /> New agent</Button>
+        <WriteGate needs="superAdministrator">
+          <Button size="sm" @click="router.push(`/accounts/${accountId}/agents/new`)"><PlusIcon /> New agent</Button>
+        </WriteGate>
         <Button variant="outline" size="icon-sm" aria-label="Refresh" title="Refresh" @click="refresh"><RefreshCwIcon /></Button>
       </template>
       <template #cell-name="{ row }"><span class="font-medium">{{ row.name || row.hostname || '-' }}</span></template>
@@ -308,8 +319,10 @@ async function doRevoke() {
             <Button variant="ghost" size="icon-sm" aria-label="Actions"><MoreHorizontalIcon /></Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem @click="downloadConfig(row)"><DownloadIcon /> Download configuration</DropdownMenuItem>
-            <DropdownMenuItem variant="destructive" @click="pendingDelete = row; confirmOpen = true"><Trash2Icon /> Delete</DropdownMenuItem>
+            <WriteGate needs="superAdministrator" class="flex w-full flex-col">
+              <DropdownMenuItem @click="downloadConfig(row)"><DownloadIcon /> Download configuration</DropdownMenuItem>
+              <DropdownMenuItem variant="destructive" @click="pendingDelete = row; confirmOpen = true"><Trash2Icon /> Delete</DropdownMenuItem>
+            </WriteGate>
           </DropdownMenuContent>
         </DropdownMenu>
       </template>
@@ -350,7 +363,9 @@ async function doRevoke() {
       search-placeholder="Filter tokens..."
     >
       <template #toolbar>
-        <Button size="sm" title="A token one host uses once to become the agent" @click="openMint()"><TicketIcon /> New pairing token</Button>
+        <WriteGate needs="administrator">
+          <Button size="sm" title="A token one host uses once to become the agent" @click="openMint()"><TicketIcon /> New pairing token</Button>
+        </WriteGate>
         <Button variant="outline" size="icon-sm" aria-label="Refresh" title="Refresh" @click="refresh"><RefreshCwIcon /></Button>
       </template>
       <template #cell-agent="{ row }"><span class="font-medium">{{ row.agent }}</span></template>

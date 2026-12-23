@@ -16,6 +16,7 @@ import { Badge } from '@/components/ui/badge'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import WriteGate from '@/components/WriteGate.vue'
 
 const props = defineProps<{ accountId: string }>()
 const router = useRouter()
@@ -41,12 +42,16 @@ const columns: Column<User>[] = [
   { key: 'logins', label: 'Logins', class: 'text-right', sortable: true, value: u => activityById.value.get(u.id)?.login_count ?? 0 },
 ]
 
+// Nobody deletes the user they are signed in as.
+function deleteRefusal(row: User): string {
+  return row.id === session.user?.id ? 'You cannot delete your own user' : ''
+}
 const pendingDelete = ref<User | null>(null)
 const confirmOpen = ref(false)
 
 async function doDelete() {
   if (!pendingDelete.value) return
-  await usersApi.remove(pendingDelete.value.id)
+  await usersApi.remove(pendingDelete.value.id, props.accountId)
   toast.success(`Deleted ${pendingDelete.value.email}`)
   load()
 }
@@ -117,8 +122,10 @@ async function doRevokeSessions() {
     @row-click="u => router.push(`/accounts/${accountId}/users/${encodeURIComponent(u.id)}`)"
   >
     <template #toolbar>
-      <Button size="sm" @click="router.push(`/accounts/${accountId}/users/new`)"><PlusIcon /> New user</Button>
-      <Button size="sm" variant="outline" @click="router.push(`/accounts/${accountId}/invitations/new`)">Invite</Button>
+      <WriteGate needs="administrator" class="gap-2">
+        <Button size="sm" @click="router.push(`/accounts/${accountId}/users/new`)"><PlusIcon /> New user</Button>
+        <Button size="sm" variant="outline" @click="router.push(`/accounts/${accountId}/invitations/new`)">Invite</Button>
+      </WriteGate>
     </template>
     <template #cell-email="{ row }">
       <span class="font-medium">{{ row.email }}</span>
@@ -144,9 +151,11 @@ async function doRevokeSessions() {
           <DropdownMenuItem v-if="isSelf(row)" @click="downloadCreds"><DownloadIcon /> Download credentials</DropdownMenuItem>
           <DropdownMenuItem @click="pendingRevoke = row; revokeOpen = true"><LogOutIcon /> Revoke sessions</DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem variant="destructive" :disabled="row.id === session.user?.id" @click="pendingDelete = row; confirmOpen = true">
-            <Trash2Icon /> Delete
-          </DropdownMenuItem>
+          <WriteGate needs="administrator" :unavailable="deleteRefusal(row)" class="w-full">
+            <DropdownMenuItem variant="destructive" class="w-full" @click="pendingDelete = row; confirmOpen = true">
+              <Trash2Icon /> Delete
+            </DropdownMenuItem>
+          </WriteGate>
         </DropdownMenuContent>
       </DropdownMenu>
     </template>

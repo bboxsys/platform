@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Card, CardContent } from '@/components/ui/card'
+import WriteGate from '@/components/WriteGate.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -73,7 +74,9 @@ async function submit() {
           </div>
           <div class="flex justify-end gap-2">
             <Button type="button" variant="outline" @click="router.back()">Cancel</Button>
-            <Button type="submit" :disabled="busy || form.roles.length === 0">{{ busy ? 'Creating' : 'Create user' }}</Button>
+            <WriteGate needs="administrator">
+              <Button type="submit" :disabled="busy || form.roles.length === 0">{{ busy ? 'Creating' : 'Create user' }}</Button>
+            </WriteGate>
           </div>
         </form>
       </CardContent>

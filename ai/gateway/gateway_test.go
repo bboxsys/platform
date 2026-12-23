@@ -456,6 +456,7 @@ func (f *fixture) noLeak(t *testing.T, bodies ...string) {
 
 func TestParseConfig(t *testing.T) {
 	cfg, unknown, err := ParseConfig(map[string]any{
+		"host":               "127.0.0.1",
 		"port":               9930,
 		"trusted_accounts":   []any{"A"},
 		"trust_all_accounts": true,

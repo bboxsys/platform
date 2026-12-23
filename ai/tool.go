@@ -168,6 +168,50 @@ type Caller struct {
 	UserID string
 	// Bearer is the caller's own token, forwarded to API tools.
 	Bearer string
+	// ReadOnly is a caller that reads only: a viewer, or a read-only API
+	// key (admin.ReadOnlyFromContext; CallerFromRequest sets it). For one
+	// the assistant runs read-only tools and the tools of AllowTools alone,
+	// as it does for everyone without AllowWrites: a write tool that
+	// reaches no checked route (a remote MCP server's, a host's own) is
+	// never run for it, and no approval changes that. The model is offered
+	// only the tools it may run, so a remote MCP server's tool only when
+	// its credential trusts the server's annotations and the server marks
+	// the tool readOnlyHint. A host that builds a Caller itself (Turn) sets
+	// it for such a user.
+	ReadOnly bool
+}
+
+// MayRun reports whether the assistant may run a tool for the caller under
+// a write policy: read-only tools and those the host named (allowed)
+// always, any other only with writes allowed and a caller that is not
+// read-only.
+func (c Caller) MayRun(t Tool, allowWrites, allowed bool) bool {
+	return t.ReadOnly() || allowed || (allowWrites && !c.ReadOnly)
+}
+
+// ServerTool is a tool of a remote MCP server. Status names, for a caller
+// that reads only, the servers of which it is offered at least one tool,
+// and learns a tool's server here.
+type ServerTool interface {
+	Tool
+	// MCPServer is the name of the server's credential.
+	MCPServer() string
+}
+
+// mcpServerOf returns the MCP server t comes from, looking through
+// wrappers that have an Unwrap() Tool; "" for any other tool.
+func mcpServerOf(t Tool) string {
+	for t != nil {
+		if s, ok := t.(ServerTool); ok {
+			return s.MCPServer()
+		}
+		u, ok := t.(interface{ Unwrap() Tool })
+		if !ok {
+			return ""
+		}
+		t = u.Unwrap()
+	}
+	return ""
 }
 
 type callerKey struct{}

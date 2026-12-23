@@ -15,6 +15,10 @@ export * from './lib/apitokenAuth'
 // which the admin refuses to change without the secret.
 export * from './lib/apitokenDestination'
 export * from './lib/aiCredential'
+// API keys: the client of the admin's key routes, and what a key's name and
+// expiry may be and how its expiry reads. ApiKeysCard is over both.
+export * from './lib/apiKeysApi'
+export * from './lib/apiKeys'
 // The assistant conversation API client (sessions, streamed runs, the
 // selectable assistants); the components below render it.
 export * from './lib/assistantApi'
@@ -72,11 +76,16 @@ export { default as MetricTile } from './components/MetricTile.vue'
 export { default as TermList } from './components/TermList.vue'
 export { default as ApiExplorer } from './components/api-explorer/ApiExplorer.vue'
 export type { ApiService } from './components/api-explorer/ApiExplorer.vue'
-export type { OpenAPISpec } from './components/api-explorer/openapi'
+export type { ApiOperation, OpenAPISpec, OperationRule } from './components/api-explorer/openapi'
+// The explorer's rule for a session: a viewer runs the operations that read.
+export { sessionOperationRule } from './components/api-explorer/openapi'
 export { default as LoginCard } from './components/LoginCard.vue'
 export { default as SignInCallback } from './components/SignInCallback.vue'
 export { default as ServiceApiExplorer } from './components/ServiceApiExplorer.vue'
 export { default as ApiTokenAuthFields } from './components/ApiTokenAuthFields.vue'
+// The API keys of the signed-in user, of a service or of an account: listed,
+// made (the secret shown once) and revoked.
+export { default as ApiKeysCard } from './components/ApiKeysCard.vue'
 export { default as ThemeToggle } from './components/ThemeToggle.vue'
 // The AI assistant: a conversation with one assistant (page or panel
 // layout), the drawer that hosts it beside an app's views with a picker

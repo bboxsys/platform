@@ -199,6 +199,9 @@ type idCaller struct {
 	// whatever their roles.
 	Admin bool
 	Super bool
+	// KeyID is the id of the API key that authenticated the request, ""
+	// for a sign-in's token. A key is never Admin or Super.
+	KeyID string
 	agent *user.Agent
 }
 
@@ -206,7 +209,7 @@ type idCaller struct {
 func (adminServer *AdminServer) callerOf(r *http.Request) idCaller {
 	account := AccountIDFromContext(r.Context())
 	pk := UserIDFromContext(r.Context())
-	c := idCaller{Account: account, PublicKey: pk, ID: pk, Kind: IdentityKindUnknown}
+	c := idCaller{Account: account, PublicKey: pk, ID: pk, Kind: IdentityKindUnknown, KeyID: APIKeyFromContext(r.Context())}
 	if account == "" || pk == "" {
 		return c
 	}
@@ -221,8 +224,11 @@ func (adminServer *AdminServer) callerOf(r *http.Request) idCaller {
 			c.ID = account + ":" + u.Email
 		}
 		c.Name = UserDisplayName(u)
-		c.Admin = user.HasRole(u.Roles, user.RoleAdministrator)
-		c.Super = adminServer.superAdministrator(account, u)
+		// A key never administers, whatever its holder's roles.
+		if c.KeyID == "" {
+			c.Admin = user.HasRole(u.Roles, user.RoleAdministrator)
+			c.Super = adminServer.superAdministrator(account, u)
+		}
 		return c
 	}
 	if a, err := adminServer.st.GetAgentByPublicKey(account, pk); err == nil {

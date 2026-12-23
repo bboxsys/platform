@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { reportReadOnlyRefusal } from './readOnlyRefusal'
 
 // Number of in-flight requests; the app shell renders the global progress
 // bar from this. Nothing else should show its own loading bar.
@@ -128,6 +129,7 @@ async function send(url: string, opts: RequestOptions): Promise<{ res: Response;
       // login 401 is a failed sign-in and must not trigger a logout/redirect.
       // A 429 or a 403 (a sign-in limit, a locked account) never does.
       if (res.status === 401 && auth?.token) onUnauthorized?.()
+      reportReadOnlyRefusal(res.status, text, auth?.token)
       throw new HttpError(res.status, text, undefined, res.headers)
     }
     return { res, text }

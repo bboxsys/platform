@@ -19,7 +19,8 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-func newTestServer(t *testing.T) *QueueServer {
+// newTestMessenger is a messenger client of an embedded NATS server.
+func newTestMessenger(t *testing.T) *messenger.Client {
 	t.Helper()
 	srv, err := natsd.NewServer(&natsd.Options{Host: "127.0.0.1", Port: -1, NoSigs: true, NoLog: true})
 	if err != nil {
@@ -39,6 +40,12 @@ func newTestServer(t *testing.T) *QueueServer {
 		t.Fatalf("messenger client: %v", err)
 	}
 	t.Cleanup(mc.Close)
+	return mc
+}
+
+func newTestServer(t *testing.T) *QueueServer {
+	t.Helper()
+	mc := newTestMessenger(t)
 	st, err := NewStore(&StoreOptions{Location: filepath.Join(t.TempDir(), "queue.db"), Application: "platform", Component: "queue_test"})
 	if err != nil {
 		t.Fatalf("store: %v", err)
@@ -97,23 +104,26 @@ func TestRelayStoresAndForwards(t *testing.T) {
 }
 
 func TestHTTPSubmitListAndGet(t *testing.T) {
-	qs := newTestServer(t)
-	router := mux.NewRouter()
-	router.HandleFunc("/api/v1/queue", qs.ListJobs).Methods("GET")
-	router.HandleFunc("/api/v1/queue", qs.Queue).Methods("POST")
-	router.HandleFunc("/api/v1/queue/{id}", qs.GetJob).Methods("GET")
+	f := newTenancyFixture(t, hosted)
+	qs, router := f.qs, f.qs.Router
+	request := func(method, path, body string) *http.Request {
+		r := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		r.Header.Set("X-Blackbox-AccountID", f.bob.account)
+		r.Header.Set("Authorization", "Bearer "+f.bob.bearer)
+		return r
+	}
 
 	for _, body := range []string{`{"name":"thumbnail"}`, `not json`} {
 		rr := httptest.NewRecorder()
-		router.ServeHTTP(rr, httptest.NewRequest("POST", "/api/v1/queue", bytes.NewBufferString(body)))
+		router.ServeHTTP(rr, request("POST", "/api/v1/queue", body))
 		if rr.Code != http.StatusBadRequest {
 			t.Errorf("POST %s: code = %d, want 400", body, rr.Code)
 		}
 	}
 
 	rr := httptest.NewRecorder()
-	router.ServeHTTP(rr, httptest.NewRequest("POST", "/api/v1/queue",
-		bytes.NewBufferString(`{"service":"media","name":"thumbnail","payload":{"item":"7"}}`)))
+	router.ServeHTTP(rr, request("POST", "/api/v1/queue",
+		`{"service":"media","name":"thumbnail","payload":{"item":"7"}}`))
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("POST code = %d, body %s", rr.Code, rr.Body.String())
 	}
@@ -126,7 +136,7 @@ func TestHTTPSubmitListAndGet(t *testing.T) {
 	waitFor(t, "job in store", func() bool { _, err := qs.st.GetJob(id); return err == nil })
 
 	rr = httptest.NewRecorder()
-	router.ServeHTTP(rr, httptest.NewRequest("GET", "/api/v1/queue/"+id, nil))
+	router.ServeHTTP(rr, request("GET", "/api/v1/queue/"+id, ""))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("GET one code = %d", rr.Code)
 	}
@@ -139,18 +149,46 @@ func TestHTTPSubmitListAndGet(t *testing.T) {
 	}
 
 	rr = httptest.NewRecorder()
-	router.ServeHTTP(rr, httptest.NewRequest("GET", "/api/v1/queue/nope", nil))
+	router.ServeHTTP(rr, request("GET", "/api/v1/queue/nope", ""))
 	if rr.Code != http.StatusNotFound {
 		t.Errorf("GET missing code = %d, want 404", rr.Code)
 	}
 
 	rr = httptest.NewRecorder()
-	router.ServeHTTP(rr, httptest.NewRequest("GET", "/api/v1/queue", nil))
+	router.ServeHTTP(rr, request("GET", "/api/v1/queue", ""))
 	var list []Record
 	if err := json.Unmarshal(rr.Body.Bytes(), &list); err != nil {
 		t.Fatal(err)
 	}
 	if len(list) != 1 || list[0].Job.ID != id {
 		t.Errorf("list = %+v", list)
+	}
+}
+
+// TestHandlersWithoutTheBearerCheck: a handler mounted without the server's
+// middleware knows no account, so it shows no job and takes none.
+func TestHandlersWithoutTheBearerCheck(t *testing.T) {
+	qs := newTestServer(t)
+	j := job.New("media", "thumbnail", nil)
+	if err := qs.st.PutJob(j); err != nil {
+		t.Fatal(err)
+	}
+	router := mux.NewRouter()
+	router.HandleFunc("/list", qs.ListJobs)
+	router.HandleFunc("/get/{id}", qs.GetJob)
+	router.HandleFunc("/submit", qs.Queue)
+	call := func(path, body string) (int, string) {
+		rr := httptest.NewRecorder()
+		router.ServeHTTP(rr, httptest.NewRequest("POST", path, bytes.NewBufferString(body)))
+		return rr.Code, rr.Body.String()
+	}
+	if code, body := call("/list", ""); code != http.StatusOK || body != "[]\n" {
+		t.Errorf("list: %d %s", code, body)
+	}
+	if code, _ := call("/get/"+j.ID, ""); code != http.StatusNotFound {
+		t.Errorf("get: %d, want 404", code)
+	}
+	if code, _ := call("/submit", `{"service":"media","name":"thumbnail"}`); code != http.StatusForbidden {
+		t.Errorf("submit: %d, want 403", code)
 	}
 }

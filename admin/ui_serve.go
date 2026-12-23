@@ -15,7 +15,7 @@ import (
 // ServeUI makes the admin server host a single-page application from fsys
 // on the same origin as the API. Call before Start. Requests that match no
 // API route and no static file fall back to index.html so client-side
-// routing works.
+// routing works; under /api/ they answer 404 with a JSON error.
 func (adminServer *AdminServer) ServeUI(fsys fs.FS) {
 	adminServer.uiFS = fsys
 }
@@ -134,7 +134,8 @@ func (adminServer *AdminServer) addUIHandlers() {
 	// before API GET routes registered later (gorilla/mux matches in
 	// registration order, and addUIHandlers runs mid-AddHandlers), so it would
 	// return index.html for API calls like GET /api/v1/login. SPAHandler already
-	// serves assets and falls back to index.html for unknown paths, so the
+	// serves assets, answers 404 under /api/ and falls back to index.html for
+	// any other unknown path, so the
 	// NotFoundHandler alone is sufficient and never shadows an API route.
 	adminServer.Router.NotFoundHandler = adminServer.console(server.SPAHandler(adminServer.uiFS))
 }

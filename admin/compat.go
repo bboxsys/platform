@@ -16,6 +16,8 @@ type (
 	IDContextKey              = client.IDContextKey
 	IdentityStore             = client.IdentityStore
 	IdentityLookup            = client.IdentityLookup
+	KeyLookup                 = client.KeyLookup
+	APIKey                    = client.APIKey
 	LockedError               = client.LockedError
 	ServiceEndpoint           = client.ServiceEndpoint
 	ServiceEndpoints          = client.ServiceEndpoints
@@ -26,6 +28,7 @@ type (
 )
 
 const (
+	APIKeyPrefix         = client.APIKeyPrefix
 	SubjectTenantCreated = client.SubjectTenantCreated
 	SubjectTenantUpdated = client.SubjectTenantUpdated
 	SubjectTenantDeleted = client.SubjectTenantDeleted
@@ -41,6 +44,10 @@ var (
 	ClaimsFromContext           = client.ClaimsFromContext
 	NoAuthFromContext           = client.NoAuthFromContext
 	ValidBasicAuthFromContext   = client.ValidBasicAuthFromContext
+	ReadOnlyFromContext         = client.ReadOnlyFromContext
+	APIKeyFromContext           = client.APIKeyFromContext
+	IsAPIKey                    = client.IsAPIKey
+	BearerCredential            = client.BearerCredential
 	EndpointKinds               = client.EndpointKinds
 	InKind                      = client.InKind
 	NewServiceEndpoint          = client.NewServiceEndpoint

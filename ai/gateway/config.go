@@ -509,6 +509,7 @@ func (c Config) looserFallback(a, f Alias) []string {
 // hostKeys are keys of the [gateway_server] section that the host reads
 // itself; ParseConfig neither decodes nor reports them.
 var hostKeys = map[string]bool{
+	"host":               true,
 	"port":               true,
 	"trusted_accounts":   true,
 	"trust_all_accounts": true,
@@ -517,7 +518,7 @@ var hostKeys = map[string]bool{
 
 // ParseConfig decodes the [gateway_server] section (viper's
 // GetStringMap("gateway_server")) and returns the keys it did not know,
-// sorted. The host's own keys (port, trusted_accounts, trust_all_accounts,
+// sorted. The host's own keys (host, port, trusted_accounts, trust_all_accounts,
 // nats_api) are skipped without being reported. Durations are strings such
 // as "60s". It does not validate; call Config.Validate.
 func ParseConfig(m map[string]any) (Config, []string, error) {

@@ -75,6 +75,12 @@ func resolveCaller(ctx context.Context, ids IdentityStore) (Caller, error) {
 		return Caller{Account: account, Identity: key, Kind: CallerUnknown}, errNoCaller
 	}
 	c, _ := identityCaller(ids, account, key)
+	// A platform API key acts as its identity with its grants, and like a
+	// gateway key never administers or manages keys.
+	if id := admin.APIKeyFromContext(ctx); id != "" {
+		c.Admin = false
+		c.KeyID = id
+	}
 	return c, nil
 }
 

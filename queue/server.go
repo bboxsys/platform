@@ -5,7 +5,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
+	"unicode"
 
 	admin "github.com/bboxsys/platform/admin/client"
 	"github.com/bboxsys/platform/job"
@@ -23,23 +25,73 @@ import (
 // Routes (all bearer-authenticated):
 //
 //	GET  /api/v1/noop        session check
-//	GET  /api/v1/queue       every stored job with its latest status
+//	GET  /api/v1/queue       the account's jobs with their latest status
 //	POST /api/v1/queue       submit a job {service, name, payload}; returns its id
-//	GET  /api/v1/queue/{id}  one job with its latest status
+//	GET  /api/v1/queue/{id}  one job of the account with its latest status
+//
+// An account is a tenant: a caller sees the jobs of its own account, those
+// submitted here with that account's bearer and those a NATS producer
+// dispatched with it as Job.AccountID. A super administrator sees every
+// job, and with ?account_id= those of one account; the server knows one
+// only with WithAdminAccount and an identity store. A job with no recorded
+// account (stored before v0.54.0, or dispatched over NATS without one) is
+// shown to super administrators alone.
 type QueueServer struct {
 	*server.Server
 	st    *Store
 	queue *Queue
 	auth  *admin.Auth
-	mu    sync.Mutex
-	ready bool
+	// mayRun and accountRequests are WithSubmitRule and WithAccountRequests.
+	mayRun          func(j *job.Job) bool
+	accountRequests bool
+	// adminAccountID is the ADMIN account, whose administrators see every
+	// account's jobs; "" when the host did not name it: then nobody does.
+	adminAccountID string
+	mu             sync.Mutex
+	ready          bool
 }
 
 // Option configures a QueueServer at NewQueueServer.
 type Option func(*options)
 
 type options struct {
-	identities admin.IdentityLookup
+	identities     admin.IdentityLookup
+	adminAccountID string
+
+	mayRun          func(j *job.Job) bool
+	accountRequests bool
+}
+
+// WithSubmitRule gives the queue the host's rule over who may ask for which
+// job: rule is asked with the job's AccountID, Service and Name, for a job
+// submitted over HTTP (403 when it answers false) and by the relay for one a
+// producer dispatched over NATS (refused and logged; its Identity is then
+// what the producer wrote, and its AccountID is "" when it wrote none).
+// Without the rule anyone who may submit reaches any worker. The rule runs
+// on every submission and must not block.
+func WithSubmitRule(rule func(j *job.Job) bool) Option {
+	return func(o *options) { o.mayRun = rule }
+}
+
+// WithAccountRequests has the relay take requests bound to an account as
+// well: job.request.{accountID}.{service}.{name} (Job.DispatchForAccount).
+// The account is then the subject's, so a producer whose NATS publish allow
+// list has job.AccountRequestSubject(accountID, "*", "*") and no other
+// job.request subject can ask for that account's jobs alone. The plain
+// subject stays served. A relay on a credentials file needs
+// job.AccountRequestWildcard in its subscribe allow list.
+func WithAccountRequests() Option {
+	return func(o *options) { o.accountRequests = true }
+}
+
+// WithAdminAccount names the ADMIN account (AdminServer.AdminAccountID),
+// whose administrators, the super administrators, read the jobs of every
+// account. It needs WithIdentities with the admin's store
+// (admin.IdentityStore), which holds their roles. Without either, every
+// caller sees the jobs of its own account alone, and the jobs with no
+// recorded account are shown to nobody.
+func WithAdminAccount(accountID string) Option {
+	return func(o *options) { o.adminAccountID = accountID }
 }
 
 // WithIdentities gives the server's bearer check the identity store
@@ -75,13 +127,21 @@ func NewQueueServer(o *server.ServerOptions, opts ...Option) (*QueueServer, erro
 	if err != nil {
 		return nil, err
 	}
+	// The store behind the identities is what IsSuperAdmin reads roles
+	// from; a lookup that is no store names no super administrator.
+	identityStore, _ := cfg.identities.(admin.IdentityStore)
 	auth := admin.NewAuth(admin.AuthConfig{
 		Logger:          s.Logger,
 		BasicAuth:       false,
+		Store:           identityStore,
 		Identities:      cfg.identities,
 		TrustedAccounts: append([]string(nil), s.TrustedAccounts...),
 	})
-	return &QueueServer{Server: s, st: st, auth: auth}, nil
+	if cfg.adminAccountID == "" || identityStore == nil {
+		s.Logger.Info("queue: no admin account and identity store: every caller sees its own account's jobs alone")
+	}
+	return &QueueServer{Server: s, st: st, auth: auth, adminAccountID: cfg.adminAccountID,
+		mayRun: cfg.mayRun, accountRequests: cfg.accountRequests}, nil
 }
 
 // Auth is the bearer check of the server's routes.
@@ -147,7 +207,12 @@ func (qs *QueueServer) AddHandlers() {
 	qs.Router.HandleFunc("/api/v1/queue", qs.auth.Bearer(qs.Queue)).Methods("POST")
 	qs.Router.HandleFunc("/api/v1/queue/{id}", qs.auth.Bearer(qs.GetJob)).Methods("GET")
 
-	qs.queue = &Queue{Store: qs.st, MessengerClient: qs.MessengerClient, Logger: qs.Logger}
+	// A job is taken for an account whose bearers the routes take, and for
+	// no other: the relay's list is the bearer check's, read at each job.
+	qs.queue = &Queue{
+		Store: qs.st, MessengerClient: qs.MessengerClient, Logger: qs.Logger,
+		ServesAccount: qs.auth.IsPublicKeyTrusted, MayRun: qs.mayRun, AccountRequests: qs.accountRequests,
+	}
 	if err := qs.queue.Start(); err != nil {
 		qs.Logger.ErrorE().Err(err).Msg("queue: relay did not start; jobs will not be stored or forwarded")
 	} else {
@@ -157,9 +222,23 @@ func (qs *QueueServer) AddHandlers() {
 }
 
 // Queue accepts a job {service, name, payload}, dispatches it, and answers
-// 201 with {"status": "created", "id": ...}.
+// 201 with {"status": "created", "id": ...}. The job is the caller's
+// account's and identity's, whatever the body says: a body that names
+// another account is refused (403), and so is an id already in use by
+// another account's job (409). WithSubmitRule adds the host's rule (403).
+// A body over what one NATS message carries answers 413.
 func (qs *QueueServer) Queue(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(r.Body)
+	accountID := admin.AccountIDFromContext(r.Context())
+	if accountID == "" {
+		http.Error(w, "an account is required", http.StatusForbidden)
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, qs.maxBody()))
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		http.Error(w, "the job is too large", http.StatusRequestEntityTooLarge)
+		return
+	}
 	if err != nil {
 		http.Error(w, "server error", http.StatusInternalServerError)
 		qs.Logger.ErrorE().Err(err).Msg("queue: error reading body")
@@ -175,8 +254,32 @@ func (qs *QueueServer) Queue(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "service and name are required", http.StatusBadRequest)
 		return
 	}
+	if j.AccountID != "" && j.AccountID != accountID {
+		http.Error(w, "a job is submitted for the caller's own account", http.StatusForbidden)
+		return
+	}
+	j.AccountID = accountID
+	j.Identity = admin.UserIDFromContext(r.Context())
 	if j.ID == "" {
 		j.ID = job.NewID()
+	}
+	// Each is one token of a NATS subject.
+	if !subjectToken(j.Service) || !subjectToken(j.Name) || !subjectToken(j.ID) {
+		http.Error(w, "service, name and id may not hold a dot, a wildcard or a space", http.StatusBadRequest)
+		return
+	}
+	if qs.mayRun != nil && !qs.mayRun(&j) {
+		qs.Logger.WarnE().Str("accountID", accountID).Str("service", j.Service).Str("job", j.Name).Msg("queue: job refused by the host's rule")
+		http.Error(w, "this account may not submit this job", http.StatusForbidden)
+		return
+	}
+	if inUse, err := qs.idInUse(j.ID, accountID); err != nil {
+		http.Error(w, "server error", http.StatusInternalServerError)
+		qs.Logger.ErrorE().Str("id", j.ID).Err(err).Msg("queue: error reading job")
+		return
+	} else if inUse {
+		http.Error(w, "the job id is in use", http.StatusConflict)
+		return
 	}
 	if err := j.Dispatch(qs.MessengerClient); err != nil {
 		http.Error(w, "server error", http.StatusInternalServerError)
@@ -186,9 +289,64 @@ func (qs *QueueServer) Queue(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]string{"status": "created", "id": j.ID})
 }
 
-// ListJobs answers every stored job with its latest status.
+// maxBody is the largest job the server reads: what the NATS connection
+// carries in one message, or its server's default before it is connected.
+func (qs *QueueServer) maxBody() int64 {
+	if mc := qs.MessengerClient; mc != nil && mc.Client != nil && mc.Client.Conn != nil {
+		if max := mc.Client.Conn.MaxPayload(); max > 0 {
+			return max
+		}
+	}
+	return 1 << 20
+}
+
+// subjectToken reports whether s is one literal token of a NATS subject.
+func subjectToken(s string) bool {
+	return s != "" && !strings.ContainsFunc(s, func(c rune) bool {
+		return c == '.' || c == '*' || c == '>' || unicode.IsSpace(c) || unicode.IsControl(c)
+	})
+}
+
+// idInUse reports whether the ID is that of a job the account does not own.
+// A status without a job is one too: it belongs to a job that went to the
+// workers without the relay, and would become readable with a job recorded
+// under its ID. The relay checks the owner again when it records the job.
+func (qs *QueueServer) idInUse(id, accountID string) (bool, error) {
+	j, err := qs.st.GetJob(id)
+	if err == nil {
+		return !ownedBy(j, accountID), nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return false, err
+	}
+	st, err := qs.st.GetJobStatus(id)
+	return st != nil, err
+}
+
+// superAdmin reports whether the request is a super administrator's, who
+// reads the jobs of every account. An API key's never is.
+func (qs *QueueServer) superAdmin(r *http.Request) bool {
+	return qs.auth != nil && qs.auth.IsSuperAdmin(r, qs.adminAccountID)
+}
+
+// ListJobs answers the jobs of the caller's account with their latest
+// status; to a super administrator every job, or those of the account
+// ?account_id= names. The parameter is ignored for anyone else, as in the
+// admin's routes.
 func (qs *QueueServer) ListJobs(w http.ResponseWriter, r *http.Request) {
-	records, err := qs.st.ListRecords()
+	accountID, all := admin.AccountIDFromContext(r.Context()), false
+	if qs.superAdmin(r) {
+		if accountID = r.URL.Query().Get("account_id"); accountID == "" {
+			all = true
+		}
+	}
+	var records []*Record
+	var err error
+	if all {
+		records, err = qs.st.ListRecords()
+	} else {
+		records, err = qs.st.ListAccountRecords(accountID)
+	}
 	if err != nil {
 		http.Error(w, "server error", http.StatusInternalServerError)
 		qs.Logger.ErrorE().Err(err).Msg("queue: error listing jobs")
@@ -197,7 +355,9 @@ func (qs *QueueServer) ListJobs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, records)
 }
 
-// GetJob answers one stored job with its latest status.
+// GetJob answers one job of the caller's account, or any job to a super
+// administrator, with its latest status. Another account's job, and one
+// with no recorded account, answer as an unknown one does.
 func (qs *QueueServer) GetJob(w http.ResponseWriter, r *http.Request) {
 	id := mux.Vars(r)["id"]
 	record, err := qs.st.GetRecord(id)
@@ -208,6 +368,10 @@ func (qs *QueueServer) GetJob(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, "server error", http.StatusInternalServerError)
 		qs.Logger.ErrorE().Str("id", id).Err(err).Msg("queue: error reading job")
+		return
+	}
+	if !ownedBy(record.Job, admin.AccountIDFromContext(r.Context())) && !qs.superAdmin(r) {
+		http.Error(w, "job not found", http.StatusNotFound)
 		return
 	}
 	writeJSON(w, http.StatusOK, record)

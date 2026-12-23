@@ -1,4 +1,5 @@
 import { HttpError, request, type RequestAuth, type RequestOptions } from './http'
+import { reportReadOnlyRefusal } from './readOnlyRefusal'
 import type { AIEvent, AISession, AISessionInput, AISessionSummary, AISessionUpdate, AIStatus, AssistantService } from '../types/admin'
 
 // The browser half of the assistant conversation API (platform docs/AI.md
@@ -127,7 +128,9 @@ function streamHeaders(auth: RequestAuth): Headers {
 export async function streamEvents(url: string, auth: RequestAuth, json: unknown, onEvent: (e: AIEvent) => void, signal?: AbortSignal): Promise<void> {
   const res = await fetch(url, { method: 'POST', headers: streamHeaders(auth), body: JSON.stringify(json), signal })
   if (!res.ok || !res.body) {
-    throw new HttpError(res.status, await res.text())
+    const text = await res.text()
+    reportReadOnlyRefusal(res.status, text, auth.token)
+    throw new HttpError(res.status, text)
   }
   const reader = res.body.getReader()
   const decoder = new TextDecoder()

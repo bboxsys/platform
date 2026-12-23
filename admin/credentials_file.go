@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -15,7 +16,9 @@ import (
 // answer: a JWT minted at the call that expires after the session lifetime,
 // and the identity's seed. Nothing keeps the file and no list carries it.
 // A user gets only their own; an administrator gets a service's of an
-// account they administer, never another user's or an agent's.
+// account they administer, never another user's or an agent's. A service's
+// file carries user.ServiceFilePermissions: its own inbox and the API of its
+// own name, unless an administrator wrote the service's lists.
 
 // MyCredentials serves POST /api/v1/users/me/credentials: the caller's own
 // file. Only a user on record may call it.
@@ -66,7 +69,7 @@ func (adminServer *AdminServer) writeCredentialsFile(w http.ResponseWriter, c id
 		writeErrorJSON(w, http.StatusInternalServerError, "the credentials could not be made")
 		return
 	}
-	file, err := credentialsFile(id, isUser, kp, time.Duration(adminServer.tokenMinutes)*time.Minute)
+	file, err := credentialsFile(id, name, isUser, kp, time.Duration(adminServer.tokenMinutes)*time.Minute)
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Str("target", targetID).Msg("credentials: minting failed")
 		adminServer.logCredentials(c, targetID, "failed")
@@ -82,13 +85,21 @@ func (adminServer *AdminServer) writeCredentialsFile(w http.ResponseWriter, c id
 }
 
 // credentialsFile mints the identity's JWT for ttl (a user's with
-// MintUserToken) and formats it with the seed as a NATS credentials file.
-func credentialsFile(id *user.UserBase, isUser bool, kp nkeys.KeyPair, ttl time.Duration) ([]byte, error) {
-	mint := id.MintToken
-	if isUser {
-		mint = id.MintUserToken
+// MintUserToken, a service's with user.ServiceFilePermissions for the
+// name) and formats it with the seed as a NATS credentials file.
+func credentialsFile(id *user.UserBase, name string, isUser bool, kp nkeys.KeyPair, ttl time.Duration) ([]byte, error) {
+	var token string
+	var err error
+	switch {
+	case ttl <= 0:
+		err = errors.New("credentials: a file needs a lifetime")
+	case isUser:
+		token, err = id.MintUserToken(kp, ttl)
+	default:
+		// The file leaves the process: its holder hears its own inbox and
+		// the API of its own name, never the whole account.
+		token, err = id.IssueToken(kp, user.ServiceFilePermissions(id.Permissions, id.PublicKey, name), time.Now().Add(ttl))
 	}
-	token, err := mint(kp, ttl)
 	if err != nil {
 		return nil, err
 	}

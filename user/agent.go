@@ -54,8 +54,9 @@ type AgentConfigurationOptions struct {
 	// Roles grants the agent application roles so its JWT passes the same
 	// role gates a user with those roles would (none by default).
 	Roles []string `json:"roles,omitempty"`
-	// Permissions restricts the NATS subjects the agent may use (nil
-	// means unrestricted).
+	// Permissions are the NATS subjects the agent may use beyond its own.
+	// Nil is its own subjects and the calls of the API alone, never
+	// everything (AgentSessionPermissionsFor).
 	Permissions *NATSPermissions `json:"permissions,omitempty"`
 }
 

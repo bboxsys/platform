@@ -84,8 +84,11 @@ type UserConfig struct {
 	Name      string   `json:"name"`
 	HostID    string   `json:"host_id"`
 	Hostname  string   `json:"hostname"`
-	// Permissions restricts the NATS subjects the identity may use. Nil
-	// means unrestricted.
+	// Permissions are the NATS subjects the identity may use. What nil
+	// means depends on the JWT minted from it: unrestricted for a service
+	// session inside the admin's process and for an administrator; the
+	// identity's own subjects for an agent, a service's credentials file
+	// and a user without the administrator role (permissions.go).
 	Permissions *NATSPermissions `json:"permissions,omitempty"`
 }
 
@@ -105,7 +108,7 @@ type UserBase struct {
 	Seed      string `json:"seed"`
 	AccountID string `json:"account_id"`
 	// Permissions are the NATS subject permissions written into the
-	// identity's JWT. Nil means unrestricted.
+	// identity's JWT, as UserConfig.Permissions describes.
 	Permissions *NATSPermissions `json:"permissions,omitempty"`
 	// TokensValidAfter is the identity's not-before, in Unix seconds: a
 	// token issued (iat) before it is refused. 0 is never set. A token
@@ -193,17 +196,22 @@ func (userBase *UserBase) MintToken(signingKeyPair nkeys.KeyPair, ttl time.Durat
 
 // MintUserToken is MintToken for a user: the JWT carries
 // UserSessionPermissions, so a user without a publish allow list still
-// publishes on no log or AI usage subject, and one without the administrator
-// role hears no API request of others (UserSubscribeDeny).
+// publishes on no log or AI usage subject, and for a user without the
+// administrator role MemberSessionPermissions, so it hears its own inbox
+// and nothing meant for others.
 func (userBase *UserBase) MintUserToken(signingKeyPair nkeys.KeyPair, ttl time.Duration) (string, error) {
 	if ttl <= 0 {
 		return "", errors.New("user: a minted token needs a lifetime")
 	}
-	permissions := UserSessionPermissions(userBase.Permissions)
-	if !HasRole(userBase.Roles, RoleAdministrator) {
-		permissions.SubscribeDeny = appendMissing(permissions.SubscribeDeny, UserSubscribeDeny()...)
+	return userBase.IssueToken(signingKeyPair, userBase.userPermissions(), time.Now().Add(ttl))
+}
+
+// userPermissions are the permissions of a user's JWT, by its roles.
+func (userBase *UserBase) userPermissions() *NATSPermissions {
+	if HasRole(userBase.Roles, RoleAdministrator) {
+		return UserSessionPermissions(userBase.Permissions)
 	}
-	return userBase.IssueToken(signingKeyPair, permissions, time.Now().Add(ttl))
+	return MemberSessionPermissions(userBase.Permissions, userBase.PublicKey)
 }
 
 // MintToken of a User is MintUserToken.
@@ -384,6 +392,7 @@ func NewUserToken(user *User, minutesValid int, keyPair nkeys.KeyPair) (Token, e
 		return Token{}, err
 	}
 	user.Claims.IssuerAccount = publicKey
+	user.userPermissions().apply(user.Claims)
 	tokenString, err := user.Claims.Encode(keyPair)
 	if err != nil {
 		return Token{}, err

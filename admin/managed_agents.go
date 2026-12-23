@@ -366,7 +366,8 @@ func (adminServer *AdminServer) signInVerifier() SignInVerifier {
 }
 
 // GetManagedAgents serves GET /api/v1/managed-agents: the managed agents
-// of the caller's account, of every account for a super administrator.
+// of the caller's account, of every account for a super administrator, or
+// of the one ?account_id= names.
 func (adminServer *AdminServer) GetManagedAgents(w http.ResponseWriter, r *http.Request) {
 	c := adminServer.callerOf(r)
 	if !c.manages(c.Account) {
@@ -375,7 +376,9 @@ func (adminServer *AdminServer) GetManagedAgents(w http.ResponseWriter, r *http.
 	}
 	var states []ManagedAgentState
 	var err error
-	if c.Super {
+	if account := r.URL.Query().Get("account_id"); c.Super && account != "" {
+		states, err = adminServer.managedAgentStatesOf(account)
+	} else if c.Super {
 		states, err = adminServer.ManagedAgentStates()
 	} else {
 		states, err = adminServer.managedAgentStatesOf(c.Account)

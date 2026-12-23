@@ -27,16 +27,18 @@ const account = useAsync(async (): Promise<Account | null> => {
 onMounted(() => account.run())
 watch(accountId, () => account.run())
 
+// Every tab is an administrator's, as the route is.
 const tabs = computed(() => {
   const base = `/accounts/${accountId.value}`
-  const t = [
+  return [
     { to: `${base}/users`, label: 'Users' },
     { to: `${base}/invitations`, label: 'Invitations' },
     { to: `${base}/sso`, label: 'Identity provider' },
+    { to: `${base}/services`, label: 'Services' },
+    { to: `${base}/agents`, label: 'Agents' },
+    { to: `${base}/secrets`, label: 'Secrets' },
+    { to: `${base}/apikeys`, label: 'API keys' },
   ]
-  if (session.isSuperAdmin) t.push({ to: `${base}/services`, label: 'Services' })
-  t.push({ to: `${base}/agents`, label: 'Agents' }, { to: `${base}/secrets`, label: 'Secrets' })
-  return t
 })
 </script>
 

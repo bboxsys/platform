@@ -76,6 +76,12 @@ func accountRevocations(t *testing.T, as *AdminServer, accountID string) jwt.Rev
 // its account resolver.
 func startOperatorHub(t *testing.T, as *AdminServer) *natsd.Server {
 	t.Helper()
+	return startOperatorHubWith(t, as, func(*natsd.Options) {})
+}
+
+// startOperatorHubWith is startOperatorHub with the options changed.
+func startOperatorHubWith(t *testing.T, as *AdminServer, change func(*natsd.Options)) *natsd.Server {
+	t.Helper()
 	resolver := httptest.NewServer(as.Srv.Handler)
 	t.Cleanup(resolver.Close)
 	operatorJWT, err := as.GetOperatorJWT()
@@ -86,10 +92,12 @@ func startOperatorHub(t *testing.T, as *AdminServer) *natsd.Server {
 	require.NoError(t, err)
 	acc, err := natsd.NewURLAccResolver(resolver.URL + "/jwt/v1/accounts/")
 	require.NoError(t, err)
-	hub, err := natsd.NewServer(&natsd.Options{
+	options := &natsd.Options{
 		Host: "127.0.0.1", Port: -1, NoSigs: true, NoLog: true,
 		TrustedOperators: []*jwt.OperatorClaims{op}, SystemAccount: sys, AccountResolver: acc,
-	})
+	}
+	change(options)
+	hub, err := natsd.NewServer(options)
 	require.NoError(t, err)
 	go hub.Start()
 	require.True(t, hub.ReadyForConnections(5*time.Second))

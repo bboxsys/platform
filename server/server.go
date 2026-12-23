@@ -9,11 +9,13 @@ package server
 import (
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,8 +26,10 @@ import (
 	"github.com/bboxsys/platform/messenger"
 	"github.com/bboxsys/platform/natsapi"
 	"github.com/bboxsys/platform/pki"
+	"github.com/bboxsys/platform/user"
 	"github.com/gorilla/handlers"
 	"github.com/gorilla/mux"
+	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 )
 
@@ -88,6 +92,9 @@ func NewServer(options *ServerOptions) (*Server, error) {
 		Websocket:       NewWebsocket(&WebsocketOptions{}),
 		TrustedAccounts: options.TrustedAccounts,
 	}
+	if p := options.MessengerInboxPrefix; p != "" && !natsapi.ValidInbox(p+".x") {
+		return &server, errors.New("server: MessengerInboxPrefix must be _INBOX or a literal subject under it")
+	}
 	if options.Messenger {
 		err := server.AddMessenger(&messenger.ClientOptions{
 			Application:   options.Component,
@@ -99,6 +106,7 @@ func NewServer(options *ServerOptions) (*Server, error) {
 			CA:            options.CA,
 			JWT:           options.MessengerJWT,
 			Seed:          options.MessengerSeed,
+			InboxPrefix:   options.MessengerInboxPrefix,
 		})
 		if err != nil {
 			return &server, err
@@ -205,7 +213,32 @@ func (server *Server) newCertificateFiles() (*pki.FilePair, error) {
 	return pair, nil
 }
 
+// ownInboxPrefix returns the inbox prefix of the identity a user JWT names
+// (user.AgentInboxPrefix) when the JWT's subscribe allow list names that
+// inbox, "" for any other JWT and for one that does not parse. Such an
+// identity hears no reply sent anywhere else.
+func ownInboxPrefix(token string) string {
+	claims, err := jwt.DecodeUserClaims(token)
+	if err != nil {
+		return ""
+	}
+	prefix := user.AgentInboxPrefix(claims.Subject)
+	if !slices.Contains(claims.Permissions.Sub.Allow, prefix+".>") {
+		return ""
+	}
+	return prefix
+}
+
+// AddMessenger connects the server's messenger client. With no InboxPrefix
+// in options, a JWT that may hear its own inbox alone gets that prefix.
 func (server *Server) AddMessenger(options *messenger.ClientOptions) error {
+	if options.InboxPrefix == "" {
+		if prefix := ownInboxPrefix(options.JWT); prefix != "" {
+			o := *options
+			o.InboxPrefix = prefix
+			options = &o
+		}
+	}
 	mc, err := messenger.NewClient(options)
 	if err != nil {
 		return err

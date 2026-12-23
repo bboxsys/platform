@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import {
   BotIcon, BuildingIcon, CpuIcon, DatabaseIcon, ExternalLinkIcon, GaugeIcon, WaypointsIcon, KeyRoundIcon, ListChecksIcon, LogOutIcon, MonitorOffIcon,
@@ -30,12 +30,30 @@ const brand = useBrandingStore()
 
 onMounted(() => brand.load())
 
+// The roles of now: once per page load, and again whenever the page comes
+// back into view, so a role given or taken since the sign-in shows without
+// a new one. The router's guard runs again when the session changes.
+function refreshRoles() {
+  if (document.visibilityState === 'visible' && session.isAuthenticated) void session.refreshUser()
+}
+onMounted(() => {
+  refreshRoles()
+  document.addEventListener('visibilitychange', refreshRoles)
+})
+onBeforeUnmount(() => document.removeEventListener('visibilitychange', refreshRoles))
+
 // Link back to the main app. Derived from the admin host
 // (admin.example.com -> app.example.com); falls back to the same origin.
 const appUrl = computed(() => {
   const { protocol, host } = window.location
   if (host.startsWith('admin.')) return `${protocol}//app.${host.slice('admin.'.length)}`
   return `${protocol}//${host}`
+})
+
+// A page may need a role the session has just lost (a write refused as a
+// viewer's changes the roles): the guard is asked again for the page shown.
+watch(() => (session.isSuperAdmin ? 2 : session.canAdminister ? 1 : 0), (now, was) => {
+  if (now < was && session.isAuthenticated) router.replace({ path: route.path, query: route.query, force: true })
 })
 
 const bare = computed(() => route.meta.layout === 'bare')
@@ -47,7 +65,7 @@ const nav = computed(() => {
   const agentsPath = `/accounts/${acct}/agents`
   const secretsPath = `/accounts/${acct}/secrets`
   const own = (p: string) => p.startsWith(agentsPath) || p.startsWith(secretsPath)
-  const groups = [
+  const tenant = [
     {
       label: 'Tenant',
       items: [
@@ -59,6 +77,7 @@ const nav = computed(() => {
       ],
     },
   ]
+  const groups = session.canAdminister ? tenant : []
   if (session.isSuperAdmin) {
     groups.push({
       label: 'Platform',
@@ -90,6 +109,12 @@ const nav = computed(() => {
     ],
   })
   return groups
+})
+
+const roleLabel = computed(() => {
+  if (session.isSuperAdmin) return 'Super admin'
+  if (session.canAdminister) return 'Account admin'
+  return session.isViewer ? 'Viewer' : 'User'
 })
 
 const initials = computed(() => {
@@ -134,7 +159,7 @@ async function signOutEverywhere() {
           <div v-else class="flex size-8 shrink-0 items-center justify-center rounded-md bg-primary text-xs font-bold text-primary-foreground">{{ brand.monogram }}</div>
           <div class="min-w-0 group-data-[collapsible=icon]:hidden">
             <div class="truncate text-sm font-semibold">{{ brand.name }} Admin</div>
-            <div class="truncate text-xs text-muted-foreground">{{ session.isSuperAdmin ? 'Super admin' : 'Account admin' }}</div>
+            <div class="truncate text-xs text-muted-foreground">{{ roleLabel }}</div>
           </div>
         </div>
       </SidebarHeader>

@@ -423,6 +423,50 @@ export const SECRET_MAX_VALUE_BYTES = 64 * 1024
 // A secret's name and an agent's name are DNS labels.
 export const DNS_LABEL_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/
 
+// An API key: a long-lived, revocable bearer for one identity (GET
+// /api/v1/apikeys, /api/v1/accounts/me/apikeys and
+// /api/v1/services/{id}/apikeys). Not an APIToken, which is a credential
+// for another system. The secret is never listed. Mirrors
+// admin.APIKeyView.
+export interface APIKeyView {
+  id: string
+  name: string
+  account_id: string
+  // The store id of the user or service the key acts as, and which it is.
+  identity: string
+  kind: 'user' | 'service'
+  // The key reads and writes nothing.
+  read_only: boolean
+  // The store id of the user who made the key.
+  created_by: string
+  created_at: string
+  // Absent for no expiry.
+  expires_at?: string
+  // To the minute; absent until the key is used.
+  last_used_at?: string
+}
+
+// The body of the two routes that make a key. expires_in_days 0 or absent
+// is no expiry.
+export interface APIKeyInput {
+  name: string
+  expires_in_days?: number
+  read_only?: boolean
+}
+
+// The answer of the two routes that make a key: the one time key, the
+// secret, is shown.
+export interface APIKeyCreated extends APIKeyView {
+  key: string
+}
+
+// The answer of DELETE /api/v1/apikeys/{id}. deleted is false for an
+// unknown key and for one that is not the caller's to revoke.
+export interface APIKeyDeleted {
+  id: string
+  deleted: boolean
+}
+
 export type APITokenType = 'cloudflare' | 'navionics' | 'thunderforest' | 'openstreetmap' | 'bearer' | 'custom'
 export const API_TOKEN_TYPES: APITokenType[] = ['cloudflare', 'navionics', 'thunderforest', 'openstreetmap', 'bearer', 'custom']
 

@@ -224,6 +224,14 @@ function askDelete() {
   failures.value = []
   confirmation.value = ''
 }
+// The dialog gives the focus back to the delete button, which is off once
+// what was selected is gone: the toolbar takes it then, not the page's top.
+const toolbar = ref<HTMLElement | null>(null)
+function restoreFocus(event: Event) {
+  if (selected.value.length) return
+  event.preventDefault()
+  toolbar.value?.focus()
+}
 async function confirmDelete() {
   if (!pendingRemove || deleting.value || confirmation.value !== confirmText.value) return
   deleting.value = true
@@ -255,7 +263,7 @@ async function confirmDelete() {
     data-slot="object-table"
   >
     <div v-if="accentClasses" :class="accentClasses.rail" class="absolute inset-x-0 top-0 h-1" />
-    <div class="flex flex-wrap items-center gap-2" role="toolbar" :aria-label="`${noun} table controls`">
+    <div ref="toolbar" class="flex flex-wrap items-center gap-2 outline-none" role="toolbar" tabindex="-1" :aria-label="`${noun} table controls`">
       <ClearableSearchInput
         v-if="searchable"
         v-model="search"
@@ -364,7 +372,7 @@ async function confirmDelete() {
         }
       "
     >
-      <DialogContent class="sm:max-w-xl">
+      <DialogContent class="sm:max-w-xl" @close-auto-focus="restoreFocus">
         <DialogHeader>
           <DialogTitle>Delete {{ pending.length }} {{ counted(pending.length) }}?</DialogTitle>
           <DialogDescription>{{ deleteDescription }}</DialogDescription>

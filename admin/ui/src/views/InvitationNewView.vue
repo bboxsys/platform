@@ -14,6 +14,7 @@ import { Label } from '@/components/ui/label'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Card, CardContent } from '@/components/ui/card'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import WriteGate from '@/components/WriteGate.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -86,7 +87,9 @@ async function copy() {
           </div>
           <div class="flex justify-end gap-2">
             <Button type="button" variant="outline" @click="router.back()">Cancel</Button>
-            <Button type="submit" :disabled="busy || form.roles.length === 0">{{ busy ? 'Sending' : 'Send invitation' }}</Button>
+            <WriteGate needs="administrator">
+              <Button type="submit" :disabled="busy || form.roles.length === 0">{{ busy ? 'Sending' : 'Send invitation' }}</Button>
+            </WriteGate>
           </div>
         </form>
         <div v-else class="flex justify-end gap-2">

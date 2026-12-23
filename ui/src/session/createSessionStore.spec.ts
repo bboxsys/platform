@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import { createSessionStore } from './createSessionStore'
+import { request } from '../lib/http'
 import type { LoginResponse } from '../types/admin'
 
 const endpoints = {
@@ -227,5 +228,117 @@ describe('createSessionStore (ending sessions)', () => {
     expect(init.method).toBe('PUT')
     expect(JSON.parse(String(init.body))).toEqual({ current_password: 'old', new_password: 'new-password' })
     expect(s.isAuthenticated).toBe(false)
+  })
+})
+
+describe('createSessionStore (a viewer reads only)', () => {
+  const withRoles = (roles: string[]) =>
+    ({ ...loginResponse, user: { ...(loginResponse as unknown as { user: object }).user, roles } }) as unknown as LoginResponse
+
+  it('follows the server rule: the viewer role and neither user nor administrator', () => {
+    const cases: [string[], boolean][] = [
+      [['viewer'], true],
+      [['viewers'], true],
+      [['user'], false],
+      [['administrator'], false],
+      [['viewer', 'user'], false],
+      [['viewer', 'administrators'], false],
+      [[], false],
+    ]
+    for (const [roles, viewer] of cases) {
+      setActivePinia(createPinia())
+      const s = createSessionStore({ storageKey: 'test.viewer', serverName: 'test', adminBase: () => '' })()
+      s.adopt(withRoles(roles))
+      expect(s.isViewer, roles.join(',')).toBe(viewer)
+      expect(s.canWrite, roles.join(',')).toBe(!viewer)
+    }
+  })
+
+  const refused = () => jsonResponse({ result: 'error', message: 'read only' }, 403)
+  const store = (roles: string[], superAdmin = false) => {
+    const s = createSessionStore({ storageKey: 'test.refused', serverName: 'test', adminBase: () => '' })()
+    s.adopt({ ...withRoles(roles), is_super_admin: superAdmin })
+    return s
+  }
+
+  it('takes over the viewer role when a write is refused as a viewer\'s', async () => {
+    const s = store(['user', 'administrator'], true)
+    fetchMock.mockResolvedValueOnce(refused())
+    await expect(request('/api/v1/apitokens', { method: 'POST', auth: s.auth })).rejects.toThrow()
+    expect(s.user?.roles).toEqual(['viewer'])
+    expect([s.isViewer, s.canWrite, s.canAdminister, s.isSuperAdmin]).toEqual([true, false, false, false])
+    expect(s.isAuthenticated).toBe(true)
+    await nextTick()
+    expect(JSON.parse(localStorage.getItem('test.refused') ?? '{}').user.roles).toEqual(['viewer'])
+  })
+
+  it('keeps the roles after another refusal, and after one of an earlier session', async () => {
+    const s = store(['user'])
+    for (const res of [
+      jsonResponse({ result: 'error', message: 'forbidden' }, 403),
+      jsonResponse({ message: 'read only' }, 405),
+      new Response('read only', { status: 403 }),
+    ]) {
+      fetchMock.mockResolvedValueOnce(res)
+      await expect(request('/x', { method: 'POST', auth: s.auth })).rejects.toThrow()
+    }
+    fetchMock.mockResolvedValueOnce(refused())
+    await expect(request('/x', { method: 'POST', auth: { token: 'an-earlier-jwt' } })).rejects.toThrow()
+    expect(s.user?.roles).toEqual(['user'])
+    expect(s.canWrite).toBe(true)
+  })
+
+  it('lets nobody write who is not signed in', () => {
+    const s = createSessionStore({ storageKey: 'test.viewer.out', serverName: 'test', adminBase: () => '' })()
+    expect(s.isViewer).toBe(false)
+    expect(s.canWrite).toBe(false)
+  })
+})
+
+describe('createSessionStore (the roles of now)', () => {
+  const signedIn = (roles: string[]) => {
+    const s = createSessionStore({ storageKey: 'test.refresh', serverName: 'test', adminBase: () => '' })()
+    s.adopt({ ...loginResponse, user: { ...(loginResponse as unknown as { user: object }).user, roles } } as unknown as LoginResponse)
+    return s
+  }
+  const me = (roles: string[], extra: object = {}) =>
+    jsonResponse({ user: { id: 'acct:me@example.com', account_id: 'acct', email: 'me@example.com', roles, ...extra }, is_super_admin: false })
+
+  it('takes over a role given since the sign-in', async () => {
+    const s = signedIn(['viewer'])
+    expect(s.canWrite).toBe(false)
+    fetchMock.mockResolvedValueOnce(me(['administrator']))
+    expect(await s.refreshUser()).toBe(true)
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/v1/users/me')
+    expect((init.headers as Headers).get('Authorization')).toBe('Bearer jwt-token')
+    expect(s.canWrite).toBe(true)
+    expect(s.isTenantAdmin).toBe(true)
+    expect(s.session?.token).toBe('jwt-token')
+  })
+
+  it('takes over a role taken away, and the super administrator flag', async () => {
+    const s = signedIn(['administrator'])
+    fetchMock.mockResolvedValueOnce(me(['viewer']))
+    expect(await s.refreshUser()).toBe(true)
+    expect(s.isViewer).toBe(true)
+    expect(s.canAdminister).toBe(false)
+    fetchMock.mockResolvedValueOnce(jsonResponse({ user: { id: 'acct:me@example.com', roles: ['administrator'] }, is_super_admin: true }))
+    expect(await s.refreshUser()).toBe(true)
+    expect(s.isSuperAdmin).toBe(true)
+  })
+
+  it('changes nothing for a server without the route, another user, or nobody signed in', async () => {
+    const s = signedIn(['user'])
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'not found' }, 404))
+    expect(await s.refreshUser()).toBe(false)
+    fetchMock.mockResolvedValueOnce(jsonResponse({ user: { id: 'acct:someone@example.com', roles: ['administrator'] }, is_super_admin: true }))
+    expect(await s.refreshUser()).toBe(false)
+    expect(s.user?.roles).toEqual(['user'])
+    expect(s.isSuperAdmin).toBe(false)
+    s.logout()
+    const calls = fetchMock.mock.calls.length
+    expect(await s.refreshUser()).toBe(false)
+    expect(fetchMock.mock.calls.length).toBe(calls)
   })
 })

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	admin "github.com/bboxsys/platform/admin/client"
 	"github.com/bboxsys/platform/user"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -324,4 +325,102 @@ func TestAKeyNeverAdministers(t *testing.T) {
 	}
 	_, err := f.gw.getGrant(f.nobody.identity)
 	assert.ErrorIs(t, err, errGrantNotFound)
+}
+
+// apiKeys is an identity store that resolves platform API keys too, as
+// *admin.Store does.
+type apiKeys struct {
+	*identities
+	keys map[string]admin.APIKey
+}
+
+func (a apiKeys) LookupAPIKey(secret string) (admin.APIKey, bool) {
+	k, ok := a.keys[secret]
+	return k, ok
+}
+
+// A platform API key calls models as its identity and manages no gateway
+// keys, whatever its holder's roles; a viewer that holds a grant makes one
+// of its own, which calls the models of the grant and no more.
+func TestPlatformKeysAndViewersAtTheKeyRoutes(t *testing.T) {
+	keys := map[string]admin.APIKey{}
+	f := newFixture(t, func(o *Options) { o.IdentityStore = apiKeys{o.IdentityStore.(*identities), keys} })
+	add := func(secret string, id identity, readOnly bool) identity {
+		claims, err := user.DecodeUserClaims(id.token)
+		require.NoError(t, err)
+		keys[secret] = admin.APIKey{ID: "id-" + secret, AccountID: id.account, PublicKey: claims.Subject, ReadOnly: readOnly}
+		return asKey(secret)
+	}
+	const pasted = "bbk_0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
+	own := f.createKey(t, f.user, "own", 0)
+	// An administrator calls every alias by its role, which its key does not
+	// carry: the key needs a grant of the identity.
+	require.NoError(t, f.gw.putGrant(Grant{Identity: f.admin.identity, Aliases: []string{"rerank"}}))
+	for name, k := range map[string]identity{
+		"a user's":                 add("bbk_user", f.user, false),
+		"a user's read-only":       add("bbk_reader", f.user, true),
+		"an administrator's":       add("bbk_admin", f.admin, false),
+		"the same, named in a try": add(pasted, f.admin, false),
+	} {
+		status, names := f.models(t, k)
+		assert.Equal(t, http.StatusOK, status, name)
+		assert.NotEmpty(t, names, name)
+		assert.Equal(t, http.StatusForbidden, f.do(t, k, "GET", "/api/v1/gateway/keys", nil, false).status, name)
+		assert.Equal(t, http.StatusForbidden, f.do(t, k, "POST", "/api/v1/gateway/keys", KeyInput{Name: "x"}, false).status, name)
+		assert.Equal(t, http.StatusForbidden, f.do(t, k, "DELETE", "/api/v1/gateway/keys/"+own.ID, nil, false).status, name)
+		assert.Equal(t, http.StatusForbidden, f.do(t, k, "DELETE", "/api/v1/gateway/keys/"+pasted, nil, false).status, name)
+		assert.Equal(t, http.StatusForbidden, f.do(t, k, "GET", "/api/v1/gateway/grants", nil, false).status, name)
+	}
+	assert.NotContains(t, f.logs.all(), strings.TrimPrefix(pasted, "bbk_"), "a refused revoke logs no secret either")
+	assert.Len(t, f.listKeys(t, f.user), 1)
+
+	viewer := mint(t, f.ids, f.home, "viewer@example.com", false, user.RoleViewer)
+	assert.Equal(t, http.StatusForbidden, f.do(t, viewer, "POST", "/api/v1/gateway/keys", KeyInput{Name: "x"}, true).status, "no grant, no key")
+	require.NoError(t, f.gw.putGrant(Grant{Identity: viewer.identity, Aliases: []string{"embed"}}))
+	k := f.createKey(t, viewer, "mine", 0)
+	status, names := f.models(t, asKey(k.Key))
+	require.Equal(t, http.StatusOK, status)
+	assert.Equal(t, []string{"embed"}, names)
+	assert.Equal(t, http.StatusNotFound, f.do(t, asKey(k.Key), "POST", "/v1/rerank", map[string]any{"model": "rerank", "query": "q", "documents": []string{"d"}}, false).status)
+	assert.Equal(t, http.StatusForbidden, f.do(t, asKey(k.Key), "POST", "/api/v1/gateway/keys", KeyInput{Name: "x"}, false).status)
+}
+
+// With TrustAllAccounts an API key's account is trusted on its first
+// request, as a token's issuer is.
+func TestTrustAllAccountsTakesAnAPIKey(t *testing.T) {
+	keys := map[string]admin.APIKey{}
+	f := newFixture(t, func(o *Options) {
+		o.TrustAllAccounts = true
+		o.IdentityStore = apiKeys{o.IdentityStore.(*identities), keys}
+	})
+	acct := newAccount(t)
+	id := mint(t, f.ids, acct, "late@example.com", false, user.RoleUser)
+	claims, err := user.DecodeUserClaims(id.token)
+	require.NoError(t, err)
+	keys["bbk_late"] = admin.APIKey{ID: "k", AccountID: acct.id, PublicKey: claims.Subject}
+	status, _ := f.models(t, asKey("bbk_late"))
+	assert.Equal(t, http.StatusUnauthorized, status, "an account not on record")
+	f.ids.accounts[acct.id] = true
+	require.NoError(t, f.gw.putGrant(Grant{Identity: id.identity, Aliases: []string{"embed"}}))
+	status, names := f.models(t, asKey("bbk_late"))
+	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, []string{"embed"}, names)
+}
+
+// The bearer's scheme is matched whatever its case, for a gateway key and
+// for a token.
+func TestTheBearerSchemeInAnyCase(t *testing.T) {
+	f := newFixture(t)
+	k := f.createKey(t, f.user, "k", 0)
+	for _, credential := range []string{k.Key, f.user.token} {
+		for _, scheme := range []string{"Bearer ", "bearer ", "BEARER "} {
+			req, err := http.NewRequest(http.MethodGet, f.http.URL+"/v1/models", nil)
+			require.NoError(t, err)
+			req.Header.Set("Authorization", scheme+credential)
+			resp, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			resp.Body.Close()
+			assert.Equal(t, http.StatusOK, resp.StatusCode, scheme)
+		}
+	}
 }

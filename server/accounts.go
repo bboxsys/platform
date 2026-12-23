@@ -114,6 +114,12 @@ func (server *Server) primaryAccountID() string {
 func (server *Server) defaultAccountConnector() AccountConnector {
 	o := server.ServerOptions
 	return func(accountID, jwt, seed string) (*nats.Conn, func(), error) {
+		// The account's credentials are another identity than the main
+		// connection's: its own inbox comes before the server's prefix.
+		prefix := ownInboxPrefix(jwt)
+		if prefix == "" {
+			prefix = o.MessengerInboxPrefix
+		}
 		mc, err := messenger.NewClient(&messenger.ClientOptions{
 			Application:   o.Component,
 			Component:     "nats_api",
@@ -124,6 +130,7 @@ func (server *Server) defaultAccountConnector() AccountConnector {
 			CA:            o.CA,
 			JWT:           jwt,
 			Seed:          seed,
+			InboxPrefix:   prefix,
 		})
 		if err != nil {
 			return nil, nil, err

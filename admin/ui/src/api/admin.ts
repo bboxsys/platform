@@ -72,7 +72,10 @@ export const usersApi = {
   resetTOTP: (userId: string, accountId?: string) =>
     call<void>(`/api/v1/users/${encodeURIComponent(userId)}/totp`, { method: 'DELETE', query: scoped(accountId) }),
   create: (cfg: UserConfig) => call<User>('/api/v1/users', { method: 'POST', json: cfg }),
-  remove: (id: string) => call<void>(`/api/v1/users/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  // accountId names the user's account for a super administrator (the
+  // server takes account_id from them alone).
+  remove: (id: string, accountId?: string) =>
+    call<void>(`/api/v1/users/${encodeURIComponent(id)}`, { method: 'DELETE', query: scoped(accountId) }),
   // The signed-in user's own NATS credentials file. No route answers
   // another user's.
   credentials: () => credentialsFile('/api/v1/users/me/credentials', 'user.creds'),
@@ -146,9 +149,11 @@ export const oidcApi = {
 }
 
 export const servicesApi = {
-  list: () => call<Service[]>('/api/v1/services'),
+  list: (accountId?: string) => call<Service[]>('/api/v1/services', { query: scoped(accountId) }),
+  // In the account cfg.account_id names.
   create: (cfg: UserConfig) => call<Service>('/api/v1/services', { method: 'POST', json: cfg }),
-  remove: (id: string) => call<void>(`/api/v1/services/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  remove: (id: string, accountId?: string) =>
+    call<void>(`/api/v1/services/${encodeURIComponent(id)}`, { method: 'DELETE', query: scoped(accountId) }),
   // A service's NATS credentials file, minted at the call (administrators).
   credentials: (id: string, accountId?: string) =>
     credentialsFile(`/api/v1/services/${encodeURIComponent(id)}/credentials`, 'service.creds', { query: scoped(accountId) }),
@@ -169,9 +174,11 @@ export const identitiesApi = {
 }
 
 export const agentsApi = {
-  list: () => call<Agent[]>('/api/v1/agents'),
+  list: (accountId?: string) => call<Agent[]>('/api/v1/agents', { query: scoped(accountId) }),
+  // In the account cfg.account_id names.
   create: (cfg: UserConfig) => call<Agent>('/api/v1/agents', { method: 'POST', json: cfg }),
-  remove: (id: string) => call<void>(`/api/v1/agents/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  remove: (id: string, accountId?: string) =>
+    call<void>(`/api/v1/agents/${encodeURIComponent(id)}`, { method: 'DELETE', query: scoped(accountId) }),
   configuration: (opts: AgentConfigurationOptions) =>
     call<AgentConfiguration>('/api/v1/agents/configuration', { method: 'POST', json: opts }),
 }

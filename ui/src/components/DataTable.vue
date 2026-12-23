@@ -231,6 +231,14 @@ function toggleSort(col: Column<T>) {
   }
 }
 
+// The sort state as the header cell announces it; a column that cannot be
+// sorted has no aria-sort at all.
+function ariaSort(col: Column<T>): 'ascending' | 'descending' | 'none' | undefined {
+  if (!col.sortable) return undefined
+  if (sortKey.value !== col.key) return 'none'
+  return sortDir.value === 'asc' ? 'ascending' : 'descending'
+}
+
 // Keyboard activation of a clickable row: Enter or Space on the focused row
 // itself (not on a button, link or checkbox inside it, which keep their own
 // behavior). Space's page scroll is suppressed only when it activates a row.
@@ -325,17 +333,33 @@ const spannedColumns = computed(() =>
               :key="col.key"
               :class="[col.class, col.sortable ? 'cursor-pointer select-none hover:text-foreground' : '']"
               :title="col.title"
+              :aria-sort="ariaSort(col)"
               @click="toggleSort(col)"
             >
-              <slot :name="`head-${col.key}`" :column="col">
-                <span class="inline-flex items-center gap-1">
-                  {{ col.label }}
-                  <template v-if="col.sortable">
-                    <ArrowUpIcon v-if="sortKey === col.key && sortDir === 'asc'" class="size-3.5" />
-                    <ArrowDownIcon v-else-if="sortKey === col.key" class="size-3.5" />
-                    <ChevronsUpDownIcon v-else class="size-3.5 opacity-40" />
-                  </template>
-                </span>
+              <!--
+                A sortable header's content sits in a native button, so Tab
+                reaches it and Enter and Space click it. The button has no
+                handler: its click bubbles to the cell, which does the
+                sorting, so the whole cell stays the mouse target and one
+                press sorts once.
+              -->
+              <button
+                v-if="col.sortable"
+                type="button"
+                data-slot="sort-button"
+                class="cursor-pointer rounded-sm [text-align:inherit] outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              >
+                <slot :name="`head-${col.key}`" :column="col">
+                  <span class="inline-flex items-center gap-1">
+                    {{ col.label }}
+                    <ArrowUpIcon v-if="sortKey === col.key && sortDir === 'asc'" class="size-3.5" aria-hidden="true" />
+                    <ArrowDownIcon v-else-if="sortKey === col.key" class="size-3.5" aria-hidden="true" />
+                    <ChevronsUpDownIcon v-else class="size-3.5 opacity-40" aria-hidden="true" />
+                  </span>
+                </slot>
+              </button>
+              <slot v-else :name="`head-${col.key}`" :column="col">
+                <span class="inline-flex items-center gap-1">{{ col.label }}</span>
               </slot>
             </TableHead>
             <TableHead v-if="$slots.actions" class="w-10" />

@@ -20,9 +20,9 @@ func TestQueueProxy(t *testing.T) {
 	router.ServeHTTP(rr, httptest.NewRequest("GET", "/api/v1/queue", nil))
 	require.Equal(t, http.StatusServiceUnavailable, rr.Code)
 
-	var gotPath, gotAuth, gotAccount string
+	var gotPath, gotQuery, gotAuth, gotAccount string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
+		gotPath, gotQuery = r.URL.Path, r.URL.RawQuery
 		gotAuth = r.Header.Get("Authorization")
 		gotAccount = r.Header.Get("X-Blackbox-AccountID")
 		if r.URL.Path == "/api/v1/queue/missing" {
@@ -45,6 +45,23 @@ func TestQueueProxy(t *testing.T) {
 	require.Equal(t, "Bearer token-123", gotAuth)
 	require.Equal(t, "ACC123", gotAccount)
 	require.Contains(t, rr.Body.String(), `"service":"media"`)
+	require.Empty(t, gotQuery)
+
+	// The account a super administrator names goes on, escaped, and
+	// nothing else of the query does.
+	for query, want := range map[string]string{
+		"?account_id=ACC456":                 "account_id=ACC456",
+		"?account_id=ACC456&x=1&accountID=B": "account_id=ACC456",
+		"?account_id=" + "A%26accountID%3DB": "account_id=A%26accountID%3DB",
+		"?account_id=":                       "",
+		"?x=1":                               "",
+	} {
+		rr = httptest.NewRecorder()
+		router.ServeHTTP(rr, httptest.NewRequest("GET", "/api/v1/queue"+query, nil))
+		require.Equal(t, http.StatusOK, rr.Code, query)
+		require.Equal(t, "/api/v1/queue", gotPath, query)
+		require.Equal(t, want, gotQuery, query)
+	}
 
 	rr = httptest.NewRecorder()
 	router.ServeHTTP(rr, httptest.NewRequest("GET", "/api/v1/queue/missing", nil))

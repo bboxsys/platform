@@ -659,15 +659,18 @@ func (adminServer *AdminServer) DeleteTelegramLink(w http.ResponseWriter, r *htt
 // and denied to the assistant (aiDeniedRoutes); the handlers decide who
 // may call them.
 func (adminServer *AdminServer) addTwoFactorHandlers() {
-	r, bearer := adminServer.Router, adminServer.auth.Bearer
+	// The caller's own second factor and Telegram link are open to a
+	// viewer and take a sign-in's token alone, never an API key (own); the
+	// routes on another user's take Bearer.
+	r, bearer, own := adminServer.Router, adminServer.auth.Bearer, adminServer.auth.BearerSession
 	r.HandleFunc("/api/v1/telegram", bearer(adminServer.GetTelegram)).Methods("GET")
-	r.HandleFunc("/api/v1/telegram/codes", bearer(adminServer.CreateTelegramCode)).Methods("POST")
-	r.HandleFunc("/api/v1/telegram/link", bearer(adminServer.DeleteMyTelegramLink)).Methods("DELETE")
+	r.HandleFunc("/api/v1/telegram/codes", own(adminServer.CreateTelegramCode)).Methods("POST")
+	r.HandleFunc("/api/v1/telegram/link", own(adminServer.DeleteMyTelegramLink)).Methods("DELETE")
 	r.HandleFunc("/api/v1/telegram/links", bearer(adminServer.GetTelegramLinks)).Methods("GET")
 	r.HandleFunc("/api/v1/telegram/links/{telegramUserID}", bearer(adminServer.DeleteTelegramLink)).Methods("DELETE")
 	r.HandleFunc("/api/v1/users/me/totp", bearer(adminServer.GetMyTOTP)).Methods("GET")
-	r.HandleFunc("/api/v1/users/me/totp", bearer(adminServer.StartMyTOTP)).Methods("POST")
-	r.HandleFunc("/api/v1/users/me/totp/confirm", bearer(adminServer.ConfirmMyTOTP)).Methods("POST")
-	r.HandleFunc("/api/v1/users/me/totp/remove", bearer(adminServer.RemoveMyTOTP)).Methods("POST")
+	r.HandleFunc("/api/v1/users/me/totp", own(adminServer.StartMyTOTP)).Methods("POST")
+	r.HandleFunc("/api/v1/users/me/totp/confirm", own(adminServer.ConfirmMyTOTP)).Methods("POST")
+	r.HandleFunc("/api/v1/users/me/totp/remove", own(adminServer.RemoveMyTOTP)).Methods("POST")
 	r.HandleFunc("/api/v1/users/{id}/totp", bearer(adminServer.ResetUserTOTP)).Methods("DELETE")
 }

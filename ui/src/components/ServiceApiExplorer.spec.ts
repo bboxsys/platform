@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { reactive } from 'vue'
 import ServiceApiExplorer from './ServiceApiExplorer.vue'
 import ApiExplorer, { type ApiService } from './api-explorer/ApiExplorer.vue'
+import type { OperationRule } from './api-explorer/openapi'
 import type { ServiceEndpoint } from '../types/admin'
 
 function endpoint(url: string): ServiceEndpoint {
@@ -56,6 +58,19 @@ describe('ServiceApiExplorer', () => {
 
     const without = mountExplorer(fakeSession(endpoints, { accountId: 'ACCT' }))
     expect((without.findComponent(ApiExplorer).props('authHeaders') as () => Record<string, string>)()).toEqual({})
+  })
+
+  it('gives the explorer the session rule, following the session, or the host\'s own', () => {
+    const session = reactive({ ...fakeSession({}, {}), canWrite: false })
+    const rule = mountExplorer(session).findComponent(ApiExplorer).props('mayRun') as OperationRule
+    const put = { service: 's', method: 'PUT', path: '/x', op: {} }
+    expect(rule(put)).toBe('Your account is read-only')
+    expect(rule({ ...put, method: 'GET' })).toBe(true)
+    session.canWrite = true
+    expect(rule(put)).toBe(true)
+
+    const own: OperationRule = () => false
+    expect(mountExplorer(session, { mayRun: own }).findComponent(ApiExplorer).props('mayRun')).toBe(own)
   })
 
   it('passes readOnly through', () => {

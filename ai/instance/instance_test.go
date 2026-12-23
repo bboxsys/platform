@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -482,6 +483,53 @@ func TestRemoteMCPServersInToolSet(t *testing.T) {
 	for name := range byName {
 		assert.False(t, strings.HasPrefix(name, "dead_"), name)
 	}
+}
+
+// A caller that reads only is offered of the remote MCP servers the
+// read-only tools of a trusted one and nothing else; a server without the
+// trust is not even connected for it.
+func TestRemoteMCPServersOfAReadOnlyCaller(t *testing.T) {
+	serve := func(hits *atomic.Int32, tools ...ai.Tool) string {
+		h := mcp.Handler(func(*http.Request) ([]ai.Tool, error) { return tools, nil })
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			h.ServeHTTP(w, r)
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	remote := func(name string, readOnly bool) ai.Tool {
+		return ai.NewTool(name, name, nil, readOnly, func(context.Context, json.RawMessage) (ai.Result, error) { return ai.Result{}, nil })
+	}
+	var wiki, tickets, unknown atomic.Int32
+	trusted := map[string]string{ai.TagMCPTrustReadOnly: "true"}
+	creds := []ai.Credential{
+		{Name: "wiki", Endpoint: serve(&wiki, remote("look", true), remote("edit", false)), Tags: trusted},
+		{Name: "tickets", Endpoint: serve(&tickets, remote("close", false)), Tags: trusted},
+		{Name: "unknown", Endpoint: serve(&unknown, remote("look", true))},
+	}
+	h := newHarness(t, func(o *Options) {
+		o.AllowWrites = true
+		o.Credentials = ai.StaticCredentials{MCPServerCredentials: creds}
+	})
+	remotes := func(readOnly bool) map[string]string {
+		caller := ai.Caller{AccountID: "ACCT", UserID: "alice", ReadOnly: readOnly}
+		tools, err := h.inst.Tools(ai.WithCaller(context.Background(), caller), caller)
+		require.NoError(t, err)
+		defer CloseTools(tools)
+		out := map[string]string{}
+		for _, tool := range tools {
+			if s, ok := tool.(ai.ServerTool); ok {
+				out[tool.Name()] = s.MCPServer()
+			}
+		}
+		return out
+	}
+	assert.Equal(t, map[string]string{"wiki_look": "wiki"}, remotes(true))
+	assert.Positive(t, wiki.Load())
+	assert.Positive(t, tickets.Load())
+	assert.Zero(t, unknown.Load(), "a server without the trust is not connected")
+	assert.Equal(t, map[string]string{"wiki_look": "wiki", "wiki_edit": "wiki", "tickets_close": "tickets", "unknown_look": "unknown"}, remotes(false))
 }
 
 func TestStaticCredentialsReportModel(t *testing.T) {

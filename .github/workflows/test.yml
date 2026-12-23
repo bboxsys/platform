@@ -64,6 +64,9 @@ jobs:
       - name: Admin SPA dependencies
         working-directory: admin/ui
         run: npm ci
+      - name: Admin SPA tests
+        working-directory: admin/ui
+        run: npm test
       - name: Admin SPA build
         working-directory: admin/ui
         run: npm run build

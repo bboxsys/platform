@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { ChevronRightIcon, PlayIcon, SearchIcon } from '@lucide/vue'
+import { computed, ref, useId, watch } from 'vue'
+import { ChevronRightIcon, LockIcon, PlayIcon, SearchIcon } from '@lucide/vue'
 import { httpStatusText } from '../../lib/httpStatus'
+import { reportReadOnlyRefusal } from '../../lib/readOnlyRefusal'
+import ToneLabel from '../ToneLabel.vue'
 import { Input } from '../../ui/input'
 import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
@@ -9,7 +11,8 @@ import { Textarea } from '../../ui/textarea'
 import { Alert, AlertDescription } from '../../ui/alert'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select'
 import {
-  exampleFor, listEndpoints, METHOD_TONES, resolveParams, runnable, schemaLabel, serverFor, type EndpointRow, type OpenAPISpec,
+  exampleFor, listEndpoints, METHOD_TONES, resolveParams, ruleRefusal, runnable, schemaLabel, serverFor,
+  type EndpointRow, type OpenAPISpec, type OperationRule,
 } from './openapi'
 
 export interface ApiService {
@@ -28,6 +31,10 @@ const props = defineProps<{
   // Run reads only: GET and HEAD, unless the document marks the operation
   // x-ai-read-only: false. Other operations are shown and not sent.
   readOnly?: boolean
+  // Which operations the signed-in caller may run. One it may not is marked
+  // with the reason and not sent. Asked again whenever what it reads
+  // changes. Without it every operation runs. readOnly holds beside it.
+  mayRun?: OperationRule
 }>()
 
 const serviceName = ref(props.services[0]?.name ?? '')
@@ -100,7 +107,17 @@ const callBase = computed(() => {
   if (!sel || !svc || !spec.value) return ''
   return serverFor(spec.value, sel, svc.specUrl, svc.baseUrl)
 })
-const canRun = computed(() => !!selected.value && runnable(selected.value, !!props.readOnly))
+// Why the caller may not run an operation (mayRun), or ''.
+function refusalOf(row: EndpointRow): string {
+  return ruleRefusal(props.mayRun, { service: serviceName.value, method: row.method, path: row.path, op: row.op })
+}
+const refusal = computed(() => (selected.value ? refusalOf(selected.value) : ''))
+const readsOnly = computed(() => !!selected.value && !runnable(selected.value, !!props.readOnly))
+const canRun = computed(() => !!selected.value && !readsOnly.value && !refusal.value)
+// Why the button is off, which it says when it has the focus.
+const offReason = computed(() =>
+  readsOnly.value ? `Reads only: ${selected.value!.method} is not sent from here` : refusal.value)
+const offId = useId()
 const selectedParams = computed(() => (spec.value && selected.value ? resolveParams(spec.value, selected.value.op) : []))
 
 // Try-it state, rebuilt when the selection changes.
@@ -135,7 +152,7 @@ watch(selected, sel => {
 async function run() {
   const sel = selected.value
   const svc = service.value
-  if (!sel || !svc || !canRun.value) return
+  if (!sel || !svc || running.value || !canRun.value) return
   const g = ++runGen
   running.value = true
   runError.value = ''
@@ -165,6 +182,7 @@ async function run() {
     const t0 = performance.now()
     const res = await fetch(url, init)
     const text = await res.text()
+    reportReadOnlyRefusal(res.status, text, /^Bearer (.+)$/.exec(headers.Authorization ?? '')?.[1])
     if (g !== runGen) return
     let body = text
     try {
@@ -217,11 +235,14 @@ function responseEntries(row: EndpointRow) {
             :key="row.id"
             type="button"
             class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-muted"
-            :class="selectedId === row.id ? 'bg-muted' : ''"
+            :class="[selectedId === row.id ? 'bg-muted' : '', refusalOf(row) ? 'text-muted-foreground' : '']"
+            :aria-current="selectedId === row.id || undefined"
+            :title="refusalOf(row) || undefined"
             @click="selectedId = row.id"
           >
             <Badge variant="outline" :class="['w-14 shrink-0 justify-center font-mono', METHOD_TONES[row.method]]">{{ row.method }}</Badge>
             <span class="truncate font-mono">{{ row.path }}</span>
+            <LockIcon v-if="refusalOf(row)" class="ml-auto size-3 shrink-0" aria-hidden="true" />
           </button>
         </template>
         <p v-if="!specError && endpoints.length === 0" class="p-4 text-center text-sm text-muted-foreground">Loading spec...</p>
@@ -269,14 +290,19 @@ function responseEntries(row: EndpointRow) {
         </div>
 
         <div class="flex items-center gap-3">
+          <!-- Off, it is aria-disabled and not disabled: it stays in the tab
+               order and is described by the reason. run() sends nothing. -->
           <Button
             size="sm"
-            :disabled="running || !canRun"
-            :title="canRun ? undefined : `Reads only: ${selected.method} is not sent from here`"
+            :aria-disabled="running || !canRun || undefined"
+            :aria-describedby="offReason ? offId : undefined"
+            :title="offReason || undefined"
+            :class="running || !canRun ? 'cursor-not-allowed opacity-50' : ''"
             @click="run"
           >
             <PlayIcon /> {{ running ? 'Running' : 'Send request' }}
           </Button>
+          <ToneLabel v-if="offReason" :id="offId" tone="muted" :label="offReason" class="text-xs" data-slot="operation-refusal" />
           <span v-if="result" class="text-xs tabular-nums text-muted-foreground">
             <Badge :variant="result.status < 400 ? 'secondary' : 'destructive'">{{ result.status }} {{ httpStatusText(result.status) }}</Badge>
             {{ result.ms }} ms · {{ result.contentType }}

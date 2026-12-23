@@ -85,6 +85,9 @@ func (id *ID) Middleware(next http.Handler) http.Handler {
 			userID = vars["userID"]
 		} else if q.Get("userID") != "" {
 			userID = q.Get("userID")
+		} else if scheme == "Bearer" && IsAPIKey(credential) {
+			// An API key names its identity and its account itself, once
+			// the bearer check has resolved it.
 		} else if scheme == "Bearer" {
 			if claims, err := user.ValidateUserToken(credential, accountPublicKey); err != nil {
 				id.l.InfoE().Err(err).Msg("unable to get id from token")

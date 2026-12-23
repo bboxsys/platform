@@ -121,8 +121,10 @@ func (adminServer *AdminServer) MountAssistantGateway(o AssistantGatewayOptions)
 	if g.opts.Connect == nil {
 		g.opts.Connect = g.collectorConnection
 	}
+	// The relay is open to a viewer: BearerViewer. The service it relays
+	// to checks the caller's bearer itself.
 	bearer := func(h http.HandlerFunc) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) { adminServer.auth.Bearer(h)(w, r) }
+		return func(w http.ResponseWriter, r *http.Request) { adminServer.auth.BearerViewer(h)(w, r) }
 	}
 	adminServer.Router.HandleFunc(AssistantServicesPath, bearer(g.list)).Methods(http.MethodGet)
 	adminServer.Router.HandleFunc(AssistantServicesPath+"/{service}/{path:.*}", bearer(g.relay))

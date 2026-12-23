@@ -30,6 +30,7 @@ func startQueue(c *config.Config, l *logger.Logger, adminServer *admin.AdminServ
 		PrivateKey:         key,
 		Certificate:        cert,
 		CA:                 ca,
+		HTTPHost:           c.V.GetString("queue_server.host"),
 		HTTPPort:           c.V.GetInt("queue_server.port"),
 		Messenger:          true,
 		MessengerServerURL: controllerURL(c),
@@ -44,11 +45,17 @@ func startQueue(c *config.Config, l *logger.Logger, adminServer *admin.AdminServ
 		},
 	}
 	serveFromFiles(c, qo)
-	qs, err := queue.NewQueueServer(qo, queue.WithIdentities(adminServer.Store()))
+	qs, err := queue.NewQueueServer(qo, queue.WithIdentities(adminServer.Store()),
+		queue.WithAdminAccount(adminServer.AdminAccountID()))
 	if err != nil {
 		l.Fatal(fmt.Sprintf("queue: error creating queue server: %v", err))
 	}
 	session.Attach(qs.MessengerClient)
+	// The queue keeps its own list of trusted accounts, read at its start:
+	// follow the accounts made and deleted after it, or a new tenant's
+	// calls answer 401 until a restart.
+	adminServer.OnAccountCreated(func(id, _ string) { qs.Auth().AddTrustedAccount(id) })
+	adminServer.OnAccountDeleted(func(id string) { qs.Auth().RemoveTrustedAccount(id) })
 	go qs.Start()
 	deadline := time.Now().Add(10 * time.Second)
 	for !qs.Ready() {

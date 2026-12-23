@@ -18,6 +18,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.54.0](#v0540)
 - [v0.53.0](#v0530)
 - [v0.52.0](#v0520)
 - [v0.51.0](#v0510)
@@ -28,6 +29,237 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.54.0
+
+Five changes: the `viewer` role is enforced; there are API keys; a user
+without the administrator role hears less on NATS; so do agents and the
+holders of a service's credentials file; and the job queue's API answers
+an account its own jobs.
+
+**A viewer reads only.** Until v0.53.0 the roles `user` and `viewer` were
+names with the same rights: every `Bearer` route took both. Now a viewer
+(a user whose roles hold `viewer` and neither `user` nor `administrator`)
+is answered 403 `{"result":"error", "message": "read only"}` on every
+`Bearer` route whose method is not GET, HEAD or OPTIONS. Users with the
+`user` or `administrator` role, users with no role, agents and services
+are as they were.
+
+What a product should look at:
+
+- Its routes behind `auth.Bearer` that are not a GET and that a viewer
+  should still reach: a search or another read that takes a body, the
+  caller's own settings, a conversation or an `/mcp` endpoint whose tools
+  call checked routes. Register those with `auth.BearerViewer`. A handler
+  there that also writes asks `admin.ReadOnlyFromContext(r.Context())`.
+- Its GET routes that write: a viewer reaches them. Make them a POST.
+- Its assistant: for a viewer, and for a read-only API key, the model runs
+  read-only tools and the tools of `AllowTools` alone
+  (`ai.Caller.ReadOnly`). A host that builds an `ai.Caller` itself (a
+  `Turn` for a chat bot) sets `ReadOnly` for such a user. A host tool that
+  changes nothing on the server must say `ReadOnly`, or a viewer loses it.
+  The model is not offered the other tools either. Of a remote MCP server
+  a viewer has the tools marked `readOnlyHint: true`, and only when the
+  credential trusts the server's hints (`mcp_trust_read_only`): set that
+  on a server you control if viewers should have its reads.
+- Its own role or grant checks stand: a viewer who holds a product's write
+  grant is still refused by `Bearer`.
+- A service in another process, without `Identities`, goes by the role
+  tags of the token, so a role change counts there once the user's token
+  is renewed.
+- The console: the kit's session store has `isViewer` and `canWrite`; hide
+  or disable what writes with them. Its `refreshUser()` reads the caller's
+  own record (the new `GET /api/v1/users/me`) so a role changed since the
+  sign-in shows without a new one: call it once per page load and when the
+  page comes back into view. A write refused as a viewer's makes the
+  session a viewer's at once, and `errorMessage` reads it as "Your account
+  is read-only."
+- The API explorer: `ApiExplorer` and `ServiceApiExplorer` take `mayRun`,
+  a rule per operation, and by default a viewer is offered the reads
+  alone (`sessionOperationRule`). `readOnly` is as it was.
+- The identity provider's group mappings and the invitations that give
+  `viewer`: those users can no longer write.
+
+**API keys.** A user makes a key for itself (`POST /api/v1/apikeys`), an
+administrator one for a service identity (`POST
+/api/v1/services/{id}/apikeys`); either may be `read_only`. A key is a
+bearer (`bbk_...`) wherever the admin store is in the process, with the
+rights its identity has at each request. It never passes for an
+administrator and is refused where a sign-in is required. Developer guide,
+"API keys".
+
+What a product should look at:
+
+- Its own administrator checks that read roles from the store (not
+  `RequireAdmin`): a request with an administrator's key reaches them. Ask
+  `admin.APIKeyFromContext(r.Context())` and refuse, as the platform does.
+- Its routes on the caller's own sign-in or profile: `auth.BearerSession`.
+- A service in the admin's process that keeps its own list of trusted
+  accounts (a queue server's `Auth`, a product service's) follows the
+  accounts made and deleted while it runs with
+  `adminServer.OnAccountCreated` and `OnAccountDeleted`, as `cmd/admin`
+  does for its queue. Without it a tenant made after the start is answered
+  401 there until a restart.
+- Logs: a platform key (`bbk_`, `bgw_`) is cut to its prefix in every
+  event before any writer or publisher sees it (`logger`), whatever field
+  or message it was put in. A product's own code need not redact one, and
+  a test that looked for a whole key in a log line finds the prefix.
+- A handler that reads `ClaimsFromContext`: it is nil for a key. The
+  account and the identity are in the context as for a token.
+- `AuthConfig.Keys` is set by itself when the `Auth` has the admin's Store
+  (`SetStore`, `AuthConfig.Store`); a service in another process answers a
+  key 401.
+- The five new admin routes are writes or answer key lists: a product that
+  sorts the admin's routes (an approval list, a deny list) places them.
+
+**Agents and service credentials files.** Until v0.53.0 an agent with no
+permissions on record, and the JWT in a service's downloaded credentials
+file, could use every subject of their account. Now both always have
+allow lists (developer guide, section 12, "Who may listen").
+
+What a product should look at:
+
+- An agent that was registered or paired without permissions and uses
+  subjects of the product's own, or JetStream: write them in its
+  permissions (`publish_allow`, `subscribe_allow`). It still calls every
+  API (`api.>`) and gets its secrets, its configuration notice and its own
+  replies.
+- An agent older than v0.34.0 asks for replies under `_INBOX` and gets none
+  once its JWT is renewed: upgrade it.
+- A program that runs on a service's credentials file: it sets the inbox
+  prefix `_INBOX.{publicKey}` (`messenger.ClientOptions.InboxPrefix`, `nats
+  --inbox-prefix`), serves the API of the service's own name, and needs
+  the service's permissions written for anything else. A service session
+  inside the admin's process is as it was.
+- A service built on package `server` that runs on such a file sets
+  nothing: `NewServer`, `AddMessenger` and `FollowAccounts` read the prefix
+  from the JWT. `ServerOptions.MessengerInboxPrefix` names another. A
+  product that built its own NATS client for this can drop it.
+- A subject under `_INBOX` in the `subscribe_allow` of an agent or a
+  service: it is left out of the JWT, whatever its form (`_INBOX.*.>` too).
+- A test that asserts an agent's JWT has no permissions.
+
+**The job queue** (package `queue`). Until v0.53.0 `GET /api/v1/queue` and
+`GET /api/v1/queue/{id}` answered every account's jobs to any caller of a
+trusted account. Now a caller reads the jobs of its own account, and a
+super administrator all of them (developer guide, section 9, "Whose job it
+is").
+
+What a product should look at:
+
+- Pass `queue.WithAdminAccount(adminServer.AdminAccountID())` to
+  `queue.NewQueueServer`, beside `queue.WithIdentities(adminServer.Store())`.
+  Without it the server builds and runs, but nobody reads across accounts
+  and the admin console's Queue page shows the ADMIN account's jobs alone.
+- Jobs stored before the upgrade have no recorded account: only a super
+  administrator sees them. A page that shows users their jobs starts empty.
+- A producer that dispatches over NATS for a tenant sets `Job.AccountID`
+  (and `Job.Identity`), or the tenant does not see the job.
+- A worker that takes the tenant from the payload: any user of a trusted
+  account can submit any payload. Take it from `Job.AccountID`.
+- A client that sends an `id` of its own to `POST /api/v1/queue`, or a
+  service or job name with a dot: 409 for an id in use elsewhere, 400 for
+  more than one subject token (such a job never reached a worker). A body
+  over the NATS server's largest message answers 413, where it was a 500.
+- A producer that dispatches over NATS: the relay now refuses a request
+  whose body names another `service` or `name` than its subject, or an
+  `account_id` the queue server does not trust (`TrustedAccounts`), and a
+  status whose `job_id` is not its subject's. `Dispatch` and
+  `DispatchStatus` send what agrees. A product that creates tenants while
+  it runs calls `qs.Auth().AddTrustedAccount(accountID)`, as it does for
+  the API. A bare `queue.Queue` takes any account until the host sets its
+  `ServesAccount`.
+- The relay refuses a request over NATS that names an account under an id
+  already known by a status alone, as `POST /api/v1/queue` does (409). A
+  producer that reports a status of its own before it dispatches such a job
+  dispatches first.
+- A worker that is an agent or runs on a credentials file needs its
+  subjects written, or it gets no job once its JWT is renewed:
+  `job.queue.{service}.{name} workers` in `subscribe_allow` (with the queue
+  group, so that it cannot listen beside it) and `job.status.*` in
+  `publish_allow`. Developer guide, section 9, "Who reaches the queue's
+  subjects over NATS".
+- Optional: `queue.WithSubmitRule` (which account may submit which job)
+  and `queue.WithAccountRequests` (a request subject bound to an account);
+  developer guide, section 9, "Who reaches the queue's subjects over
+  NATS". Neither is on by default. A relay on a credentials file that turns
+  the second on adds `job.request.*.*.*` to its `subscribe_allow`.
+
+**Users on NATS.** On NATS, a user without the administrator role now hears its own messages
+alone. Until v0.53.0 it was kept from `api.>` only: with the credentials
+file any user can download, it could read the replies to every other
+client of its account, the account's events, and through the JetStream
+API the messages stored in its streams.
+
+What a product should look at:
+
+- The JWT of such a user has allow lists (`user.MemberSessionPermissions`).
+  It subscribes to `_INBOX.{publicKey}.>` and the subjects of its own
+  `subscribe_allow`; it publishes on `api.>`, `_INBOX.>` and `$SRV.>`, or on
+  its own `publish_allow`.
+- A program that connects as such a user must ask for replies under its own
+  inbox: `messenger.ClientOptions.InboxPrefix` (or `nats --inbox-prefix`) set
+  to `user.AgentInboxPrefix(publicKey)`. With another prefix its calls time
+  out. One that listens to events or uses JetStream takes a service or an
+  agent, or an administrator's `subscribe_allow` for the user.
+- A sign-in whose groups take the administrator role away ends the user's
+  earlier sessions, in the API and on NATS.
+- Administrators, and services on a session inside the admin's process, are
+  as they were. Agents are above.
+- A JWT issued before the upgrade keeps what it allowed until it expires
+  (`tokenValidMinutes`); "revoke sessions" ends it at once.
+
+**The admin API and the servers.** Small changes a product may meet:
+
+- `?account_id=` of a super administrator works on `GET /api/v1/services`,
+  `GET /api/v1/agents`, `DELETE /api/v1/agents/{id}`, the two creates and
+  `GET /api/v1/managed-agents`, as on the other admin routes, and the
+  admin's `GET /api/v1/queue` passes it on to the queue service.
+- A super administrator's `DELETE /api/v1/users/{userID}` deletes the user
+  of the account `?account_id=` names or, without it, of the account in
+  the id (`{accountID}:{email}`). It worked on the caller's own account
+  alone and answered 204 having deleted nobody.
+- What is not there answers 404, where it was a success that did nothing:
+  `DELETE` of a user, a service, an agent, a service endpoint and an
+  account's OIDC connection, `GET /api/v1/accounts/name/{name}` (it
+  answered an empty account), and an invitation into an account that does
+  not exist. A script that deletes to be sure takes a 404 as done.
+- `DELETE /api/v1/serviceendpoints/{endpointURL}` deletes: it takes the
+  endpoint's kind, or a URL with no slash in it. It never deleted before.
+- `server.ServerOptions.HTTPHost` is the address a server binds
+  (`admin_server.host`, `queue_server.host` and `gateway_server.host` of
+  `cmd/admin`). Unset, nothing changes: every interface. A product that
+  wants it reads a key of its own section into the field.
+- `controller.ControllerConfig` has `Host`, `WebsocketHost` and `LeafHost`,
+  the addresses the embedded NATS server's client, WebSocket and leaf
+  listeners bind (`controller.host` of `cmd/admin`, for the client
+  listener). Unset, nothing changes: every interface. A product that binds
+  the client listener to an address other than loopback also points its own
+  NATS clients (`controller.url`) at it, under a name of the certificate.
+- The scheme of an `Authorization` header is matched whatever its case.
+  Code of a product that reads the bearer itself calls
+  `admin.BearerCredential(header)`.
+- A request line, and a sign-in's log line, cuts an API key or a gateway
+  key in it to its prefix. A product that logs a caller's own words passes
+  them through `logger.RedactKeys`.
+- `RequireRole` with a role other than `administrator` refuses a write with
+  a read-only API key, and `POST /api/v1/oauth/accounts` refuses any key.
+- With `trust_all_accounts` the model gateway takes an API key of an
+  account it has not met before, as it takes a token.
+- `/api` and any path under `/api/` that no route takes answers 404
+  `{"error":"not found"}` for every method, on the admin server and
+  wherever a product serves its console with `server.SPAHandler`. It was
+  200 with the console's index.html for a GET. A product's console must
+  have no page under `/api/`.
+- `GET /api/v1/servicecredentials/{accountName}/{serviceName}` no longer
+  makes the account: a name no account has answers 404. Create the account
+  first (`POST /api/v1/accounts`). `ServiceCredentials` and
+  `NewServiceSession` in process make it as before.
+
+```sh
+go get github.com/bboxsys/platform@v0.54.0
+npm install @bboxsys/ui@0.54.0
+```
 
 ## v0.53.0
 

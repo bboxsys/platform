@@ -371,11 +371,15 @@ func (adminServer *AdminServer) pruneRevocations(accountID string, claims *jwt.A
 	}
 }
 
-// identityDeleted revokes a deleted identity's JWTs on NATS. A failure is
-// logged: the record is gone, so its bearers already fail on HTTP.
+// identityDeleted revokes a deleted identity's JWTs on NATS and removes its
+// API keys. A failure is logged: the record is gone, so its bearers, its
+// keys included, already fail on HTTP.
 func (adminServer *AdminServer) identityDeleted(accountID, kind, publicKey string) {
 	if publicKey == "" {
 		return
+	}
+	if _, err := adminServer.st.DeleteAPIKeysOf(accountID, publicKey); err != nil {
+		adminServer.Logger.ErrorE().Err(err).Str("accountID", accountID).Str("kind", kind).Msg("api keys: removing a deleted identity's keys failed")
 	}
 	if err := adminServer.revokeIdentity(accountID, publicKey, time.Now()); err != nil {
 		adminServer.Logger.ErrorE().Err(err).Str("accountID", accountID).Str("kind", kind).Str("publicKey", publicKey).Msg("revoke: writing the deleted identity into the account failed")

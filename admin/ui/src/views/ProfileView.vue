@@ -3,17 +3,20 @@ import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useDark } from '@vueuse/core'
 import { toast } from 'vue-sonner'
-import { meApi } from '@/api/admin'
-import { errorMessage } from '@bboxsys/ui'
+import { CopyIcon, DownloadIcon, InfoIcon } from '@lucide/vue'
+import { meApi, usersApi } from '@/api/admin'
+import { errorMessage, saveText } from '@bboxsys/ui'
 import { useSessionStore } from '@/stores/session'
-import { fmtDateTime, shortKey } from '@bboxsys/ui'
+import { fmtDateTime, shortKey, ApiKeysCard } from '@bboxsys/ui'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import InspectorSheet, { type Fact } from '@/components/InspectorSheet.vue'
 import TwoFactorCard from '@/components/TwoFactorCard.vue'
 
 const session = useSessionStore()
@@ -80,6 +83,40 @@ async function removePhoto() {
   }
 }
 
+// The caller's own NATS credentials file (.creds), open to every signed-in
+// user: minted at the call and saved as the admin answers it.
+const credsBusy = ref(false)
+async function downloadCreds() {
+  if (credsBusy.value) return
+  credsBusy.value = true
+  try {
+    const file = await usersApi.credentials()
+    saveText(file.text, file.filename)
+  } catch (e) {
+    toast.error(errorMessage(e))
+  } finally {
+    credsBusy.value = false
+  }
+}
+
+// A user without the administrator role hears its own inbox alone, so its
+// client must ask for replies there (docs/UPGRADING.md, v0.54.0).
+const inboxPrefix = computed(() => (session.canAdminister || !user.value?.publicKey ? '' : `_INBOX.${user.value.publicKey}`))
+const natsOpen = ref(false)
+const natsFacts = computed<Fact[]>(() => [
+  { label: 'Inbox prefix', value: inboxPrefix.value, mono: true, title: 'Replies under another prefix never arrive: nats --inbox-prefix' },
+  { label: 'Public key', value: user.value?.publicKey, mono: true },
+])
+
+async function copyPrefix() {
+  try {
+    await navigator.clipboard.writeText(inboxPrefix.value)
+    toast.success('Copied the inbox prefix')
+  } catch {
+    toast.error('Could not copy. Select the inbox prefix and copy it.')
+  }
+}
+
 // Only the photo the user uploaded, stored as a data: URL, is shown; an
 // identity provider's picture is an address on another host, which the
 // console's Content-Security-Policy does not load. Initials otherwise.
@@ -96,7 +133,6 @@ const initials = computed(() => {
 </script>
 
 <template>
-  
   <div class="grid gap-4 px-6 pb-6 lg:grid-cols-2">
     <Card>
       <CardHeader>
@@ -127,6 +163,23 @@ const initials = computed(() => {
             <Badge v-for="r in user?.roles ?? []" :key="r" variant="outline" class="mr-1 capitalize">{{ r }}</Badge>
           </dd>
           <dt class="text-muted-foreground">Member since</dt><dd>{{ fmtDateTime(user?.created_at) }}</dd>
+          <dt class="self-center text-muted-foreground">NATS</dt>
+          <dd class="flex items-center gap-1">
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger as-child>
+                  <Button variant="outline" size="sm" :aria-busy="credsBusy" @click="downloadCreds"><DownloadIcon /> Download credentials</Button>
+                </TooltipTrigger>
+                <TooltipContent>Your NATS credentials file: your key and a token minted at the call.</TooltipContent>
+              </Tooltip>
+              <Tooltip v-if="inboxPrefix">
+                <TooltipTrigger as-child>
+                  <Button variant="ghost" size="icon-sm" aria-label="NATS connection" @click="natsOpen = true"><InfoIcon /></Button>
+                </TooltipTrigger>
+                <TooltipContent>Connect with your own inbox prefix, or no reply arrives.</TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          </dd>
         </dl>
       </CardContent>
     </Card>
@@ -135,11 +188,10 @@ const initials = computed(() => {
       <Card>
         <CardHeader>
           <CardTitle class="text-base">Appearance</CardTitle>
-          <CardDescription>Stored on your user so it follows you between browsers.</CardDescription>
         </CardHeader>
         <CardContent>
           <Select :model-value="theme" @update:model-value="v => setTheme(String(v))">
-            <SelectTrigger class="w-48"><SelectValue /></SelectTrigger>
+            <SelectTrigger class="w-48" aria-label="Appearance" title="Kept on your user, so it follows you between browsers"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="system">Match system</SelectItem>
               <SelectItem value="light">Light</SelectItem>
@@ -174,5 +226,13 @@ const initials = computed(() => {
 
       <TwoFactorCard />
     </div>
+
+    <ApiKeysCard :session="session" class="lg:col-span-2" />
   </div>
+
+  <InspectorSheet v-model:open="natsOpen" title="NATS connection" :facts="natsFacts">
+    <div class="pt-4">
+      <Button size="sm" variant="outline" @click="copyPrefix"><CopyIcon /> Copy the inbox prefix</Button>
+    </div>
+  </InspectorSheet>
 </template>

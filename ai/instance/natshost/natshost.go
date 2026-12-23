@@ -71,7 +71,7 @@ type Options struct {
 	// natsapi service name such as "inventory_service".
 	Instance instance.Options
 	// Bearer authenticates every conversation route. Required unless Auth
-	// is set, in which case it defaults to Auth.Bearer.
+	// is set, in which case it defaults to Auth.BearerViewer.
 	Bearer func(http.HandlerFunc) http.HandlerFunc
 	// RequireAdmin wraps the administrator-only route (document ingestion).
 	// Defaults to Auth.RequireAdmin(AdminAccountID) when Auth is set,
@@ -120,7 +120,9 @@ type Host struct {
 // bridge dispatches to. Nothing is served until Serve.
 func New(o Options) (*Host, error) {
 	if o.Bearer == nil && o.Auth != nil {
-		o.Bearer = o.Auth.Bearer
+		// A conversation is open to a viewer; its tools' calls are
+		// checked by the routes they reach.
+		o.Bearer = o.Auth.BearerViewer
 	}
 	if o.Bearer == nil {
 		return nil, errors.New("ai/instance/natshost: Bearer or Auth is required")

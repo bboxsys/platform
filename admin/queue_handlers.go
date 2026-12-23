@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bboxsys/platform/logger"
 	"github.com/gorilla/mux"
 )
 
@@ -17,9 +18,15 @@ import (
 const queueServiceKind = "queue_service"
 
 // GetQueueJobs proxies the queue service's job list (GET /api/v1/queue) so
-// the admin SPA reads it same-origin with its own bearer token.
+// the admin SPA reads it same-origin with its own bearer token. Of the
+// query it passes on account_id alone, the account a super administrator
+// asks for; the queue service decides who may name one.
 func (adminServer *AdminServer) GetQueueJobs(w http.ResponseWriter, r *http.Request) {
-	adminServer.proxyQueue(w, r, "/api/v1/queue")
+	path := "/api/v1/queue"
+	if account := r.URL.Query().Get("account_id"); account != "" {
+		path += "?" + url.Values{"account_id": {account}}.Encode()
+	}
+	adminServer.proxyQueue(w, r, path)
 }
 
 // GetQueueJob proxies one job with its latest status (GET /api/v1/queue/{id}).
@@ -78,8 +85,8 @@ func (adminServer *AdminServer) proxyEndpoint(w http.ResponseWriter, r *http.Req
 	}
 	resp, err := adminServer.queueHTTPClient().Do(req)
 	if err != nil {
-		// The URL is the service's base and path, never a query string.
-		adminServer.Logger.ErrorE().Str("kind", t.kind).Str("path", path).Msg("proxy: service unreachable")
+		// The service's kind and path, never the query string.
+		adminServer.Logger.ErrorE().Str("kind", t.kind).Str("path", logger.LoggablePath(path)).Msg("proxy: service unreachable")
 		http.Error(w, `{"error":"`+t.label+` unavailable"}`, http.StatusBadGateway)
 		return
 	}

@@ -186,7 +186,7 @@ func ensureStream(ctx context.Context, js jetstream.JetStream, want jetstream.St
 	for range 2 {
 		s, err := js.Stream(ctx, want.Name)
 		if errors.Is(err, jetstream.ErrStreamNotFound) {
-			s, err = js.CreateStream(ctx, want)
+			s, err = createStream(ctx, js, want)
 			if errors.Is(err, jetstream.ErrStreamNameAlreadyInUse) {
 				continue // created by another process meanwhile; read it again
 			}
@@ -220,6 +220,35 @@ func ensureStream(ctx context.Context, js jetstream.JetStream, want jetstream.St
 		return s, nil
 	}
 	return nil, fmt.Errorf("workqueue: stream %s: created and not found", want.Name)
+}
+
+// storeFailed is the JetStream API's code for "error creating store for
+// stream".
+const storeFailed = 10049
+
+// createWaits are the waits before another try at creating a stream whose
+// store could not be made.
+var createWaits = []time.Duration{100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond, 800 * time.Millisecond}
+
+// createStream creates the stream, and tries again for a little while when
+// the server could not make its store. The first time an account uses
+// JetStream on a server, the server makes the account's streams directory
+// and removes it again; a stream created in that moment fails with the
+// store error although nothing is wrong, and the next try succeeds.
+func createStream(ctx context.Context, js jetstream.JetStream, want jetstream.StreamConfig) (jetstream.Stream, error) {
+	for _, wait := range createWaits {
+		s, err := js.CreateStream(ctx, want)
+		var api *jetstream.APIError
+		if err == nil || !errors.As(err, &api) || api.ErrorCode != storeFailed {
+			return s, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(wait):
+		}
+	}
+	return js.CreateStream(ctx, want)
 }
 
 func sameStream(have, want jetstream.StreamConfig) bool {

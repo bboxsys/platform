@@ -81,8 +81,9 @@ func newMCPHandler(name string) http.Handler {
 // ServeMCP serves the MCP endpoint: the caller's tool set is built from
 // the request, placed in the context with the caller, served, and closed
 // when the request ends. An MCP client applies its own approval, so the
-// assistant's write policy is applied here instead: without AllowWrites
-// only read-only tools and the memory tools are served.
+// assistant's write policy is applied here instead: without AllowWrites,
+// and for a caller that reads only, only read-only tools and the memory
+// tools are served.
 func (i *Instance) ServeMCP(w http.ResponseWriter, r *http.Request) {
 	caller := ai.CallerFromRequest(r)
 	if caller.AccountID == "" || caller.UserID == "" {
@@ -97,10 +98,12 @@ func (i *Instance) ServeMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer CloseTools(tools)
-	if !i.opts.AllowWrites {
+	// A caller that reads only (a viewer, a read-only API key) is served
+	// as everyone is without AllowWrites.
+	if !i.opts.AllowWrites || caller.ReadOnly {
 		served := tools[:0:0]
 		for _, t := range tools {
-			if t.ReadOnly() || i.allowTools[t.Name()] {
+			if caller.MayRun(t, i.opts.AllowWrites, i.allowTools[t.Name()]) {
 				served = append(served, t)
 			}
 		}

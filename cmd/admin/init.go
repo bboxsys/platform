@@ -81,6 +81,7 @@ root_path = %q
 
 [admin_server]
 port = %d
+# host = "127.0.0.1"   # the address to listen on; every interface when unset (queue_server and gateway_server too)
 url = "https://localhost:%d"
 account_server = "https://localhost:%d"
 admin_email = "admin@localhost"
@@ -231,6 +232,7 @@ func ensureIntermediateConfig(configFile, caCertFile, intCertFile, intKeyFile st
 func controllerSection(adminPort int) string {
 	return fmt.Sprintf(`[controller]
 embedded = true
+# host = "127.0.0.1"   # the client listener's address; every interface when unset. url below must reach it
 port = %d
 monitoring_port = %d
 # monitoring_host = "127.0.0.1"   # the monitoring listener's address; its pages need no credential

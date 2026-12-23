@@ -5,7 +5,10 @@ import { toast } from 'vue-sonner'
 import { assistantClient } from '@/api/admin'
 import { ADMIN_ASSISTANT, ALL_ASSISTANT, AssistantChat, PageHeader, errorMessage } from '@bboxsys/ui'
 import type { AssistantService } from '@bboxsys/ui'
+import { useSessionStore } from '@/stores/session'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+
+const session = useSessionStore()
 
 // The Assistant page: the kit's conversation (AssistantChat, page layout)
 // with a picker for which assistant answers. The admin's own is the
@@ -57,9 +60,12 @@ const description = computed(() => {
     >
       <template #unconfigured>
         No AI model credential is configured for your account.
-        Add a <RouterLink :to="{ path: '/credentials', query: { tab: 'claude' } }" class="underline">Claude key</RouterLink>
-        or an <RouterLink :to="{ path: '/credentials', query: { tab: 'models' } }" class="underline">Ollama or OpenAI-compatible model</RouterLink>
-        on the Credentials page, or ask an administrator to add one for the whole account.
+        <template v-if="session.canWrite">
+          Add a <RouterLink :to="{ path: '/credentials', query: { tab: 'claude' } }" class="underline">Claude key</RouterLink>
+          or an <RouterLink :to="{ path: '/credentials', query: { tab: 'models' } }" class="underline">Ollama or OpenAI-compatible model</RouterLink>
+          on the Credentials page, or ask an administrator to add one for the whole account.
+        </template>
+        <template v-else>Your account is read-only: ask an administrator to add one for the whole account.</template>
       </template>
     </AssistantChat>
   </div>

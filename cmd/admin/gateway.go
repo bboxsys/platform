@@ -37,6 +37,7 @@ func startGateway(c *config.Config, l *logger.Logger, adminServer *admin.AdminSe
 		PrivateKey:         key,
 		Certificate:        cert,
 		CA:                 ca,
+		HTTPHost:           c.V.GetString("gateway_server.host"),
 		HTTPPort:           c.V.GetInt("gateway_server.port"),
 		NATSAPIDescription: "model gateway API over NATS",
 	}

@@ -571,6 +571,14 @@ own tokens first, so the user's wins), and a remote tool whose name is
 already taken is skipped and logged, so one misconfigured server cannot
 break the whole set.
 
+A caller that reads only (a viewer, a read-only API key:
+`ai.Caller.ReadOnly`) is offered the tools it may run and no other. A
+remote tool is one of them only when its server marks it `readOnlyHint`
+and its credential carries `mcp_trust_read_only`; a server whose
+credential does not is not connected for such a caller, and one with
+nothing to offer is closed at once. `Caller.MayRun` still checks each
+call.
+
 ### Using the MCP endpoint from Claude Code
 
 Get a bearer (`GET /api/v1/login` with Basic auth returns one, as does

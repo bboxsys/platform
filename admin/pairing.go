@@ -458,7 +458,7 @@ type RenewResponse struct {
 // renews: it signs in again.
 func (adminServer *AdminServer) RenewAgent(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Authorization") != "" {
-		adminServer.auth.Bearer(adminServer.renewWithBearer)(w, r)
+		adminServer.auth.BearerViewer(adminServer.renewWithBearer)(w, r)
 		return
 	}
 	adminServer.renewWithProof(w, r)

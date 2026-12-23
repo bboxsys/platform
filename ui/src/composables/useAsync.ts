@@ -8,6 +8,8 @@ export function errorMessage(e: unknown): string {
     // model gateway answers.
     if (typeof j?.error === 'string' && j.error) return j.error
     if (typeof j?.error === 'object' && j.error?.message) return j.error.message
+    // A viewer's write, refused by the server (403 "read only").
+    if (e.status === 403 && j?.message === 'read only') return 'Your account is read-only.'
     if (j?.message) return j.message
     if (e.status === 401) return 'Not authorized. Sign in again.'
     if (e.status === 403) return 'You do not have permission to do that.'

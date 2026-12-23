@@ -80,3 +80,32 @@ func TestTheAdminConsoleCarriesItsHeaders(t *testing.T) {
 		assert.Empty(t, h.Get("Content-Security-Policy"), path)
 	}
 }
+
+// TestAnUnknownAPIPathIsNotTheConsole: /api and everything under it that no
+// route takes answers 404 with a JSON error for every method; a console
+// route, one that only begins with the letters api included, still gets
+// index.html.
+func TestAnUnknownAPIPathIsNotTheConsole(t *testing.T) {
+	adminServer := newTestAdminServer(t, t.TempDir()+"/admin.db")
+	t.Cleanup(adminServer.Close)
+	adminServer.ServeUI(fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>Admin</title>")}})
+	adminServer.AddHandlers()
+	send := func(method, path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		adminServer.Srv.Handler.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
+		return rec
+	}
+	for _, path := range []string{"/api", "/api/", "/api/v1/nosuchthing", "/api/v1/nosuchthing.js", "/api/v2/users?x=1"} {
+		for _, method := range []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"} {
+			rec := send(method, path)
+			assert.Equal(t, http.StatusNotFound, rec.Code, "%s %s", method, path)
+			assert.Equal(t, "application/json", rec.Header().Get("Content-Type"), "%s %s", method, path)
+			assert.JSONEq(t, `{"error":"not found"}`, rec.Body.String(), "%s %s", method, path)
+		}
+	}
+	for _, path := range []string{"/", "/accounts/x", "/apikeys", "/settings/api"} {
+		rec := send("GET", path)
+		assert.Equal(t, http.StatusOK, rec.Code, path)
+		assert.Contains(t, rec.Body.String(), "<!doctype", path)
+	}
+}

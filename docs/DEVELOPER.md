@@ -88,6 +88,8 @@ Authorization credential (Bearer: token subject; Basic with
 ```go
 func (auth *Auth) Basic(h http.HandlerFunc) http.HandlerFunc
 func (auth *Auth) Bearer(h http.HandlerFunc) http.HandlerFunc
+func (auth *Auth) BearerViewer(h http.HandlerFunc) http.HandlerFunc     // Bearer without the viewer check
+func (auth *Auth) BearerSession(h http.HandlerFunc) http.HandlerFunc    // BearerViewer that refuses an API key
 func (auth *Auth) BasicOrBearer(h http.HandlerFunc) http.HandlerFunc
 func (auth *Auth) IsSuperAdmin(r *http.Request, adminAccountID string) bool  // after Bearer
 func (auth *Auth) RequireSuperAdmin(adminAccountID string, h http.HandlerFunc) http.HandlerFunc
@@ -96,11 +98,60 @@ func (auth *Auth) RequireAdmin(adminAccountID string, h http.HandlerFunc) http.H
 func (auth *Auth) AddTrustedAccount(id string)
 func (auth *Auth) SetStore(st IdentityStore)
 func (auth *Auth) IsPublicKeyTrusted(publicKey string) bool
+func BearerCredential(header string) string   // the credential of a Bearer header, "" for any other
 ```
+
+- **The Authorization header.** The scheme is matched whatever its case,
+  `Basic` and `Bearer` alike (RFC 9110), and the header is exactly a scheme
+  and a credential. Code that needs the bearer itself (to pass it on, to
+  tell a key by its prefix) calls `BearerCredential`, as the assistant and
+  the model gateway do, and never splits the header again.
 
 - `Bearer`: 401 unless the context account key is trusted, then
   `user.ValidateUserToken(credential, publicKey)`; on success overwrites
   the context userID with `claims.Subject`.
+- **A viewer reads only.** A viewer is an identity whose roles hold
+  `viewer` and neither `user` nor `administrator` (`user.ReadOnly`).
+  `Bearer` answers 403 `{"result":"error", "message": "read only"}` to a
+  viewer's request that is not GET, HEAD or OPTIONS, before the handler
+  runs, over HTTP and over NATS alike (the bridge runs the same router).
+  With `Identities` the roles are the record's at the request, so a change
+  of role counts at once; without them, the role tags of the token. An
+  identity with no role is not a viewer: agents and services have none.
+  Register a route a viewer may call whatever its method with
+  `BearerViewer`: one that changes only the caller's own sign-in or profile,
+  a read that takes a body (a search), or one whose handler runs each step
+  through routes that check for themselves (a conversation whose tools call
+  the API with the caller's bearer; the assistant and the model gateway are
+  mounted so). A handler behind it asks `ReadOnlyFromContext(ctx)` when part
+  of what it does is a write. The assistant does: for a caller that reads
+  only (`ai.Caller.ReadOnly`, set by `ai.CallerFromRequest`) it runs
+  read-only tools and the tools of `AllowTools` alone, whatever
+  `AllowWrites` says and whoever approves (`Caller.MayRun`), so a write
+  tool that reaches no checked route (a remote MCP server's, a host's own)
+  never runs for a viewer. The model is offered only what it may run, and
+  the check at the call stays: a remote MCP server's tool is offered only
+  when its credential trusts the server's annotations
+  (`mcp_trust_read_only`) and the server marks the tool `readOnlyHint:
+  true`. A server without that trust is not connected for such a caller,
+  and one with nothing to offer it is not in `Status`'s `mcp_servers`
+  (`ai.ServerTool` names a tool's server). A read the contract does not mark read-only (a
+  POST search) is not offered to one either. `BasicOrBearer` (a session's token, the
+  sign-out) applies no viewer check, and neither do the role wrappers: the role
+  they name is their whole rule, but for an API key: a read-only one, a
+  viewer's included, is refused a write there too. `admin/viewer_routes_test.go` walks
+  the admin's router and names every route a viewer may write
+  (`viewerMay`); a new one is closed until it is named there.
+- What each operation requires is also the console's table
+  `admin/ui/src/lib/adminOperations.json`. `TestTheConsolesOperationsTable`
+  (`admin/operations_table_test.go`) calls every `/api/v1` route as a
+  viewer, a user, an account administrator and a super administrator and
+  fails when a 403 and the table disagree, or a route has no line. A new
+  route gets its line in the same change.
+- `GET /api/v1/users/me` answers the caller's own record and
+  `is_super_admin` as they are at the request (`MeResponse`): what a
+  console reads to learn a role given or taken since the sign-in. A user
+  on record only; with an API key `is_super_admin` is false.
 - `RequireSuperAdmin`/`RequireRole`/`RequireAdmin`: a user on record only
   (`GetUserByPublicKey`, Email set). A super administrator is a user of
   the ADMIN account with the administrator role, and passes all three;
@@ -204,13 +255,47 @@ wants.
 with `CertificateReloadInterval`, OR
 `LetsEncrypt *config.LetsEncryptConfig` (server-owned manager) OR
 `LetsEncryptManager *letsencrypt.Manager` (shared -- preferred in the
-all-in-one binary; owner handles renewal), `HTTPPort`, `Messenger` +
-`MessengerServerURL/ServerName/JWT/Seed/AccountID`, `TrustedAccounts`,
+all-in-one binary; owner handles renewal), `HTTPHost` + `HTTPPort` (below), `Messenger` +
+`MessengerServerURL/ServerName/JWT/Seed/AccountID/InboxPrefix`, `TrustedAccounts`,
 `BasicAuth`, and the untyped `Metadata map[string]interface{}` extension
 point. CORS allows headers `X-Requested-With, content-type, authorization,
 X-Blackbox-AccountID, X-Filename, X-Last-Modified`, and exposes
 `Retry-After` (`Access-Control-Expose-Headers`), so a console on another
 origin reads the wait of a 429 or a locked 403.
+
+`HTTPHost` is the address the listener binds, `127.0.0.1` for this machine
+alone; empty, the default, is every interface, as before v0.54.0. `Serve`
+listens on `ServerOptions.GetConnectionString()`. It is the bind address
+and nothing else: the certificate's names and the published endpoints stay
+the host's to set, and whatever connects to the server must reach it at
+that address (`localhost` reaches a loopback one). `cmd/admin` reads it
+from `admin_server.host`, `queue_server.host` and `gateway_server.host`,
+beside each `port`. The embedded NATS controller has the same for each of
+its listeners, in `controller.ControllerConfig`: `Host` (clients),
+`WebsocketHost` and `LeafHost`, each every interface when empty and none
+following another, and `MonitorHost` (`controller.monitoring_host`),
+127.0.0.1 when empty. `cmd/admin` reads `Host` from `controller.host`; it
+opens no WebSocket or leaf listener, so it has no key for the other two,
+which a product reads beside its own ports. The NATS clients of the
+process must reach the client listener where it is bound: without
+`controller.url`, `cmd/admin` dials `localhost` for an unset, unspecified
+or loopback (127.0.0.1, ::1) host and the host itself otherwise, and the
+server's certificate must name it. A `controller.url` that is set
+(`-init` writes one with `localhost`) is dialed as written: change it with
+`controller.host`. A product that dials a fixed `localhost` does the same.
+
+The messenger connection asks for replies under `MessengerInboxPrefix`.
+Leave it empty: when `MessengerJWT` may subscribe to its own inbox by name
+(`_INBOX.{publicKey}.>`), as the JWT of a service's downloaded credentials
+file does (section 12, "Who may listen"), the server uses that inbox by
+itself, and nats.go's `_INBOX` with any other JWT. `AddMessenger` does the
+same for a `ClientOptions` without an `InboxPrefix`. A value must be
+`_INBOX` or a literal subject under it, or `NewServer` fails. Each account
+connection of `FollowAccounts` is an identity of its own: it uses the inbox
+its own JWT names, and `MessengerInboxPrefix` only when it names none. A
+connector of the host's own (`WithAccountConnector`) sets its prefix
+itself. The prefix is fixed when a connection opens: a JWT renewed on it
+does not change it.
 
 `NewServer` sets `MaxHeaderBytes` (`server.MaxHeaderBytes`, 64 KiB; 431
 above it over HTTP/1.1, where Go reads up to 4 KiB more before it refuses,
@@ -266,7 +351,9 @@ variants by Accept-Encoding; `Cache-Control: public, max-age=31536000,
 immutable` for `assets/**`, `no-cache` otherwise; refuses direct
 `.gz`/`.br` requests; missing paths with asset extensions
 (`.js .css .map .woff2 .png ...`) get 404 instead of index.html (stale
-chunk hashes must fail loudly, not execute HTML); everything else falls
+chunk hashes must fail loudly, not execute HTML); `/api` and every path
+under `/api/` that no route took get 404 `{"error":"not found"}`, for every
+method, never index.html; everything else falls
 back to index.html for client-side routing. Every SPA serves through this -- pair it with a build that emits
 `.br`/`.gz`.
 
@@ -466,7 +553,11 @@ read-only API browser will not run. v0.38.0 removed the 501 placeholders
 `PUT /api/v1/users/{userID}`, `GET`/`PUT`/`DELETE
 /api/v1/users/{userID}/token`, `GET /api/v1/register`,
 `PUT /api/v1/serviceendpoints/{endpointURL}`) and documented the OIDC
-routes.
+routes. `TestOpenAPIDocumentsRoutes` keeps its exceptions in two maps:
+`routesNotDocumented` (the document's own route) and `routesRetired`, the
+routes left only to answer 410: `GET /api/v1/oauth/google/authorize` and
+`GET /api/v1/oidc/{slug}/authorize`, whose POST is documented. Do not
+document those two; the test fails if one is, or is no longer routed.
 
 `GET /api/v1/identity-names?id=ID&id=ID...` (super admins) names the
 identities that stores keep as ids: a user's store id
@@ -597,6 +688,78 @@ store's own methods (`GetScoped`, `ListScoped`, `GetOne`) gets enc2
 strings where seeds and secrets were: read them through `admin.Store`'s
 methods.
 
+### API keys (v0.54.0)
+
+An API key is a long-lived, revocable bearer for one identity, so a script
+or another system can call the API without a sign-in. Not to be confused
+with the API tokens below, which are credentials for *other* systems that
+the store keeps. A key is `bbk_` (`client.APIKeyPrefix`) and the base64url
+(no padding) of 32 random bytes; it goes in `Authorization: Bearer` and
+needs no `X-Blackbox-AccountID`: the key carries its account, and a header
+that names another answers 401. `admin/apikeys.go`,
+`admin/client/apikey.go`.
+
+| Route | Auth | What |
+|---|---|---|
+| `GET /api/v1/apikeys` | BearerSession | the caller's own keys |
+| `POST /api/v1/apikeys` | BearerSession | a key for the caller's own identity, a user's: `{name, expires_in_days, read_only}`, 201 with `key` once |
+| `DELETE /api/v1/apikeys/{id}` | BearerSession | the holder, an administrator of the key's account or a super administrator; `{id, deleted}` |
+| `GET /api/v1/accounts/me/apikeys` | RequireAdmin | every key of the account (`?account_id=` for a super administrator) |
+| `GET/POST /api/v1/services/{id}/apikeys` | RequireAdmin | the keys of a service; the POST makes one for a program |
+
+- **Whose.** A person's key is their own. A program's key belongs to a
+  service identity that an administrator made, never to a person: it has
+  no role, and what it may do is what a product grants that identity.
+- **Rights.** `Auth.Bearer` takes a key as its identity (`keyBearer`):
+  the account must be trusted and the identity on record, both read at the
+  request, so a deleted identity's keys stop at once and a role taken away
+  counts at once. A viewer's key reads only; `read_only` makes any key a
+  viewer's (`ReadOnlyFromContext`). Revoking a user's sessions does not
+  revoke its keys: revoke the keys.
+- **Limits, kept by the wrappers.** A key never passes for an
+  administrator: `IsSuperAdmin` is false, `RequireAdmin` and
+  `RequireSuperAdmin` answer 403, and the admin's and the gateway's own
+  administrator checks say no (`idCaller.KeyID`, `Caller.KeyID`). A key is
+  refused (403 `a sign-in is required`) where a sign-in is needed:
+  `Auth.BearerSession` (the caller's own password, second factor, sessions,
+  credentials file, profile, and the key routes) and `BasicOrBearer` (a
+  session's token). So a key never mints a session, changes a password or
+  makes another key. A product's own administrator check asks
+  `admin.APIKeyFromContext(ctx)` and decides.
+- **Where.** Only where the store is in the process: an `Auth` takes keys
+  with a `KeyLookup` (`AuthConfig.Keys`; a Store that is one serves, and
+  `SetStore` sets it) and `Identities`. A service in another process
+  answers a key 401. The assistant's conversation and the model gateway
+  take a key as its identity (its tools' calls carry the key).
+- **Storage.** Only the SHA-256 of the secret: unscoped `apikey:{sha256
+  hex}` holds id (16 hex), name, account, the identity's public key, kind
+  and store id, who made it, `read_only`, `created_at`, `expires_at` and
+  `last_used_at` (written at most once a minute); `apikey_id:{id}` maps
+  the id to the hash. Neither is a sealed kind. At most 20 keys per
+  identity (409); `expires_in_days` 0 or absent is no expiry, at most 3650.
+  Deleting a user, a service or an account removes its keys.
+- **In the logs.** The logger cuts every platform key (`bbk_`, `bgw_`)
+  in an event to its prefix before any writer, the capture or a publisher
+  sees it (`redactingWriter`, `logger.RedactKeys`), so a key a caller put
+  in a name, an id, a header or a path is never stored. A key sent as
+  `X-Request-Id` is not kept as the request's id.
+- **A pasted secret.** `DELETE /api/v1/apikeys/{id}` with a secret in the
+  place of the id answers `deleted: false`, and the request line names
+  the route's template (`logger.LogPath`), never the path. The gateway's
+  key route does the same. Where the handler never runs (a refused
+  request, a route that does not exist) the request line cuts the key to
+  its prefix itself, and so do the sign-in's lines for a key sent as a
+  user name or an account (`logger.RedactKeys`: `bbk_...`, `bgw_...`).
+- **Consoles.** The kit's `ApiKeysCard` (ui/docs/DEVELOPER.md, "API
+  keys") lists, makes and revokes keys in three modes. The admin console
+  shows a person's own on Profile, a service's from its row on the
+  Services tab, and the account's on its API keys tab. A product console
+  mounts the same card for its users' own keys.
+- **Logs.** One line per create and per revoke: the caller, the key id and
+  the outcome. Never the secret or its hash; a refused key is logged with
+  a reason and nothing of the credential. The routes are tagged `Auth` and
+  are never assistant tools.
+
 ### API tokens (bring-your-own credential vault)
 
 `admin.APIToken` stores a credential the caller supplies (`Type`, `ID`,
@@ -714,7 +877,7 @@ st, err := adminServer.ApplyManagedAgent(admin.ManagedAgent{
     AccountID: accountID, Name: "reader", ManagedBy: "BrianAgent brian/reader",
     Kind: admin.AgentKindKubernetes, Roles: nil, Secrets: []string{"db"},
     Config:      json.RawMessage(`{"jobs":["sweep"]}`),          // the product section, opaque; nil for none
-    Permissions: &user.NATSPermissions{PublishAllow: []string{"api.brian.>"}}, // nil: unrestricted
+    Permissions: &user.NATSPermissions{PublishAllow: []string{"api.brian.>"}}, // nil: its own subjects and API calls
 })
 // st.ConfigVersion is the hex SHA-256 of the stored (compacted) section
 adminServer.DeleteManagedAgent(accountID, "reader") // identity, grants, pairing tokens
@@ -742,7 +905,23 @@ gateway grant answer 409 `{"error": "managed by ..."}`; the gateway's
 grant routes keep the gateway's error shape. `GET /api/v1/agents` and
 `GET /api/v1/services` are open to account administrators for their own
 account (the grant picker), and agents carry `name`, `kind`,
-`managed_by`, `last_seen`.
+`managed_by`, `last_seen`. A super administrator names another account
+with `?account_id=` on both lists, on `DELETE /api/v1/services/{id}` and
+`DELETE /api/v1/agents/{id}`, and on the two creates, where the body's
+`account_id` comes first; without it each is about their own account
+(v0.54.0). The parameter is ignored for an account administrator.
+
+A route that names a user (`GET` and `DELETE /api/v1/users/{userID}`,
+`DELETE /api/v1/users/{id}/totp`) takes the account from
+`AdminServer.targetUserAccount`: the caller's own, and for a super
+administrator the one `?account_id=` names or else the account part of the
+id. A new handler that takes an id calls that, `resolveTargetAccountID` or
+`targetAccount`, never `AccountIDFromContext` alone, and answers 404 when
+nothing was found: a 204 for a delete that deleted nothing is a bug
+(`TestNothingFoundIsNoSuccess`). A delete that answers
+`{"deleted": false}` says so itself. A delete of the caller's own setting,
+photo or Telegram link, and the reset of a two-factor enrolment a user does
+not have, stay 204: what was asked holds.
 
 **Agent sessions.** Pairing, sign-in and renewal issue an expiring JWT
 (`KubernetesJWTLifetime` 60 min, `HostJWTLifetime` 24 h) from the agent's
@@ -752,8 +931,12 @@ lists gain `secrets.rotated.>`, `_INBOX.>` and its own
 `user.AgentSessionPublishSubjects` (the baseline plus
 `api.admin_service.GET.agents`, `api.admin_service.POST.agents` and
 `api.admin_service.GET.secrets`) and the agent's own log and usage
-subjects (publish) (`user.AgentSessionPermissionsFor(p, publicKey)`), an
-unrestricted one stays unrestricted. `POST /api/v1/agents/configuration`
+subjects (publish) (`user.AgentSessionPermissionsFor(p, publicKey)`). An
+agent with no permissions on record is not left unrestricted (v0.54.0):
+its JWT publishes on `user.MachinePublishSubjects` (`api.>`, `_INBOX.>`,
+`$SRV.>`, `sys.metrics.>`) with the same additions, and subscribes to
+those three subjects alone; a list that is missing on an agent with the
+other one gets the same half. `POST /api/v1/agents/configuration`
 answers a JWT minted the same way, with `jwt_expires_at`; no agent keeps a
 stored token.
 `AgentConfiguration` gains `name`, `kind`, `admin_url`, `transports`,
@@ -769,7 +952,7 @@ for hosts, else (and always for kubernetes) `controller_service` and
 | `POST /api/v1/agents/pair` | no bearer | `{token, hostname, host_id}`: `AgentConfiguration`; every failure the same 401 `pairing token not valid` |
 | `POST /api/v1/agents/signin` | no bearer | `{kind: "kubernetes", credential}` through the verifier; else 401 `sign-in refused` |
 | `POST /api/v1/agents/renew` | the agent's bearer, or a seed proof | `{jwt, jwt_expires_at}`; the account header is required |
-| `GET /api/v1/managed-agents` | account administrators; super admins all accounts | `ManagedAgentState` list (with `config`, `config_version`, `permissions`) |
+| `GET /api/v1/managed-agents` | account administrators; super admins all accounts, or the one of `?account_id=` | `ManagedAgentState` list (with `config`, `config_version`, `permissions`) |
 | `GET /api/v1/agents/me/config` | the agent's bearer (any identity on record) | `{config, version}`; a managed agent's section, else `{"config": null, "version": ""}` |
 
 A token is `bbp1.` + base64url(`{"u","a","s"}`); the store keeps the
@@ -872,14 +1055,33 @@ with JWT claims.
   (`User.MintToken`, `UserBase.MintUserToken`: sign-in, `UserToken`, the
   user's credentials file) without a publish allow list is denied
   `sys.log.>` and `sys.ai.>` (`user.UserSessionPermissions`): a user
-  publishes no logs or usage. An agent paired without permissions stays
-  unrestricted, so the sender of a log line or usage record in its account
-  is proved only for identities with an allow list; pair agents with
-  permissions (every BrianAgent has them) where that matters.
+  publishes no logs or usage. One without the administrator role has allow
+  lists too (`user.MemberSessionPermissions`; section 12, "Who may
+  listen"). Every agent's JWT has both allow lists too
+  (`user.AgentSessionPermissionsFor`), and so has the JWT of a service's
+  credentials file (`user.ServiceFilePermissions`), so the sender of a log
+  line or usage record is proved for all of them. A service session inside
+  the admin's process carries the service's permissions as written, nil
+  for none.
   `UserBase.Reissue(accountKeyPair)` rebuilds the claims from the current
   `Roles` and `Permissions` for the same nkey and keeps no token.
 - Roles: `RoleAdministrator|RoleUser|RoleViewer`; `HasRole` accepts legacy
-  plurals (administrators/users/viewers).
+  plurals (administrators/users/viewers). What they mean, for users:
+
+  | Role | May |
+  |---|---|
+  | `administrator` | Everything in its account: its users, invitations, services, agents and secrets. In the ADMIN account it is the super administrator, over every account. |
+  | `user` | Read and write the account's data (every `Bearer` route). |
+  | `viewer` | Read (`user.ReadOnly`; section 1, "A viewer reads only"), and change its own sign-in and profile. |
+
+  A super administrator is not a fourth role but the administrator of the
+  ADMIN account; it may sign in through the account's identity provider
+  like any user. Roles are for people. A machine is a `service` or an
+  `agent`: no role wrapper lets it through, and what it may do is its NATS
+  permissions and the grants a product gives it. A link between
+  installations is a machine's (a node's user, docs/NODES.md), never a
+  person's credentials: a person who acts across it is carried as data and
+  recorded, and the other side decides by what it shares.
 - `Account`/`Operator` with `New*`, `GetSigningKeyPair()`.
 - `Service`/`Agent` (also nkey users); `Service.Credentials()` and
   `Credentials{AccountID, JWT, Seed, TrustedAccounts, PrivateKey,
@@ -1296,9 +1498,9 @@ directly (`c.V.GetString("admin_server.url")`) rather than unmarshalling.
 `ConfigTemplate` + `DefaultConfig(fqdn, kind, adminPort)` +
 `WriteToDisk[TOML]` generate the initial config (used by `init` commands).
 Sections: app (name, root_path, per-service URLs, account credentials),
-admin_server (port, admin email/temp password, OAuth, SMTP, invites),
+admin_server (host, port, admin email/temp password, OAuth, SMTP, invites),
 ui/proxy_server/queue_server/host_server/blackbox_server/media_server
-(ports + per-service options), controller (NATS ports, account server,
+(ports + per-service options, queue_server's host), controller (NATS ports, account server,
 operator, JetStream), security (browser + internal cert/key/ca files), lets_encrypt
 (provider, domains, challenge type, dns credentials, cert cache,
 apply_to list), proxy (SNI routes), logging, metrics.
@@ -1312,7 +1514,9 @@ Panic/Fatal(msg string)`, `LogRequest` middleware, `SetLevel`,
 `ZeroLogger()`. `LogRequest` writes each request's path, never its
 query, through `logger.LoggablePath`: every byte JSON would escape or that
 is not printable ASCII is percent-encoded (a path from `EscapedPath`
-changes only at '&', written %26), and the result is cut to
+changes only at '&', written %26), a platform API key or gateway key in it
+is cut to its prefix (`logger.RedactKeys`, for any other caller's word on
+its way to a log too), and the result is cut to
 `MaxLoggedPathBytes` (2,048), so the line's JSON is no longer than that. A
 handler whose path can carry a token calls `logger.LogPath(r, template)`
 and the line names the template. `OmitQuery` is deprecated and does
@@ -1382,6 +1586,7 @@ mc, _ := messenger.NewClient(&messenger.ClientOptions{
     PingInterval, MaxPingsOut,        // notice a dead connection (zero: nats.go's)
     MaxReconnects, ReconnectWait,     // reconnects before it closes (zero: 600, 1 s)
     ReconnectForever,                 // never close: then every 30 s, auth refusals included
+    InboxPrefix,                      // replies under this prefix (section 12, "Who may listen")
 })                                    // Certificate/PrivateKey may be empty (WebSocket)
 mc.Connect()                          // FATAL (exits) on failure
 mc, err := messenger.Dial(opts)       // one attempt, the error answered (choosing a transport)
@@ -1441,7 +1646,8 @@ qs, _ := queue.NewQueueServer(&server.ServerOptions{
     Application, Component: "queue_server", HTTPPort, PrivateKey, Certificate, CA,
     Messenger: true, MessengerServerURL, MessengerJWT, MessengerSeed, TrustedAccounts,
     Metadata: map[string]interface{}{"storeLocation": root + "/queue.db"},
-}, queue.WithIdentities(adminServer.Store()))   // bearer check follows revocations; qs.Auth() is the routes' Auth
+}, queue.WithIdentities(adminServer.Store()),   // bearer check follows revocations; qs.Auth() is the routes' Auth
+   queue.WithAdminAccount(adminServer.AdminAccountID()))   // its administrators read every account's jobs
 go qs.Start()            // relay + REST; qs.Ready(), qs.Close(), qs.GetBaseStore() for metrics
 ```
 
@@ -1450,22 +1656,149 @@ and republishes it with `Enqueue`; it subscribes to `job.status.*` and keeps
 the latest status per job. Its REST surface, all bearer-authenticated,
 through `qs.Auth()`, which `Start` keeps:
 `POST /api/v1/queue` takes `{service, name, payload}` and answers
-`{"status": "created", "id"}`; `GET /api/v1/queue` lists every job with its
-latest status, oldest first; `GET /api/v1/queue/{id}` returns one. The
-store (`queue.Store`) is also usable directly: `PutJob`, `PutJobStatus`,
-`GetRecord`, `ListRecords`.
+`{"status": "created", "id"}`; `GET /api/v1/queue` lists the account's jobs
+with their latest status, oldest first; `GET /api/v1/queue/{id}` returns
+one. The store (`queue.Store`) is also usable directly: `PutJob`,
+`PutJobStatus`, `GetRecord`, `ListRecords`, `ListAccountRecords`.
+
+**Whose job it is** (v0.54.0). A job records an account and a submitter
+(`Job.AccountID`, `Job.Identity`; `account_id` and `identity` in JSON, left
+out when empty), which travel to the worker and stand in every answer.
+
+- `POST /api/v1/queue` writes the caller's own, from the checked bearer. A
+  body with another `account_id` is refused (403), a super administrator's
+  too; an `identity` in the body is ignored. An `id` of the caller's own
+  choice that another account's job has, or one with no recorded account,
+  or a status without a job, answers 409. `service`, `name` and `id` are
+  each one subject token (400).
+- A caller reads the jobs of its own account. Another account's job answers
+  404 like an unknown one.
+- A super administrator reads every job, and with `?account_id=` those of
+  one account (ignored for anyone else). The server knows one only with
+  `WithAdminAccount` and `WithIdentities(adminServer.Store())`; without
+  either nobody crosses accounts, and the admin's Queue page shows the
+  ADMIN account's jobs alone. An administrator's API key does not cross.
+- A job with no recorded account is shown to super administrators alone:
+  one stored before v0.54.0, or dispatched over NATS by a producer that did
+  not set `AccountID`. It is not taken for a job of the account the relay
+  is connected in.
+- Over NATS the relay takes a request for an account the server serves and
+  no other, and among those takes `AccountID` as the producer wrote it
+  (below). It drops a request whose id is that of a stored job of another
+  account, and one that names an account under an id known by its status
+  alone (a job sent straight to the workers), whose result the account
+  would otherwise read.
+- Workers are not divided by account. All of them listen in the relay's
+  NATS account, `job.queue.{service}.{name}` names no tenant, and the
+  group hands each job to any one of them: a worker gets the jobs of every
+  account the server serves, and any caller that may submit reaches any
+  `service` and `name`. This is a line inside the host's own workers, not
+  one a tenant can cross: a program connected in a tenant's NATS account
+  hears no job, its own tenant's included, and what a worker reports is
+  read over the API by the job's account alone. A worker that acts on a
+  tenant's data takes the tenant from `Job.AccountID`, never from the
+  payload, and refuses a job without one.
+
+**Who reaches the queue's subjects over NATS** (v0.54.0). NATS tells a
+subscriber nothing about who published, so who may publish and hear
+`job.>` is the queue's first rule, and it is written in the JWTs of the
+account the relay is connected in. What each side does with a message:
+
+| Subject | Heard by | Taken on trust |
+|---|---|---|
+| `job.request.{service}.{name}` | the relay | the account among those served, the identity and the payload; the rest is checked (below) |
+| `job.request.{account}.{service}.{name}` | the relay with `WithAccountRequests` | the identity and the payload; the account is the subject's |
+| `job.queue.{service}.{name}` | the workers, in queue group `workers` | everything: a worker checks nothing of a job |
+| `job.status.{id}` | the relay, `Job.SubscribeStatus` | everything but the id, which must be the subject's (the relay's check) |
+
+| Identity of the queue's account | Publishes | Hears |
+|---|---|---|
+| A service session inside the admin's process | every subject | every subject |
+| A program on credentials from `GET /api/v1/servicecredentials` | every subject, unless the service's permissions name others | the same |
+| An administrator's user JWT (the queue in the ADMIN account: the super administrators) | every subject, but by its own deny list | the same |
+| Any other user, an agent, a service's credentials file | none, unless an administrator wrote it in `publish_allow` | none, unless in `subscribe_allow` |
+| An identity of another account, whatever its role or lists | none: accounts share no subjects | none |
+
+An API served in the account does not widen this: it answers a call on an
+inbox alone (`natsapi.ValidInbox`), so nobody has a service publish on a
+`job.` subject by naming it as the reply. `admin/queue_subjects_test.go`
+holds both tables on an operator-mode server.
+
+A worker that is an agent or runs on a credentials file is given, for each
+job it does, `job.queue.{service}.{name} workers` in `subscribe_allow` and
+`job.status.*` in `publish_allow` (beside `user.MachinePublishSubjects()`,
+which a list replaces). The group after the space matters: without it the
+holder may also listen outside the group and read every such job without
+taking it.
+
+`cmd/admin` connects the queue in an account of its own ("queue"), which
+holds no users unless somebody makes one there, so its publishers are the service sessions the process
+opens there. A queue in a process of its own runs on a credentials file
+whose permissions name `job.request.*.*`, `job.queue.*.*` and
+`job.status.*`; whoever else holds identities in that account decides who
+may publish.
+
+What the relay checks on a request, whoever sent it; a refused one is
+logged as a warning (its subject and the reason) and neither stored nor
+offered:
+
+- The body's `service` and `name` are those of the subject, so a producer
+  allowed `job.request.media.thumbnail` alone runs nothing else. They, the
+  `id` (made when absent) and the account are each one subject token.
+- `account_id` is an account the server serves: one its bearer check
+  trusts (`TrustedAccounts`, `qs.Auth().AddTrustedAccount`), read at each
+  request. A request that names no account passes, and its job is a super
+  administrator's to see. A bare `queue.Queue` sets `ServesAccount`
+  itself; nil serves any.
+- `queue.WithSubmitRule(func(j *job.Job) bool)`, when the host gives one:
+  which account may ask for which `service` and `name`, over HTTP (403) and
+  over NATS alike.
+- A status is recorded only for the job its subject names.
+
+Among the accounts it serves, the relay takes `AccountID` as the producer
+wrote it, and `Identity` over NATS is never checked. To bind a producer to
+its account, build the server with `queue.WithAccountRequests()`: the
+relay then also takes `job.request.{accountID}.{service}.{name}`
+(`Job.DispatchForAccount`), where the account is the subject's and a body
+that names another is refused. Give the producer
+`job.AccountRequestSubject(accountID, "*", "*")` in its `publish_allow` and
+no other `job.request` subject, and a relay on a credentials file
+`job.AccountRequestWildcard` in its `subscribe_allow`. The plain subject
+stays served, so a producer moves when it is ready.
+
+What stays open, and what closing it would take:
+
+- `job.queue.>` and `job.status.>` go around the relay: whoever may publish
+  the first runs a job no relay saw, under any account and past
+  `WithSubmitRule`, and the second reports on any job, not only on one it
+  was handed. Give the first to the relay alone and the second to workers
+  alone, and count a worker allowed `job.status.*` as trusted with the
+  status and the result of every account's jobs.
+- Workers are not divided by account. That needs the account in the
+  subjects workers use (`job.queue.{account}.{service}.{name}` and
+  `job.status.{account}.{id}`), so a change in every worker and permission
+  list, or a NATS account and a relay per tenant. Until then use
+  `WithSubmitRule`, and check `Job.AccountID` in the worker.
+- The relay cannot verify a submitter. That needs the request signed with
+  the producer's key, or sent through the API, whose bearer is checked:
+  `POST /api/v1/queue`, over NATS too, is the way in for a caller that is
+  not trusted with the account's subjects.
+
+None of this will be built here: package `jobs` (9.1) replaces this bus,
+and a product that needs jobs divided by tenant moves to it.
 
 The same REST surface is served over NATS as `queue_server` inside the
 queue account when `ServerOptions.NATSAPI` is set (section 12), so a
-worker or agent in that account can submit and read jobs with
-`agent api POST /api/v1/queue --service queue_server`.
+worker or agent in that account can submit jobs, and read those of that
+account, with `agent api POST /api/v1/queue --service queue_server`.
 
 The admin SPA's Queue page (Platform section, super admins) is a table of
 those records. It reads them through the admin server, which proxies
 `GET /api/v1/queue` and `GET /api/v1/queue/{id}` to the `queue_service`
 endpoint from its service endpoint map, forwarding the caller's bearer and
 `X-Blackbox-AccountID` headers so the queue service authenticates the user
-itself. No endpoint published answers 503; an unreachable queue answers 502.
+itself. Of the list's query it passes on `account_id` alone; the queue
+service decides who may name an account. No endpoint published answers 503; an unreachable queue answers 502.
 
 - `Run` publishes `started` before the handler and `complete` (with the
   returned string as `Result`) or `error` (with `Errors`) after; a handler
@@ -1857,7 +2190,64 @@ strict (nats-server's default; `controller/jetstream_test.go` checks it).
 
 **Who may listen.** A request on `api.>` carries its caller's bearer. The
 JWT of a user without the administrator role is denied to subscribe there
-(`user.UserSubscribeDeny`); it still calls the API.
+(`user.UserSubscribeDeny`), and hears nothing else meant for others
+(`user.MemberSessionPermissions`):
+
+- It subscribes to its own inbox, `_INBOX.{publicKey}.>`, and to the
+  subjects of its `subscribe_allow`. One that takes in the inboxes of
+  others (`_INBOX.>`, `>`, `*.>`) is left out: name the subjects.
+- It publishes on `api.>`, `_INBOX.>` and `$SRV.>`, so not on the JetStream
+  API, which would send it the stored messages of any stream. A
+  `publish_allow` of its own replaces the list as written; do not put
+  `$JS.API.>` or `>` in it for a user who may not read every stream.
+- Its client asks for replies under its own prefix
+  (`user.AgentInboxPrefix(publicKey)` as `messenger.ClientOptions.InboxPrefix`,
+  `nats --inbox-prefix`), or they never arrive. The public key is
+  the `sub` of the JWT in the credentials file.
+
+The machines whose credentials leave the admin's process are held the
+same way (v0.54.0):
+
+- An agent, whatever its permissions on record, subscribes to its own
+  inbox, `secrets.rotated.>`, its own `agents.config.{publicKey}` and the
+  subjects of its `subscribe_allow`; with no `publish_allow` it publishes
+  on `user.MachinePublishSubjects` (`api.>`, `_INBOX.>`, `$SRV.>`,
+  `sys.metrics.>`) and its own log and usage subjects
+  (`user.AgentSessionPermissionsFor`).
+- The holder of a service's credentials file (`POST
+  /api/v1/services/{id}/credentials`) subscribes to its own inbox and, when
+  the service has no `subscribe_allow`, to the API of its own name
+  (`api.{name}.>`) and `$SRV.>`; it publishes as an agent without a list
+  does (`user.ServiceFilePermissions`). Its client sets the inbox prefix as
+  a user's does; a service built on package `server` has nothing to set,
+  since the server reads the prefix from the JWT
+  (`ServerOptions.MessengerInboxPrefix`, section 2).
+- A subject under `_INBOX` in either's `subscribe_allow` (`_INBOX.>`,
+  `_INBOX.*.>`, another identity's inbox) is left out.
+- An administrator who means such a machine to use every subject, or the
+  JetStream API, writes it in the identity's lists (`>`, `$JS.API.>`).
+
+One route hands out a JWT without these lists: `GET
+/api/v1/servicecredentials/{accountName}/{serviceName}`, for a super
+administrator's sign-in alone (an API key is refused). The service is made
+on first use, the account never: a name no account has answers 404. In
+process `ServiceCredentials` still makes both. It is how a service of the installation in
+a process of its own gets what a session inside the admin's process has
+(24 hours, the service's permissions as written, everything in its account
+without any). Its holder hears that whole account. Give the service
+permissions, or the program a credentials file, where that is more than it
+needs.
+
+NATS has no way to allow "everything but the inboxes of others": a deny
+of `_INBOX.>` takes the identity's own inbox too. So an identity hears
+its own replies alone only with a full subscribe allow list, and that is
+why these JWTs have one. An administrator, and a service on a session
+inside the admin's process (`NewServiceSession`), still hear their whole
+account: that process holds the account's keys anyway. A sign-in whose
+groups take the administrator role away ends the user's earlier
+sessions, on NATS as well.
+
+`admin/machine_listening_test.go` holds both on a real server.
 
 **Scoping a caller.** A JWT with a publish allow list is limited to those
 subjects by the controller itself, before any handler runs.
@@ -1866,8 +2256,9 @@ read-only caller: `api.admin_service.GET.>` plus the baseline every agent
 needs (`_INBOX.>`, `$SRV.>`, metrics), with the caller's own log and
 usage subjects added at issue (`user.OwnPublishSubjects`). Pass it as
 `Permissions` in `AgentConfigurationOptions` (`POST
-/api/v1/agents/configuration`) or `UserConfig`; an empty permissions set
-means unrestricted, as before. Roles for an agent go in the same request.
+/api/v1/agents/configuration`) or `UserConfig`. An agent with an empty
+permissions set gets the defaults of "Who may listen", never everything.
+Roles for an agent go in the same request.
 
 **Limits.** Only `/api/` paths are bridged; the SPA, websocket, OAuth,
 and Basic login routes are not. The service runs each request on its own
@@ -3071,7 +3462,17 @@ ANTHROPIC_BASE_URL=https://gateway.example.com:9930 ANTHROPIC_API_KEY=bgw_... cl
   `expires_in_days` 0 or absent is no expiry, at most 3650. Owners list and
   revoke their own keys; administrators of the gateway's account list and
   revoke every key. A request authenticated with a key gets 403 on all
-  three key routes: a key never makes or revokes keys.
+  three key routes: a key never makes or revokes keys. That is a gateway
+  key and a platform API key (`bbk_`) alike.
+- **Viewers.** A viewer that holds a grant may make a gateway key. A model
+  call is a POST that writes nothing of the account's, so the gateway's
+  routes are mounted `BearerViewer` and the grant alone decides; the key
+  calls the aliases of that grant and nothing else, and stops with it. To
+  keep a viewer from the models, give it no grant.
+- **An administrator's keys.** A gateway key carries its identity's
+  administrator rights over the aliases (every alias, without a grant). A
+  platform API key carries none: an administrator's calls the aliases of a
+  grant written for that identity, and without one gets 403.
 - **Every request** re-resolves the identity through
   `IdentityStore.GetUserByPublicKey(account, public_key)`, so the key has
   the grants and administrator rights its identity has now, and a deleted

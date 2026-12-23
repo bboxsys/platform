@@ -780,6 +780,10 @@ func (s *Store) AccountExists(accountID string) (bool, error) {
 	return err == nil, err
 }
 
+// notOnRecord reports whether a read failed because there is no such
+// record, rather than because the record could not be read.
+func notOnRecord(err error) bool { return errors.Is(err, badger.ErrKeyNotFound) }
+
 func (s *Store) DeleteAccount(accountID string) error {
 	return s.DeleteOneByKey(fmt.Sprintf("account:%s", accountID))
 }

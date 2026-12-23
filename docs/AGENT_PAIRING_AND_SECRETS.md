@@ -471,11 +471,15 @@ asleep, the agent stopped) are not caught up.
 ### Permissions of a managed agent
 
 `admin.ManagedAgent` has `Permissions *user.NATSPermissions`, stored as
-the agent's own permissions. Nil (or empty) keeps today's behaviour
-(unrestricted in its account). When set, every JWT issued to the agent
-(pairing, sign-in, renewal) carries it through
-`user.AgentSessionPermissionsFor(permissions, publicKey)`, which adds the
-session's subjects to each allow list that exists: to publishing the
+the agent's own permissions. Every JWT issued to the agent (pairing,
+sign-in, registration, renewal) is written by
+`user.AgentSessionPermissionsFor(permissions, publicKey)` and always has
+both allow lists (v0.54.0; until v0.53.0 an agent with nil or empty
+permissions was unrestricted in its account). A publish allow list that is
+missing is `user.MachinePublishSubjects` (`api.>`, `_INBOX.>`, `$SRV.>`,
+`sys.metrics.>`), and a subscribe allow list that is missing is the three
+subjects below alone. To each list it adds the session's subjects: to
+publishing the
 admin API subjects of its own routes (`user.AgentSessionPublishSubjects`:
 GET agents, POST agents, GET secrets), the baseline every agent uses
 (`user.BaselinePublishSubjects`: replies, discovery and metrics) and its
@@ -492,6 +496,7 @@ cannot use NATS once its JWT is restricted. Deny lists are kept. An apply that c
 (or the roles) publishes the agent's config notice, and an agent on NATS
 renews its JWT on that notice (v0.34.1), so the change reaches it in
 seconds; an agent over HTTPS gets it at its next renewal. The admin does
-not end a connection. A product that restricts publishing must also restrict
-subscribing: an empty subscribe allow list is unrestricted.
+not end a connection. An agent whose record has no subscribe allow list
+hears its own subjects alone; an administrator who means every subject
+writes `>` in the list.
 `user.AgentSessionPermissions(p)` is the same without a key.

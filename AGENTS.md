@@ -32,6 +32,47 @@ wiring a new service or changing any exported surface.
   `Bearer`. The wrappers need an `IdentityStore` (AuthConfig.Store, or
   `SetStore` later); without one every caller gets 403. `*admin.Store`
   satisfies the interface.
+- A viewer (`user.ReadOnly`: the `viewer` role and neither `user` nor
+  `administrator`) reads only: `Auth.Bearer` answers 403 `read only` to
+  its requests that are not GET, HEAD or OPTIONS, by the record's roles at
+  the request (the token's tags without `Identities`). A route a viewer
+  may call whatever its method (its own sign-in and profile, a read that
+  takes a body, a conversation whose tools go through checked routes) is
+  registered with `Auth.BearerViewer`, and in the admin named in
+  `viewerMay` (`admin/viewer_routes_test.go`) with its reason. Every
+  admin route also has its line in `admin/ui/src/lib/adminOperations.json`
+  (`TestTheConsolesOperationsTable` compares it with the router). A GET
+  handler writes nothing a viewer should not write. Roles are for people:
+  never add a role for a machine; give a service or an agent permissions
+  and grants.
+- An API key (`bbk_`, `admin/apikeys.go`, `admin/client/apikey.go`) is
+  its identity with limits the wrappers keep: never an administrator
+  (`IsSuperAdmin`, `RequireAdmin`, `RequireSuperAdmin`, `idCaller.Admin`,
+  the gateway's `Caller.Admin`), and refused where a sign-in is required.
+  A route on the caller's own sign-in or profile, and every route that
+  lists, makes or revokes keys, is registered with `Auth.BearerSession`,
+  never `BearerViewer`. A new administrator check that reads roles from the
+  store asks `APIKeyFromContext` first. A person's key is their own; a
+  program's key belongs to a service identity, made by an administrator.
+  Only the SHA-256 of a secret is stored, and neither the secret nor the
+  hash reaches a log, an error or a list: a caller's own word that is
+  logged (a name, an account, a path) goes through `logger.RedactKeys`,
+  which `LoggablePath` applies to every request line. A route that answers
+  a session's token refuses a key.
+- An `Authorization` header is split in one place, `splitAuthorization`
+  (`admin/client/auth.go`), the scheme in any case; other code asks
+  `client.BearerCredential`.
+- Every JWT that leaves the admin's process for a machine has both allow
+  lists: an agent's (`user.AgentSessionPermissionsFor`) and a service's
+  credentials file (`user.ServiceFilePermissions`). Never return nil
+  permissions from either, never keep a subject under `_INBOX` but the
+  identity's own, and never add `$JS.API.>` or `>` to
+  `MachinePublishSubjects`. The one exception is `GET
+  /api/v1/servicecredentials/...`, super administrators alone: a service
+  session for a process of the installation, unrestricted as in process.
+  The route never makes an account: one that does not exist answers 404
+  (`admin/servicecredentials_test.go`), and an API key is refused.
+  `admin/machine_listening_test.go` holds it on a real server.
 - Password sign-in (`Basic`, and the Basic branch of `BasicOrBearer`)
   takes the user from the pair's e-mail alone: for a Basic request the ID
   middleware ignores `X-Blackbox-UserID`, the path and the query. Each
@@ -129,7 +170,9 @@ wiring a new service or changing any exported surface.
   reference.
 - `server.SPAHandler` serves precompressed .br/.gz, immutable-caches
   `assets/`, and 404s missing asset-extension paths instead of SPA
-  fallback (ChunkLoadError guard). Do not weaken these properties.
+  fallback (ChunkLoadError guard). `/api` and every path under it is
+  never the console's page: an unmatched one answers 404 as JSON, for
+  every method. Do not weaken these properties.
 - `ServerOptions.CertificateFile` + `PrivateKeyFile` serve TLS from files
   through `pki.FilePair`, which polls file content (a Kubernetes Secret
   volume swaps a symlink, so do not watch inodes) and replaces the pair
@@ -192,6 +235,14 @@ wiring a new service or changing any exported surface.
   (`user.OwnPublishSubjects`); a user's JWT without one is denied
   `sys.log.>` and `sys.ai.>` (`user.UserSessionPermissions`), so mint a
   user's JWT with `User.MintToken` or `UserBase.MintUserToken`.
+- A user without the administrator role hears its own inbox on NATS
+  (`_INBOX.{publicKey}.>`) and the subjects an administrator named for it,
+  and publishes on `api.>`, `_INBOX.>` and `$SRV.>`
+  (`user.MemberSessionPermissions`). Never add `$JS.API.>` to
+  `MemberPublishSubjects`: a stream is read back to the reader's own inbox.
+  `admin/member_listening_test.go` holds it on a real server. A sign-in
+  that takes the administrator role away ends the earlier sessions
+  (`endDemotedSessions`); a new way to change a user's roles does too.
 - The access line (`logger.LogRequest`) and natsapi's request line name
   the path alone, never the query, cut to 2 KiB. A handler whose path can
   carry a token calls `logger.LogPath(r, template)` before it answers.
@@ -267,7 +318,14 @@ wiring a new service or changing any exported surface.
   jobs in queue group `workers` and reports `job.status.{id}`. `queue/` is
   the optional relay service (`queue.NewQueueServer`): it stores every
   request and latest status in `queue.db` (`Metadata["storeLocation"]`),
-  forwards requests to the workers, and serves `GET/POST /api/v1/queue`.
+  forwards requests to the workers, and serves `GET/POST /api/v1/queue`:
+  a caller's own account's jobs, every job to a super administrator
+  (`WithAdminAccount`), and a job with no recorded account to a super
+  administrator alone. Never answer such a job to anyone else. The relay
+  cannot tell who published a request: it holds the body to its subject and
+  the account to those the server trusts (`Queue.checkRequest`), and NATS
+  permissions decide who may publish `job.>`. Never add a `job.` subject to
+  a default allow list.
   All three stay product-free. Tests run against an embedded NATS server
   via `messenger.NewClientFromConn`.
 - `jobs/` is the job bus on JetStream (`docs/DEVELOPER.md` 9.1): records in
@@ -280,7 +338,9 @@ wiring a new service or changing any exported surface.
   JetStream deduplicates, `Consume` (ack, backoff, `Permanent`, max
   deliveries, `OnFailed`, in-progress heartbeats, orderly `Stop`) and a
   reconciler that publishes again what the product's `Outstanding` says is
-  owed. Failure is detected in the consumer, never from the advisory. It
+  owed. A stream whose store the server could not make is created again
+  for about 1.5 s (`createStream`: the first use of JetStream by an
+  account can fail that way). Failure is detected in the consumer, never from the advisory. It
   knows subjects, ids and bytes only; handlers must be idempotent. Tests
   use an embedded JetStream server on a `t.TempDir()` store.
 - `ai/` is the assistant (loop, `Service`, providers, tools, rag, memory,

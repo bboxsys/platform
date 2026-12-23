@@ -19,6 +19,13 @@
 // model gateway (package ai/gateway, gateway.go), which feeds the AI >
 // Gateway page; it needs no controller.
 //
+// Each of the three HTTPS servers listens on every interface unless
+// admin_server.host, queue_server.host or gateway_server.host names the
+// address to bind (127.0.0.1 for this machine alone). The embedded
+// controller's client port binds controller.host, every interface when
+// unset, and its monitoring port binds controller.monitoring_host,
+// 127.0.0.1 when unset.
+//
 // With a controller configured, the admin API is also served over NATS as
 // admin_service in every account (admin_server.nats_api, default true), and
 // the queue service as queue_server (queue_server.nats_api, default true);
@@ -32,8 +39,12 @@ package main
 import (
 	"flag"
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -107,6 +118,7 @@ func main() {
 		PrivateKey:  keyBytes,
 		Certificate: certBytes,
 		CA:          caBytes,
+		HTTPHost:    c.V.GetString("admin_server.host"),
 		HTTPPort:    c.V.GetInt("admin_server.port"),
 		Messenger:   false,
 		Metadata: map[string]interface{}{
@@ -227,12 +239,29 @@ func main() {
 }
 
 // controllerURL is the NATS URL clients use to reach the controller:
-// controller.url when set, otherwise the embedded controller on localhost.
+// controller.url when set, otherwise the embedded controller at the address
+// controller.host binds (controllerDialHost).
 func controllerURL(c *config.Config) string {
 	if url := c.V.GetString("controller.url"); url != "" {
 		return url
 	}
-	return fmt.Sprintf("nats://localhost:%d", c.V.GetInt("controller.port"))
+	host := controllerDialHost(c.V.GetString("controller.host"))
+	return "nats://" + net.JoinHostPort(host, strconv.Itoa(c.V.GetInt("controller.port")))
+}
+
+// controllerDialHost is the host this process's NATS clients dial for a
+// controller.host: localhost when the listener is on every interface or on
+// loopback, since that is the name a profile's certificate carries, and the
+// address itself otherwise, which the certificate must then name.
+func controllerDialHost(host string) string {
+	host = strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(host), "["), "]")
+	if host == "" {
+		return "localhost"
+	}
+	if ip, err := netip.ParseAddr(host); err == nil && (ip.IsUnspecified() || ip == netip.IPv6Loopback() || ip == netip.AddrFrom4([4]byte{127, 0, 0, 1})) {
+		return "localhost"
+	}
+	return host
 }
 
 // startController runs the NATS controller in this process, mirroring the
@@ -263,6 +292,7 @@ func startController(c *config.Config, l *logger.Logger, adminServer *admin.Admi
 
 	cfg := controller.ControllerConfig{
 		Application:          c.V.GetString("app.name"),
+		Host:                 c.V.GetString("controller.host"),
 		Port:                 c.V.GetInt("controller.port"),
 		MonitorPort:          c.V.GetInt("controller.monitoring_port"),
 		MonitorHost:          c.V.GetString("controller.monitoring_host"),

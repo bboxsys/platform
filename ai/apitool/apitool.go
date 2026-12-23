@@ -357,7 +357,10 @@ func (e *executor) do(ctx context.Context, method, path string, query url.Values
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}
-	var reader io.Reader
+	// A request without a body still has one to read: the handler is run
+	// in this process, where a nil Body is a nil pointer to whoever reads
+	// it (net/http gives a server's handler NoBody too).
+	var reader io.Reader = http.NoBody
 	if body != nil {
 		reader = bytes.NewReader(body)
 	}

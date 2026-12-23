@@ -2,13 +2,16 @@
 import { onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import { DownloadIcon, MoreHorizontalIcon, PlusIcon, Trash2Icon } from '@lucide/vue'
+import { DownloadIcon, KeyRoundIcon, MoreHorizontalIcon, PlusIcon, Trash2Icon } from '@lucide/vue'
 import { servicesApi } from '@/api/admin'
 import { useAsync, errorMessage, saveText } from '@bboxsys/ui'
 import type { Service } from '@bboxsys/ui'
 import { fmtDay, shortKey } from '@bboxsys/ui'
 import { DataTable, type Column } from '@bboxsys/ui'
-import { ConfirmDialog } from '@bboxsys/ui'
+import { ConfirmDialog, ApiKeysCard } from '@bboxsys/ui'
+import WriteGate from '@/components/WriteGate.vue'
+import { useSessionStore } from '@/stores/session'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -18,11 +21,15 @@ import {
 const props = defineProps<{ accountId: string }>()
 const router = useRouter()
 
-// The services endpoint is scoped by the X-Blackbox-AccountID header, which
-// is the caller's own account; cross-account listing is not available.
-const services = useAsync(() => servicesApi.list(), [] as Service[])
+const services = useAsync(() => servicesApi.list(props.accountId), [] as Service[])
 onMounted(() => services.run())
-watch(() => props.accountId, () => services.run())
+// Another account's rows are never shown, or acted on, under this one.
+watch(() => props.accountId, () => {
+  services.data.value = []
+  keysOpen.value = false
+  confirmOpen.value = false
+  services.run()
+})
 
 const columns: Column<Service>[] = [
   { key: 'name', label: 'Name', sortable: true },
@@ -31,22 +38,32 @@ const columns: Column<Service>[] = [
   { key: 'created_at', label: 'Created', sortable: true, value: s => fmtDay(s.created_at) },
 ]
 
+const session = useSessionStore()
+
+// The API keys of one service: a key for a program belongs to a service
+// identity and is made here, by an administrator of its account.
+const keysOf = ref<Service | null>(null)
+const keysOpen = ref(false)
+function openKeys(s: Service) {
+  keysOf.value = s
+  keysOpen.value = true
+}
+
 const pendingDelete = ref<Service | null>(null)
 const confirmOpen = ref(false)
 
 async function doDelete() {
   if (!pendingDelete.value) return
-  await servicesApi.remove(pendingDelete.value.id)
+  await servicesApi.remove(pendingDelete.value.id, props.accountId)
   toast.success(`Deleted service ${pendingDelete.value.name}`)
   services.run()
 }
 
 // The service's NATS credentials file (.creds), minted at the call and
-// saved as the admin answers it. The row's own account names where to
-// look, so a super administrator gets the file of the service listed.
+// saved as the admin answers it.
 async function downloadCreds(s: Service) {
   try {
-    const file = await servicesApi.credentials(s.id, s.account_id)
+    const file = await servicesApi.credentials(s.id, props.accountId)
     saveText(file.text, file.filename)
   } catch (e) {
     toast.error(errorMessage(e))
@@ -65,7 +82,9 @@ async function downloadCreds(s: Service) {
     search-placeholder="Filter services..."
   >
     <template #toolbar>
-      <Button size="sm" @click="router.push(`/accounts/${accountId}/services/new`)"><PlusIcon /> New service</Button>
+      <WriteGate needs="superAdministrator">
+        <Button size="sm" @click="router.push(`/accounts/${accountId}/services/new`)"><PlusIcon /> New service</Button>
+      </WriteGate>
     </template>
     <template #cell-roles="{ row }">
       <Badge v-for="r in row.roles" :key="r" variant="outline" class="mr-1 capitalize">{{ r }}</Badge>
@@ -77,11 +96,31 @@ async function downloadCreds(s: Service) {
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           <DropdownMenuItem @click="downloadCreds(row)"><DownloadIcon /> Download credentials</DropdownMenuItem>
-          <DropdownMenuItem variant="destructive" @click="pendingDelete = row; confirmOpen = true"><Trash2Icon /> Delete</DropdownMenuItem>
+          <DropdownMenuItem @click="openKeys(row)"><KeyRoundIcon /> API keys</DropdownMenuItem>
+          <WriteGate needs="superAdministrator" class="flex w-full">
+            <DropdownMenuItem class="w-full" variant="destructive" @click="pendingDelete = row; confirmOpen = true"><Trash2Icon /> Delete</DropdownMenuItem>
+          </WriteGate>
         </DropdownMenuContent>
       </DropdownMenu>
     </template>
   </DataTable>
+
+  <Dialog v-model:open="keysOpen">
+    <DialogContent class="sm:max-w-3xl">
+      <DialogHeader>
+        <DialogTitle>API keys of {{ keysOf?.name }}</DialogTitle>
+        <DialogDescription class="sr-only">The keys a program calls the API with as this service</DialogDescription>
+      </DialogHeader>
+      <!-- The dialog is the card here: its title stands for the card's. -->
+      <ApiKeysCard
+        v-if="keysOf && keysOpen"
+        class="overflow-visible rounded-none bg-transparent py-0 ring-0 [&>[data-slot=card-content]]:px-0 [&>[data-slot=card-header]]:hidden"
+        :key="keysOf.id"
+        :session="session"
+        :owner="{ kind: 'service', id: keysOf.id, accountId }"
+      />
+    </DialogContent>
+  </Dialog>
 
   <ConfirmDialog
     v-model:open="confirmOpen"

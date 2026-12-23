@@ -89,7 +89,7 @@ func TestUserJWTPublishesNoLogOrUsage(t *testing.T) {
 	require.NoError(t, err)
 	kp, err := f.as.Store().GetAccountKeyPair(f.adminAccount)
 	require.NoError(t, err)
-	file, err := credentialsFile(&u.UserBase, true, kp, time.Hour)
+	file, err := credentialsFile(&u.UserBase, u.Email, true, kp, time.Hour)
 	require.NoError(t, err)
 	fromFile, err := jwt.ParseDecoratedJWT(file)
 	require.NoError(t, err)
@@ -175,11 +175,10 @@ func TestAPlainUserCollectsNoBearer(t *testing.T) {
 	request(admin)
 	_, err = control.NextMsg(5 * time.Second)
 	require.NoError(t, err, "the request was sent")
-	got, err := wide.NextMsg(5 * time.Second)
-	require.NoError(t, err)
-	assert.Equal(t, "other.subject", got.Subject, "the wildcard hears everything but the request before it")
-	_, err = narrow.NextMsg(300 * time.Millisecond)
-	assert.Error(t, err)
+	for _, sub := range []*nats.Subscription{narrow, wide} {
+		_, err = sub.NextMsg(300 * time.Millisecond)
+		assert.Error(t, err, sub.Subject)
+	}
 
 	request(member)
 	_, err = control.NextMsg(5 * time.Second)
