@@ -134,7 +134,8 @@ A pairing token lets one host become one agent, once.
   `jwt_expires_at` renews itself from v0.40.0, at half of its remaining
   lifetime, with its bearer and `host.RenewProof` (the proof the `agent`
   package also sends).
-- Pairing, sign-in, renewal and every secret read set the agent's
+- Pairing, sign-in, renewal, every secret read and every read of the
+  product section (`GET /api/v1/agents/me/config`) set the agent's
   `last_seen`.
 
 ## Secrets
@@ -186,7 +187,8 @@ Rotation: a new version keeps the previous one readable for the overlap
 (`SetSecretOverlap`, 24 hours by default) and publishes
 `secrets.rotated.{name}` in the secret's account, payload `{"name",
 "version"}`, never a value. Agent JWTs issued here allow subscribe on
-`secrets.rotated.>` and `_INBOX.>` and publish on
+`secrets.rotated.>` and the agent's own inbox `_INBOX.{key}.>` (never a
+wider one, `user.AgentSessionPermissionsFor`) and publish on
 `api.admin_service.GET.agents`, `api.admin_service.POST.agents` and
 `api.admin_service.GET.secrets` (the subjects of the agent's own routes; a
 subject carries only the first path segment, so GET and POST

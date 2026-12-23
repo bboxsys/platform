@@ -24,8 +24,9 @@ type signInBucket struct {
 }
 
 // signInLimiter is the in-memory token bucket of the password routes,
-// keyed by client address. It is taken before any store read or password
-// check, so a guessing loop costs the server no bcrypt.
+// keyed by client address. It is taken before any password check, so a
+// guessing loop costs the server no bcrypt; the ID middleware has looked
+// the user up by e-mail by then.
 type signInLimiter struct {
 	mu      sync.Mutex
 	now     func() time.Time

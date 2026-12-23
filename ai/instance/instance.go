@@ -50,8 +50,9 @@
 //
 // Every instance records each run in its own store for 30 days
 // (usage.DefaultRetention) and, when a Publisher is set (normally the
-// host's *messenger.Client), publishes it on sys.ai.usage.{Name} and a
-// heartbeat with running totals every 60 s on sys.ai.heartbeat.{Name}.
+// host's *messenger.Client), publishes it on
+// sys.ai.usage.{Name}.{publicKey} and a heartbeat with running totals every
+// 60 s on sys.ai.heartbeat.{Name}.{publicKey}, the key the publisher's own.
 // Records that could not be published wait in an outbox and are retried
 // with each heartbeat. The admin server's collectors subscribe to
 // sys.ai.> in every account; the admin's own instance hands its records to

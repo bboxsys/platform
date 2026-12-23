@@ -233,10 +233,12 @@ Three mechanisms, each in its place:
   conversation that produced them; editing an earlier turn invalidates
   them. `Message.Content` is the provider's native content-block JSON and
   is never rewritten by the loop, the service, or the stores, and a session
-  is bound to the provider and model that created it (`Session.Provider`,
-  `Session.Model`; `SendMessage` answers 409 when the credential now
-  resolves to another provider). Anything that would require rewriting
-  history (pruning old tool results, switching providers) is a new session.
+  with messages is bound to its provider kind (`Session.Provider`;
+  `SendMessage` answers 409 when the credential now resolves to another
+  kind). `PATCH` switches its credential and model within that kind, and a
+  session without messages takes the new credential's kind (section 12).
+  Anything that would require rewriting history (pruning old tool results,
+  switching provider kinds) is a new session.
 
 Memory and retrieval (sections 6 and 7) keep durable state outside the
 window entirely, which is what keeps sessions short.
@@ -274,8 +276,11 @@ policy hook: the default approval allows read-only tools and denies the
 rest, and read-only calls in one turn run concurrently.
 
 The caller's identity travels in the context (`ai.WithCaller`,
-`ai.CallerFromContext`): `Caller{AccountID, UserID, Bearer}`, where
-`UserID` is the user's NATS public key and `Bearer` the user's own token.
+`ai.CallerFromContext`): `Caller{AccountID, UserID, Bearer, ReadOnly}`,
+where `UserID` is the user's NATS public key, `Bearer` the user's own token
+and `ReadOnly` a caller that reads only (a viewer, a read-only API key): for
+one, `Caller.MayRun` allows read-only tools and those of `AllowTools` alone,
+whatever `AllowWrites` says.
 `ai.CallerFromRequest(r)` builds it after the ID and Bearer middleware.
 Tools that touch the platform forward it, so the agent can do exactly
 what the user can do and nothing more.
@@ -361,11 +366,13 @@ private key), `/api/v1/login`, `/api/v1/logout`, `/api/v1/register`,
 `/api/v1/oauth`, `/api/v1/oidc/*/authorize`, `/api/v1/oidc/*/callback`,
 `/api/v1/invitations` (the list and the create answer tokens; every route
 below it, lookup, redeem and revoke included), `/jwt`,
-`/serviceendpoints`, the assistant's own routes (`/api/v1/ai/...`), and
-`/mcp`. So the model is never offered a tool that mints credentials,
-signs in or out, or calls the assistant, and `admin_api_request` refuses
-the same routes. A product server adds its own document, prefix, and
-filter.
+`/serviceendpoints`, `/api/v1/telegram` and `/api/v1/users/*/totp` (link
+codes and TOTP), `/api/v1/apikeys`, `/api/v1/accounts/me/apikeys` and
+`/api/v1/services/*/apikeys` (a create answers a secret), the assistant's
+own routes (`/api/v1/ai/...`), and `/mcp`. So the model is never offered a
+tool that mints credentials, signs in or out, or calls the assistant, and
+`admin_api_request` refuses the same routes. A product server adds its own
+document, prefix, and filter.
 
 ## 6. Retrieval (ai/rag)
 
@@ -534,7 +541,7 @@ authentication and is normally reached through a reverse proxy whose
 `Host` is not localhost. A tool failure is an `isError` result, never a
 protocol error.
 
-The admin mounts it at `/mcp` behind `auth.Bearer`, builds the caller's
+The admin mounts it at `/mcp` behind `auth.BearerViewer`, builds the caller's
 tool set per request (the set the in-process agent sees, remote MCP
 servers included), and closes it when the request ends. An MCP client
 applies its own approval to whatever it is given, so the assistant's write
@@ -631,9 +638,10 @@ with:
 | `Local` | the AI usage store (`ai_usage.db`) when `InitAIUsageStore` ran first |
 | `Publisher` | none: the admin is its own collector |
 
-and mounts it under `/api/v1/ai` and `/mcp` behind `auth.Bearer` (the
-document ingestion route behind `RequireAdmin`). Auth wrappers are
-resolved per request, so it may be called before or after `AddHandlers`;
+and mounts it under `/api/v1/ai` and `/mcp` behind `auth.BearerViewer`, so
+a viewer may converse (the document ingestion route behind
+`RequireAdmin`). Auth wrappers are resolved per request, so it may be
+called before or after `AddHandlers`;
 `cmd/admin` calls it after `InitAIUsageStore` and before `Start` and the
 collectors. It is idempotent; `AI()` returns the service, `AIInstance()`
 the instance, `AIStore()` its store (listed in the store metrics as

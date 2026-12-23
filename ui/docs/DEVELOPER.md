@@ -806,19 +806,21 @@ split as `apitokenAuth` and `admin/apitoken_oidc.go`). A model, embedding,
 rerank, or MCP server credential is an ordinary API token whose
 `metadata.resource_type` is `ai_model`, `ai_embedding`, `ai_rerank`, or
 `mcp_server`, whose `metadata.endpoint` is the base URL, and whose tags
-carry the provider and model. The platform's `docs/AI.md` has the whole contract.
+carry the provider and model. A fifth type, `ai_upstream`, is the API key of
+a model gateway upstream; it carries no provider or model, and its endpoint
+is only a note for the reader. The platform's `docs/AI.md` has the whole contract.
 
 ```ts
 // Names, mirrored from Go
-AI_RESOURCE_TYPE_MODEL | _EMBEDDING | _RERANK | _MCP_SERVER
+AI_RESOURCE_TYPE_MODEL | _EMBEDDING | _RERANK | _MCP_SERVER | _UPSTREAM
 AI_PROVIDER_TAG, AI_MODEL_TAG, AI_EFFORT_TAG, AI_MAX_OUTPUT_TAG, AI_CONTEXT_WINDOW_TAG,
 AI_EMBEDDING_DIMENSIONS_TAG, MCP_TRUST_READ_ONLY_TAG, AI_TAGS
 AI_PROVIDER_ANTHROPIC | _OPENAI_COMPAT | _VOYAGE | _OLLAMA, AI_PROVIDER_LABELS
-AI_MODEL_PROVIDERS        // ['anthropic']
+AI_MODEL_PROVIDERS        // ['anthropic', 'ollama', 'openai_compat']
 AI_EMBEDDING_PROVIDERS    // ['voyage', 'openai_compat', 'ollama']
 AI_RERANK_PROVIDERS       // ['openai_compat']: the Cohere and Jina /rerank shape
 AI_EFFORTS
-AI_CREDENTIAL_USES, AI_CREDENTIAL_USE_LABELS   // 'general' plus the four resource types
+AI_CREDENTIAL_USES, AI_CREDENTIAL_USE_LABELS   // 'general' plus the five resource types
 // Form state and helpers
 emptyAICredentialForm(overrides?): AICredentialForm   // {use, provider, model, effort, endpoint, trustReadOnly}
 readAICredential(token: APIToken): AICredentialForm
@@ -836,10 +838,10 @@ form prefilled for a new Claude key), and `isClaudeCredential(token)`.
 
 The admin Credentials page uses these on per-kind tabs; a product page
 does the same and combines them with `withAPITokenAuth` when the
-credential also authenticates with OIDC. Only `anthropic` has a model
-provider in Go today, so `AI_MODEL_PROVIDERS` lists only it and
-`validateAICredential` rejects any other provider for a model credential
-("... is not supported for chat models yet"); `openai_compat` is an
+credential also authenticates with OIDC. `AI_MODEL_PROVIDERS` lists the
+providers that have a chat model provider in Go (`anthropic`, `ollama` and
+`openai_compat`), and `validateAICredential` rejects any other for a model
+credential ("... is not supported for chat models yet"); `voyage` is an
 embedding provider only. For an MCP server, `trustReadOnly` (a checkbox,
 "Trust the server's read-only hints", on the admin Credentials page) writes
 `MCP_TRUST_READ_ONLY_TAG` (`mcp_trust_read_only`) as `'true'`; without it
@@ -869,7 +871,8 @@ async function requestText(url: string, opts?: RequestOptions): Promise<TextResp
 - `auth.token` -> `Authorization: Bearer` plus `X-Blackbox-AccountID` when
   `accountId` is set (the platform auth contract); `auth.basic` ->
   `Authorization: Basic` (used only by login).
-- `json` sets the body and Content-Type. `query` skips undefined/empty.
+- `json` sets the body and Content-Type. `query` skips undefined
+  only; an empty string is sent as `k=`.
 - Non-2xx throws `HttpError(status, bodyText, message, headers)`; empty
   body resolves to `undefined as T`. Only a bearer 401 calls the
   unauthorized handler; a 429 or 403 never does.
@@ -1253,16 +1256,17 @@ The toolbar's parts, for a view that lays out a toolbar without a table.
 />
 ```
 
-While the action runs the confirm button shows "Working" and both buttons
-disable.
+While the action runs the confirm button shows "Working" and is disabled.
+Cancel stays enabled, so a request that hangs cannot hold the dialog open.
 
 ## PageHeader / StatusBadge
 
 - `PageHeader`: props `{ title, description? }`, default slot renders
   right-aligned actions.
 - `StatusBadge`: prop `{ status: string }`; tones: emerald for
-  valid/accepted/active/healthy, amber for pending/expiring/warn, red for
-  expired/revoked/locked/error/fatal, neutral otherwise.
+  valid/accepted/active/healthy/complete, amber for
+  pending/expiring/warn/waiting/started, red for
+  expired/revoked/locked/error/fatal/cancelled, neutral otherwise.
 
 ## PageTabs
 
@@ -1537,10 +1541,12 @@ function keeps the top-level keys `title`, `legend`, `grid`, `tooltip`,
 `xAxis`, `yAxis`, `radar`, `polar`, `angleAxis`, `radiusAxis`, `dataset`,
 `series`, `visualMap` and `color`. At any depth it drops every string
 `formatter`, every `link`, `sublink`, `target`, `subtarget` and `image`
-key, every string starting `image://` or `emptyImage://` (any case; null
-inside a list), and anything that is not JSON data. Every tooltip is drawn
-as rich text, never as HTML. The renderer and ECharts are loaded on first
-use.
+key, every string starting `image://` or `emptyImage://` or holding `url(`
+(any case; null inside a list), and anything that is not JSON data. A string
+`fontFamily`, `fontStyle`, `fontWeight` or `font` is kept only as plain
+words, and a string `fontSize` only as a number or a pixel size. Every
+tooltip is drawn as rich text, never as HTML. The renderer and ECharts are
+loaded on first use.
 
 ### Rendered text (`sanitizeHTML`)
 
@@ -1548,8 +1554,9 @@ use.
 exported from the barrel) are the one sanitizer for any text an app shows
 as HTML. Pass the app's DOMPurify instance. The rules:
 - DOMPurify's `html` profile;
-- no `style`, `form`, `input`, `button`, `select`, `textarea` or `option`
-  element; no `style`, `id`, `srcset` or `background` attribute;
+- no `style`, `form`, `input`, `button`, `select`, `textarea`, `option` or
+  `dialog` element; no `style`, `id`, `srcset`, `background`, `open` or
+  `popover` attribute;
 - a `class` attribute keeps only the classes a renderer adds itself
   (`language-*`, `hljs`, `hljs-*`, `cm-lp-*`) and goes when none is left,
   so a text cannot use the app's style sheet (`fixed`, `inset-0`, `z-50`)

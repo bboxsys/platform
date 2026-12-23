@@ -1,9 +1,11 @@
-# Nodes: a second installation joined by a status-only leaf link
+# Nodes: a second installation joined by a leaf link
 
 Contract for platform v0.35.0 (K6 of Brian's knowledge plan). A node is a
 whole installation of its own (its own operator, admin, controller and
 products) on another host. It joins a hub, another installation, with one
-NATS leaf link that carries the node's status to the hub and nothing else.
+NATS leaf link that carries the node's status and the events it shares to
+the hub, the hub's calls to the node and their answers (section 7), and
+nothing else.
 The hub lists its nodes and their last status; it is not the node's trust
 anchor and cannot sign anything the node accepts.
 
@@ -77,11 +79,10 @@ what the node sends, as soon as the hub announces a wildcard interest that
 overlaps them (`client.go`, `loadMsgDenyFilterIfNeeded`, `checkDenySub`).
 A hub always announces one (`$JS.API.>` with JetStream, `node.*.status`
 for the admin), so a deny of `>` stops the status too.
-`TestLeafDenySilencesTheLink` pins it. A node imports nothing because the
-hub's leaf user may subscribe to nothing (section 3), which the hub
-enforces and the node applies from the hub's INFO, and because the bound
-account holds the publisher alone: nothing on the node subscribes to what
-the hub could send.
+`TestLeafDenySilencesTheLink` pins it. A node imports nothing but its own
+calls because the hub's leaf user may subscribe to `$LDS.>` and
+`node.{name}.call.>` alone (section 3), which the hub enforces and the
+node applies from the hub's INFO.
 
 Tests (`controller/leaf_test.go`): two embedded servers in operator mode
 under two operators, JetStream on both, each with an account resolver of
@@ -194,8 +195,7 @@ with the `nodes` account, for one year (`NodeJWTLifetime`), with:
   nothing else. On the hub a leaf user's subscribe permissions are what
   the hub may send to the node. An empty allow list would mean
   everything, and any subscribe deny (even `Deny [">"]`) silences the
-  link, so "nothing" is written as the leaf protocol's loop-detection
-  subject alone;
+  link, so everything else is kept out by the allow list alone;
 - allowed connection types `LEAFNODE` and `LEAFNODE_WS`: the credential
   opens a leaf link and nothing else.
 

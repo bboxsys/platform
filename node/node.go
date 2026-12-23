@@ -184,10 +184,10 @@ func Load(path string) (*Config, error) {
 // passthrough route needs; the URL's host is the name the hub's
 // certificate is checked against.
 //
-// It imports nothing by permission rather than by DenyImports: the leaf
-// user the hub issues may subscribe to nothing, and the bound account holds
-// the publisher alone, so nothing on the hub has a subscriber to reach on
-// the node. DenyImports [">"] would also stop the status (nats-server
+// It limits what it imports by permission rather than by DenyImports: the
+// leaf user the hub issues may subscribe to $LDS.> and the node's own calls
+// (node.{name}.call.>) alone, so nothing else on the hub reaches the node.
+// DenyImports [">"] would also stop the status (nats-server
 // applies import denies to what the node sends once the hub announces an
 // overlapping wildcard; controller.TestLeafDenySilencesTheLink).
 func Remote(c *Config, localAccount string) controller.LeafRemote {

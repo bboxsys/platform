@@ -200,8 +200,9 @@ admin_service, proxy_service, messenger_service, blackbox_service,
 media_service, queue_service, controller_service, host_service,
 comms_service, model_gateway, proxy, and agent_nats, agent_websocket,
 agent_https (the ways an agent outside the cluster reaches the control
-plane; section 3, Agents). The SPA bootstraps from the unauthenticated
-`/serviceendpoints/` route.
+plane; section 3, Agents), and node_leaf, node_leaf_websocket (the URLs a
+node dials for its leaf link; docs/NODES.md). The SPA bootstraps from the
+unauthenticated `/serviceendpoints/` route.
 
 **Tenant lifecycle over NATS** (`admin/client/messages.go`):
 `SubjectTenantCreated/Updated/Deleted` = `tenant.notify.created|updated|deleted`
@@ -260,7 +261,7 @@ all-in-one binary; owner handles renewal), `HTTPHost` + `HTTPPort` (below), `Mes
 `MessengerServerURL/ServerName/JWT/Seed/AccountID/InboxPrefix`, `TrustedAccounts`,
 `BasicAuth`, and the untyped `Metadata map[string]interface{}` extension
 point. CORS allows headers `X-Requested-With, content-type, authorization,
-X-Blackbox-AccountID, X-Filename, X-Last-Modified`, and exposes
+X-Blackbox-AccountID, X-Filename, X-Last-Modified, X-Subpath`, and exposes
 `Retry-After` (`Access-Control-Expose-Headers`), so a console on another
 origin reads the wait of a 429 or a locked 403.
 
@@ -527,11 +528,13 @@ invitation lookup and redeem
 (`POST /api/v1/invitations/lookup` and `/redeem`, token in the body; the
 deprecated `GET /{invitation}` and `POST /{invitation}/accept`); Basic --
 `GET /api/v1/login`; Bearer -- roles, apitokens, accounts/me/apitokens
-reads, users/me/*, `POST users/me/credentials` (users on record only);
+reads, users/me/* reads; BearerSession -- users/me/* writes, `POST
+users/me/credentials` among them (users on record only);
 RequireAdmin -- account-local user/invitation/activity management,
-accounts/me/apitokens writes, `POST services/{id}/credentials`;
-RequireSuperAdmin -- accounts, services, agents, identity-names,
-serviceendpoints, pki, proxy, logs, metrics.
+accounts/me/apitokens writes, `GET services`, `GET agents`, `POST
+services/{id}/credentials`;
+RequireSuperAdmin -- accounts, the other services and agents routes,
+identity-names, serviceendpoints, pki, proxy, logs, metrics.
 
 Identity answers are views (`OperatorView`, `IdentityView`, `UserView`,
 `ServiceView`, `AgentView` in `admin/server.go`): no seed and no stored
@@ -881,8 +884,9 @@ NewIssuer(t, authMethods...)` is a TLS fake provider for tests.
 
 `admin/email`: `Sender` interface (`SendInvitation`), `NewSMTPSender`
 (STARTTLS submission; Google Workspace app password in production),
-`NewNoopSender` (logs the token). SMTP is chosen only when host, username,
-password, from, AND invite_accept_url are all set.
+`NewNoopSender` (logs the invitation's id and address, never its token).
+SMTP is chosen only when host, username, password, from, AND
+invite_accept_url are all set.
 
 ### Agents: pairing, sign-in and secrets (managed_agents.go, pairing.go, secrets_vault.go)
 
@@ -948,8 +952,9 @@ not have, stay 204: what was asked holds.
 **Agent sessions.** Pairing, sign-in and renewal issue an expiring JWT
 (`KubernetesJWTLifetime` 60 min, `HostJWTLifetime` 24 h) from the agent's
 roles and permissions (`UserBase.IssueToken`); a restricted agent's allow
-lists gain `secrets.rotated.>`, `_INBOX.>` and its own
-`agents.config.{publicKey}` (subscribe), and
+lists gain `secrets.rotated.>`, its own inbox `_INBOX.{publicKey}.>` and
+its own `agents.config.{publicKey}` (subscribe; any other subject under
+`_INBOX` is left out), and
 `user.AgentSessionPublishSubjects` (the baseline plus
 `api.admin_service.GET.agents`, `api.admin_service.POST.agents` and
 `api.admin_service.GET.secrets`) and the agent's own log and usage
@@ -1174,8 +1179,8 @@ controller.NewController(controller.ControllerConfig{
 
 The server runs with `NoSigs`: it leaves SIGINT and SIGTERM to the hosting
 process, which must call `Close` in its own shutdown order. `cmd/admin`
-closes the collectors, the queue server, the admin server and then the
-controller.
+closes the collectors, the gateway, the queue server, the service
+sessions, the admin server and then the controller.
 
 The server's own lines go through the controller's logger (component
 `nats-server`): notices at info, warnings at warn, errors and fatals at
@@ -1250,8 +1255,9 @@ second, so a node starts with its hub down. `ValidateLeafRemotes` runs the
 same checks as `NewController` without starting anything; errors name the
 field, never a value. A remote's `DenyImports` also drops what the node
 sends once the hub announces an overlapping wildcard (nats-server
-v2.15.1), so a status-only link restricts the hub's leaf user instead:
-publish `node.{name}.status`, subscribe allow `$LDS.>`.
+v2.15.1), so the link restricts the hub's leaf user instead: publish
+`node.{name}.status`, `node.{name}.event.>` and `node.{name}.reply.>`,
+subscribe allow `$LDS.>` and `node.{name}.call.>`.
 `controller/leaf_test.go` runs two servers under two operators.
 
 OperatorJWT/SystemAccountID come from config or, in the all-in-one
@@ -1283,7 +1289,8 @@ tenant-scoped service publishing inside its own account. On top of that,
 controller loggers and starts a periodic metrics publisher for `admin.db`,
 `logs.db`, and `metrics.db`. Without both the stores open but stay empty.
 `GET /api/v1/logs` and `/logs/count` (super admin) filter by `service`,
-`host`, `level` (lowercase), `account` (the account the entry arrived in),
+`host`, `level` (lowercase; that level and every one above it, so `warn`
+is also `error` and `fatal`), `account` (the account the entry arrived in),
 `search` (substring on the message), and a
 time window: `since` and `until` take RFC 3339, Unix seconds or
 milliseconds, or a duration such as `15m` meaning that long before now.
@@ -2413,9 +2420,9 @@ what it opens. Go constants in `ai/credential.go`, browser mirror in
 | Field | `ai_model` | `ai_embedding` | `ai_rerank` | `mcp_server` |
 |---|---|---|---|---|
 | `metadata.resource_type` | `ai_model` | `ai_embedding` | `ai_rerank` | `mcp_server` |
-| `metadata.endpoint` | base URL, empty for the public API | base URL, empty for the provider default | base URL of `/rerank` (required) | server URL (required) |
-| tag `ai_provider` | `anthropic` (default) | `voyage`, `openai_compat`, `ollama` | `openai_compat` or empty | |
-| tag `ai_model` | default `claude-opus-5-5` | default `voyage-3` / `nomic-embed-text` | required | |
+| `metadata.endpoint` | base URL; empty for the public API (`anthropic`) or `http://localhost:11434` (`ollama`), required for `openai_compat` | base URL, empty for the provider default | base URL of `/rerank` (required) | server URL (required) |
+| tag `ai_provider` | `anthropic` (default), `openai_compat`, `ollama` | `voyage`, `openai_compat`, `ollama` | `openai_compat` or empty | |
+| tag `ai_model` | default `claude-opus-5-5` for `anthropic`, none for the others | default `voyage-3` / `nomic-embed-text` | required | |
 | tag `ai_effort` | `low` ... `max` (unless `ai.effort` is set) | | | |
 | tag `ai_max_output` | output token cap | | | |
 | tag `mcp_trust_read_only` | | | | `"true"` trusts the server's `readOnlyHint` |
@@ -2423,9 +2430,9 @@ what it opens. Go constants in `ai/credential.go`, browser mirror in
 
 `admin.NewAICredentialResolver(store)` implements the resolver: the
 user's tokens before the account's, by name, `name ""` for the first, the
-bearer through `APITokenResolver` (static or OIDC). Only `anthropic` is a
-chat model provider; `openai_compat` is for embeddings only (an
-OpenAI-compatible chat provider is not implemented yet).
+bearer through `APITokenResolver` (static or OIDC). The chat model
+providers are `anthropic` (`ai/anthropic`), `openai_compat` and `ollama`
+(both `ai/openai`); an `ai/instance` registers all three by default.
 
 **One way to host.** Every assistant (the admin's, a product's, a host
 agent's) is an `ai/instance`. It owns its store (`{Dir}/ai.db`: sessions,
@@ -2608,8 +2615,10 @@ content-block JSON and is never edited after it is appended: current
 models bind reasoning blocks to the conversation that produced them.
 Context pressure is handled by the provider's server-side compaction
 (on unless `anthropic.Options.DisableCompaction`), not by trimming
-history. A session is bound to its provider and model; anything that
-would rewrite history is a new session. Unanswered tool calls are
+history. A session with messages is bound to its provider kind: `PATCH
+/sessions/{id}` with `credential` switches its credential and model within
+that kind, and anything that would rewrite history is a new session.
+Unanswered tool calls are
 answered, never removed: a turn that stopped with calls for a reason other
 than `tool_use` gets `not run: ...` error results appended, and the
 service runs `RepairDanglingToolCalls` on every session it loads. The
@@ -2918,9 +2927,10 @@ heuristic.
   Non-hosting services import `admin/client`.
 - `messenger.Connect` and `controller.NewController` Fatal (exit) on
   failure; `supervisor.Get` Fatals on unknown name.
-- `clientip.Middleware` has a known bug (discards the context-carrying
-  request); `logger.LogRequest` calls `clientip.FromRequest(r)` directly,
-  which works. Do not rely on `clientip.FromContext`.
+- `clientip.Middleware`, which every `server.Server` runs, passes the
+  request on with the client address in its context
+  (`clientip.FromContext`); `logger.LogRequest` calls
+  `clientip.FromRequest(r)` directly.
 - The client address is `clientip.FromRequest`: the peer, or, from a peer
   in `clientip.SetTrustedProxies`, the right-most untrusted
   X-Forwarded-For entry. Nothing believes the header by default.
@@ -2930,10 +2940,12 @@ heuristic.
   (a new SDK, say), run `go work vendor`. The workspace vendor tree is
   gitignored, so nobody else's refresh brings it in, and the build fails
   with "inconsistent vendoring" until you do.
-- An AI session is bound to the provider and model that created it. A
-  credential that now resolves to another provider makes `SendMessage`
-  answer 409; switching models or providers means a new session, never an
-  edit of the stored history.
+- An AI session with messages is bound to the provider kind that created
+  it. `PATCH /sessions/{id}` with `credential` switches the credential and
+  model within that kind and answers 409 for another; a session with no
+  messages takes the new kind. A credential that now resolves to another
+  provider makes `SendMessage` answer 409. Another kind means a new
+  session, never an edit of the stored history.
 
 ---
 
@@ -3031,7 +3043,7 @@ body; `TestOpenAPIMatchesRoutes` holds it to the router).
 | `POST /v1/rerank` | granted | `model`, `query`, `documents` (at most 1000), `top_n`. Answer `{model: <upstream model>, results: [{index, relevance_score}], usage}`, best first; documents an upstream echoes are dropped |
 | `GET /v1/models` | granted | `{object: "list", data: [{id: alias, object: "model", owned_by: "gateway", type, model, dimensions}]}`; clients key stored vectors by `model` and `dimensions`. `limit` is accepted and ignored (Claude Code's model discovery sends `limit=1000` and keeps ids containing `claude`) |
 | `POST /v1/chat/completions` | granted | OpenAI shape, whole or streamed; model set to the alias's, the alias's `provider` policy and `usage: {include: true}` added on OpenRouter-style upstreams, `stream_options.include_usage` forced on a stream; a caller's `provider` is a 400 |
-| `POST /v1/messages` | granted | Anthropic Messages, passed through: the body byte for byte but for `model` when the alias names another; `anthropic-version` (default `2023-06-01`) and `anthropic-beta` forwarded unfiltered; `?beta=true` passed on; a stream relayed event by event with a flush per event, pings included. The caller's `Authorization`/`x-api-key` never goes upstream; on bedrock and vertex no header goes upstream: the `anthropic-beta` values go into the body's `anthropic_beta` |
+| `POST /v1/messages` | granted | Anthropic Messages, passed through: the body byte for byte but for `model` when the alias names another; `anthropic-version` (default `2023-06-01`) and `anthropic-beta` forwarded unfiltered; `?beta=true` passed on; a stream relayed event by event with a flush per event, pings included. The caller's `Authorization`/`x-api-key` never goes upstream; on bedrock and vertex no header goes upstream but the betas to vertex: the `anthropic-beta` values go into the body's `anthropic_beta`, and to vertex as the `anthropic-beta` header too |
 | `POST /v1/messages/count_tokens` | granted | passed through like messages; logged, no usage record, no budget |
 | the same under `/api/v1/` | granted | for callers over NATS: `natsapi` bridges `/api/` paths only, and a stream arrives whole there |
 | `GET /api/v1/gateway/upstreams` | administrators | name, kind, base URL, credential name, `key_present`, `key_problem`, last failure kind and times and last success time (`last_error`, `last_error_at`, `last_ok_at`; kept in the store, below), and `balance` `{source: openrouter|estimate, limit_usd, remaining_usd, used_usd, period, checked_at, error}` when one can be known (the estimate is `monthly_limit_usd` less the upstream's month counter); `unpriced_aliases` (the upstream's unpriced aliases, for every kind); never the key |
@@ -3390,7 +3402,8 @@ What each alias type reaches (the alias's `model` is the cloud's model id):
 
 The body edits keep every other value byte for byte (`cloudBody`), and a
 caller's `anthropic_version` is replaced. No request header of the caller
-goes to a cloud: no `anthropic-version`, and no `?beta=true`. The values
+goes to a cloud but the betas to Vertex (its `anthropic-beta` header holds
+the body's final list): no `anthropic-version`, and no `?beta=true`. The values
 of the `anthropic-beta` headers, split at commas and trimmed, with empty
 values and repeats dropped, go into the body's `anthropic_beta` after the
 values the body already carries. A body `anthropic_beta` that is not an

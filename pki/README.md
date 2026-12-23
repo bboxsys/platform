@@ -1,8 +1,8 @@
 Getting Started Tasks:
 [x] Generate private key.
 [x] Generate self-signed certificate for bootstrap. 
-[ ] Generate root certificate. 
-[ ] Generate intermediate certificate. 
+[x] Generate root certificate. 
+[x] Generate intermediate certificate. 
 [ ] Storage mechanism based on interface{}. Pluggable set of storage backends.
 [ ] Take the root ca offline and securely store keys.
 

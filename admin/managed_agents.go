@@ -45,10 +45,11 @@ type ManagedAgent struct {
 	// and replaced by every apply. Empty or null is no section. The agent
 	// reads it at GET /api/v1/agents/me/config.
 	Config json.RawMessage `json:"config,omitempty"`
-	// Permissions restricts the NATS subjects the agent may use; nil is
-	// unrestricted in its account. Every JWT issued to the agent carries
-	// them with the session's subjects added (user.AgentSessionPermissionsFor);
-	// a change takes effect at the agent's next renewal.
+	// Permissions restricts the NATS subjects the agent may use; nil gets
+	// the default allow lists. Every JWT issued to the agent carries them
+	// with the session's subjects added (user.AgentSessionPermissionsFor).
+	// A change takes effect at the agent's next renewal, which an agent
+	// connected over NATS makes at once, on the config notice.
 	Permissions *user.NATSPermissions `json:"permissions,omitempty"`
 }
 

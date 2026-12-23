@@ -146,7 +146,8 @@ wiring a new service or changing any exported surface.
   turns the hub on with `AdminServer.EnableNodes()` when its controller
   has a leaf port; the `nodes` account never gets JetStream. A node's user
   JWT is derived in `nodeUserClaims` alone: publish `node.{name}.status`,
-  subscribe allow `$LDS.>` (an empty allow is everything, any subscribe
+  `node.{name}.event.>` and `node.{name}.reply.>`, subscribe allow `$LDS.>`
+  and `node.{name}.call.>` (an empty allow is everything, any subscribe
   deny silences the link), leaf connections only. A node pairing token,
   a node's seed or JWT and a status body never reach a log or an error.
   No route answers an account's seed (`AccountView`).

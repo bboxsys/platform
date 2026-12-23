@@ -128,10 +128,11 @@ func ParseNodeToken(token string) (adminURL, accountID, secret string, err error
 	return p.U, p.A, p.S, nil
 }
 
-// nodeLeafSubscribe is the one subscribe permission of a node's user: the
-// leaf protocol's loop detection subject. On the hub a leaf user's
-// subscribe permissions are what the hub may send to the node; nothing
-// else goes there.
+// nodeLeafSubscribe is the subscribe permission every node's user has: the
+// leaf protocol's loop detection subject. nodeUserClaims adds the node's
+// own calls (node.{name}.call.>). On the hub a leaf user's subscribe
+// permissions are what the hub may send to the node; nothing else goes
+// there.
 var nodeLeafSubscribe = []string{"$LDS.>"}
 
 // nodeTotalKey is what a key of node.Status.Totals must match.

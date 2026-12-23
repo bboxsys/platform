@@ -24,7 +24,8 @@ import (
 
 const (
 	// SubjectPrefix is the base of every AI usage subject. Agents and
-	// services may publish under it by default (user.BaselinePublishSubjects).
+	// services may publish the ones that end in their own public key by
+	// default (user.OwnPublishSubjects).
 	SubjectPrefix = "sys.ai"
 	// SubjectWildcard matches every usage and heartbeat subject.
 	SubjectWildcard = "sys.ai.>"

@@ -533,8 +533,8 @@ func NewAdminServer(options *server.ServerOptions) (*AdminServer, error) {
 	}
 
 	// Initialize email sender. Uses SMTP submission when configured;
-	// otherwise NoopSender logs the invitation token so dev environments
-	// work without any provider configured.
+	// otherwise NoopSender logs the invitation's id and address, never its
+	// token, so dev environments work without any provider configured.
 	inviteAcceptURL, _ := options.GetMetadata("invite_accept_url").(string)
 	appDisplayName, _ := options.GetMetadata("app_display_name").(string)
 	adminServer.inviteAcceptURL = inviteAcceptURL
@@ -4351,7 +4351,7 @@ func (adminServer *AdminServer) CreateInvitation(w http.ResponseWriter, r *http.
 		inviterEmail = u.Email
 	}
 
-	// Send the invitation email asynchronously so an SES hiccup doesn't
+	// Send the invitation email asynchronously so an SMTP hiccup doesn't
 	// fail the API call. The invitation is already persisted; the inviter
 	// can fall back to copying the link from the UI.
 	go func(inv *user.Invitation, inviterEmail string) {

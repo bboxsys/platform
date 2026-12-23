@@ -1,11 +1,12 @@
-# Upgrading to platform v0.41.0
+# Upgrading the platform
 
-This guide is for a product built on platform v0.40.0 that moves to
-platform v0.41.0, `github.com/bboxsys/store` v0.7.0 and `@bboxsys/ui`
-0.41.0: read [v0.41.0](#v0410). One built on v0.39.0 reads
-[v0.40.0](#v0400) first. One built on v0.22.x, with store v0.3.0 and
-`@bboxsys/ui` 0.22, reads [Before you start](#before-you-start) and
-[v0.39.0](#v0390) first, then v0.40.0 and v0.41.0.
+This guide is for a product built on platform v0.22.x or later that moves
+to a newer release, up to v0.55.0. Read the section of every release after
+the one the product is built on, the oldest first. One built on v0.22.x,
+with store v0.3.0 and `@bboxsys/ui` 0.22, reads
+[Before you start](#before-you-start) and [v0.39.0](#v0390) first, then
+v0.40.0, v0.41.0 and the later ones. The releases from v0.42.0 to v0.50.0
+have no section.
 
 Raise the store first, then the platform, then the kit. You can go from
 v0.22.x to v0.41.0 in one step: the releases between them need not be
@@ -18,6 +19,8 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.55.0](#v0550)
+- [v0.54.1](#v0541)
 - [v0.54.0](#v0540)
 - [v0.53.0](#v0530)
 - [v0.52.0](#v0520)

@@ -1,8 +1,9 @@
 // Package email provides outbound email delivery for the admin service.
 //
 // The Sender interface lets the admin server stay decoupled from the
-// underlying provider. SESSender talks to Amazon SES; NoopSender is
-// used in development environments where SES is not configured.
+// underlying provider. SMTPSender delivers through SMTP submission;
+// NoopSender is used in development environments where SMTP is not
+// configured.
 package email
 
 import (

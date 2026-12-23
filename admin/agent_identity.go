@@ -161,8 +161,8 @@ func (s *Store) freeAgentKey(accountID, want string) string {
 	return "agent-" + randomHex(8)
 }
 
-// agentSeen is the last time an agent paired, signed in, renewed or read
-// a secret.
+// agentSeen is the last time an agent paired, signed in, renewed, read its
+// section or read a secret.
 type agentSeen struct {
 	At time.Time `json:"at"`
 }
