@@ -86,6 +86,18 @@ export { default as ApiTokenAuthFields } from './components/ApiTokenAuthFields.v
 // The API keys of the signed-in user, of a service or of an account: listed,
 // made (the secret shown once) and revoked.
 export { default as ApiKeysCard } from './components/ApiKeysCard.vue'
+// The release a console runs, and the way out for a tab left open across
+// an upgrade: VersionLabel for the sidebar, recoverFromStaleBuild for the
+// router.
+export { default as VersionLabel } from './components/VersionLabel.vue'
+export {
+  runningVersion, sameRelease, versionDetail, versionWatch, useRunningVersion, VERSION_PATH, VERSION_CHECK_MS,
+  type RunningVersion,
+} from './lib/buildVersion'
+export {
+  recoverFromStaleBuild, onRouterError, isFailedPageLoad, RELOAD_AGAIN_AFTER_MS,
+  type ErrorRouter, type StaleBuildDeps,
+} from './lib/staleBuild'
 export { default as ThemeToggle } from './components/ThemeToggle.vue'
 // The AI assistant: a conversation with one assistant (page or panel
 // layout), the drawer that hosts it beside an app's views with a picker

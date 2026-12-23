@@ -239,6 +239,7 @@ func (s *Server) Serve()                       // blocking; starts LE auto-renew
 func (s *Server) Stop()
 func (s *Server) ServeOpenAPI(spec []byte)     // GET /api/v1/openapi.json, unauthenticated
 func SPAHandler(fsys fs.FS) http.Handler
+func VersionHandler(b Build) http.Handler      // GET VersionPath (/api/v1/version), unauthenticated
 ```
 
 A service whose routes are described by `apicontract` serves the
@@ -356,6 +357,27 @@ under `/api/` that no route took get 404 `{"error":"not found"}`, for every
 method, never index.html; everything else falls
 back to index.html for client-side routing. Every SPA serves through this -- pair it with a build that emits
 `.br`/`.gz`.
+
+`VersionHandler(Build{Version, Commit, Built})` answers the release the
+process runs, as JSON, without a sign-in and never cached. A product mounts
+it beside `SPAHandler`, on the server its console is loaded from:
+
+```go
+mux.Handle("GET "+server.VersionPath, server.VersionHandler(server.Build{
+    Version: Version, Commit: GitCommit, Built: BuildDate,
+}))
+adminServer.SetBuild(server.Build{Version: Version, Commit: GitCommit, Built: BuildDate})
+```
+
+`AdminServer.SetBuild` gives the admin console the same answer at the
+admin's own `GET /api/v1/version` (404 until a host calls it). A console is
+part of the binary it is served from, so the answer a page reads when it
+loads is the version of the console in that tab, and a later answer that
+names another release means the tab was left open across an upgrade. The
+kit's `VersionLabel` shows the version and offers the reload, and its
+`recoverFromStaleBuild(router)` reloads a tab whose page files the upgrade
+replaced (UI kit guide, "Version and upgrades"). Nothing in a `Build` is a
+secret; put nothing in it that is.
 
 Serving an OpenAPI spec: embed the JSON and call
 `srv.ServeOpenAPI(openapiSpec)`. Every service should expose one; the shared

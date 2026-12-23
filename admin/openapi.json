@@ -14105,6 +14105,50 @@
           }
         }
       }
+    },
+    "/api/v1/version": {
+      "get": {
+        "operationId": "getVersion",
+        "x-ai-read-only": false,
+        "tags": [
+          "Auth"
+        ],
+        "summary": "The release this server runs",
+        "description": "Unauthenticated, and never cached: the version, the commit and the build time of the process, as its host gave them (SetBuild). The console shows the version, and compares it with the one it read when the page was loaded to tell a tab left open across an upgrade that a newer console is there. 404 when the host gave none.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The running release",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "version": {
+                      "type": "string",
+                      "description": "The release tag, vX.Y.Z; a build outside a release says so in its own words."
+                    },
+                    "commit": {
+                      "type": "string",
+                      "description": "The commit the binary was built from."
+                    },
+                    "built": {
+                      "type": "string",
+                      "description": "When it was built."
+                    }
+                  },
+                  "required": [
+                    "version"
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The host gave no version."
+          }
+        }
+      }
     }
   }
 }

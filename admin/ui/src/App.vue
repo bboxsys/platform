@@ -18,7 +18,7 @@ import {
 } from '@/components/ui/sidebar'
 import { useSessionStore } from '@/stores/session'
 import { useBrandingStore } from '@/stores/branding'
-import { AppNoticeBand, errorMessage, focusPageScroll, outstanding, ThemeToggle, TimeRangePicker, useTimeRange } from '@bboxsys/ui'
+import { AppNoticeBand, errorMessage, focusPageScroll, outstanding, ThemeToggle, TimeRangePicker, useTimeRange, VersionLabel } from '@bboxsys/ui'
 import { toast } from 'vue-sonner'
 
 const route = useRoute()
@@ -195,6 +195,8 @@ async function signOutEverywhere() {
         </SidebarGroup>
       </SidebarContent>
       <SidebarFooter>
+        <!-- The product's release, as its host told the admin server. -->
+        <div class="px-2 group-data-[collapsible=icon]:hidden"><VersionLabel /></div>
         <DropdownMenu>
           <DropdownMenuTrigger as-child>
             <SidebarMenuButton size="lg" class="data-[state=open]:bg-sidebar-accent">

@@ -166,6 +166,7 @@
     "DELETE /api/v1/users/{userID}": "RequireAdmin",
     "POST /api/v1/users/{userID}/revoke-sessions": "RequireAdmin",
     "POST /api/v1/users/{userID}/token": "BasicOrBearer",
+    "GET /api/v1/version": "open",
     "POST /mcp": "BearerViewer",
     "GET /serviceendpoints/": "open"
   },

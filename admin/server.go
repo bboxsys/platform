@@ -49,6 +49,8 @@ type AdminServer struct {
 	// accountHooks are the host's callbacks for accounts made and deleted
 	// while it runs (OnAccountCreated, OnAccountDeleted).
 	accountHooks accountHooks
+	// build is the release of the process, when the host said it (SetBuild).
+	build atomic.Pointer[server.Build]
 	// accountClaimsMu orders the read, change and signing of an account's
 	// JWT by revokeIdentity.
 	accountClaimsMu sync.Mutex
@@ -939,6 +941,7 @@ func (adminServer *AdminServer) AddHandlers() {
 	adminServer.Router.HandleFunc("/api/v1/oidc/{slug}/callback", adminServer.OIDCCallback).Methods("GET")
 	// Public secret-free config for a tenant's login UI:
 	adminServer.Router.HandleFunc("/api/v1/oidc/config", adminServer.GetOIDCPublicConfig).Methods("GET")
+	adminServer.Router.HandleFunc(server.VersionPath, adminServer.GetVersion).Methods("GET")
 	// Admin CRUD (account-scoped; super admin may target another account):
 	adminServer.Router.HandleFunc("/api/v1/oidc/connection", adminServer.auth.RequireAdmin(adminAccountID, adminServer.GetOIDCConnection)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/oidc/connection", adminServer.auth.RequireAdmin(adminAccountID, adminServer.PutOIDCConnection)).Methods("PUT")

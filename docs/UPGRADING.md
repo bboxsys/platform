@@ -30,6 +30,35 @@ Contents:
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
 
+## v0.55.0
+
+A console shows the release it runs, and a tab left open across an upgrade
+finds its way to the new console. Nothing breaks without the steps below;
+a product that takes none shows no version and keeps the dead clicks.
+
+What a product should look at:
+
+- Its UI server: mount `server.VersionHandler` for `GET server.VersionPath`
+  (`/api/v1/version`) beside `SPAHandler`, with the version, commit and
+  build time its build stamps into the binary, and call
+  `adminServer.SetBuild` with the same `server.Build` so the embedded admin
+  console shows it too. The route is unauthenticated and never cached.
+- Its console: `<VersionLabel />` in the sidebar's footer, and
+  `recoverFromStaleBuild(router)` once where the router is made (UI kit
+  guide, "Version and upgrades"). In development, pass `/api/v1/version`
+  through the Vite proxy.
+- A product that merges the admin's API document with its own (a console
+  fragment that documents the UI server): `/api/v1/version` is now in the
+  admin's document, so the path is shared by both.
+- A product that sorts the admin's routes (an approval list, a deny list):
+  `GET /api/v1/version` is a public read, marked `x-ai-read-only: false`
+  like the other unauthenticated routes.
+
+```sh
+go get github.com/bboxsys/platform@v0.55.0
+npm install @bboxsys/ui@0.55.0
+```
+
 ## v0.54.1
 
 Two changes in the kit; nothing to do in Go. `refreshUser()` applies the

@@ -23,6 +23,7 @@ built on the platform.
 - [Admin API types (types/admin)](#admin-api-types)
 - [API token authentication (lib/apitokenAuth, ApiTokenAuthFields)](#api-token-authentication)
 - [API keys (ApiKeysCard, lib/apiKeysApi, lib/apiKeys)](#api-keys)
+- [Version and upgrades (VersionLabel, lib/buildVersion, lib/staleBuild)](#version-and-upgrades)
 - [AI credentials (lib/aiCredential)](#ai-credentials)
 - [HTTP client (lib/http)](#http-client)
 - [useAsync and errorMessage](#useasync)
@@ -746,6 +747,56 @@ are no expiry), each the problem or null; `emptyAPIKeyForm` and
 (`never`, `active`, `soon` within `API_KEY_SOON_DAYS`, 14, or `expired`,
 with a tone, a label and the day) and `apiKeyAccess(key)`. The wire types
 are `APIKeyView`, `APIKeyInput`, `APIKeyCreated` and `APIKeyDeleted`.
+
+## Version and upgrades
+
+A console is embedded in its product's binary, and loads each page's code
+on the first visit. Two things follow after an upgrade, for a tab that was
+left open: it still runs the old console, and the files of pages it has
+not visited yet are gone from the server, so a click on one of them does
+nothing. The kit has one piece for each.
+
+**`VersionLabel`** shows the release the tab was loaded from, with its
+commit and build time as the tooltip. It reads `GET /api/v1/version` of the
+page's own origin (platform `server.VersionHandler`; the admin server
+answers it once its host called `SetBuild`) at mount, when the page comes
+back into view and every five minutes. The first answer is the tab's own
+version; a later one that names another release turns the label into a
+button, "Reload for vX.Y.Z" with a dot, which reloads the page. It renders
+nothing until the server has answered and nothing against a server without
+the route. Nothing reloads by itself for a version alone.
+
+```vue
+<!-- in the sidebar's footer, hidden when the sidebar is icons only -->
+<div class="px-2 group-data-[collapsible=icon]:hidden"><VersionLabel /></div>
+```
+
+| Prop | Type | Default |
+|---|---|---|
+| `base` | string | `''` -- the server to ask; the page's own origin |
+
+In development the console's Vite server must pass the route on: add
+`'/api/v1/version'` to `devProxy` unless `/api` is proxied whole.
+
+**`recoverFromStaleBuild(router)`** is called once where the console makes
+its router. When a navigation fails because a page file could not be
+loaded (the words of Chrome, Firefox and Safari, and Vite's own preload
+error), it loads the address that was asked for from the server, which
+answers the console it embeds now. It does so at most once a minute per
+address (`RELOAD_AGAIN_AFTER_MS`), so a file missing from the new build
+too, or a server that is down, is not a loop, and never when session
+storage cannot remember that it did. An error of the page's own code is
+left alone.
+
+```ts
+export const router = createRouter({ history: createWebHistory(), routes })
+recoverFromStaleBuild(router)
+```
+
+The pure parts are exported for a console that wants its own wiring:
+`runningVersion(base)`, `versionWatch(read)`, `useRunningVersion(base)`,
+`sameRelease`, `versionDetail`, `VERSION_PATH`, `VERSION_CHECK_MS`;
+`onRouterError(err, fullPath, deps)`, `isFailedPageLoad(err)`.
 
 ## AI credentials
 

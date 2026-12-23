@@ -173,6 +173,12 @@ wiring a new service or changing any exported surface.
   fallback (ChunkLoadError guard). `/api` and every path under it is
   never the console's page: an unmatched one answers 404 as JSON, for
   every method. Do not weaken these properties.
+- `server.VersionHandler` (`GET /api/v1/version`, also on the admin after
+  `SetBuild`) answers the release of the process, unauthenticated and
+  never cached. The kit's `VersionLabel` and `recoverFromStaleBuild` rest
+  on it and on the 404 for a missing asset: a tab left open across an
+  upgrade is told of the new console, and loads it when a page file is
+  gone. Put nothing secret in a `Build`.
 - `ServerOptions.CertificateFile` + `PrivateKeyFile` serve TLS from files
   through `pki.FilePair`, which polls file content (a Kubernetes Secret
   volume swaps a symlink, so do not watch inodes) and replaces the pair

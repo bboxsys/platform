@@ -2,6 +2,7 @@ import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
 import { refusal, type Need } from '@/lib/access'
 import { useBrandingStore } from '@/stores/branding'
+import { recoverFromStaleBuild } from '@bboxsys/ui'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -65,6 +66,10 @@ export const router = createRouter({
   history: createWebHistory(),
   routes,
 })
+
+// A page file gone since an upgrade: load the address from the server,
+// which answers the console it embeds now.
+recoverFromStaleBuild(router)
 
 // home is the first page the caller may open: a refused address and '/' end
 // there. An account's pages are its administrators'.
