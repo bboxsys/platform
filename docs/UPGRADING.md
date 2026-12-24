@@ -1,7 +1,7 @@
 # Upgrading the platform
 
 This guide is for a product built on platform v0.22.x or later that moves
-to a newer release, up to v0.55.0. Read the section of every release after
+to a newer release, up to v0.55.1. Read the section of every release after
 the one the product is built on, the oldest first. One built on v0.22.x,
 with store v0.3.0 and `@bboxsys/ui` 0.22, reads
 [Before you start](#before-you-start) and [v0.39.0](#v0390) first, then
@@ -19,6 +19,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.55.1](#v0551)
 - [v0.55.0](#v0550)
 - [v0.54.1](#v0541)
 - [v0.54.0](#v0540)
@@ -32,6 +33,36 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.55.1
+
+The store is v0.7.3, and nothing in the platform's own API changes. Two
+things in the store do, for a product that calls it directly:
+
+- A time range in a `store.Query` is read from the two segments after the
+  prefix in an account-scoped key too, and the streams and the counts
+  honor it. Before, `ListScopedWithQuery` with a start matched nothing,
+  and `GetStream`, `GetCount` and their scoped forms ignored the range. A
+  product that passed a range to a stream or a count and relied on it
+  being ignored now gets the filtered answer.
+- `GetScopedStream` and `GetScopedStreamProjected` refuse an account ID or
+  a prefix that is empty or contains `:`, as the other scoped methods do:
+  the reader gets an empty array and the error goes to the log. A product
+  that streamed a nested prefix such as `media:camera-roll` through them
+  puts the nested name at the front of the key and scans with `Get`
+  (store guide, "Account-Scoped Operations").
+
+Also in this release: `architecture/`, an interactive viewer of how the
+platform, the UI kit and the store work, and the guides brought in line
+with the code. The model gateway's API description for a Vertex alias now
+says that the betas also go upstream as the `anthropic-beta` header, so a
+product that keeps a generated copy of that document regenerates it.
+
+```sh
+go get github.com/bboxsys/store@v0.7.3
+go get github.com/bboxsys/platform@v0.55.1
+npm install @bboxsys/ui@0.55.1
+```
 
 ## v0.55.0
 
