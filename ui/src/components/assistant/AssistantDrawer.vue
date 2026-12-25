@@ -6,6 +6,7 @@ import type { AssistantClient } from '../../lib/assistantApi'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../../ui/sheet'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select'
 import AssistantChat from './AssistantChat.vue'
+import type { AssistantBlocks } from './AssistantMarkdown.vue'
 
 // The assistant as a right-side drawer over the current page, for an app
 // that wants the conversation beside its views instead of on a page of
@@ -15,15 +16,31 @@ import AssistantChat from './AssistantChat.vue'
 // on screen), and the conversation is AssistantChat in its panel layout,
 // keyed by the chosen assistant so a switch starts clean. The drawer holds
 // no app knowledge: which assistants exist, which one the page belongs to
-// and where credentials are managed all come from the host.
+// and where credentials are managed all come from the host. So do the three
+// things it hands on to the conversation: what the user is looking at
+// (context, read at each send), the components for fenced blocks of the
+// host's own languages in a reply (blocks), and what a click on a link of a
+// reply does (link).
 withDefaults(defineProps<{
   client: AssistantClient
   services: AssistantService[]
   title?: string
   description?: string
+  // Read at each send; a non-empty answer goes to the model before the
+  // question and does not show in the transcript: the page the drawer was
+  // opened over and what it shows now.
+  context?: () => string
+  // The host's components for fenced blocks of a reply, by language tag.
+  blocks?: AssistantBlocks
 }>(), { title: 'Assistant', description: '' })
 
-const emit = defineEmits<{ error: [message: string] }>()
+const emit = defineEmits<{
+  error: [message: string]
+  // A plain click on a link of a reply. The host calls
+  // event.preventDefault() for an address of its own app (appLinkPath) and
+  // routes there; the drawer stays open and the conversation as it is.
+  link: [href: string, event: MouseEvent]
+}>()
 
 const open = defineModel<boolean>('open', { default: false })
 // The id of the assistant in use.
@@ -64,7 +81,10 @@ const pickerDisabled = computed(() => busy.value)
           :api="client.for(service)"
           layout="panel"
           :service-label="services.find(s => s.id === service)?.name ?? ''"
+          :context="context"
+          :blocks="blocks"
           @error="m => emit('error', m)"
+          @link="(href, event) => emit('link', href, event)"
         >
           <template v-if="$slots.unconfigured" #unconfigured><slot name="unconfigured" /></template>
         </AssistantChat>

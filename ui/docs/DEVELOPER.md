@@ -1529,13 +1529,72 @@ where credentials live all come from the host. An app shows the toolbar
 button that opens it only when the current module has an assistant (the
 gateway ids are the registered service ids).
 
+Three more things come from the host and go on to the conversation
+unchanged, on the drawer and on `AssistantChat` alike (all off by
+default):
+
+- `context: () => string`: what the user is looking at, read at each send
+  and given to the model before the question (the server wraps it in
+  `<context>` tags; the transcript shows the question alone). A page
+  registers what it shows with the app, and the app's drawer passes one
+  function that reads it. Keep it short and factual: it is sent with every
+  message.
+- `blocks: AssistantBlocks` (`Record<string, Component>`): the host's
+  components for fenced code blocks of its own languages in a reply, by
+  language tag in lower case. `blocks: { map: MyMap }` makes
+
+  ````
+  ```map
+  {"lake": "Lake Fork", "points": [{"lat": 32.85, "lon": -95.58}]}
+  ```
+  ````
+
+  mount `MyMap` with the props `source` (the block's body, without the
+  fences) and `lang` (`AssistantBlockProps`). The tag is the first word of
+  the fence's info string. While the reply is streaming and the block's
+  closing fence has not arrived, a placeholder stands in its place and the
+  component is not mounted; it is mounted once the block is whole, and for
+  a stored reply always. The source is the model's text and untrusted: the
+  component reads it as data (`JSON.parse`, never as HTML or code) and
+  shows nothing, or a note, when it cannot read it. A component that
+  throws while it renders is replaced by the block as code, and the rest
+  of the reply stands. A reply that holds such a block takes the
+  transcript's width, as one with a chart does. `echarts` stays the kit's
+  own. What the block holds, and telling the model to write it, are the
+  host's: the kit has no map, and the instructions belong in the host's
+  `Instructions`. Without the prop such a block is shown as code, which is
+  what a console that does not register the component shows.
+- `link(href, event)`: a plain click on a link of a reply (no modifier
+  key, the primary button), before the browser follows it. Every link of
+  rendered text opens in a new tab (`target="_blank"`); a host that wants
+  an address of its own app to go through its router takes the click over:
+
+  ```ts
+  function onLink(href: string, event: MouseEvent) {
+    const path = appLinkPath(href)   // null for a link that leaves the app
+    if (!path) return
+    event.preventDefault()
+    void router.push(path)
+  }
+  ```
+
+  `appLinkPath(href)` (`src/lib/appLink.ts`) answers the path, query and
+  fragment of an address of the page's own origin and null for any other
+  (another origin, a scheme-relative address, another scheme). The drawer
+  stays open and the conversation as it is. A link inside a host's block
+  is the host's own and is not reported.
+
 `AssistantMarkdown` renders Markdown from a model, a note, a document, an
 event or a report: through `marked`, then `sanitizeHTML` (below). Props:
-`text`, `streaming` (an unfinished chart block shows a placeholder),
-`charts` (false by default). With `charts`, a fenced block tagged
+`text`, `streaming` (an unfinished chart or host block shows a
+placeholder), `charts` (false by default), `blocks` (the host's block
+components, above; none by default). It emits `link(href, event)` as
+above. With `charts`, a fenced block tagged
 `echarts` is drawn by `AssistantChart` under the kit's chart theme.
 Without it, such a block is shown as code. Only `AssistantChat` sets it,
-because elsewhere the text can come from anyone who can write a document.
+because elsewhere the text can come from anyone who can write a document;
+for the same reason `blocks` is passed only where the text is a reply of
+the assistant.
 `AssistantChart` draws only what `safeChartOption(raw)` returns. That
 function keeps the top-level keys `title`, `legend`, `grid`, `tooltip`,
 `xAxis`, `yAxis`, `radar`, `polar`, `angleAxis`, `radiusAxis`, `dataset`,

@@ -13,7 +13,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrig
 import { MODEL_STORAGE_PREFIX, modelGroups, modelOptionLabel, needsNewSession } from '../../lib/assistantModels'
 import AppNotice from '../AppNotice.vue'
 import ConfirmDialog from '../ConfirmDialog.vue'
-import AssistantMarkdown from './AssistantMarkdown.vue'
+import AssistantMarkdown, { type AssistantBlocks } from './AssistantMarkdown.vue'
 
 // A conversation with ONE assistant: its sessions, the transcript of the
 // open one with tool calls and results inline (collapsed), the streamed
@@ -31,6 +31,9 @@ import AssistantMarkdown from './AssistantMarkdown.vue'
 // goes to the model before the prompt without showing in the transcript.
 // toolCall hands the host each tool call of a live run as it arrives, so
 // a tool the host itself carries out (an edit of the open note) can act.
+// blocks names the host's components for fenced blocks of its own languages
+// in a reply (a map, say), and link hands the host a click on a link of a
+// reply, to send an address of its own app through its router.
 const props = withDefaults(defineProps<{
   api: AssistantApi
   layout?: 'page' | 'panel'
@@ -42,6 +45,9 @@ const props = withDefaults(defineProps<{
   sessionTitle?: string
   // Read at each send; a non-empty answer goes as the message's context.
   context?: () => string
+  // The host's components for fenced blocks of a reply, by language tag
+  // (AssistantBlocks).
+  blocks?: AssistantBlocks
 }>(), { layout: 'page', serviceLabel: '', sessionRef: '', sessionTitle: '' })
 
 const emit = defineEmits<{
@@ -53,6 +59,9 @@ const emit = defineEmits<{
   // The session opened or created, so the host can tie it elsewhere later
   // (sessions.update(id, { ref })).
   session: [id: string]
+  // A plain click on a link of a reply; event.preventDefault() takes it
+  // over, else it opens in a new tab.
+  link: [href: string, event: MouseEvent]
 }>()
 
 // Anything in flight: the host disables its assistant picker on it so a
@@ -246,10 +255,15 @@ function isStreaming(it: Item): boolean {
   return sending.value && live.value.at(-1) === it
 }
 
-// A reply with a chart takes the full width of the transcript so the
-// chart has room; a text-only reply hugs its content like a chat bubble.
-function hasChart(text: string): boolean {
-  return /```\s*echarts\b/i.test(text)
+// A reply with a chart or a host's block takes the full width of the
+// transcript so the drawing has room; a text-only reply hugs its content
+// like a chat bubble.
+const wideFence = computed(() => {
+  const langs = ['echarts', ...Object.keys(props.blocks ?? {})].map(l => l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  return new RegExp(`(?:\`{3,}|~{3,})\\s*(?:${langs.join('|')})(?![\\w-])`, 'i')
+})
+function isWide(text: string): boolean {
+  return wideFence.value.test(text)
 }
 
 const usage = computed<AIUsage>(() => {
@@ -672,8 +686,8 @@ defineExpose({ modelLabel, ready, sessionId })
                 <div class="max-w-[85%] whitespace-pre-wrap rounded-lg bg-primary px-3 py-2 text-sm text-primary-foreground">{{ it.text }}</div>
               </div>
               <div v-else-if="it.kind === 'assistant'" class="flex justify-start">
-                <div class="max-w-[85%] rounded-lg border bg-card px-3 py-2 text-sm" :class="hasChart(it.text) ? 'w-full' : ''">
-                  <AssistantMarkdown :text="it.text" :streaming="isStreaming(it)" charts />
+                <div class="max-w-[85%] rounded-lg border bg-card px-3 py-2 text-sm" :class="isWide(it.text) ? 'w-full' : ''">
+                  <AssistantMarkdown :text="it.text" :streaming="isStreaming(it)" charts :blocks="blocks" @link="(href, event) => emit('link', href, event)" />
                 </div>
               </div>
               <div v-else-if="it.kind === 'thinking'" class="text-xs text-muted-foreground">

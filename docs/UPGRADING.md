@@ -1,7 +1,7 @@
 # Upgrading the platform
 
 This guide is for a product built on platform v0.22.x or later that moves
-to a newer release, up to v0.55.1. Read the section of every release after
+to a newer release, up to v0.56.0. Read the section of every release after
 the one the product is built on, the oldest first. One built on v0.22.x,
 with store v0.3.0 and `@bboxsys/ui` 0.22, reads
 [Before you start](#before-you-start) and [v0.39.0](#v0390) first, then
@@ -19,6 +19,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.56.0](#v0560)
 - [v0.55.1](#v0551)
 - [v0.55.0](#v0550)
 - [v0.54.1](#v0541)
@@ -33,6 +34,35 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.56.0
+
+In the kit only; nothing changes in Go and nothing breaks without the
+steps below. A product's assistant drawer can now say what the user is
+looking at, draw a block of a reply with a component of its own, and send
+a link of a reply through its router (UI kit guide, "Assistant"):
+
+- `AssistantDrawer` takes `context: () => string`, as `AssistantChat`
+  already did, and hands it on: it is read at each send and reaches the
+  model before the question.
+- `AssistantDrawer` and `AssistantChat` take `blocks`
+  (`AssistantBlocks`: a component by language tag). A fenced code block of
+  a reply with such a tag is mounted as that component with the block's
+  body as `source`, once the block is whole. Telling the model to write
+  the block is the product's, in its `Instructions`.
+- Both emit `link(href, event)` for a plain click on a link of a reply.
+  A product calls `event.preventDefault()` for an address of its own app
+  (`appLinkPath(href)`, new in the barrel) and routes there; left alone, a
+  link opens in a new tab as before.
+
+A code block's language tag is now the first word of the fence's info
+string, so a fence written as `echarts {...}` is drawn as a chart where it
+was shown as code.
+
+```sh
+go get github.com/bboxsys/platform@v0.56.0
+npm install @bboxsys/ui@0.56.0
+```
 
 ## v0.55.1
 

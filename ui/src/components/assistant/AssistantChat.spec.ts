@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { defineComponent, h } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import AssistantChat from './AssistantChat.vue'
 import { Select } from '../../ui/select'
@@ -439,5 +440,43 @@ describe('AssistantChat with a session ref', () => {
     await wrapper.setProps({ sessionRef: 'note:none' })
     await flushPromises()
     expect((wrapper.vm as unknown as { sessionId: string }).sessionId).toBe('')
+  })
+
+  it('draws a host block of a reply with the host component and hands on a click on a link', async () => {
+    const fake = fakeApi(enabled, [
+      { id: 'one', title: 'Things', provider: 'fake', model: 'fake-1', message_count: 2, usage, created_at: 'a', updated_at: 'a' },
+    ])
+    const get = fake.api.sessions.get
+    fake.api.sessions.get = async id => {
+      const s = await get(id)
+      s.messages = [
+        { role: 'user', content: null, text: 'Which thing?', created_at: 'now' },
+        { role: 'assistant', content: null, text: 'See [number seven](/things/7).\n\n```thing\n{"name":"Seven"}\n```\n', created_at: 'now' },
+        { role: 'user', content: null, text: 'And in words?', created_at: 'now' },
+        { role: 'assistant', content: null, text: 'It is the seventh.', created_at: 'now' },
+      ]
+      return s
+    }
+    const Thing = defineComponent({
+      props: { source: { type: String, required: true }, lang: { type: String, required: true } },
+      setup(props) {
+        return () => h('div', { 'data-test': 'thing' }, `${props.lang}: ${JSON.parse(props.source).name}`)
+      },
+    })
+    const wrapper = mount(AssistantChat, { props: { api: fake.api, layout: 'panel', blocks: { thing: Thing } }, attachTo: document.body })
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.find('[data-test="thing"]').exists()).toBe(true))
+    expect(wrapper.find('[data-test="thing"]').text()).toBe('thing: Seven')
+    // The reply with the block takes the transcript's width; the one
+    // without hugs its text.
+    const bubbles = wrapper.findAll('[data-slot="assistant-markdown"]').map(m => m.element.parentElement!.className)
+    expect(bubbles[0]).toContain('w-full')
+    expect(bubbles[1]).not.toContain('w-full')
+
+    await wrapper.find('[data-slot="assistant-markdown"] a').trigger('click')
+    const [href, event] = wrapper.emitted('link')![0] as [string, MouseEvent]
+    expect(href).toBe('/things/7')
+    expect(event).toBeInstanceOf(MouseEvent)
+    wrapper.unmount()
   })
 })

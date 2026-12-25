@@ -33,6 +33,9 @@ export * from './lib/pageScrollFocus'
 // The one sanitizer configuration for text rendered as HTML, and the app's
 // own link schemes it keeps (and Markdown links when bare).
 export { appLinkSchemes, SANITIZE_CONFIG, sanitizeHTML, setAppLinkSchemes } from './lib/sanitize'
+// The address of a link as the app's own router takes it, null for a link
+// that leaves the app.
+export { appLinkPath } from './lib/appLink'
 // Sign-in through Google or an account's OIDC connection: the authorize
 // routes by POST, the tab's pending sign-in, the OIDC callback's fragment.
 export * from './lib/signin'
@@ -106,5 +109,7 @@ export { default as ThemeToggle } from './components/ThemeToggle.vue'
 export { default as AssistantChat } from './components/assistant/AssistantChat.vue'
 export { default as AssistantDrawer } from './components/assistant/AssistantDrawer.vue'
 export { default as AssistantMarkdown } from './components/assistant/AssistantMarkdown.vue'
+// A host's components for fenced blocks of its own languages in a reply.
+export type { AssistantBlocks, AssistantBlockProps } from './components/assistant/AssistantMarkdown.vue'
 export { safeChartOption } from './components/assistant/chartOption'
 export { default as DocsGate } from './components/DocsGate.vue'

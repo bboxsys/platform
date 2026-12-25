@@ -2,8 +2,23 @@
 // jsdom's DOMParser parses as a browser does, so what the sanitizer removes
 // is asserted here.
 import { describe, expect, it } from 'vitest'
+import { defineComponent, h } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import AssistantMarkdown, { loadMarkdownEngine, splitSegments } from './AssistantMarkdown.vue'
+
+// A host's block component: it shows what it was given, and throws on a
+// body it cannot read, as a careless one would.
+const Place = defineComponent({
+  props: { source: { type: String, required: true }, lang: { type: String, required: true } },
+  setup(props) {
+    return () => h('div', { 'data-test': 'place', 'data-lang': props.lang }, String(JSON.parse(props.source).name))
+  },
+})
+
+async function settled() {
+  await flushPromises()
+  await new Promise(r => setTimeout(r, 0))
+}
 
 const chartText = [
   '# Title',
@@ -114,5 +129,86 @@ describe('AssistantMarkdown', () => {
     expect(drawn.find('[data-slot="assistant-chart"]').exists()).toBe(true)
     expect(drawn.find('pre code').exists()).toBe(false)
     drawn.unmount()
+  })
+
+  it('hands a fenced block of a host language to the host component, and only then', async () => {
+    const engine = await loadMarkdownEngine()
+    const text = 'Here it is.\n\n```place\n{"name":"Caney Creek"}\n```\n\nAnd after.\n\n```Place extra words\n{"name":"Second"}\n```\n'
+    expect(splitSegments(engine, text).map(s => s.kind)).toEqual(['html'])
+    const segs = splitSegments(engine, text, false, ['place'])
+    expect(segs.map(s => s.kind)).toEqual(['html', 'block', 'html', 'block'])
+    expect(segs[1]).toMatchObject({ lang: 'place', closed: true, source: '{"name":"Caney Creek"}' })
+    expect(segs[3]).toMatchObject({ lang: 'place', closed: true })
+
+    const plain = mount(AssistantMarkdown, { props: { text } })
+    await settled()
+    expect(plain.find('[data-test="place"]').exists()).toBe(false)
+    expect(plain.findAll('pre code')).toHaveLength(2)
+    plain.unmount()
+
+    const drawn = mount(AssistantMarkdown, { props: { text, blocks: { Place } } })
+    await settled()
+    expect(drawn.findAll('[data-test="place"]').map(w => w.text())).toEqual(['Caney Creek', 'Second'])
+    expect(drawn.find('[data-test="place"]').attributes('data-lang')).toBe('place')
+    expect(drawn.find('pre code').exists()).toBe(false)
+    expect(drawn.text()).toContain('And after.')
+    drawn.unmount()
+  })
+
+  it('keeps echarts the kit\'s own when charts are drawn', async () => {
+    const engine = await loadMarkdownEngine()
+    const segs = splitSegments(engine, '```echarts\n{"series":[]}\n```\n', true, ['echarts'])
+    expect(segs.map(s => s.kind)).toEqual(['chart'])
+  })
+
+  it('shows a placeholder for a host block still streaming in, then the component', async () => {
+    const wrapper = mount(AssistantMarkdown, { props: { text: 'Look:\n\n```place\n{"name":"Can', streaming: true, blocks: { place: Place } } })
+    await settled()
+    expect(wrapper.find('[data-slot="assistant-block-pending"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="place"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Look:')
+
+    await wrapper.setProps({ text: 'Look:\n\n```place\n{"name":"Caney Creek"}\n```\n\nMore' })
+    await settled()
+    expect(wrapper.find('[data-slot="assistant-block-pending"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="place"]').text()).toBe('Caney Creek')
+    expect(wrapper.text()).toContain('More')
+    wrapper.unmount()
+  })
+
+  it('shows a host block as code when its component throws, and keeps the rest', async () => {
+    const wrapper = mount(AssistantMarkdown, { props: { text: 'Before.\n\n```place\nnot json\n```\n\nAfter.', blocks: { place: Place } } })
+    await settled()
+    expect(wrapper.find('[data-test="place"]').exists()).toBe(false)
+    expect(wrapper.find('[data-slot="assistant-block-failed"]').text()).toBe('not json')
+    expect(wrapper.text()).toContain('Before.')
+    expect(wrapper.text()).toContain('After.')
+    // A body that reads again is drawn again.
+    await wrapper.setProps({ text: 'Before.\n\n```place\n{"name":"Now"}\n```\n\nAfter.' })
+    await settled()
+    expect(wrapper.find('[data-test="place"]').text()).toBe('Now')
+    wrapper.unmount()
+  })
+
+  it('hands a plain click on a link to the host, which may take it over', async () => {
+    const wrapper = mount(AssistantMarkdown, { props: { text: 'See [the flat](/map?lake=Lake%20Fork&feature=f1) and `code`.' }, attachTo: document.body })
+    await settled()
+    const anchor = wrapper.find('a')
+    expect(anchor.attributes('href')).toBe('/map?lake=Lake%20Fork&feature=f1')
+    expect(anchor.attributes('target')).toBe('_blank')
+
+    await anchor.trigger('click')
+    const [href, event] = wrapper.emitted('link')![0] as [string, MouseEvent]
+    expect(href).toBe('/map?lake=Lake%20Fork&feature=f1')
+    expect(event.defaultPrevented).toBe(false)
+
+    // A click with a modifier key or another button is the browser's.
+    await anchor.trigger('click', { ctrlKey: true })
+    await anchor.trigger('click', { metaKey: true })
+    await anchor.trigger('click', { button: 1 })
+    // A click that is not on a link says nothing.
+    await wrapper.find('code').trigger('click')
+    expect(wrapper.emitted('link')).toHaveLength(1)
+    wrapper.unmount()
   })
 })

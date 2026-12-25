@@ -139,7 +139,14 @@ lib functions, consumer contract). Read it before changing exports.
   `sanitizeHTML` (`lib/sanitize.ts`) and nothing else; an echarts block is
   drawn only with `AssistantMarkdown`'s `charts` prop (set by
   `AssistantChat` alone) and only through `safeChartOption`; tests of what
-  the sanitizer removes run under jsdom.
+  the sanitizer removes run under jsdom. What a host adds to a reply goes
+  through three generic openings and nothing product-specific is added
+  here: `context` (what the page shows, sent with each message), `blocks`
+  (`AssistantBlocks`: the host's component for a fenced block of its own
+  language tag, mounted only once the block is whole, shown as code when it
+  throws) and the `link` event (a click on a link of a reply, which the
+  host may send through its router with `appLinkPath`). The kit never
+  reads a host block's source and never routes.
 - `src/starlight/` (`@bboxsys/ui/starlight`, `@bboxsys/ui/starlight.css`)
   is the third non-TypeScript entry point beside `./vite` and `./theme.css`:
   `docsSite()` builds a product's Astro configuration around the Starlight
