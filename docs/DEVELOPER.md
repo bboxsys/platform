@@ -566,6 +566,29 @@ additional address of exactly that origin, else `redirect_uri`
 the code exchange repeats it, and an address taken off the connection
 meanwhile ends the sign-in. A reverse proxy must pass `Origin` on.
 
+**Groups of a federated sign-in.** The connection's `groups_claim`
+(`groups` by default) names the claim of the id token that lists the
+user's groups, an array of strings or one string. Two things are made of
+it at every sign-in:
+
+- **Roles**, when the connection has `group_role_mappings`. The provider
+  then decides the user's roles, and `default_roles` apply when no group
+  maps to one. Without mappings the groups decide no role, and an existing
+  user's roles stay as they are managed here.
+- **`user.User.Groups`** (`groups` in the users API), with mappings or
+  without. They replace what was there, and a token that names none, as
+  Google's does, empties them. `user.CleanGroups` keeps them trimmed, in
+  the token's order and each once. It drops an empty name, one longer than
+  128 bytes and one that is not printable UTF-8, and keeps the first 64
+  that remain.
+
+The stored groups authorize nothing: a check asks the roles. They are what
+the assistant's budgets give a group's allowance by (section 13,
+"Budgets"). The users routes answer them and no route sets them, no JWT
+carries them, and a password sign-in leaves them as they are. Disabling or
+deleting the connection leaves them too, until the next sign-in through a
+provider.
+
 Every `/api/v1` route is in `admin/openapi.json` (written by hand,
 embedded, exported as `admin.OpenAPI()`) but the document's own route:
 `TestOpenAPIDocumentsRoutes` fails on any other, so a new route is
@@ -1046,7 +1069,9 @@ Pure data/crypto; no storage, no HTTP. Everything is a NATS nkey identity
 with JWT claims.
 
 - `UserBase{ID, Roles, PublicKey, Claims, Token, Seed, AccountID,
-  TokensValidAfter}`; `User` adds email/name/OAuth/profile fields. Store ID
+  TokensValidAfter}`; `User` adds email/name/OAuth/profile fields and
+  `Groups`, what the identity provider named at the last federated sign-in
+  (section 3, "Groups of a federated sign-in"; they authorize nothing). Store ID
   is `"{accountID}:{email}"` (`GetID()`); the NATS public key is separate.
   `Token` is no longer written: `UserBase.MintToken(kp, ttl)` mints a JWT
   with an expiry when one is needed. `TokensValidAfter`
@@ -2401,13 +2426,16 @@ instance.New(instance.Options{Name, Service, Dir, Credentials, ModelGateway, Bud
     SetupTimeout, AllowWrites, OpenAPI, Handler, ToolPrefix, ToolFilter,
     Publisher, Local, UsageRetention, HeartbeatInterval, Version, Logger}) (*Instance, error)
     // own store {Dir}/ai.db and index {Dir}/index; usage recorder started
-instance.ModelGateway{URL, Alias, Offered []instance.GatewayAlias{Name, Type}, Aliases, OfferCredentials, Token, HTTPClient, Remote, Attribution}
+instance.ModelGateway{URL, Alias, Offered []instance.GatewayAlias{Name, Type}, Aliases, More, OfferCredentials, Token, HTTPClient, Remote, Accounts, Attribution}
     // the gateway's messages and chat aliases; alone (Credentials optional then) or, with OfferCredentials, beside the model credentials
     // Remote: another deployment's gateway, the cost it answers stays on the run records (off, only the budgets are charged with it); Attribution: name the caller of each run to it
-instance.NewRemoteGateway(instance.RemoteGatewayOptions{URL, KeyFile, Key, Alias, OfferCredentials, Attribution, Refresh, HTTPClient, Logger}) (*RemoteGateway, error)
+    // Accounts func(accountID string) bool: whose callers get the aliases; the others have the model credentials alone, with OfferCredentials on or off; nil: every account
+instance.NewRemoteGateway(instance.RemoteGatewayOptions{URL, KeyFile, Key, Alias, OfferCredentials, Attribution, Accounts, Refresh, HTTPClient, Logger}) (*RemoteGateway, error)
     // the gateway of another deployment, called with a gateway key; KeyFile or Key, not both
-(*RemoteGateway).ModelGateway() *ModelGateway; Aliases() []GatewayAlias; State() RemoteGatewayState; Close()
+(*RemoteGateway).ModelGateway() *ModelGateway; Accounts() []string (as configured; the host makes ModelGateway.Accounts of them, StartAI does it for the admin); Aliases() []GatewayAlias; State() RemoteGatewayState; Close()
 admin.AIRemoteGateway(c admin.AIConfig, l *logger.Logger) (*instance.RemoteGateway, error)   // from the ai.gateway_* keys; nil without ai.gateway_url
+admin.AIConfig interface{ IsSet; GetString; GetBool; GetDuration; GetStringSlice }   // a *viper.Viper is one
+(*AdminServer).AIHostOptions(o instance.Options) instance.Options   // o with the admin's model gateway, Budgets and BudgetsRequired, for an assistant of the product's own; after StartAI
 serverhost.New(srv *server.Server, opts) (*instance.Instance, error)  // ai/instance/serverhost: Publisher, Handler, Name, Logger from srv
 (*Instance).Mount(r *mux.Router, prefix string, bearer, requireAdmin func(http.HandlerFunc) http.HandlerFunc)
     // service routes, documents (POST requireAdmin), credentials/test, credentials/models, and /mcp
@@ -2415,11 +2443,12 @@ serverhost.New(srv *server.Server, opts) (*instance.Instance, error)  // ai/inst
 (*Instance).Tools(ctx, caller) ([]ai.Tool, error); instance.CloseTools(tools); (*Instance).Close() error
 instance.PathHasPrefix(path, prefix) bool  // "*" and "{x}" match one segment; for ToolFilter deny lists
 
-// ai/budget: what an account and a user may spend per UTC day and month
-budget.New(budget.Options{Store, Now, Logger, MaxInFlight}) (*Budgets, error)   // an ai.RunLimiter, an ai.RunMeter and an ai.UsageSink; keys under ai_budget:; MaxInFlight default budget.DefaultMaxInFlight (4)
-(*Budgets).SetLimit(budget.Limit{Scope, AccountID, UserID, Budget: budget.Budget{DailyUSD, MonthlyUSD}, SetBy, SetAt}) error   // errors.Is budget.ErrInvalid
-(*Budgets).DeleteLimit(scope, accountID, userID) (bool, error); Limits() ([]Limit, error)   // scopes default_account, default_user, account, user
-(*Budgets).EffectiveAccount(accountID); EffectiveUser(accountID, userID) (Effective, error)  // the budget that holds it and its source
+// ai/budget: what an account, a user and each member of a group may spend per UTC day and month
+budget.New(budget.Options{Store, Now, Logger, Groups, MaxInFlight}) (*Budgets, error)   // an ai.RunLimiter, an ai.RunMeter and an ai.UsageSink; keys under ai_budget:; MaxInFlight default budget.DefaultMaxInFlight (4); Groups func(accountID, userID string) ([]string, error), nil: nobody has a group
+(*Budgets).SetLimit(budget.Limit{Scope, AccountID, UserID, Group, Budget: budget.Budget{DailyUSD, MonthlyUSD}, SetBy, SetAt}) error   // errors.Is budget.ErrInvalid
+(*Budgets).DeleteLimit(scope, accountID, userID) (bool, error); Limits() ([]Limit, error)   // scopes default_account, default_user, account, group, user
+(*Budgets).DeleteGroupLimit(accountID, group) (bool, error); GroupsOf(accountID, userID) ([]string, error)   // DeleteLimit does not take a group
+(*Budgets).EffectiveAccount(accountID); EffectiveUser(accountID, userID) (Effective, error)  // the budget that holds it, its Source and, for a group's allowance, the Group
 (*Budgets).SpendOf(accountID, userID) (Spend, error); SpendList(accountID) ([]Spend, error)  // this UTC day and month, in micros
 (*Budgets).Held(accountID, userID) (scope string, err error)   // whose budget holds the caller, "" for none
 (*Budgets).InFlight(accountID, userID) int; MaxInFlight() int   // the runs of a held caller in flight in this process, and their bound
@@ -2513,7 +2542,9 @@ gateway of another deployment; see below for both. `AI()` is its
 a per-call approval hook and `apitool.Describe` to show a write's exact
 request (`docs/AI.md` section 20). `AIInstance()` and `AIStore()` expose
 it, and `AIBudgets()` and `AIBudgetStore()` its budgets (the store
-metrics list `ai/ai.db`, `ai/budget.db` and `ai_usage.db`). On first
+metrics list `ai/ai.db`, `ai/budget.db` and `ai_usage.db`).
+`AIHostOptions(o)` gives an assistant of the product's own the same model
+gateway and budgets ("An assistant of the product's own" below). On first
 start it moves sessions and notes an earlier release kept in `admin.db`,
 and index collections kept directly in `{Dir}/ai`, into the new layout.
 `cmd/admin` calls it unless `ai.enabled = false`; `ai.allow_writes` and
@@ -2642,6 +2673,7 @@ operator runs it:
 |---|---|---|
 | Bearer | the JWT of this admin's `admin_assistant` service | a gateway key (`bgw_`), read from a file |
 | Grant | static, given by the host that runs both | the grant and budget of the key's identity, in the other deployment |
+| Offered to | every account, unless the host sets `Accounts` | the accounts `ai.gateway_accounts` names; the admin account alone without it |
 | Aliases | named by the host (`Alias`, `Offered`, `More`) | read from the gateway's `GET /v1/models`, at the start and every minute by default |
 | Cost | in the gateway's records, collected by this admin | on this admin's run records, as the gateway answers it, and in the other deployment's own records |
 | Assistant's budgets | charged with the cost the gateway answers | the same |
@@ -2655,20 +2687,38 @@ rg, err := admin.AIRemoteGateway(c.V, logger) // nil when ai.gateway_url is unse
 err = adminServer.StartAI(admin.AIOptions{Dir: root, RemoteGateway: rg})
 ```
 
-The installation sets `ai.gateway_url` and `ai.gateway_key_file`, and
-optionally `ai.gateway_alias`, `ai.gateway_offer_credentials` (default
-true), `ai.gateway_refresh` (default `1m`), `ai.gateway_ca_file` and
-`ai.gateway_attribution` (default false). The constants are
-`admin.AIGatewayURLKey` and those beside it. `StartAI` owns `rg` from
-the call on and closes it; `RemoteGateway` and `ModelGateway` together
-are an error. A gateway that cannot be reached is not an error: the last
-list of aliases stays offered. What a user sees and how to rotate the
-key are in `docs/AI.md` section 9.
+The installation sets `ai.gateway_url` and `ai.gateway_key_file`. When its
+users are in other accounts than the admin's it also sets
+`ai.gateway_accounts`, a list of account ids or names, or `["*"]` for every
+account: without it the aliases are offered to the admin account alone, and
+a caller of another account has the vault's model credentials and nothing
+else. Optional are `ai.gateway_alias`, `ai.gateway_offer_credentials`
+(default true), `ai.gateway_refresh` (default `1m`), `ai.gateway_ca_file`
+and `ai.gateway_attribution` (default false). The constants are
+`admin.AIGatewayURLKey` and those beside it. `StartAI` owns `rg` from the
+call on and closes it; `RemoteGateway` and `ModelGateway` together are an
+error. A gateway that cannot be reached is not an error: the last list of
+aliases stays offered. What a user sees and how to rotate the key are in
+`docs/AI.md` section 9.
 
 The code: `ai/instance/gateway_remote.go` (the key file, the alias list,
-the refresh), `admin/ai_remote_gateway.go` (the configuration) and
+the refresh), `admin/ai_remote_gateway.go` (the configuration),
+`admin/ai_gateway_accounts.go` (which accounts it is offered to) and
 `StartAI` in `admin/ai.go`. The model calls themselves are
 `ai/instance/gateway.go`'s, as for any `ModelGateway`.
+
+**An assistant of the product's own.** A product that runs an
+`ai/instance` beside the admin's assistant passes its options through
+`AdminServer.AIHostOptions`, after `StartAI`:
+
+```go
+opts := adminServer.AIHostOptions(instance.Options{Name: "media_service", /* ... */})
+```
+
+The instance then offers the admin's model gateway to the same accounts,
+and is held by the same budgets, required or not as the admin's are. A
+field the admin has nothing for stays as it was. `docs/AI.md` section 10
+has a full example (`admin/ai_host.go`).
 
 **Budgets.** The admin's assistant holds each account and each user to a
 daily and a monthly amount in US dollars (`ai/budget`). `StartAI` opens
@@ -2682,12 +2732,15 @@ if st := adminServer.AIBudgetStore(); st != nil {
 }
 ```
 
-A super administrator sets the limits on AI > Budgets; with none set
-nobody is held. Each model call is charged as soon as it ends, with the
-cost the gateway answers, whether the gateway is this deployment's or
-another's. A caller that a budget holds has at most 4 runs in flight, and
-is refused on a model that reports no cost: a vault credential, or an
-alias without a price once an answer has shown it. An alias priced at zero
+A super administrator sets the limits on AI > Budgets; with none set nobody is
+held. A user's own limit comes first, then the most generous allowance among
+the groups their identity provider named (section 3, "Groups of a federated
+sign-in"), then the default for users. A group's limit is an allowance for
+each member, not a sum they share. Each model call is charged as soon as it
+ends, with the cost the gateway answers, whether the gateway is this
+deployment's or another's. A caller that a budget holds has at most 4 runs in
+flight, and is refused on a model that reports no cost: a vault credential, or
+an alias without a price once an answer has shown it. An alias priced at zero
 on purpose (`prices.request = "0"`) reports a cost of zero and is allowed.
 
 The budgets are a condition of answering: a store that cannot be opened or
@@ -2705,7 +2758,8 @@ known limits and an example. These are not the gateway's budgets (section
 18), which hold one calling identity, such as the whole of another
 deployment.
 
-The code: `ai/budget` (limits, ledger, the check, the meter), `ai/limit.go`
+The code: `ai/budget` (limits, ledger, the check, the meter; `groups.go`
+has the rule for groups), `admin/ai_groups.go` (a user's groups), `ai/limit.go`
 (the contract), `ai/service.go` and `ai/agent.go` (where a run asks),
 `admin/ai_budget.go` and `admin/ai_budget_handlers.go` (the routes).
 

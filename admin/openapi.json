@@ -200,6 +200,14 @@
           "email": {
             "type": "string"
           },
+          "groups": {
+            "type": "array",
+            "readOnly": true,
+            "description": "The groups the user's identity provider named at the last federated sign-in; absent when there are none. No route sets them and they authorize nothing: the assistant's budgets can give a group's members an allowance.",
+            "items": {
+              "type": "string"
+            }
+          },
           "firstname": {
             "type": "string"
           },
@@ -3276,7 +3284,7 @@
       },
       "AIBudgetLimit": {
         "type": "object",
-        "description": "One stored limit. For an account or a user, a budget with no amount means no limit, whatever the default says.",
+        "description": "One stored limit. For an account, a user or a group, a budget with no amount means no limit, whatever the default says.",
         "required": [
           "scope",
           "budget"
@@ -3288,16 +3296,21 @@
               "default_account",
               "default_user",
               "account",
-              "user"
+              "user",
+              "group"
             ]
           },
           "account_id": {
             "type": "string",
-            "description": "Set for the scopes account and user."
+            "description": "Set for the scopes account, user and group."
           },
           "user_id": {
             "type": "string",
             "description": "Set for the scope user: the user's public key."
+          },
+          "group": {
+            "type": "string",
+            "description": "Set for the scope group: the group's name. The budget is then the allowance of each member, not a sum they share."
           },
           "budget": {
             "$ref": "#/components/schemas/AIBudget"
@@ -3368,11 +3381,74 @@
             "type": "string",
             "enum": [
               "user",
+              "group",
               "default_user",
               "account",
               "default_account"
             ],
             "description": "The scope of the limit that applies; absent when none does."
+          },
+          "groups": {
+            "type": "array",
+            "description": "The user's groups; absent when there are none and on the account's own row.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "group": {
+            "type": "string",
+            "description": "The group whose allowance holds the user; set when source is group."
+          }
+        }
+      },
+      "AIBudgetGroup": {
+        "type": "object",
+        "description": "One group of an account: its allowance and what its members spent.",
+        "required": [
+          "account_id",
+          "group",
+          "members",
+          "day_micros",
+          "month_micros"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "description": "Account id."
+          },
+          "account_name": {
+            "type": "string",
+            "description": "Absent when it is not known."
+          },
+          "group": {
+            "type": "string",
+            "description": "The group's name, as the identity provider writes it."
+          },
+          "members": {
+            "type": "integer",
+            "description": "How many users of the account are in the group now."
+          },
+          "day_micros": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What the members spent together in the current UTC day, in millionths of a US dollar. No limit holds the sum."
+          },
+          "month_micros": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What the members spent together in the current UTC month, in millionths of a US dollar. No limit holds the sum."
+          },
+          "budget": {
+            "$ref": "#/components/schemas/AIBudget"
+          },
+          "set_by": {
+            "type": "string",
+            "description": "Who set the allowance: {accountID}:{email}. Absent without one."
+          },
+          "set_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the allowance was set. Absent without one."
           }
         }
       },
@@ -3381,6 +3457,7 @@
         "required": [
           "max_in_flight",
           "limits",
+          "groups",
           "rows",
           "day_ends",
           "month_ends"
@@ -3398,9 +3475,16 @@
           },
           "limits": {
             "type": "array",
-            "description": "The accounts' and users' own limits, accounts by id, each followed by its users.",
+            "description": "The accounts' and users' own limits, accounts by id, each followed by its users. A group's is in groups.",
             "items": {
               "$ref": "#/components/schemas/AIBudgetLimit"
+            }
+          },
+          "groups": {
+            "type": "array",
+            "description": "The groups of every account: those a user is in and those with an allowance, accounts by id, groups by name.",
+            "items": {
+              "$ref": "#/components/schemas/AIBudgetGroup"
             }
           },
           "rows": {
@@ -8789,7 +8873,7 @@
           "AI"
         ],
         "summary": "AI budgets: limits and spend",
-        "description": "Super admin only (an administrator of the ADMIN account), with a sign-in's token: an API key is refused. Never offered to the assistant. The default limits, every account's and user's own, and the spend of the current UTC day and month of every account and user that spent this month or holds a limit, each with the budget that holds it now. A run is held by its user's budget and its account's at once. A caller a budget holds is refused on a model that reports no cost. A limit whose account or user no longer exists stays listed until it is removed.",
+        "description": "Super admin only (an administrator of the ADMIN account), with a sign-in's token: an API key is refused. Never offered to the assistant. The default limits, every account's and user's own, every group with its allowance and its members' spend, and the spend of the current UTC day and month of every account and user that spent this month or holds a limit, each with the budget that holds it now. A user is held by their own limit, else by the most generous allowance among their groups, else by the default for users. A run is held by its user's budget and its account's at once. A caller a budget holds is refused on a model that reports no cost. A limit whose account or user no longer exists stays listed until it is removed.",
         "security": [
           {
             "bearerAuth": []
@@ -9322,7 +9406,7 @@
           "AI"
         ],
         "summary": "AI budgets: set a user's limit",
-        "description": "Super admin only (an administrator of the ADMIN account), with a sign-in's token: an API key is refused. Never offered to the assistant. In place of the default for users; the account's budget still holds the user. With no amount the user has no limit of their own.",
+        "description": "Super admin only (an administrator of the ADMIN account), with a sign-in's token: an API key is refused. Never offered to the assistant. In place of their groups' allowances and of the default for users; the account's budget still holds the user. With no amount the user has no limit of their own.",
         "security": [
           {
             "bearerAuth": []
@@ -9440,7 +9524,7 @@
           "AI"
         ],
         "summary": "AI budgets: remove a user's limit",
-        "description": "Super admin only (an administrator of the ADMIN account), with a sign-in's token: an API key is refused. Never offered to the assistant. The default for users applies again. Answers deleted: false when there was no limit to remove. Takes any id, so the limit of an account or user that no longer exists can be removed.",
+        "description": "Super admin only (an administrator of the ADMIN account), with a sign-in's token: an API key is refused. Never offered to the assistant. Their groups' allowances, or the default for users, apply again. Answers deleted: false when there was no limit to remove. Takes any id, so the limit of an account or user that no longer exists can be removed.",
         "security": [
           {
             "bearerAuth": []
@@ -9476,6 +9560,224 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AIBudgetDeleted"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: super admin required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The assistant's budgets are not available: their store could not be opened",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ai/budgets/accounts/{accountID}/groups/{group}": {
+      "put": {
+        "operationId": "putAIGroupBudget",
+        "tags": [
+          "AI"
+        ],
+        "summary": "AI budgets: set a group's allowance",
+        "description": "Super admin only (an administrator of the ADMIN account), with a sign-in's token: an API key is refused. Never offered to the assistant. The allowance of each member of the group, held against the member's own spend, for members without a limit of their own; among several groups the most generous allowance holds, and the account's budget holds too. With no amount the members have no limit of their own. The group need not have a member yet.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "accountID",
+            "in": "path",
+            "required": true,
+            "description": "Account id.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group",
+            "in": "path",
+            "required": true,
+            "description": "The group's name, percent-encoded: 1 to 128 bytes of printable text without leading or trailing space. A name that holds a slash cannot be given here.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AIBudgetInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIBudgetLimit"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not the expected JSON, an amount that is not a decimal of at most six decimals, zero or more, or a name no group can have; names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: super admin required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No account has this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The assistant's budgets are not available: their store could not be opened",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteAIGroupBudget",
+        "tags": [
+          "AI"
+        ],
+        "summary": "AI budgets: remove a group's allowance",
+        "description": "Super admin only (an administrator of the ADMIN account), with a sign-in's token: an API key is refused. Never offered to the assistant. The members fall to their other groups' allowances or to the default for users. Answers deleted: false when there was no allowance to remove. Takes an account that no longer exists.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "accountID",
+            "in": "path",
+            "required": true,
+            "description": "Account id.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group",
+            "in": "path",
+            "required": true,
+            "description": "The group's name, percent-encoded: 1 to 128 bytes of printable text without leading or trailing space. A name that holds a slash cannot be given here.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIBudgetDeleted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name no group can have; names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }

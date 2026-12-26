@@ -11,13 +11,14 @@ import (
 )
 
 // The keys, all under "ai_budget:" so that the store may be one the host
-// shares with other data. Ids are escaped (store.EscapeKeySegment), so an
-// id with a ':' stays one segment.
+// shares with other data. Ids and group names are escaped
+// (store.EscapeKeySegment), so one with a ':' stays one segment.
 //
 //	ai_budget:limit:default_account              the Limit, JSON
 //	ai_budget:limit:default_user
 //	ai_budget:limit:account:{accountID}
 //	ai_budget:limit:user:{accountID}:{userID}
+//	ai_budget:limit:group:{accountID}:{group}
 //	ai_budget:spend:d:{YYYY-MM-DD}:{accountID}:{userID}   micros, a decimal integer
 //	ai_budget:spend:m:{YYYY-MM}:{accountID}:{userID}
 //
@@ -42,6 +43,11 @@ func limitKey(scope, accountID, userID string) string {
 		return limitPrefix + store.JoinKey(scope, accountID, userID)
 	}
 	return limitPrefix + scope
+}
+
+// groupLimitKey is the key of the allowance of a group's members.
+func groupLimitKey(accountID, group string) string {
+	return limitPrefix + store.JoinKey(ScopeGroup, accountID, group)
 }
 
 func dayKey(t time.Time, accountID, userID string) string {

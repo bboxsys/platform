@@ -42,6 +42,13 @@ func (m mapConfig) GetDuration(key string) time.Duration {
 	return d
 }
 
+func (m mapConfig) GetStringSlice(key string) []string {
+	if m[key] == "" {
+		return nil
+	}
+	return strings.Split(m[key], ",")
+}
+
 func writeTestFile(t *testing.T, name, content string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), name)
@@ -236,7 +243,7 @@ func TestAIThroughRemoteGateway(t *testing.T) {
 	adminServer.AddHandlers()
 	tenantAdmin := makeTokenTestUser(t, adminServer, tenant, "admin@tenant.local", []string{user.RoleAdministrator})
 
-	rg, err := AIRemoteGateway(remoteConfig(t, gw, mapConfig{AIGatewayAliasKey: alias}), adminServer.Logger)
+	rg, err := AIRemoteGateway(remoteConfig(t, gw, mapConfig{AIGatewayAliasKey: alias, AIGatewayAccountsKey: "tenant"}), adminServer.Logger)
 	require.NoError(t, err)
 	require.NoError(t, adminServer.StartAI(AIOptions{Dir: t.TempDir(), RemoteGateway: rg}))
 	// The coordinator exists once a service is registered.

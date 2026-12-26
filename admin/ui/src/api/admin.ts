@@ -30,14 +30,16 @@ export interface AIBudget {
   monthly_usd?: string
 }
 
-export type AIBudgetScope = 'default_account' | 'default_user' | 'account' | 'user'
+export type AIBudgetScope = 'default_account' | 'default_user' | 'account' | 'user' | 'group'
 
-// One stored limit. An account's or a user's with no amount is no limit at
-// all, whatever the default says.
+// One stored limit. An account's, a user's or a group's with no amount is
+// no limit at all, whatever the default says. A group's is an allowance for
+// each member, never a sum they share.
 export interface AIBudgetLimit {
   scope: AIBudgetScope
   account_id?: string
   user_id?: string
+  group?: string
   budget: AIBudget
   set_by?: string
   set_at?: string
@@ -54,6 +56,25 @@ export interface AIBudgetRow {
   month_micros: number
   budget: AIBudget
   source?: AIBudgetScope
+  // A user's groups, and the one whose allowance holds them when source is
+  // "group".
+  groups?: string[]
+  group?: string
+}
+
+// One group of an account: a name the sign-in provider gave its users.
+// Spend is what the members spent together, which no limit holds; budget is
+// the allowance of each, absent when none is set.
+export interface AIBudgetGroup {
+  account_id: string
+  account_name?: string
+  group: string
+  members: number
+  day_micros: number
+  month_micros: number
+  budget?: AIBudget
+  set_by?: string
+  set_at?: string
 }
 
 export interface AIBudgetSettings {
@@ -62,6 +83,8 @@ export interface AIBudgetSettings {
   default_account?: AIBudgetLimit
   default_user?: AIBudgetLimit
   limits: AIBudgetLimit[] | null
+  // Every group a user is in, and every one with an allowance.
+  groups: AIBudgetGroup[] | null
   rows: AIBudgetRow[] | null
   day_ends: string
   month_ends: string
@@ -80,6 +103,10 @@ function accountBudgetPath(accountId: string): string {
 
 function userBudgetPath(accountId: string, userId: string): string {
   return `${accountBudgetPath(accountId)}/users/${encodeURIComponent(userId)}`
+}
+
+function groupBudgetPath(accountId: string, group: string): string {
+  return `${accountBudgetPath(accountId)}/groups/${encodeURIComponent(group)}`
 }
 
 // The SPA is served by the admin server, so the API is always same-origin
@@ -439,6 +466,11 @@ export const aiApi = {
       call<AIBudgetLimit>(userBudgetPath(accountId, userId), { method: 'PUT', json: b }),
     deleteUser: (accountId: string, userId: string) =>
       call<{ deleted: boolean }>(userBudgetPath(accountId, userId), { method: 'DELETE' }),
+    // The allowance of each member of a group; the group may have none yet.
+    putGroup: (accountId: string, group: string, b: AIBudget) =>
+      call<AIBudgetLimit>(groupBudgetPath(accountId, group), { method: 'PUT', json: b }),
+    deleteGroup: (accountId: string, group: string) =>
+      call<{ deleted: boolean }>(groupBudgetPath(accountId, group), { method: 'DELETE' }),
     mine: () => call<AIBudgetMine>('/api/v1/ai/budgets/me'),
   },
   // The model gateway (platform ai/gateway), proxied by the admin server to

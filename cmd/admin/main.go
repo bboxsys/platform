@@ -36,10 +36,11 @@
 // and the model credentials come from the API token vault (docs/AI.md).
 // ai.gateway_url and ai.gateway_key_file add the models of another
 // deployment's model gateway, tuned by ai.gateway_alias,
-// ai.gateway_offer_credentials, ai.gateway_refresh, ai.gateway_ca_file and
-// ai.gateway_attribution (startAI). The assistant's budgets per account
-// and user (ai/budget) are set in the console, not here; a budget store
-// that cannot be opened or read refuses the assistant's runs, unless
+// ai.gateway_offer_credentials, ai.gateway_refresh, ai.gateway_ca_file,
+// ai.gateway_attribution and ai.gateway_accounts, the accounts it is
+// offered to (startAI). The assistant's budgets per account, group and
+// user (ai/budget) are set in the console, not here; a budget store that
+// cannot be opened or read refuses the assistant's runs, unless
 // ai.budgets_optional = true lets it answer with no limit held.
 package main
 

@@ -18,22 +18,29 @@ const pruneBatch = 1000
 // Allow implements ai.RunLimiter: it refuses with an *ai.LimitError when
 // the caller's spend of the day or month, plus spentMicros of the run in
 // flight that is not in the ledger, has reached the caller's own budget or the account's. The
+// caller's own is resolved as groups.go says; a group's allowance is held
+// against the caller's own spend, and its refusal names the user. The
 // user's budget is checked before the account's, the day before the
 // month. A caller without an account or a user id is never refused. A
-// store that cannot be read is an ordinary error.
+// store that cannot be read, or Options.Groups failing, is an ordinary
+// error.
 func (b *Budgets) Allow(ctx context.Context, c ai.Caller, spentMicros int64) error {
 	if c.AccountID == "" || c.UserID == "" {
 		return nil
 	}
 	now := b.now()
 	spentMicros = max(spentMicros, 0)
+	groups, err := b.GroupsOf(c.AccountID, c.UserID)
+	if err != nil {
+		return err
+	}
 	var refusal *ai.LimitError
-	err := b.opts.Store.View(func(tx *store.Tx) error {
+	err = b.opts.Store.View(func(tx *store.Tx) error {
 		for _, who := range []struct{ scope, userID string }{
 			{ai.LimitScopeUser, c.UserID},
 			{ai.LimitScopeAccount, ""},
 		} {
-			e, err := effectiveIn(tx, c.AccountID, who.userID)
+			e, err := effectiveIn(tx, c.AccountID, who.userID, groups)
 			if err != nil {
 				return err
 			}
@@ -212,7 +219,8 @@ func (b *Budgets) SpendOf(accountID, userID string) (Spend, error) {
 // SpendList is the spend of the current UTC day and month of every
 // account and user that has spent in the month or holds a limit of its
 // own: accounts by id, each account's own row first and then its users by
-// id. accountID, when set, keeps that account's rows alone.
+// id. A group has no spend and no row; EffectiveUser says which allowance
+// holds a user's. accountID, when set, keeps that account's rows alone.
 //
 // It reads the counters of the current day and month and the stored
 // limits, never those of another period.
@@ -261,7 +269,7 @@ func (b *Budgets) SpendList(accountID string) ([]Spend, error) {
 			return err
 		}
 		for _, l := range limits {
-			if l.AccountID != "" && (accountID == "" || l.AccountID == accountID) {
+			if l.Scope != ScopeGroup && l.AccountID != "" && (accountID == "" || l.AccountID == accountID) {
 				row(who{l.AccountID, l.UserID})
 			}
 		}

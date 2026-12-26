@@ -60,8 +60,8 @@ func (f *flights) count(c caller) int {
 // already has MaxInFlight runs in flight. The count is in memory, per
 // account and user, and the function answered takes the run out of it;
 // calling it twice is harmless. A caller without an account or a user id
-// is admitted. A store that cannot be read is an ordinary error, and
-// nothing is counted.
+// is admitted. A store that cannot be read, or Options.Groups failing, is
+// an ordinary error, and nothing is counted.
 //
 // Whether a budget holds the caller is asked once, here: a run admitted
 // before its caller got a budget stays out of the count.
@@ -110,19 +110,24 @@ func (b *Budgets) Charge(ctx context.Context, c ai.Caller, started time.Time, mi
 
 // Held reports whether a budget holds the caller now: whose it is
 // (ai.LimitScopeUser before ai.LimitScopeAccount), or "" when neither the
-// caller's own budget nor its account's has an amount. A caller without
-// an account or a user id is held by none, as in Allow.
+// caller's own budget nor its account's has an amount. A caller held by
+// the allowance of a group is held as a user. A caller without an account
+// or a user id is held by none, as in Allow.
 func (b *Budgets) Held(accountID, userID string) (string, error) {
 	if accountID == "" || userID == "" {
 		return "", nil
 	}
+	groups, err := b.GroupsOf(accountID, userID)
+	if err != nil {
+		return "", err
+	}
 	var held string
-	err := b.opts.Store.View(func(tx *store.Tx) error {
+	err = b.opts.Store.View(func(tx *store.Tx) error {
 		for _, who := range []struct{ scope, userID string }{
 			{ai.LimitScopeUser, userID},
 			{ai.LimitScopeAccount, ""},
 		} {
-			e, err := effectiveIn(tx, accountID, who.userID)
+			e, err := effectiveIn(tx, accountID, who.userID, groups)
 			if err != nil {
 				return err
 			}

@@ -77,6 +77,10 @@ export interface RevokeSessionsResponse {
 
 export interface User extends UserBase {
   email: string
+  // The groups the identity provider named at the user's last sign-in
+  // through it, replaced at each; absent without one. Read-only, and they
+  // authorize nothing (that is roles).
+  groups?: string[]
   firstname: string
   lastname: string
   oauth_provider?: string

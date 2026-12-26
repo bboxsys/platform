@@ -43,6 +43,16 @@ const (
 	// (the account, the caller and the session, as headers the gateway
 	// records on the call). Default false: they are this deployment's ids.
 	AIGatewayAttributionKey = "ai.gateway_attribution"
+	// AIGatewayAccountsKey lists the accounts whose callers are offered
+	// the gateway's aliases: account ids or names, or "*" for every
+	// account. Unset or empty, the admin account alone: a deployment
+	// whose other accounts belong to other people does not pay for their
+	// questions by default. It is a list, so a name may hold spaces. An
+	// entry is looked up while the assistant runs, so an account made
+	// later counts; one that names no account is warned of at the start.
+	// Names are not unique: one means the oldest account that has it. An
+	// id is exact.
+	AIGatewayAccountsKey = "ai.gateway_accounts"
 )
 
 // minAIGatewayRefresh is the shortest AIGatewayRefreshKey taken. A number
@@ -57,6 +67,7 @@ type AIConfig interface {
 	GetString(key string) string
 	GetBool(key string) bool
 	GetDuration(key string) time.Duration
+	GetStringSlice(key string) []string
 }
 
 // AIRemoteGateway reads the assistant's remote model gateway from a
@@ -106,6 +117,7 @@ func AIRemoteGateway(c AIConfig, l *logger.Logger) (*instance.RemoteGateway, err
 		Alias:            strings.TrimSpace(c.GetString(AIGatewayAliasKey)),
 		OfferCredentials: offer,
 		Attribution:      c.IsSet(AIGatewayAttributionKey) && c.GetBool(AIGatewayAttributionKey),
+		Accounts:         c.GetStringSlice(AIGatewayAccountsKey),
 		Refresh:          refresh,
 		HTTPClient:       client,
 		Logger:           l,
@@ -126,8 +138,12 @@ func warnAIGatewayWithoutURL(c AIConfig, l *logger.Logger) {
 		return
 	}
 	var set []string
-	for _, key := range []string{AIGatewayKeyFileKey, AIGatewayAliasKey, AIGatewayOfferCredentialsKey, AIGatewayRefreshKey, AIGatewayCAFileKey, AIGatewayAttributionKey} {
-		if c.IsSet(key) && strings.TrimSpace(c.GetString(key)) != "" {
+	for _, key := range []string{AIGatewayKeyFileKey, AIGatewayAliasKey, AIGatewayOfferCredentialsKey, AIGatewayRefreshKey, AIGatewayCAFileKey, AIGatewayAttributionKey, AIGatewayAccountsKey} {
+		value := c.GetString(key)
+		if key == AIGatewayAccountsKey {
+			value = strings.Join(c.GetStringSlice(key), "")
+		}
+		if c.IsSet(key) && strings.TrimSpace(value) != "" {
 			set = append(set, key)
 		}
 	}

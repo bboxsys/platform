@@ -67,7 +67,10 @@ type GatewayAlias struct {
 // The token goes to URL and nowhere else: the provider of a gateway alias
 // is built from URL and an offered alias alone, whatever credential it is
 // handed, and a model credential of Options.Credentials whose provider is
-// ai.ProviderGateway is never offered or resolved.
+// ai.ProviderGateway is never offered or resolved. With Accounts, all of
+// this is for the callers of the accounts it accepts; a caller of any
+// other has the model credentials of Options.Credentials and no gateway,
+// with OfferCredentials on or off.
 type ModelGateway struct {
 	// URL is the gateway's /v1 base, for example
 	// https://gateway.example.com:9930/v1; the assistant posts to
@@ -98,7 +101,9 @@ type ModelGateway struct {
 	More func() []GatewayAlias
 	// OfferCredentials offers the model credentials of Options.Credentials
 	// (the vault's, in the admin) beside the aliases, so a conversation can
-	// use either. Off: the aliases alone, and no model credential is read.
+	// use either. Off: the aliases alone, and no model credential is read,
+	// for the accounts the gateway is offered to; a caller of an account
+	// Accounts refuses has the model credentials either way.
 	OfferCredentials bool
 	// Token returns the bearer of one request: the identity token the
 	// gateway authenticates and grants. It is called for every request,
@@ -116,6 +121,16 @@ type ModelGateway struct {
 	// holds too. Either way the cost is read from the answers, so the
 	// instance's budgets (Options.Budgets) hold it.
 	Remote bool
+	// Accounts, when set, says for which accounts' callers the gateway's
+	// aliases are offered and resolved: a caller of another account is
+	// answered as if there were no gateway (the host's model credentials
+	// alone, whatever OfferCredentials says), so the host's own bearer for
+	// the gateway is never spent for an account it was not meant for. Nil
+	// offers them to every account. It is asked at every resolution and
+	// every listing, so a change holds from the next run on, and with the
+	// caller's account id as it is, "" for a caller without one. It must be
+	// quick and safe for concurrent use.
+	Accounts func(accountID string) bool
 	// Attribution names the caller of each run to the gateway
 	// (ai.GatewayCallerHeaders: the account, the caller and the session),
 	// which records them on the call. Off by default: they are this
@@ -201,6 +216,11 @@ func (g *ModelGateway) lookup(name string) (GatewayAlias, bool) {
 	return GatewayAlias{}, false
 }
 
+// offeredTo reports whether the aliases are for the callers of an account.
+func (g *ModelGateway) offeredTo(accountID string) bool {
+	return g.Accounts == nil || g.Accounts(accountID)
+}
+
 // legacyAlias is the alias a session goes on with when it names none the
 // gateway offers (GatewayCredentialName, an alias since removed, or, in
 // the gateway-only mode, a vault credential): Alias, else the first
@@ -263,7 +283,10 @@ func (g *ModelGateway) validate() error {
 // (openai.Options.GatewayToken). It builds from the gateway's own
 // credential for the alias it is handed and refuses an alias the gateway
 // does not offer, so the token goes to the configured URL and nowhere
-// else, for no alias but those offered.
+// else, for no alias but those offered. It is not told whose call it is:
+// gatewayCredentials keeps it from the accounts Accounts refuses, by never
+// answering them a credential of ai.ProviderGateway, the only kind the
+// service builds, or takes from its cache, a provider of this factory for.
 func (g *ModelGateway) factory(effort string, cacheConversation bool, l *logger.Logger) ai.ProviderFactory {
 	// A redirect is not followed: the prompt, and the caller headers of
 	// Attribution, go to the configured URL and nowhere a redirect names.
@@ -329,6 +352,18 @@ func (g *ModelGateway) factory(effort string, cacheConversation bool, l *logger.
 //     gateway's token, or the gateway, at anything.
 //  5. Any other name, one the host does not hold (an alias since
 //     removed, a credential since deleted), goes on with legacyAlias.
+//
+// A caller of an account ModelGateway.Accounts refuses gets none of the
+// above, whatever OfferCredentials says: Model and Models answer what the
+// host's resolver answers (hostModel, hostList), a credential named like
+// an alias or GatewayCredentialName included, but never one whose provider
+// is ai.ProviderGateway. A session such a caller started on an alias
+// before the account was refused names a credential the host does not
+// hold, so its next message is refused (412, ai.ErrNoCredential) until the
+// caller switches it to a credential of theirs. It does not go on with the
+// host's default as a removed alias goes on with legacyAlias: that keeps a
+// conversation with the same payer, this would move it to another
+// provider and another key without anyone choosing it.
 type gatewayCredentials struct {
 	inner ai.CredentialResolver
 	gw    *ModelGateway
@@ -346,6 +381,9 @@ var (
 
 // Model resolves a model credential by name; see gatewayCredentials.
 func (g gatewayCredentials) Model(ctx context.Context, accountID, userID, name string) (ai.Credential, error) {
+	if !g.gw.offeredTo(accountID) {
+		return g.hostModel(ctx, accountID, userID, name)
+	}
 	if a, ok := g.gw.lookup(name); ok {
 		return g.gw.credential(a), nil
 	}
@@ -383,6 +421,63 @@ func (g gatewayCredentials) Model(ctx context.Context, accountID, userID, name s
 	return ai.Credential{}, ai.ErrNoCredential
 }
 
+// hostModel is Model for a caller the gateway is not offered to: the
+// host's answer, unless its provider is ai.ProviderGateway. Such a
+// credential is as good as absent: the default is then the next one the
+// host lists.
+func (g gatewayCredentials) hostModel(ctx context.Context, accountID, userID, name string) (ai.Credential, error) {
+	c, err := g.inner.Model(ctx, accountID, userID, name)
+	if err != nil {
+		return ai.Credential{}, err
+	}
+	if !g.namesGateway(c) {
+		return c, nil
+	}
+	if _, ok := g.inner.(ai.CredentialLister); ok && name == "" {
+		list, err := g.hostList(ctx, accountID, userID)
+		if err != nil {
+			return ai.Credential{}, err
+		}
+		if len(list) > 0 {
+			return list[0], nil
+		}
+	}
+	return ai.Credential{}, ai.ErrNoCredential
+}
+
+// hostList is Models for a caller the gateway is not offered to: what the
+// host lists (its default alone when it lists nothing), without the
+// credentials whose provider is ai.ProviderGateway.
+func (g gatewayCredentials) hostList(ctx context.Context, accountID, userID string) ([]ai.Credential, error) {
+	all, err := g.hostAll(ctx, accountID, userID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ai.Credential, 0, len(all))
+	for _, c := range all {
+		if !g.namesGateway(c) {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+// hostAll are the host's model credentials as it answers them: its list,
+// or its default alone when it is no ai.CredentialLister.
+func (g gatewayCredentials) hostAll(ctx context.Context, accountID, userID string) ([]ai.Credential, error) {
+	if lister, ok := g.inner.(ai.CredentialLister); ok {
+		return lister.Models(ctx, accountID, userID)
+	}
+	c, err := g.inner.Model(ctx, accountID, userID, "")
+	switch {
+	case errors.Is(err, ai.ErrNoCredential):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	return []ai.Credential{c}, nil
+}
+
 // defaultCredential is the default of OfferCredentials: Alias, else the
 // host's first usable model credential, else the first alias, else
 // ai.ErrNoCredential (More may answer nothing yet).
@@ -405,22 +500,10 @@ func (g gatewayCredentials) defaultCredential(ctx context.Context, accountID, us
 // host's order. A host error is logged and offers none, so the gateway's
 // aliases stay usable.
 func (g gatewayCredentials) hostModels(ctx context.Context, accountID, userID string) []ai.Credential {
-	var all []ai.Credential
-	if lister, ok := g.inner.(ai.CredentialLister); ok {
-		list, err := lister.Models(ctx, accountID, userID)
-		if err != nil {
-			g.warnErr(err)
-			return nil
-		}
-		all = list
-	} else {
-		c, err := g.inner.Model(ctx, accountID, userID, "")
-		switch {
-		case err == nil:
-			all = []ai.Credential{c}
-		case !errors.Is(err, ai.ErrNoCredential):
-			g.warnErr(err)
-		}
+	all, err := g.hostAll(ctx, accountID, userID)
+	if err != nil {
+		g.warnErr(err)
+		return nil
 	}
 	var out []ai.Credential
 	for _, c := range all {
@@ -434,14 +517,24 @@ func (g gatewayCredentials) hostModels(ctx context.Context, accountID, userID st
 // usable reports whether a host credential may be offered and resolved
 // beside the gateway, and warns once per name of one that may not.
 func (g gatewayCredentials) usable(c ai.Credential) bool {
-	if c.Provider == ai.ProviderGateway {
-		g.warnOnce("provider:"+c.Name, c.Name, "ai: a model credential names the model gateway as its provider; it is not offered (the gateway's aliases are)")
+	if g.namesGateway(c) {
 		return false
 	}
 	if _, ok := g.gw.lookup(c.Name); ok || c.Name == GatewayCredentialName {
 		g.warnOnce("shadowed:"+c.Name, c.Name, "ai: a model credential has the name of a model gateway alias; the alias is offered and resolved under that name, the credential is not")
 		return false
 	}
+	return true
+}
+
+// namesGateway reports whether a host credential names the gateway as its
+// provider, and warns once per name of one that does: it is never offered
+// or resolved, for any account.
+func (g gatewayCredentials) namesGateway(c ai.Credential) bool {
+	if c.Provider != ai.ProviderGateway {
+		return false
+	}
+	g.warnOnce("provider:"+c.Name, c.Name, "ai: a model credential names the model gateway as its provider; it is not offered")
 	return true
 }
 
@@ -463,8 +556,12 @@ func (g gatewayCredentials) warnErr(err error) {
 
 // Models returns every model credential a session may name: the aliases
 // in their order and, with OfferCredentials, the host's usable ones, the
-// group of the default first.
+// group of the default first. A caller the gateway is not offered to is
+// answered hostList.
 func (g gatewayCredentials) Models(ctx context.Context, accountID, userID string) ([]ai.Credential, error) {
+	if !g.gw.offeredTo(accountID) {
+		return g.hostList(ctx, accountID, userID)
+	}
 	var aliases []ai.Credential
 	for _, a := range g.gw.offered() {
 		aliases = append(aliases, g.gw.credential(a))

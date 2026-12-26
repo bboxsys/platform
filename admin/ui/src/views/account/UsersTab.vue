@@ -10,12 +10,14 @@ import type { Activity, User } from '@bboxsys/ui'
 import { fmtRelative } from '@bboxsys/ui'
 import { DataTable, type Column } from '@bboxsys/ui'
 import { ConfirmDialog } from '@bboxsys/ui'
+import { GROUPS_HINT } from '@/lib/budgets'
 import { StatusBadge } from '@bboxsys/ui'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import GroupBadges from '@/components/GroupBadges.vue'
 import WriteGate from '@/components/WriteGate.vue'
 
 const props = defineProps<{ accountId: string }>()
@@ -37,6 +39,7 @@ const columns: Column<User>[] = [
   { key: 'email', label: 'Email', sortable: true },
   { key: 'name', label: 'Name', sortable: true, value: u => `${u.firstname ?? ''} ${u.lastname ?? ''}`.trim() },
   { key: 'roles', label: 'Roles', value: u => (u.roles ?? []).join(', ') },
+  { key: 'groups', label: 'Groups', title: GROUPS_HINT, value: u => (u.groups ?? []).join(', ') },
   { key: 'status', label: 'Status', value: u => activityById.value.get(u.id)?.locked ? 'locked' : 'active' },
   { key: 'last_login', label: 'Last login', sortable: true, value: u => activityById.value.get(u.id)?.last_login ?? '' },
   { key: 'logins', label: 'Logins', class: 'text-right', sortable: true, value: u => activityById.value.get(u.id)?.login_count ?? 0 },
@@ -133,6 +136,10 @@ async function doRevokeSessions() {
     </template>
     <template #cell-roles="{ row }">
       <Badge v-for="r in row.roles" :key="r" variant="outline" class="mr-1 capitalize">{{ r }}</Badge>
+    </template>
+    <template #cell-groups="{ row }">
+      <GroupBadges v-if="row.groups?.length" :groups="row.groups" />
+      <span v-else class="text-muted-foreground">-</span>
     </template>
     <template #cell-status="{ value }">
       <StatusBadge :status="String(value)" />

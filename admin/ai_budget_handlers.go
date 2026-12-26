@@ -1,15 +1,19 @@
 package admin
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/bboxsys/platform/ai"
 	"github.com/bboxsys/platform/ai/budget"
+	"github.com/bboxsys/platform/logger"
 	"github.com/bboxsys/platform/server"
 	"github.com/bboxsys/platform/user"
 	"github.com/gorilla/mux"
@@ -39,7 +43,7 @@ func (adminServer *AdminServer) mountAIBudgets(bearer, superAdmin func(http.Hand
 	}
 	handle(http.MethodGet, "", superAdmin, adminServer.getAIBudgets)
 	handle(http.MethodGet, "/me", bearer, adminServer.getMyAIBudget)
-	for _, path := range []string{"/default/{kind}", "/accounts/{accountID}", "/accounts/{accountID}/users/{userID}"} {
+	for _, path := range []string{"/default/{kind}", "/accounts/{accountID}", "/accounts/{accountID}/users/{userID}", "/accounts/{accountID}/groups/{group}"} {
 		handle(http.MethodPut, path, superAdmin, adminServer.putAIBudget)
 		handle(http.MethodDelete, path, superAdmin, adminServer.deleteAIBudget)
 	}
@@ -61,6 +65,11 @@ func aiBudgetTarget(r *http.Request) (l budget.Limit, ok bool) {
 	l = budget.Limit{Scope: budget.ScopeAccount, AccountID: vars["accountID"]}
 	if userID, isUser := vars["userID"]; isUser {
 		l.Scope, l.UserID = budget.ScopeUser, userID
+	}
+	// The router matched the decoded path, so the name is not decoded
+	// again: "100%" is sent as "100%25" and arrives as it is.
+	if group, isGroup := vars["group"]; isGroup {
+		l.Scope, l.Group = budget.ScopeGroup, group
 	}
 	return l, true
 }
@@ -98,9 +107,10 @@ func (adminServer *AdminServer) aiBudgetFailed(w http.ResponseWriter, err error,
 // missingAIBudgetTarget says what the admin store does not hold of the
 // account and the user a limit names, or "" when it holds both. A user is
 // any identity of the account that can call the assistant: a user, an
-// agent or a service, by public key. A default names neither.
+// agent or a service, by public key. A default names neither. A group need
+// not have a member yet, so only its account is looked up.
 func (adminServer *AdminServer) missingAIBudgetTarget(l budget.Limit) (string, error) {
-	if l.Scope != budget.ScopeAccount && l.Scope != budget.ScopeUser {
+	if l.Scope == budget.ScopeDefaultAccount || l.Scope == budget.ScopeDefaultUser {
 		return "", nil
 	}
 	exists, err := adminServer.st.AccountExists(l.AccountID)
@@ -110,7 +120,7 @@ func (adminServer *AdminServer) missingAIBudgetTarget(l budget.Limit) (string, e
 	if !exists {
 		return "no account has this id", nil
 	}
-	if l.Scope == budget.ScopeAccount {
+	if l.Scope != budget.ScopeUser {
 		return "", nil
 	}
 	found, err := adminServer.st.IdentitiesByPublicKey(l.AccountID, []string{l.UserID})
@@ -156,12 +166,12 @@ func (adminServer *AdminServer) putAIBudget(w http.ResponseWriter, r *http.Reque
 	// one form.
 	if limits, err := b.Limits(); err == nil {
 		for _, stored := range limits {
-			if stored.Scope == l.Scope && stored.AccountID == l.AccountID && stored.UserID == l.UserID {
+			if stored.Scope == l.Scope && stored.AccountID == l.AccountID && stored.UserID == l.UserID && stored.Group == l.Group {
 				l = stored
 			}
 		}
 	}
-	adminServer.Logger.InfoE().Str("scope", l.Scope).Str("accountID", l.AccountID).Str("userID", l.UserID).
+	adminServer.Logger.InfoE().Str("scope", l.Scope).Str("accountID", l.AccountID).Str("userID", l.UserID).Str("group", logger.RedactKeys(l.Group)).
 		Str("dailyUSD", l.Budget.DailyUSD).Str("monthlyUSD", l.Budget.MonthlyUSD).Str("by", l.SetBy).Msg("ai budgets: limit set")
 	writeJSONBody(w, http.StatusOK, l)
 }
@@ -174,13 +184,19 @@ func (adminServer *AdminServer) deleteAIBudget(w http.ResponseWriter, r *http.Re
 		writeErrorJSON(w, http.StatusNotFound, "unknown kind of default budget: account or user")
 		return
 	}
-	deleted, err := b.DeleteLimit(l.Scope, l.AccountID, l.UserID)
+	var deleted bool
+	var err error
+	if l.Scope == budget.ScopeGroup {
+		deleted, err = b.DeleteGroupLimit(l.AccountID, l.Group)
+	} else {
+		deleted, err = b.DeleteLimit(l.Scope, l.AccountID, l.UserID)
+	}
 	if err != nil {
 		adminServer.aiBudgetFailed(w, err, "removing a limit")
 		return
 	}
 	if deleted {
-		adminServer.Logger.InfoE().Str("scope", l.Scope).Str("accountID", l.AccountID).Str("userID", l.UserID).
+		adminServer.Logger.InfoE().Str("scope", l.Scope).Str("accountID", l.AccountID).Str("userID", l.UserID).Str("group", logger.RedactKeys(l.Group)).
 			Str("by", adminServer.callerOf(r).ID).Msg("ai budgets: limit removed")
 	}
 	writeJSONBody(w, http.StatusOK, AIBudgetDeleted{Deleted: deleted})
@@ -196,15 +212,16 @@ func aiBudgetPeriodEnds(now time.Time) (day, month string) {
 // aiBudgetRow joins one spend with the budget that holds it, unnamed.
 func aiBudgetRow(b *budget.Budgets, s budget.Spend) (AIBudgetRow, error) {
 	var e budget.Effective
+	var groups []string
 	var err error
 	if s.UserID == "" {
 		e, err = b.EffectiveAccount(s.AccountID)
-	} else {
+	} else if groups, err = b.GroupsOf(s.AccountID, s.UserID); err == nil {
 		e, err = b.EffectiveUser(s.AccountID, s.UserID)
 	}
 	return AIBudgetRow{
 		AccountID: s.AccountID, UserID: s.UserID, DayMicros: s.DayMicros, MonthMicros: s.MonthMicros,
-		Budget: e.Budget, Source: e.Source,
+		Budget: e.Budget, Source: e.Source, Groups: groups, Group: e.Group,
 	}, err
 }
 
@@ -273,21 +290,103 @@ func (adminServer *AdminServer) aiBudgetUserLabels(accountID string, publicKeys 
 	return labels
 }
 
+// aiGroupMembers are the groups of the users who spent, as read once.
+type aiGroupMembers struct {
+	of   map[aiGroupsKey][]string
+	read time.Time
+}
+
+// aiBudgetGroups are the groups of AIBudgetSettings.Groups: those of the
+// users on record and those with an allowance. It passes once over the
+// users of the accounts on record and of those the allowances and the
+// spend name, and adds up spends, the current spend of every user who has
+// any (budget.SpendList), so it reads the ledger for no member again. It
+// answers the groups of the users in spends too.
+func (adminServer *AdminServer) aiBudgetGroups(allowances []budget.Limit, spends []budget.Spend) ([]AIBudgetGroup, aiGroupMembers, error) {
+	members := aiGroupMembers{of: map[aiGroupsKey][]string{}, read: time.Now()}
+	accounts, err := adminServer.st.accountRefs()
+	if err != nil {
+		return nil, members, err
+	}
+	names := map[string]string{}
+	for _, a := range accounts {
+		names[a.ID] = a.Name
+	}
+	// An account that is gone can have left users behind, whom the
+	// budgets still know.
+	ids := map[string]bool{}
+	for id := range names {
+		ids[id] = true
+	}
+	for _, l := range allowances {
+		ids[l.AccountID] = true
+	}
+	spent := map[aiGroupsKey]budget.Spend{}
+	for _, s := range spends {
+		ids[s.AccountID] = true
+		if s.UserID != "" {
+			spent[aiGroupsKey{s.AccountID, s.UserID}] = s
+		}
+	}
+
+	type named struct{ accountID, group string }
+	found := map[named]*AIBudgetGroup{}
+	group := func(accountID, name string) *AIBudgetGroup {
+		g := found[named{accountID, name}]
+		if g == nil {
+			g = &AIBudgetGroup{AccountID: accountID, AccountName: names[accountID], Group: name}
+			found[named{accountID, name}] = g
+		}
+		return g
+	}
+	for _, l := range allowances {
+		g := group(l.AccountID, l.Group)
+		g.Budget, g.SetBy, g.SetAt = &l.Budget, l.SetBy, l.SetAt
+	}
+	err = adminServer.st.eachUserGroups(slices.Collect(maps.Keys(ids)), func(accountID, publicKey string, groups []string) {
+		key := aiGroupsKey{accountID, publicKey}
+		s, hasSpent := spent[key]
+		if hasSpent {
+			members.of[key] = groups
+		}
+		for _, name := range groups {
+			g := group(accountID, name)
+			g.Members++
+			g.DayMicros += s.DayMicros
+			g.MonthMicros += s.MonthMicros
+		}
+	})
+	if err != nil {
+		return nil, members, err
+	}
+	out := make([]AIBudgetGroup, 0, len(found))
+	for _, g := range found {
+		out = append(out, *g)
+	}
+	slices.SortFunc(out, func(x, y AIBudgetGroup) int {
+		return cmp.Or(cmp.Compare(x.AccountID, y.AccountID), cmp.Compare(x.Group, y.Group))
+	})
+	return out, members, nil
+}
+
 // getAIBudgets serves GET /api/v1/ai/budgets.
 func (adminServer *AdminServer) getAIBudgets(w http.ResponseWriter, _ *http.Request, b *budget.Budgets) {
-	out := AIBudgetSettings{MaxInFlight: b.MaxInFlight(), Limits: []budget.Limit{}, Rows: []AIBudgetRow{}}
+	out := AIBudgetSettings{MaxInFlight: b.MaxInFlight(), Limits: []budget.Limit{}, Groups: []AIBudgetGroup{}, Rows: []AIBudgetRow{}}
 	out.DayEnds, out.MonthEnds = aiBudgetPeriodEnds(time.Now())
 	limits, err := b.Limits()
 	if err != nil {
 		adminServer.aiBudgetFailed(w, err, "listing the limits")
 		return
 	}
+	var allowances []budget.Limit
 	for _, l := range limits {
 		switch l.Scope {
 		case budget.ScopeDefaultAccount:
 			out.DefaultAccount = &l
 		case budget.ScopeDefaultUser:
 			out.DefaultUser = &l
+		case budget.ScopeGroup:
+			allowances = append(allowances, l)
 		default:
 			out.Limits = append(out.Limits, l)
 		}
@@ -297,7 +396,19 @@ func (adminServer *AdminServer) getAIBudgets(w http.ResponseWriter, _ *http.Requ
 		adminServer.aiBudgetFailed(w, err, "listing the spend")
 		return
 	}
+	groups, members, err := adminServer.aiBudgetGroups(allowances, spends)
+	if err != nil {
+		adminServer.aiBudgetFailed(w, err, "reading the users' groups")
+		return
+	}
+	out.Groups = groups
+	_, opts := adminServer.aiStarted()
 	for _, s := range spends {
+		// The users were just read: hand the budgets what they ask for,
+		// rather than have them look each user up.
+		if s.UserID != "" && opts.groups != nil {
+			opts.groups.keep(s.AccountID, s.UserID, members.of[aiGroupsKey{s.AccountID, s.UserID}], members.read)
+		}
 		row, err := aiBudgetRow(b, s)
 		if err != nil {
 			adminServer.aiBudgetFailed(w, err, "reading a budget")

@@ -1,7 +1,7 @@
 # Upgrading the platform
 
 This guide is for a product built on platform v0.22.x or later that moves
-to a newer release, up to v0.57.0. Read the section of every release after
+to a newer release, up to v0.58.0. Read the section of every release after
 the one the product is built on, the oldest first. One built on v0.22.x,
 with store v0.3.0 and `@bboxsys/ui` 0.22, reads
 [Before you start](#before-you-start) and [v0.39.0](#v0390) first, then
@@ -19,6 +19,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.58.0](#v0580)
 - [v0.57.0](#v0570)
 - [v0.56.0](#v0560)
 - [v0.55.1](#v0551)
@@ -35,6 +36,111 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.58.0
+
+**The gateway of another deployment is now offered to the admin account
+alone.** v0.57.0 offered its aliases to the callers of every account. An
+installation that sets `ai.gateway_url` and whose users are all in the
+admin account changes nothing. One whose users are in other accounts must
+name those accounts, or their assistants lose the aliases with this
+release:
+
+```toml
+[ai]
+gateway_accounts = ["household", "guests"]   # account ids or names
+# gateway_accounts = ["*"]                   # every account, as in v0.57.0
+```
+
+A name means the oldest account that has it, and an id is exact. An entry
+that names no account is logged as a warning at the start.
+
+The gateway key belongs to the deployment, and so does the bill for every
+call made with it. Where the other accounts belong to other people, such
+as the customers or players of a product, the old default paid for their
+questions without anyone having decided it. It is now a decision.
+
+What a caller of an account that is not named meets:
+
+- The model picker shows the vault's model credentials alone, also with
+  `ai.gateway_offer_credentials = false`. Without such a credential the
+  caller has no model, and a new conversation answers 412.
+- A conversation started on an alias under v0.57.0 answers 412 to its next
+  message. The caller switches it to a credential of the same wire format,
+  or starts a new one. Naming the account brings the conversation back.
+
+An installation without `ai.gateway_url`, and a product that sets
+`AIOptions.ModelGateway`, see no change: that gateway is offered to every
+account unless the host sets the new `ModelGateway.Accounts`.
+
+In code:
+
+- A product that reads the keys with `admin.AIRemoteGateway` and passes
+  the result to `StartAI` changes nothing. The new key is read with the
+  others.
+- `admin.AIConfig` has gained `GetStringSlice(key string) []string`. A
+  `*viper.Viper` has it. A product that passes a type of its own adds the
+  method.
+- A host that gives `RemoteGateway.ModelGateway()` to an `ai/instance`
+  itself offers the aliases to every account, as before. To narrow them it
+  sets `ModelGateway.Accounts`; `RemoteGateway.Accounts()` answers the
+  configured names.
+
+**An assistant of the product's own** beside the admin's can now share its
+model gateway, its budgets and whether these are required. The product
+passes its options through `AdminServer.AIHostOptions`, after `StartAI`:
+
+```go
+opts := adminServer.AIHostOptions(instance.Options{Name: "media_service", /* ... */})
+```
+
+Its runs then count against the same limits as the admin's assistant, and
+a caller that a budget holds is refused on the vault's credentials there
+too. When the admin's budget store cannot be opened, the product's assistant
+refuses its runs as well, unless the budgets are optional or it has some of
+its own ([the assistant's guide](AI.md#an-assistant-beside-the-admins)). A
+product that does not call it keeps its assistant as it was.
+
+**Users keep their groups.** At each sign-in through an identity provider
+the groups the id token names are stored on the user
+(`user.User.Groups`, `groups` in the users API), whether or not the
+connection maps groups to roles. They are read-only here, authorize
+nothing and are not in the JWT. A user who has not signed in through the
+provider since the upgrade has none yet. A connection whose groups claim
+is not sent leaves them empty.
+
+**A budget for a group.** A super administrator can give a group of an
+account an allowance on AI > Budgets, or with
+`PUT /api/v1/ai/budgets/accounts/{accountID}/groups/{group}`. It is for
+each member, never a sum they share. A user is held by their own limit,
+else by the most generous allowance among their groups, else by the
+default for users, and by the account's budget beside it. Until one is set
+nothing changes. The members of a group whose allowance has an amount are
+held callers from then on: they are refused with 409 on a model that reports no cost, such as every vault
+credential. [The assistant's guide](AI.md#an-allowance-for-a-group)
+has the rule, an example and the limits: groups change only at a sign-in.
+
+New in the Go API:
+
+- `budget.ScopeGroup`, `Limit.Group`, `Effective.Group`,
+  `Options.Groups`, `(*Budgets).DeleteGroupLimit` and `GroupsOf`. A host
+  that keeps budgets of its own sets `Options.Groups` to have group
+  allowances, and changes nothing otherwise.
+- A client that lists the scopes of a limit, or the `source` of a budget
+  row, adds `group`. The answers of the budget routes have new fields:
+  `groups` in the settings, which holds the groups' allowances (`limits`
+  does not), and `groups` and `group` on a row.
+- `instance.ModelGateway.Accounts`, `RemoteGatewayOptions.Accounts` and
+  `RemoteGateway.Accounts()`, `admin.AIGatewayAccountsKey`,
+  `AdminServer.AIHostOptions`, `user.CleanGroups`.
+- A product that keeps a generated copy of the admin's OpenAPI document
+  regenerates it.
+- In the kit, the `User` type has an optional `groups`.
+
+```sh
+go get github.com/bboxsys/platform@v0.58.0
+npm install @bboxsys/ui@0.58.0
+```
 
 ## v0.57.0
 

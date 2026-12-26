@@ -224,7 +224,15 @@ func (u *User) MintToken(signingKeyPair nkeys.KeyPair, ttl time.Duration) (strin
 // ////////////////////////////////////////////////////////////////////////////////////////
 type User struct {
 	UserBase
-	Email           string            `json:"email"`
+	Email string `json:"email"`
+	// Groups are the groups the user's identity provider named at the
+	// user's last federated sign-in (the connection's groups claim), as
+	// they were written there. They are replaced at every such sign-in and
+	// empty for a user who never signed in through a provider. Nothing is
+	// authorized by them: that is Roles, which the connection maps from
+	// them. The assistant's budgets give a group's members an allowance
+	// (ai/budget, ScopeGroup).
+	Groups          []string          `json:"groups,omitempty"`
 	FirstName       string            `json:"firstname"`
 	LastName        string            `json:"lastname"`
 	OAuthProvider   string            `json:"oauth_provider,omitempty"`   // OAuth provider name (e.g., "google")
@@ -270,6 +278,9 @@ type OAuthUserConfig struct {
 	OAuthProvider string   `json:"oauth_provider"`
 	OAuthSubject  string   `json:"oauth_subject"`
 	Picture       string   `json:"picture"`
+	// Groups are the groups the provider's token names, as it names them:
+	// NewOAuthUser cleans them (CleanGroups).
+	Groups []string `json:"groups,omitempty"`
 }
 
 // NewOAuthUser creates a new user from OAuth without password
@@ -282,6 +293,7 @@ func NewOAuthUser(config *OAuthUserConfig, signingKeyPair nkeys.KeyPair) (*User,
 		OAuthProvider: config.OAuthProvider,
 		OAuthSubject:  config.OAuthSubject,
 		Picture:       config.Picture,
+		Groups:        CleanGroups(config.Groups),
 	}
 	user.ID = fmt.Sprintf("%v:%v", config.AccountID, config.Email)
 	user.Roles = config.Roles

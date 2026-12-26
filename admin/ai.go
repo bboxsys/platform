@@ -138,6 +138,11 @@ type AIOptions struct {
 	// gateway key the RemoteGateway holds, never the admin's own identity
 	// token. StartAI owns it from then on: it is closed when StartAI
 	// fails and when the admin server closes.
+	//
+	// Its aliases are offered to the callers of the accounts
+	// RemoteGateway.Accounts names (AIGatewayAccountsKey): account ids or
+	// names, looked up again while it runs; "*" for every account; none
+	// for the admin account alone. The All assistant offers the same.
 	RemoteGateway *instance.RemoteGateway
 	// BudgetsOptional lets the assistant answer without its budgets: when
 	// the budget store cannot be opened or read, the failure is logged
@@ -169,6 +174,8 @@ type AIOptions struct {
 	// whether the two answer.
 	budgets     *budget.Budgets
 	budgetStore *store.Store
+	// groups answers budgets the groups of a user.
+	groups *aiUserGroups
 }
 
 // defaultBrandingName is the console's name when the host sets none.
@@ -246,6 +253,7 @@ func (adminServer *AdminServer) StartAI(opts AIOptions) error {
 		// Its Token is the gateway key: the admin's own identity token means
 		// nothing to another deployment's gateway and is never sent there.
 		opts.ModelGateway = opts.RemoteGateway.ModelGateway()
+		opts.ModelGateway.Accounts = adminServer.aiGatewayAccountsPredicate(opts.RemoteGateway.Accounts())
 	} else if opts.ModelGateway != nil {
 		mg := *opts.ModelGateway
 		if mg.Token == nil {
@@ -258,7 +266,8 @@ func (adminServer *AdminServer) StartAI(opts AIOptions) error {
 	if err != nil {
 		return fmt.Errorf("ai: api tools: %w", err)
 	}
-	opts.budgets, opts.budgetStore = adminServer.openAIBudgets(opts.Dir, opts.BudgetsOptional)
+	opts.groups = newAIUserGroups(adminServer.st)
+	opts.budgets, opts.budgetStore = adminServer.openAIBudgets(opts.Dir, opts.BudgetsOptional, opts.groups)
 	started := false
 	defer func() {
 		if !started {
@@ -413,8 +422,9 @@ func (adminServer *AdminServer) AIBudgetStore() *store.Store {
 
 // openAIBudgets opens the budgets kept under dir. A failure is logged and
 // answers nil for both: the assistant then refuses every run, or, with
-// optional (AIOptions.BudgetsOptional), answers with no limit held.
-func (adminServer *AdminServer) openAIBudgets(dir string, optional bool) (*budget.Budgets, *store.Store) {
+// optional (AIOptions.BudgetsOptional), answers with no limit held. groups
+// answers the budgets a user's groups.
+func (adminServer *AdminServer) openAIBudgets(dir string, optional bool, groups *aiUserGroups) (*budget.Budgets, *store.Store) {
 	location := filepath.Join(dir, AIDirName, AIBudgetStoreName)
 	failed := func(err error) (*budget.Budgets, *store.Store) {
 		msg := "ai: the budget store cannot be opened; the assistant refuses every run until a restart opens it (" + AIBudgetsOptionalKey + " = true runs it without budgets)"
@@ -436,7 +446,7 @@ func (adminServer *AdminServer) openAIBudgets(dir string, optional bool) (*budge
 	if err != nil {
 		return failed(err)
 	}
-	b, err := budget.New(budget.Options{Store: st, Logger: adminServer.Logger})
+	b, err := budget.New(budget.Options{Store: st, Logger: adminServer.Logger, Groups: groups.of})
 	if err != nil {
 		adminServer.closeAIBudgetStore(st)
 		return failed(err)

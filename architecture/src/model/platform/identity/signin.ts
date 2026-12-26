@@ -73,7 +73,7 @@ export const signinModule: Module = {
         reply('idp', 'admin', 'id_token', 'A signed statement of who signed in.'),
         self('admin', 'verify the id_token', 'The signature, the issuer, the audience, the expiry, and the nonce of this sign-in.'),
         call('admin', 'admin-store', 'find or make the user', 'By issuer and subject; then a user of the same account with that e-mail address, only when the provider says it is verified; then a new one, when auto_provision is on.'),
-        self('admin', 'set the roles', 'From the provider\'s groups, when the connection maps any. Someone who stops being an administrator this way loses their earlier sessions, since NATS goes by the roles in a JWT.'),
+        self('admin', 'keep the groups, set the roles', 'The groups the token names replace those on the user. The roles come from them when the connection maps any. Someone who stops being an administrator this way loses their earlier sessions, since NATS goes by the roles in a JWT.'),
         reply('admin', 'browser', 'redirect with the session', 'To a path of the same origin, with the session in the fragment, which browsers do not send to servers.'),
       ],
       frames: [

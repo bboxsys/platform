@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { HttpError } from '@bboxsys/ui'
-import type { AIBudgetRow } from '@/api/admin'
+import type { AIBudgetGroup, AIBudgetRow } from '@/api/admin'
 import {
-  accountRows, budgetBody, budgetsUnavailable, findLimit, isExempt, limitBody, limitReached, periodEnd, rowName, rowState, shareText,
-  sourceText, targetMissing, userText,
+  accountRows, allowance, budgetBody, budgetsUnavailable, findGroup, findLimit, groupName, groupNameError, isExempt, limitBody, limitReached, periodEnd, rowName, rowState, shareText,
+  sourceText, targetMissing, userFallback, userSearchText, userText,
 } from './budgets'
 
 const row = (r: Partial<AIBudgetRow> = {}): AIBudgetRow =>
@@ -92,7 +92,7 @@ describe('names', () => {
   })
 
   it('says where a budget comes from', () => {
-    expect(['account', 'user', 'default_account', 'default_user', undefined].map(sourceText))
+    expect(['account', 'user', 'default_account', 'default_user', undefined].map(s => sourceText(s)))
       .toEqual(['own limit', 'own limit', 'default for accounts', 'default for users', ''])
   })
 
@@ -105,6 +105,57 @@ describe('names', () => {
     expect(findLimit(limits, 'acct', 'U1')).toBe(limits[1])
     expect(findLimit(limits, 'acct', 'U2')).toBeUndefined()
     expect(findLimit(null, 'acct')).toBeUndefined()
+  })
+})
+
+describe('groups', () => {
+  const group = (g: Partial<AIBudgetGroup> = {}): AIBudgetGroup =>
+    ({ account_id: 'acct', account_name: 'Acme', group: 'family', members: 1, day_micros: 0, month_micros: 0, ...g })
+
+  it('tells no allowance from one that exempts', () => {
+    expect(allowance(group())).toEqual({ kind: 'none', text: 'none set' })
+    expect(allowance(group({ budget: {} }))).toEqual({ kind: 'exempt', text: 'no limit' })
+    expect(allowance(group({ budget: { daily_usd: '0' } })).kind).toBe('exempt')
+    expect(allowance(group({ budget: { daily_usd: '5', monthly_usd: '50' } }))).toEqual({ kind: 'amount', text: '$5 a day, $50 a month' })
+  })
+
+  it('names a group with its account and finds it there alone', () => {
+    const g = group()
+    expect(groupName(g)).toBe('group family of Acme')
+    expect(findGroup([g], 'acct', 'family')).toBe(g)
+    expect(findGroup([g], 'other', 'family')).toBeUndefined()
+    expect(findGroup([g], 'acct', 'Family')).toBeUndefined()
+  })
+
+  it("keeps a group's limit apart from the account's", () => {
+    expect(findLimit([{ scope: 'group', account_id: 'acct', group: 'family', budget: {} }], 'acct')).toBeUndefined()
+  })
+
+  it('names the group a budget comes from', () => {
+    expect(sourceText('group', 'family')).toBe('group family')
+  })
+
+  it('searches a user by label, id and groups', () => {
+    expect(userSearchText(row({ user_id: 'U1', user_label: 'a@example.com', groups: ['family', 'chess'] }))).toBe('a@example.com U1 family chess')
+    expect(userSearchText(row())).toBe('All users of the account')
+  })
+
+  it('says what holds a user without their own limit', () => {
+    const ann = row({ user_id: 'U1', user_label: 'ann', groups: ['family', 'admins', 'guests'] })
+    const byDefault = { scope: 'default_user' as const, budget: { daily_usd: '1' } }
+    expect(userFallback(ann, [group()], byDefault)).toBe('The default applies to ann again: $1 a day.')
+    const family = group({ budget: { daily_usd: '5' } })
+    expect(userFallback(ann, [family], byDefault)).toBe('The allowance of a group applies to ann again: family ($5 a day).')
+    expect(userFallback(ann, [family, group({ group: 'admins', budget: {} })], byDefault))
+      .toBe('The most generous allowance of these groups applies to ann again: family ($5 a day), admins (no limit).')
+  })
+
+  it.each(['', '  ', '.', '..', '/admins', 'a\nb', 'a\u0000', 'x'.repeat(129), 'é'.repeat(65)])('refuses the name %j', name => {
+    expect(groupNameError(name)).not.toBe('')
+  })
+
+  it.each(['family', ' family ', 'Lab users', 'x'.repeat(128), 'é'.repeat(64)])('takes the name %j', name => {
+    expect(groupNameError(name)).toBe('')
   })
 })
 

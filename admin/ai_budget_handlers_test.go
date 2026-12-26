@@ -169,7 +169,7 @@ func TestAIBudgetRoutesRefuse(t *testing.T) {
 	f := newBudgetFixture(t, AIOptions{})
 	t.Cleanup(f.as.Close)
 	accountPath := aiBudgetsPath + "/accounts/" + f.tenant
-	paths := []string{aiBudgetsPath + "/default/account", aiBudgetsPath + "/default/user", accountPath, accountPath + "/users/" + f.member.user.PublicKey}
+	paths := []string{aiBudgetsPath + "/default/account", aiBudgetsPath + "/default/user", accountPath, accountPath + "/users/" + f.member.user.PublicKey, accountPath + "/groups/family"}
 
 	plain := makeTokenTestUser(t, f.as, f.as.AdminAccountID(), "plain@example.com", []string{user.RoleUser})
 	_, key, err := f.as.Store().addAPIKey(apiKeyRecord{Account: f.as.AdminAccountID(), PublicKey: f.root.user.PublicKey, Kind: IdentityKindUser, Identity: f.root.user.ID, Name: "root"}, 0)
@@ -375,7 +375,7 @@ func TestAIToolsNeverReachBudgets(t *testing.T) {
 			assert.False(t, include(strings.ToUpper(method), pathVar.ReplaceAllString(path, "x")), "%s %s, concrete", method, path)
 		}
 	}
-	assert.Equal(t, 8, operations)
+	assert.Equal(t, 10, operations)
 
 	provider := &aiFakeProvider{}
 	f := newBudgetFixture(t, AIOptions{AllowWrites: true, Providers: map[string]ai.ProviderFactory{

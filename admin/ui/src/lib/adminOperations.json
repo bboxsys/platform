@@ -27,6 +27,8 @@
     "GET /api/v1/ai/budgets": "RequireSuperAdmin",
     "PUT /api/v1/ai/budgets/accounts/{accountID}": "RequireSuperAdmin",
     "DELETE /api/v1/ai/budgets/accounts/{accountID}": "RequireSuperAdmin",
+    "PUT /api/v1/ai/budgets/accounts/{accountID}/groups/{group}": "RequireSuperAdmin",
+    "DELETE /api/v1/ai/budgets/accounts/{accountID}/groups/{group}": "RequireSuperAdmin",
     "PUT /api/v1/ai/budgets/accounts/{accountID}/users/{userID}": "RequireSuperAdmin",
     "DELETE /api/v1/ai/budgets/accounts/{accountID}/users/{userID}": "RequireSuperAdmin",
     "PUT /api/v1/ai/budgets/default/{kind}": "RequireSuperAdmin",

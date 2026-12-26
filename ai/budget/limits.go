@@ -20,6 +20,8 @@ const (
 	// maxSetBy bounds Limit.SetBy, in bytes: an administrator's identity
 	// can be an account id and a long email.
 	maxSetBy = 512
+	// maxGroup bounds a group's name, in bytes.
+	maxGroup = 128
 )
 
 // invalid is an ErrInvalid that names the field at fault, never its value.
@@ -40,43 +42,51 @@ func checkID(field, id string, most int) error {
 	return nil
 }
 
-// checkTarget checks the scope and that it has the ids it takes, and no
-// other.
-func checkTarget(scope, accountID, userID string) error {
-	var account, user bool
+// checkTarget checks the scope and that it has the ids and the group it
+// takes, and no other.
+func checkTarget(scope, accountID, userID, group string) error {
+	var account, user, named bool
 	switch scope {
 	case ScopeDefaultAccount, ScopeDefaultUser:
 	case ScopeAccount:
 		account = true
 	case ScopeUser:
 		account, user = true, true
+	case ScopeGroup:
+		account, named = true, true
 	default:
-		return invalid("scope", "must be default_account, default_user, account or user")
+		return invalid("scope", "must be default_account, default_user, account, group or user")
 	}
 	for _, f := range []struct {
 		name, id string
 		takes    bool
-	}{{"account_id", accountID, account}, {"user_id", userID, user}} {
+		most     int
+	}{
+		{"account_id", accountID, account, maxID},
+		{"user_id", userID, user, maxID},
+		{"group", group, named, maxGroup},
+	} {
 		if !f.takes {
 			if f.id != "" {
 				return invalid(f.name, "must be empty for the scope "+scope)
 			}
 			continue
 		}
-		if err := checkID(f.name, f.id, maxID); err != nil {
+		if err := checkID(f.name, f.id, f.most); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// SetLimit stores a limit, in place of the one of the same scope, account
-// and user. A budget with no amount set is stored as it is: for an
-// account or a user it means no limit at all, whatever the default says.
+// SetLimit stores a limit, in place of the one of the same scope, account,
+// user and group. A budget with no amount set is stored as it is: for an
+// account or a user it means no limit at all, whatever the default says,
+// and for a group the same for each member without a limit of their own.
 // It answers an error that wraps ErrInvalid for a limit that cannot be
 // stored.
 func (b *Budgets) SetLimit(l Limit) error {
-	if err := checkTarget(l.Scope, l.AccountID, l.UserID); err != nil {
+	if err := checkTarget(l.Scope, l.AccountID, l.UserID, l.Group); err != nil {
 		return err
 	}
 	clean, err := l.Budget.normal()
@@ -96,18 +106,28 @@ func (b *Budgets) SetLimit(l Limit) error {
 		}
 	}
 	l.SetAt = at.UTC().Format(time.RFC3339)
-	return b.update(func(tx *store.Tx) error {
-		return tx.PutJSON(limitKey(l.Scope, l.AccountID, l.UserID), l)
-	})
+	key := limitKey(l.Scope, l.AccountID, l.UserID)
+	if l.Scope == ScopeGroup {
+		key = groupLimitKey(l.AccountID, l.Group)
+	}
+	return b.update(func(tx *store.Tx) error { return tx.PutJSON(key, l) })
 }
 
 // DeleteLimit removes a stored limit, so that the default applies again;
-// it reports whether there was one.
+// it reports whether there was one. It does not take ScopeGroup:
+// DeleteGroupLimit removes a group's.
 func (b *Budgets) DeleteLimit(scope, accountID, userID string) (bool, error) {
-	if err := checkTarget(scope, accountID, userID); err != nil {
+	if scope == ScopeGroup {
+		return false, invalid("scope", "group is removed with DeleteGroupLimit")
+	}
+	if err := checkTarget(scope, accountID, userID, ""); err != nil {
 		return false, err
 	}
-	key := limitKey(scope, accountID, userID)
+	return b.deleteKey(limitKey(scope, accountID, userID))
+}
+
+// deleteKey removes one stored limit and reports whether there was one.
+func (b *Budgets) deleteKey(key string) (bool, error) {
 	var found bool
 	err := b.update(func(tx *store.Tx) error {
 		var err error
@@ -120,7 +140,7 @@ func (b *Budgets) DeleteLimit(scope, accountID, userID string) (bool, error) {
 }
 
 // Limits lists every stored limit: the defaults first, then accounts by
-// id, each followed by its users by id.
+// id, each followed by its groups by name and then its users by id.
 func (b *Budgets) Limits() ([]Limit, error) {
 	var out []Limit
 	err := b.opts.Store.View(func(tx *store.Tx) error {
@@ -132,8 +152,8 @@ func (b *Budgets) Limits() ([]Limit, error) {
 		return nil, err
 	}
 	// The defaults have no account and sort first, the accounts' before
-	// the users'; an account's own limit has no user and sorts before its
-	// users'.
+	// the users'. Within an account its own limit has neither user nor
+	// group, and a group's has no user.
 	sort.Slice(out, func(i, j int) bool {
 		x, y := out[i], out[j]
 		if x.AccountID != y.AccountID {
@@ -141,6 +161,9 @@ func (b *Budgets) Limits() ([]Limit, error) {
 		}
 		if x.UserID != y.UserID {
 			return x.UserID < y.UserID
+		}
+		if x.Group != y.Group {
+			return x.Group < y.Group
 		}
 		return x.Scope < y.Scope
 	})
@@ -167,7 +190,8 @@ func (b *Budgets) EffectiveAccount(accountID string) (Effective, error) {
 }
 
 // EffectiveUser is the budget that holds a user now, the account's
-// budget apart.
+// budget apart: their own limit, the allowance of one of their groups, or
+// the default (groups.go).
 func (b *Budgets) EffectiveUser(accountID, userID string) (Effective, error) {
 	if userID == "" {
 		return Effective{}, nil
@@ -179,18 +203,26 @@ func (b *Budgets) effective(accountID, userID string) (e Effective, err error) {
 	if accountID == "" {
 		return Effective{}, nil
 	}
+	var groups []string
+	if userID != "" {
+		if groups, err = b.GroupsOf(accountID, userID); err != nil {
+			return Effective{}, err
+		}
+	}
 	err = b.opts.Store.View(func(tx *store.Tx) error {
-		e, err = effectiveIn(tx, accountID, userID)
+		e, err = effectiveIn(tx, accountID, userID, groups)
 		return err
 	})
 	return e, err
 }
 
 // effectiveIn resolves the budget of an account (userID empty) or of a
-// user: its own limit as a whole, amounts or not, else the default. A
-// default with no amount set holds nobody and is no source, as in the
-// gateway.
-func effectiveIn(tx *store.Tx, accountID, userID string) (Effective, error) {
+// user, and is the only place that does: its own limit as a whole,
+// amounts or not, else, for a user, the most generous allowance of
+// groups, else the default. A default with no amount set holds nobody and
+// is no source, as in the gateway. groups is what GroupsOf answered
+// before the transaction, and means nothing for an account.
+func effectiveIn(tx *store.Tx, accountID, userID string, groups []string) (Effective, error) {
 	scope, def := ScopeUser, ScopeDefaultUser
 	if userID == "" {
 		scope, def = ScopeAccount, ScopeDefaultAccount
@@ -201,6 +233,11 @@ func effectiveIn(tx *store.Tx, accountID, userID string) (Effective, error) {
 	}
 	if found {
 		return Effective{Budget: l.Budget, Source: scope}, nil
+	}
+	if userID != "" {
+		if e, found, err := allowanceIn(tx, accountID, groups); err != nil || found {
+			return e, err
+		}
 	}
 	if l, found, err = readLimit(tx, limitKey(def, "", "")); err != nil || !found {
 		return Effective{}, err

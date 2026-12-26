@@ -22,7 +22,7 @@ export const gatewayModule: Module = {
         ...inZone('z-outside', 'model-provider'),
       ],
       relations: [
-        rel('caller', 'ai-gw-caller', 'ai-gw-auth', '/v1', 'An OpenAI or Anthropic client works as it is, with a platform token or a gateway key in place of a provider\'s.', { facts: [fact('Over NATS', 'the same routes under /api/v1', true), fact('Another deployment', 'its assistant is such a client, with a gateway key'), fact('Whom it calls for', 'X-Gateway-Account, X-Gateway-User and X-Gateway-Session, when it names them: recorded, granting nothing')] }),
+        rel('caller', 'ai-gw-caller', 'ai-gw-auth', '/v1', 'An OpenAI or Anthropic client works as it is, with a platform token or a gateway key in place of a provider\'s.', { facts: [fact('Over NATS', 'the same routes under /api/v1', true), fact('Another deployment', 'its assistant is such a client, with a gateway key, for the accounts that deployment names'), fact('Whom it calls for', 'X-Gateway-Account, X-Gateway-User and X-Gateway-Session, when it names them: recorded, granting nothing')] }),
         rel('assistant', 'assistant', 'ai-gw-auth', 'as itself', 'The admin server\'s assistant calls as the service identity admin_assistant, with a token it renews in memory.', { status: 'optional' }),
         rel('keys', 'ai-gw-auth', 'ai-gw-keys', 'bgw_ hash', 'A bearer that starts with bgw_ is looked up by its SHA-256.'),
         rel('alias', 'ai-gw-auth', 'ai-gw-catalog', 'the alias', 'An alias the caller may not call answers 404, the same as one that does not exist.'),

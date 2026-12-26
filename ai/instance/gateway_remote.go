@@ -66,6 +66,14 @@ type RemoteGatewayOptions struct {
 	// Attribution names the caller of each run to the gateway
 	// (ModelGateway.Attribution). Off by default.
 	Attribution bool
+	// Accounts are the accounts whose callers are offered the gateway's
+	// aliases, as the host's configuration names them: account ids or
+	// names, or "*" for every account. The RemoteGateway only carries
+	// them (RemoteGateway.Accounts); the host turns them into
+	// ModelGateway.Accounts, since it is the host that knows its accounts.
+	// The admin's StartAI offers the aliases to the admin account alone
+	// when this is empty.
+	Accounts []string
 	// Refresh is how often the aliases are read again; zero means
 	// DefaultRemoteGatewayRefresh.
 	Refresh time.Duration
@@ -378,7 +386,10 @@ func (f *gatewayKeyFile) warnMode(info os.FileInfo) {
 // ModelGateway is the gateway as instance.Options.ModelGateway and
 // admin.AIOptions take it: URL, Alias, OfferCredentials and HTTPClient
 // from the options, More the aliases last read, Token the gateway key,
-// Remote set and Attribution as the options have it.
+// Remote set and Attribution as the options have it. Accounts is not set,
+// which offers the aliases to every account: a host whose accounts are not
+// all to spend this gateway's key sets it on the value answered, from
+// RemoteGateway.Accounts.
 // Every call answers a new value that shares this RemoteGateway.
 func (r *RemoteGateway) ModelGateway() *ModelGateway {
 	return &ModelGateway{
@@ -392,6 +403,10 @@ func (r *RemoteGateway) ModelGateway() *ModelGateway {
 		Attribution:      r.opts.Attribution,
 	}
 }
+
+// Accounts are RemoteGatewayOptions.Accounts, for the host that turns them
+// into ModelGateway.Accounts.
+func (r *RemoteGateway) Accounts() []string { return slices.Clone(r.opts.Accounts) }
 
 // Aliases are the messages and chat aliases last read, sorted by name. It
 // never blocks and never calls the gateway.

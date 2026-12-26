@@ -30,6 +30,8 @@ import (
 //	ai.gateway_refresh            how often the aliases are read again (default 1m)
 //	ai.gateway_ca_file            PEM roots of a gateway behind a private CA
 //	ai.gateway_attribution        name each run's account, caller and session to the gateway (default false)
+//	ai.gateway_accounts           list of the accounts, by id or name, whose callers are offered the
+//	                              aliases; "*" for every account (default the admin account alone)
 //
 // A gateway configuration that is refused is logged and the assistant
 // starts without the gateway.

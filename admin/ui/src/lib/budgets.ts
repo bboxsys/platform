@@ -2,8 +2,8 @@
 // stands against the budget that holds it, and when the periods end. The
 // server's half is platform ai/budget and admin/ai_budget.go.
 import { HttpError, shortKey, type Tone } from '@bboxsys/ui'
-import type { AIBudget, AIBudgetLimit, AIBudgetRow } from '@/api/admin'
-import { budgetState, isAmount, limitMicros, limitShare } from '@/lib/spend'
+import type { AIBudget, AIBudgetGroup, AIBudgetLimit, AIBudgetRow } from '@/api/admin'
+import { budgetState, budgetText, isAmount, limitMicros, limitShare } from '@/lib/spend'
 
 export type AmountsResult = { body: AIBudget; error?: undefined } | { body?: undefined; error: string }
 
@@ -34,10 +34,10 @@ export function limitBody(form: { daily: string; monthly: string; noLimit: boole
   return { error: `${NO_AMOUNT} ${form.isDefault ? 'To have no default, remove it.' : 'To set no limit, turn on the switch.'}` }
 }
 
-// Whether a stored limit holds nothing: its account or user is exempt from
-// the default.
-export function isExempt(l?: AIBudgetLimit): boolean {
-  return !!l && !limitMicros(l.budget.daily_usd) && !limitMicros(l.budget.monthly_usd)
+// Whether a stored limit holds nothing: its account or user, or each member
+// of its group, is exempt from the default.
+export function isExempt(l?: { budget?: AIBudget }): boolean {
+  return !!l?.budget && !limitMicros(l.budget.daily_usd) && !limitMicros(l.budget.monthly_usd)
 }
 
 export function limitReached(micros: number, usd?: string): boolean {
@@ -69,10 +69,12 @@ export function accountRows(rows: AIBudgetRow[]): Map<string, AIBudgetRow> {
   return new Map(rows.filter(r => !r.user_id).map(r => [r.account_id, r]))
 }
 
-export function sourceText(source?: string): string {
+// Where a row's budget comes from, read after "Budget from".
+export function sourceText(source?: string, group?: string): string {
   switch (source) {
     case 'account':
     case 'user': return 'own limit'
+    case 'group': return group ? `group ${group}` : 'a group'
     case 'default_account': return 'default for accounts'
     case 'default_user': return 'default for users'
     default: return ''
@@ -83,7 +85,7 @@ export function hasOwnLimit(row: AIBudgetRow): boolean {
   return row.source === 'account' || row.source === 'user'
 }
 
-export function accountText(row: AIBudgetRow): string {
+export function accountText(row: { account_id: string; account_name?: string }): string {
   return row.account_name || shortKey(row.account_id)
 }
 
@@ -104,7 +106,63 @@ export function rowKey(row: AIBudgetRow): string {
 
 // The stored limit of an account (userId empty) or a user.
 export function findLimit(limits: AIBudgetLimit[] | null | undefined, accountId: string, userId?: string): AIBudgetLimit | undefined {
-  return limits?.find(l => l.account_id === accountId && (l.user_id ?? '') === (userId ?? ''))
+  return limits?.find(l => !l.group && l.account_id === accountId && (l.user_id ?? '') === (userId ?? ''))
+}
+
+// ---- Groups ---------------------------------------------------------------
+
+export const GROUPS_HINT = 'Named by the sign-in provider, and replaced at each sign-in through it'
+
+// What a user row is filtered by: the label, the id and the groups. The
+// label comes first, so that it decides the sorting too.
+export function userSearchText(row: AIBudgetRow): string {
+  return [userText(row), row.user_id, ...(row.groups ?? [])].filter(Boolean).join(' ')
+}
+
+export function groupName(g: AIBudgetGroup): string {
+  return `group ${g.group} of ${accountText(g)}`
+}
+
+export function groupKey(g: AIBudgetGroup): string {
+  return `${g.account_id}/${g.group}`
+}
+
+export function findGroup(groups: AIBudgetGroup[] | null | undefined, accountId: string, group: string): AIBudgetGroup | undefined {
+  return groups?.find(g => g.account_id === accountId && g.group === group)
+}
+
+// A group's allowance for each member: none set, amounts, or a stored one
+// without an amount, which exempts the members from the default for users.
+export function allowance(g: AIBudgetGroup): { kind: 'none' | 'amount' | 'exempt'; text: string } {
+  if (!g.budget) return { kind: 'none', text: 'none set' }
+  if (isExempt(g)) return { kind: 'exempt', text: 'no limit' }
+  return { kind: 'amount', text: budgetText(g.budget) }
+}
+
+// What holds a user once their own limit is removed. The server picks the
+// most generous of the groups' allowances, so they are listed, not chosen.
+export function userFallback(row: AIBudgetRow, groups: AIBudgetGroup[] | null | undefined, defaultUser?: AIBudgetLimit): string {
+  const set = (row.groups ?? []).map(name => findGroup(groups, row.account_id, name)).filter(g => !!g?.budget) as AIBudgetGroup[]
+  if (!set.length) return `The default applies to ${rowName(row)} again: ${budgetText(defaultUser?.budget)}.`
+  const list = set.map(g => `${g.group} (${allowance(g).text})`).join(', ')
+  return set.length === 1
+    ? `The allowance of a group applies to ${rowName(row)} again: ${list}.`
+    : `The most generous allowance of these groups applies to ${rowName(row)} again: ${list}.`
+}
+
+const MAX_GROUP_BYTES = 128
+
+// What is wrong with a group's name typed in the form, or "". The server
+// keeps the same rule (ai/budget/groups.go), but for the names no path can
+// carry: one with a slash has no route (admin/ai_budget.go), and a browser
+// resolves "." and ".." to another one.
+export function groupNameError(name: string): string {
+  const v = name.trim()
+  if (!v) return 'Choose a group or enter its name.'
+  if (v === '.' || v === '..' || v.includes('/')) return 'A group whose name has a slash, or is only dots, cannot have an allowance.'
+  if (new TextEncoder().encode(v).length > MAX_GROUP_BYTES) return `The name of a group has at most ${MAX_GROUP_BYTES} bytes.`
+  if (/\p{C}/u.test(v)) return 'The name of a group has printable characters only.'
+  return ''
 }
 
 // A period's end in the viewer's time zone, with the UTC time the server

@@ -21,6 +21,7 @@ the same `ai.Service` on its own router.
 9. [Hosting in the admin server](#9-hosting-in-the-admin-server)
    ([the model gateway of another deployment](#the-model-gateway-of-another-deployment))
 10. [Hosting anywhere else (ai/instance)](#10-hosting-anywhere-else-aiinstance)
+   ([an assistant beside the admin's](#an-assistant-beside-the-admins))
 11. [Usage reporting](#11-usage-reporting)
 12. [The HTTP API](#12-the-http-api)
 13. [The SPA](#13-the-spa)
@@ -34,6 +35,7 @@ the same `ai.Service` on its own router.
 - [19. Fusion and reranking (ai/rank)](#19-fusion-and-reranking-airank)
 - [20. One turn for a host](#20-one-turn-for-a-host)
 - [21. Budgets (ai/budget)](#21-budgets-aibudget)
+  ([an allowance for a group](#an-allowance-for-a-group))
 
 ## 1. Shape
 
@@ -46,7 +48,8 @@ ai/openai      the OpenAI chat completions provider (net/http): Ollama, llama-se
 ai/apitool     tools generated from an OpenAPI document, dispatched through http.Handler
 ai/rag         chromem-go index: collections per account, chunking, search tool,
                the embedding client
-ai/budget      what an account and a user may spend: limits, a ledger, the run limiter and meter
+ai/budget      what an account, a user and each member of a group may spend: limits, a ledger,
+               the run limiter and meter
 ai/rank        reciprocal-rank fusion and the reranker client
 ai/memory      model-managed notes (memory tool) and recall memory on rag
 ai/mcp         MCP server over ai.Tool (streamable HTTP) and MCP client to remote servers
@@ -719,6 +722,7 @@ The keys are the same in every product that hosts the admin's assistant:
 [ai]
 gateway_url = "https://gateway.example.com/v1"
 gateway_key_file = "/etc/product/gateway-key"        # mode 600, the bgw_ key and nothing else
+# gateway_accounts = ["household"]                    # unset: the admin account alone
 # gateway_alias = "claude-opus-5-5"
 # gateway_offer_credentials = true
 # gateway_refresh = "1m"
@@ -730,6 +734,7 @@ gateway_key_file = "/etc/product/gateway-key"        # mode 600, the bgw_ key an
 |---|---|---|
 | `ai.gateway_url` | unset | the gateway's `/v1` base: https, or http for a loopback host, with no user info, query or fragment. Unset, the assistant uses the vault's model credentials alone |
 | `ai.gateway_key_file` | required with the URL | the file that holds the gateway key |
+| `ai.gateway_accounts` | the admin account alone | the accounts whose callers are offered the aliases: a list of account ids or names, or `"*"` for every account |
 | `ai.gateway_alias` | unset | the default model of a new conversation, of either type |
 | `ai.gateway_offer_credentials` | `true` | offer the vault's model credentials beside the aliases |
 | `ai.gateway_refresh` | `1m` | how often the aliases are read again: a duration with its unit, a second or more |
@@ -763,6 +768,27 @@ All assistant (section 17) uses the same gateway.
   `ai.gateway_refresh`. An alias added to the grant shows without a
   restart, and one taken away goes. Embedding, rerank and MCP server
   credentials are still the vault's.
+- **Which accounts.** The aliases are offered to the callers of the
+  accounts `ai.gateway_accounts` names, and without the key to those of
+  the admin account alone. The gateway key is this deployment's, and so is
+  the bill: a deployment whose other accounts belong to other people does
+  not pay for their questions unless it says so. A product whose users
+  have accounts of their own names those accounts, or sets `["*"]`. An
+  entry is an account's id or its exact name. Names are not unique: one
+  means the oldest account that has it, so where anyone can make an
+  account, an id is the safer entry. The entries are looked up again while
+  the assistant runs, so an account made or renamed later counts within
+  about 5 s. One that names no account is logged as a warning at the start
+  and offers the gateway to nobody until an account has it. While the
+  accounts cannot be read, no entry offers it to anyone.
+- **A caller of an account that is not named** is answered as if there
+  were no gateway: the vault's model credentials alone, also with
+  `ai.gateway_offer_credentials = false`, and no model at all when the
+  vault has none for that caller. A conversation such a caller started on
+  an alias while the account was named answers 412 to its next message,
+  until the caller switches it to a credential of the conversation's wire
+  format (section 12) or starts a new one: it is not moved to another key
+  by itself.
 - **The model picker** lists each alias by its name, and the vault's model
   credentials beside them unless `ai.gateway_offer_credentials` is false.
   With `ai.gateway_alias` a new conversation starts on that alias.
@@ -791,10 +817,11 @@ All assistant (section 17) uses the same gateway.
   is a file and not a vault credential, so it cannot be set from the
   console.
 - **One identity.** Every user of this deployment calls the gateway as the
-  key's identity, and they share its budget and its limit of calls in
-  flight. Use an identity made for this deployment, without the
+  key's identity, whatever their account, and they share its budget and
+  its limit of calls in flight. Use an identity made for this deployment, without the
   administrator role: an administrator's key calls every alias. To hold
-  one user or one account, set a budget here (section 21); the budget of
+  one user, one account or each member of a group, set a budget here
+  (section 21); the budget of
   the key stays the ceiling over all of them.
 - **Cost.** The gateway answers each call it can price with its cost
   (`usage.cost_micros`). The budgets are charged with it and the run's
@@ -941,10 +968,57 @@ defer rg.Close()
 inst, err := instance.New(instance.Options{..., ModelGateway: rg.ModelGateway()})
 ```
 
-`Alias`, `Attribution`, `Refresh` and `HTTPClient` are the other options. `OfferCredentials`
-is false here unless set. `Aliases()` answers the last list read, and
+`Alias`, `Accounts`, `Attribution`, `Refresh` and `HTTPClient` are the
+other options. `Accounts` is only carried: `rg.Accounts()` answers it, and
+the host turns it into `ModelGateway.Accounts`, a
+`func(accountID string) bool`, since the host knows its accounts. Left
+nil, as `rg.ModelGateway()` answers it, the aliases are offered to every
+account; it is `StartAI` that defaults to the admin account.
+`OfferCredentials` is false here unless set. `Aliases()` answers the last list read, and
 `State()` the number of aliases, when they were last asked for and why
 that failed; neither calls the gateway.
+
+### An assistant beside the admin's
+
+A product that hosts the admin server and runs an assistant of its own
+beside the admin's (another `ai/instance`, or a service assistant over
+NATS, section 17) passes its options through
+`AdminServer.AIHostOptions`:
+
+```go
+if err := adminServer.StartAI(admin.AIOptions{Dir: root, RemoteGateway: rg}); err != nil {
+    return err
+}
+opts := adminServer.AIHostOptions(instance.Options{
+    Name:        "media_service",
+    Dir:         filepath.Join(root, "ai", "media"),
+    Credentials: admin.NewAICredentialResolver(adminServer.Store()),
+    OpenAPI:     spec,
+    Handler:     srv.Srv.Handler,
+})
+inst, err := instance.New(opts) // or natshost.Options{Instance: opts, ...}
+```
+
+It answers the options with what the two assistants must share:
+
+- the model gateway `StartAI` was given, a `RemoteGateway` or a
+  `ModelGateway`, offered to the same accounts;
+- the budgets (`Budgets`), so the limits, the spend and the count of runs
+  in flight are one for both assistants;
+- whether the budgets are required (`BudgetsRequired`).
+
+A field the admin server has nothing for stays as the product set it. When
+the admin's budget store could not be opened there are no budgets to share,
+and `BudgetsRequired` is still set unless the budgets are optional: an
+assistant without budgets of its own then refuses its runs, as the admin's
+does. Through a `ModelGateway` without a `Token` of its own, the product's
+assistant calls the gateway as the admin's identity, `admin_assistant`.
+
+Call it after `StartAI`: before that, or when `StartAI` failed, it answers the
+options unchanged. The gateway and the budget store stay the admin
+server's, which closes them, so close the product's assistant first.
+
+### The service's own options
 
 `ai.ServiceOptions` (what the instance builds; a host may still use
 `ai.NewService` directly, but then owns the store, tools, and usage):
@@ -1147,11 +1221,12 @@ for `/mcp`). Writes to documents require the admin role. Errors are
 | `POST /api/v1/ai/credentials/test` | `{name, kind}` (`ai_model`, `ai_embedding`, `ai_rerank`, `mcp_server`): checks the credential without running the assistant (a rerank credential scores two fixed documents; 404 when the host's resolver is not an `ai.RerankResolver`); 200 with `{ok, message, error_kind?, latency_ms, ...}`, 404 for an unknown name |
 | `POST /api/v1/ai/credentials/models` | `{provider, endpoint?, token?, name?}`: the models the provider's endpoint serves, for the credential form to pick from. With no `token`, a saved credential named `name` supplies its key and endpoint, but only to its own endpoint and provider: `endpoint` empty or equal to the saved one after trimming spaces and a trailing `/`, and `provider` the saved `ai_provider` (anthropic when none). For another endpoint or provider the key must be typed: 400 `{"error": "send the key to list the models of another endpoint"}` and no request. A `name` that is not saved lists without a key. 200 with `{ok, provider, models: [{id, display_name?, context_window?}], message?, error_kind?}`; 400 for an unknown provider. Needs a provider that implements `ai.ModelLister` (`ollama`, `openai_compat`) |
 | `GET /api/v1/ai/documents/search?q=&n=` | query the account's collection (`n` 1..50, default 5); `[{id, content, metadata, similarity}]` |
-| `GET /api/v1/ai/budgets` | super administrators: `max_in_flight` (the runs a held caller may have in flight), the default limits, every account's and user's own limit, and `rows`: the spend of this UTC day and month with the budget that holds each |
+| `GET /api/v1/ai/budgets` | super administrators: `max_in_flight` (the runs a held caller may have in flight), the default limits, `limits` (every account's and user's own), `groups` (every group with its allowance, below), and `rows`: the spend of this UTC day and month with the budget that holds each, a user's with their `groups` |
 | `PUT`, `DELETE /api/v1/ai/budgets/default/{kind}` | super administrators: set or remove the default for each `account` or each `user` (`kind`) |
 | `PUT`, `DELETE /api/v1/ai/budgets/accounts/{accountID}` | super administrators: one account's limit; `PUT` answers 404 for an account that does not exist |
 | `PUT`, `DELETE /api/v1/ai/budgets/accounts/{accountID}/users/{userID}` | super administrators: one user's limit; `userID` is the NATS public key of a user, an agent or a service of the account, and `PUT` answers 404 for any other |
-| `GET /api/v1/ai/budgets/me` | any signed-in caller: its own spend and budget (`user`) and its account's (`account`), with `day_ends` and `month_ends` |
+| `PUT`, `DELETE /api/v1/ai/budgets/accounts/{accountID}/groups/{group}` | super administrators: the allowance of each member of a group of the account (section 21); `PUT` answers 404 for an account that does not exist, and takes a group nobody is in yet. `group` is the name, percent-encoded, 1 to 128 bytes of printable text (400 otherwise); a name that holds a slash has no route |
+| `GET /api/v1/ai/budgets/me` | any signed-in caller: its own spend and budget (`user`, with its `groups`) and its account's (`account`), with `day_ends` and `month_ends` |
 | `POST /mcp?accountID={accountID}` | the MCP endpoint (streamable HTTP, stateless) |
 
 `Status`:
@@ -1192,6 +1267,13 @@ so the limit of an account or a user that is gone can be removed; until
 then the limit stays in the listing. When the budget store could not be
 opened, every budget route answers 503.
 
+Each entry of `groups` is a group that a user of the account is in, or one
+with an allowance: `account_id`, `account_name`, `group`, `members` (how
+many users of the account are in it now), `day_micros` and `month_micros`
+(what they spent together, which no limit holds), and with an allowance
+its `budget`, `set_by` and `set_at`. A row whose `source` is `group` names
+the group whose allowance holds the user in `group`.
+
 A session is owned by the user who created it; administrators do not
 read each other's sessions. Bodies are capped at 1 MiB (16 MiB for
 document ingestion); a larger body answers 413.
@@ -1231,10 +1313,16 @@ section 21. It shows the default for accounts and the default for users,
 and a table of every account and user that has spent this month or has a
 limit of its own: spend today and this month, the budget that holds it and
 where that comes from, and whether it is reached. An account's row counts
-all its users together. "Set a budget" picks an account, or a user of it,
-that is not in the table yet. In the form an empty amount is no limit for
-that period; both empty exempt the account or the user from the default.
-Removing a limit brings the default back. The page says which models a
+all its users together, and a user's row shows the user's groups. A
+second tab, Groups, lists the groups of the accounts: how many members each
+has, what these spent together today and this month, and the allowance per
+member, which is set, changed and removed there. "Set a budget" picks an
+account, a user of it, or a group, that is not in the table yet; a group's
+name can be typed before anyone is in it. An empty amount is no limit for
+that period. The "No limit" switch exempts the account, the user or the
+group's members from the default. Removing a limit brings back what applies
+without it. The Users list of an account and a user's own page show the
+user's groups, which cannot be changed there. The page says which models a
 held caller may use and how many runs it may have in progress. When the
 budgets cannot be opened it says so, with the server's reason.
 
@@ -1247,6 +1335,10 @@ budgets cannot be opened it says so, with the server's reason.
   nowhere else: no credential in the vault can point it at another
   address. The URL must be https, except for a loopback host. The key
   never reaches a log line, an error or the gateway's `State()`.
+- The gateway key is the deployment's own, and it is spent only for the
+  accounts `ai.gateway_accounts` names, the admin account alone without
+  the key. For a caller of another account the aliases are neither listed
+  nor resolved, so naming one in a request does not reach the gateway.
 - The attribution headers (section 9) are off by default. They carry ids
   of this deployment, never an email, a text or a bearer, and go to the
   configured gateway alone, never to a model's own API. They are no
@@ -1258,6 +1350,9 @@ budgets cannot be opened it says so, with the server's reason.
   model cannot reach the budget routes: they are under `/api/v1/ai/`,
   which is never a tool and which `admin_api_request` refuses, so no
   prompt raises a limit.
+- A user's groups are the identity provider's word at their last sign-in
+  through it. They pick an allowance and authorize nothing: roles do
+  that. No route sets them and no JWT carries them.
 - Budgets fail closed in the admin server: when they cannot be read, or a
   held caller's model reports no cost, the run is refused.
   `ai.budgets_optional = true` gives up the first of the two, never the
@@ -1424,9 +1519,10 @@ The coordinator is an ordinary `ai/instance` named `AllAssistantInstance`
 under `{root}/ai/all` (`AdminServer.AIAllStore` for store metrics), with
 the admin's providers, effort, turn limit and write policy, credentials
 from the vault and usage into the admin's usage store. It shares the
-admin assistant's budgets (section 21), so a question to All that asks the
-admin's assistant counts as two runs in flight or more, one for each
-question it has open there. It is served
+admin assistant's budgets (section 21) and its model gateway, offered to
+the same accounts. So a question to All that asks the admin's assistant,
+or a product's that shares the budgets (section 10), counts as two runs in
+flight or more, one for each question it has open there. It is served
 in-process by the relay at `AssistantServicesPath/all/{status|sessions...}`
 with the same route restriction as a relayed service. Sessions a delegate
 tool opens on a specialist carry `DelegatedTitlePrefix` ("Delegated: ") so
@@ -1595,8 +1691,9 @@ res, err := adminServer.AI().Turn(ctx, ai.Caller{AccountID, UserID: publicKey, B
 
 ## 21. Budgets (ai/budget)
 
-A budget is what an account or a user may spend on the assistant's models
-per UTC day and per UTC month, in US dollars. The admin server's assistant
+A budget is what an account, or a user, may spend on the assistant's models
+per UTC day and per UTC month, in US dollars. A user's can come from a
+group they are in. The admin server's assistant
 always has them. With no limit set they hold nobody.
 
 **Which budget holds a caller.** Two do at once, and a run needs room in
@@ -1604,16 +1701,75 @@ both:
 
 | Budget | The limit that applies |
 |---|---|
-| The user's | the user's own limit when one is stored, else the default for users |
+| The user's | the user's own limit when one is stored, else the most generous allowance among the user's groups, else the default for users |
 | The account's, all its users together | the account's own limit when one is stored, else the default for accounts |
 
 A stored limit replaces the default as a whole: one with only `daily_usd`
 has no monthly limit, whatever the default says. A stored limit with no
-amount (`{}`, or `"0"`) exempts the account or the user from the default.
-A user who is exempt is still held by the account's budget. Removing a
-limit brings the default back. A change applies at the next check.
+amount (`{}`, or `"0"`) exempts the account or the user from the default,
+and a group's exempts its members. A user who is exempt is still held by
+the account's budget. Removing a limit brings back what comes after it in
+the table. A change of a limit applies at the next check, and a change of a
+user's groups within about 5 s.
 
 A caller is held when at least one of its two budgets has an amount.
+
+### An allowance for a group
+
+A group is a name the account's identity provider gave its users when they
+signed in (`docs/DEVELOPER.md` section 3, "Groups of a federated
+sign-in"). Its limit is an allowance for each member, never a pool: every
+member may spend the whole amount, and is measured against their own spend
+alone.
+
+A user in several groups with an allowance gets the most generous one,
+taken whole from one group. The day of one is never combined with the
+month of another:
+
+1. An allowance with no amount at all comes first: it exempts.
+2. Then the larger daily amount. No daily amount counts as the largest.
+3. With equal daily amounts, the larger monthly amount, in the same way.
+4. With both equal, the group whose name sorts first. It changes only the
+   name that is shown.
+
+A user's own limit comes before every group's, also when it is the smaller
+one. Group names are compared exactly, upper and lower case included.
+A member whose allowance has an amount is held like any other caller, so
+the refusals below apply, the one for a model that reports no cost among
+them.
+
+What a group's members spent together is shown for accounting. It holds
+nobody. A user in two groups is counted in both, so the sums of the groups
+do not add up to the account's.
+
+**A household, worked through.** All are users of one account and sign in
+through its identity provider, except Sam, who has a password. The limits:
+
+| Limit | A day | A month |
+|---|---|---|
+| Group `admins` | $5 | none |
+| Group `family` | $1 | $10 |
+| Dov's own | $0.50 | $3 |
+| Default for users | $0.25 | none |
+| The account's own | none | $40 |
+
+| User | Groups | Held at | Why |
+|---|---|---|---|
+| Ana, the administrator | `admins`, `family` | $5 a day | `admins` has the larger daily amount; the $10 a month of `family` does not apply to her |
+| Ben | `family` | $1 a day, $10 a month | the allowance |
+| Cleo | `family` | $1 a day, $10 a month | the same allowance, for herself |
+| Dov | `family` | $0.50 a day, $3 a month | his own limit, though the group's is larger |
+| Sam | none | $0.25 a day | the default for users |
+
+1. Ben spends his $1. He is refused until midnight UTC. Cleo has spent
+   $0.10 and has $0.90 left: Ben used nothing of hers.
+2. Ana has spent $3 and Dov $0.20. `family` shows $4.30 for the day, the
+   spend of all four members, Ana's included. It is more than $1 and
+   refuses nobody.
+3. When the account has spent $40 in the month, all five are refused until
+   the next one, whatever is left of their own.
+
+### Refusals and spend
 
 **When a run is refused.** The assistant asks the budgets before a run and
 before each further model turn of it. The user's budget is checked before
@@ -1741,6 +1897,22 @@ admin.AIOptions{ /* ... */ BudgetsOptional: c.V.GetBool(admin.AIBudgetsOptionalK
 
 **Known limits, and what to do about them.**
 
+- **A group has no ceiling of its own.** Its members can spend the number
+  of members times the amount. Set the account's budget for a ceiling over
+  them all.
+- **Groups change only at a sign-in through the provider.** Someone taken
+  out of a group there keeps its allowance until they next sign in, which
+  they must when their session ends, and someone added gets it only then.
+  An API key needs no sign-in, so a user who goes on with one keeps the
+  groups of the last sign-in. To apply a change at once, end the user's
+  sessions (`POST /api/v1/users/{userID}/revoke-sessions`), which leaves
+  API keys working, or give the user a limit of their own.
+- **A group whose name holds a slash** cannot be given an allowance with
+  the routes or the console: the name is one segment of the path. Have the
+  provider send another name for it, or give the users limits of their own.
+- **A user who signs in with a password alone has no group,** and neither
+  has an agent or a service. The default for users holds them, or a limit
+  of their own.
 - **Calls in flight at the same instant** do not see each other's cost.
   There is at most one for each run in flight, so at most 4 for each held
   user. An account's budget can be passed by the calls of all its users.
@@ -1769,19 +1941,27 @@ admin.AIOptions{ /* ... */ BudgetsOptional: c.V.GetBool(admin.AIBudgetsOptionalK
 
 **Setting limits.** A super administrator sets them on AI > Budgets
 (section 13) or with the routes of section 12. No configuration key sets
-one.
+one. A group can be given its allowance before its first member has signed
+in.
 
 ```sh
 curl -X PUT https://admin.example.com/api/v1/ai/budgets/default/user \
   -H "Authorization: Bearer $TOKEN" -H "X-Blackbox-AccountID: $ACCOUNT" \
   -d '{"daily_usd": "2", "monthly_usd": "20"}'
+
+# each member of the group family of an account
+curl -X PUT https://admin.example.com/api/v1/ai/budgets/accounts/$ACCOUNT/groups/family \
+  -H "Authorization: Bearer $TOKEN" -H "X-Blackbox-AccountID: $ACCOUNT" \
+  -d '{"daily_usd": "1", "monthly_usd": "10"}'
 ```
 
 The admin server keeps the limits and the spend in `{Dir}/ai/budget.db`,
 opened by `StartAI` and closed with the assistant. The assistant and the
 All assistant (section 17) share them, so a question that All hands to the
-admin's assistant is charged for both runs. A product's own assistant,
-which runs in another instance, is not held by them.
+admin's assistant is charged for both runs. An assistant of the product's
+own, in another instance, shares them when its options went through
+`AdminServer.AIHostOptions` (section 10), and is not held by them
+otherwise.
 `AdminServer.AIBudgets()` answers the budgets and
 `AdminServer.AIBudgetStore()` the store, for a host's store metrics and
 backups. Both are nil before `StartAI` and when the store could not be
@@ -1815,9 +1995,17 @@ store passes `Budgets` nil, and every run is refused.
 One `*budget.Budgets` may serve several instances of a process, which then
 share the limits, the spend and the count of runs in flight. Its keys all
 begin with `ai_budget:`, so the store may hold other data. `Limits`,
-`DeleteLimit`, `EffectiveAccount`, `EffectiveUser`, `Held`, `InFlight`,
-`SpendOf` and `SpendList` are what a host builds its own page from; the
-instance mounts no budget routes.
+`DeleteLimit`, `DeleteGroupLimit`, `EffectiveAccount`, `EffectiveUser`,
+`GroupsOf`, `Held`, `InFlight`, `SpendOf` and `SpendList` are what a host
+builds its own page from; the instance mounts no budget routes.
+
+For group allowances the host sets `budget.Options.Groups`, a
+`func(accountID, userID string) ([]string, error)` that answers a user's
+groups. Without it nobody has a group, and a group's limit holds nobody.
+It is asked at each decision about a user, so it must be quick and safe
+for concurrent use. A user it does not know has no groups; an error from
+it counts as a budget store that fails. A group's limit is set with
+`Scope: budget.ScopeGroup`, `AccountID` and `Group`.
 
 **Rules of a host's own.** Such a host implements `ai.RunLimiter` and
 builds the service itself with `ai.ServiceOptions.Limiter`:

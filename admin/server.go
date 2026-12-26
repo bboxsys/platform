@@ -1487,7 +1487,9 @@ func identityView(b user.UserBase) IdentityView {
 // UserView is a user.User without its seed and stored token.
 type UserView struct {
 	IdentityView
-	Email           string            `json:"email"`
+	Email string `json:"email"`
+	// Groups are user.User.Groups: answered, and set by no route.
+	Groups          []string          `json:"groups,omitempty"`
 	FirstName       string            `json:"firstname"`
 	LastName        string            `json:"lastname"`
 	OAuthProvider   string            `json:"oauth_provider,omitempty"`
@@ -1505,6 +1507,7 @@ func userView(u *user.User) *UserView {
 	return &UserView{
 		IdentityView:    identityView(u.UserBase),
 		Email:           u.Email,
+		Groups:          u.Groups,
 		FirstName:       u.FirstName,
 		LastName:        u.LastName,
 		OAuthProvider:   u.OAuthProvider,
@@ -3626,7 +3629,9 @@ func (adminServer *AdminServer) OAuthCreateAccount(w http.ResponseWriter, r *htt
 
 	adminServer.accountCreated(account)
 
-	// Create the user in this account
+	// Create the user in this account. The identity record holds no groups
+	// (no id token is read here), so the user has none until its next
+	// sign-in through the provider.
 	u, err := adminServer.st.NewOAuthUser(&user.OAuthUserConfig{
 		Email:         identity.Email,
 		FirstName:     identity.Name,
@@ -3893,6 +3898,11 @@ func (adminServer *AdminServer) endDemotedSessions(accountID string, u *user.Use
 // claims), existing users keep their locally managed roles and only brand-new
 // users are seeded with the resolved roles -- this avoids silently demoting
 // users behind an IdP that does not emit groups.
+//
+// The groups themselves are kept on the user (user.User.Groups) at every
+// login, mappings or not: they replace what was there, and a token that names
+// none empties them. No other write of a user changes them, and they outlive
+// the connection: disabling or deleting it leaves them until the next login.
 func (adminServer *AdminServer) syncFederatedUser(conn *user.OIDCConnection, claims *OIDCClaims, provisionAccountID string, provisionRoles []string) (*user.User, bool, error) {
 	if provisionAccountID == "" {
 		provisionAccountID = conn.AccountID
@@ -3903,6 +3913,7 @@ func (adminServer *AdminServer) syncFederatedUser(conn *user.OIDCConnection, cla
 		provisionRoles = roles
 	}
 	idpAuthoritative := len(conn.GroupRoleMappings) > 0
+	groups := user.CleanGroups(claims.Groups)
 
 	// (1) Existing federated identity, resolved WITHIN the account this login
 	// targets. Scoping the lookup to provisionAccountID (rather than a global
@@ -3912,6 +3923,7 @@ func (adminServer *AdminServer) syncFederatedUser(conn *user.OIDCConnection, cla
 	if err == nil && identity != nil && identity.UserID != "" {
 		demoted := false
 		u, err := adminServer.st.UpdateUser(provisionAccountID, identity.UserID, func(cur *user.User) error {
+			cur.Groups = groups
 			if idpAuthoritative {
 				demoted = setFederatedRoles(cur, roles)
 			}
@@ -3944,6 +3956,7 @@ func (adminServer *AdminServer) syncFederatedUser(conn *user.OIDCConnection, cla
 			}
 			demoted := false
 			existing, err := adminServer.st.UpdateUser(existingAccount, existing.ID, func(cur *user.User) error {
+				cur.Groups = groups
 				if idpAuthoritative {
 					demoted = setFederatedRoles(cur, roles)
 				}
@@ -3973,7 +3986,7 @@ func (adminServer *AdminServer) syncFederatedUser(conn *user.OIDCConnection, cla
 
 // provisionFederatedUser creates the user of a verified OIDC login in
 // accountID with roles (the roles of the provider's groups when empty) and
-// links its federated identity.
+// the groups the token names, and links its federated identity.
 func (adminServer *AdminServer) provisionFederatedUser(conn *user.OIDCConnection, claims *OIDCClaims, accountID string, roles []string) (*user.User, error) {
 	if claims.Email == "" {
 		return nil, fmt.Errorf("id_token has no email; cannot provision user")
@@ -3989,6 +4002,7 @@ func (adminServer *AdminServer) provisionFederatedUser(conn *user.OIDCConnection
 		AccountID:     accountID,
 		OAuthProvider: providerKey,
 		OAuthSubject:  claims.Subject,
+		Groups:        claims.Groups,
 	})
 	if err != nil {
 		return nil, err
@@ -4242,7 +4256,8 @@ func oidcDestinationChanges(existing, updated *user.OIDCConnection) []string {
 }
 
 // DELETE /api/v1/oidc/connection
-// Removes the account's OIDC connection and its slug index.
+// Removes the account's OIDC connection and its slug index. The users who
+// signed in through it stay as they are, their roles and groups included.
 func (adminServer *AdminServer) DeleteOIDCConnection(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	accountID := adminServer.oidcConnectionAccountID(r)

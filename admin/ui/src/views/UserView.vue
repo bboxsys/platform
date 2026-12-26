@@ -6,6 +6,7 @@ import { LockOpenIcon, ShieldOffIcon } from '@lucide/vue'
 import { usersApi, type UserDetailWithTOTP } from '@/api/admin'
 import { useAsync, errorMessage } from '@bboxsys/ui'
 import { ConfirmDialog } from '@bboxsys/ui'
+import GroupBadges from '@/components/GroupBadges.vue'
 import ToneLabel from '@/components/ToneLabel.vue'
 import { fmtDateTime, fmtRelative, shortKey } from '@bboxsys/ui'
 import { PageHeader } from '@bboxsys/ui'
@@ -97,6 +98,12 @@ const facts = computed(() => {
         <div>
           <div class="mb-1 text-muted-foreground">Roles</div>
           <Badge v-for="r in user?.roles ?? []" :key="r" variant="outline" class="mr-1 capitalize">{{ r }}</Badge>
+        </div>
+        <div>
+          <div class="mb-1 text-muted-foreground">Groups</div>
+          <GroupBadges v-if="user?.groups?.length" :groups="user.groups" :max="user.groups.length" />
+          <span v-else>none</span>
+          <p class="mt-1 text-xs text-muted-foreground">Named by the sign-in provider and replaced at each sign-in through it. They cannot be changed here.</p>
         </div>
         <div>
           <div class="mb-1 text-muted-foreground">Two-factor</div>

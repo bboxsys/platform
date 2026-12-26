@@ -6,7 +6,7 @@ export const assistantBudgetsModule: Module = {
   title: 'Assistant budgets',
   group: 'AI',
   icon: 'wallet',
-  summary: 'What an account and a user may spend on the assistant\'s models in a UTC day and month, charged call by call and held before a run and between its model turns.',
+  summary: 'What an account, a user and each member of a group may spend on the assistant\'s models in a UTC day and month, charged call by call and held before a run and between its model turns.',
   artifacts: [
     {
       type: 'graph',
@@ -17,7 +17,7 @@ export const assistantBudgetsModule: Module = {
       nodes: [
         ...inZone('z-clients', 'admin-console'),
         ...inZone('z-ai-instance', 'ai-service', 'ai-loop', 'ai-provider', 'ai-recorder'),
-        ...inZone('z-product', 'ai-budgets', 'ai-budget-store', 'ai-budget-routes', 'ai-all'),
+        ...inZone('z-product', 'ai-budgets', 'ai-budget-store', 'ai-budget-routes', 'ai-all', 'ai-service-assistant', 'user'),
         { id: 'gateway' },
       ],
       relations: [
@@ -30,6 +30,8 @@ export const assistantBudgetsModule: Module = {
         rel('record', 'ai-service', 'ai-recorder', 'the record', 'For the usage page. It carries the cost of another deployment\'s gateway, and none for the deployment\'s own.'),
         rel('keep', 'ai-budgets', 'ai-budget-store', 'limits, spend', 'Both are read at each check, so a new limit applies at the next one.'),
         rel('shared', 'ai-all', 'ai-budgets', 'shares them', 'The All assistant\'s own runs are held and charged too.', { status: 'optional' }),
+        rel('groups', 'ai-budgets', 'user', 'their groups', 'Asked at each decision about a user, for the allowance of a group.', { status: 'optional', facts: [fact('From', 'the last sign-in through the identity provider')] }),
+        rel('product', 'ai-service-assistant', 'ai-budgets', 'shares them', 'An assistant of the product\'s own, whose options went through AdminServer.AIHostOptions.', { status: 'optional' }),
         rel('set', 'admin-console', 'ai-budget-routes', 'sets, reads', 'By a super administrator.'),
         rel('routes', 'ai-budget-routes', 'ai-budgets', 'limits, spend', 'No tool of the assistant reaches these routes.'),
       ],
@@ -62,11 +64,12 @@ export const assistantBudgetsModule: Module = {
       type: 'reference',
       id: 'which',
       title: 'Which budget applies',
-      summary: 'Two budgets hold a caller at once, its own and its account\'s. For each, the stored limit replaces the default as a whole.',
+      summary: 'Two budgets hold a caller at once, its own and its account\'s. A user\'s own is the first of these that is stored: their limit, the most generous allowance among their groups, the default. It applies as a whole.',
       columns: [{ key: 'scope', label: 'Scope', mono: true }, { key: 'who', label: 'Holds' }, { key: 'when', label: 'Applies' }],
       rows: [
-        { id: 'user', cells: { scope: 'user', who: 'One user of an account', when: 'when it is stored' }, summary: 'With no amount it exempts the user from the default. The account\'s budget still holds.', sources: ['ai/budget/limits.go'] },
-        { id: 'default-user', cells: { scope: 'default_user', who: 'Each user', when: 'to a user without a limit of its own' }, summary: 'Every user has the amount to itself.', sources: ['ai/budget/limits.go'] },
+        { id: 'user', cells: { scope: 'user', who: 'One user of an account', when: 'when it is stored' }, summary: 'With no amount it exempts the user from the default. The account\'s budget still holds. It comes before a group\'s, also when it is smaller.', sources: ['ai/budget/limits.go'] },
+        { id: 'group', cells: { scope: 'group', who: 'Each member of a group of an account', when: 'to a member without a limit of their own' }, summary: 'An allowance for each member, never a pool. Among several groups one is taken whole: no amount at all first, then the larger daily amount, then the larger monthly one, then the name. What the members spent together is shown and holds nobody.', facts: [fact('A group', 'a name the identity provider gave at the last sign-in through it')], element: 'user', sources: ['ai/budget/groups.go'] },
+        { id: 'default-user', cells: { scope: 'default_user', who: 'Each user', when: 'to a user without a limit of their own or of a group' }, summary: 'Every user has the amount to itself.', sources: ['ai/budget/limits.go'] },
         { id: 'account', cells: { scope: 'account', who: 'All users of one account together', when: 'when it is stored' }, summary: 'With no amount it exempts the account from the default.', sources: ['ai/budget/limits.go'] },
         { id: 'default-account', cells: { scope: 'default_account', who: 'Each account', when: 'to an account without a limit of its own' }, summary: 'Every account has the amount to itself.', sources: ['ai/budget/limits.go'] },
       ],

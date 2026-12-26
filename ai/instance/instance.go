@@ -44,7 +44,9 @@
 // gateway with the host's identity token instead: the gateway's aliases
 // alone, and no model credential is read, or, with
 // ModelGateway.OfferCredentials, the aliases beside the model credentials
-// Credentials resolves.
+// Credentials resolves. With ModelGateway.Accounts that holds for the
+// accounts the gateway is offered to: a caller of any other account has
+// the model credentials Credentials resolves and no alias, either way.
 //
 // # Usage reporting
 //
@@ -127,8 +129,10 @@ type Options struct {
 	// ModelGateway, when set, offers the model gateway's aliases, called
 	// through the platform's model gateway: alone, and no model credential
 	// is read, or beside the caller's model credentials with
-	// ModelGateway.OfferCredentials (see ModelGateway). Nil calls the
-	// model with the caller's model credential.
+	// ModelGateway.OfferCredentials (see ModelGateway). A caller of an
+	// account ModelGateway.Accounts refuses has the model credentials of
+	// Credentials alone. Nil calls the model with the caller's model
+	// credential.
 	ModelGateway *ModelGateway
 	// Budgets, when set, holds the callers' spend against their budgets
 	// (ai/budget): it is the service's RunLimiter, and every run record
