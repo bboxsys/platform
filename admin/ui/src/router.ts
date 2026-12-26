@@ -58,6 +58,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/tokens', redirect: '/credentials' },
   { path: '/assistant', component: () => import('@/views/AssistantView.vue'), meta: { title: 'Assistant' } },
   { path: '/ai/usage', component: () => import('@/views/ai/UsageView.vue'), meta: { title: 'AI usage', needs: 'superAdministrator', timeRange: true } },
+  { path: '/ai/budgets', component: () => import('@/views/ai/BudgetsView.vue'), meta: { title: 'AI budgets', needs: 'superAdministrator' } },
   { path: '/ai/gateway', component: () => import('@/views/ai/GatewayView.vue'), meta: { title: 'Model gateway', needs: 'superAdministrator', timeRange: true } },
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ]

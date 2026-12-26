@@ -440,7 +440,10 @@ function onEvent(e: AIEvent) {
       live.value.push({ kind: 'note', key: `l${++seq}`, text: e.text ? `Context compacted: ${e.text}` : 'Earlier context was compacted.' })
       break
     case 'done':
-      if (e.stop_reason && e.stop_reason !== 'end_turn') {
+      // A run its caller's budget ended says so in its last text
+      // (ai.StopReasonBudget and the other budget_ stop reasons): the
+      // note would only repeat it as a code.
+      if (e.stop_reason && e.stop_reason !== 'end_turn' && !e.stop_reason.startsWith('budget_')) {
         live.value.push({ kind: 'note', key: `l${++seq}`, text: `Stopped: ${e.stop_reason}` })
       }
       break
@@ -478,7 +481,11 @@ async function send() {
   const ctl = new AbortController()
   controller = ctl
   announced = new Set()
+  // started is set by the run's first event: a request refused before
+  // that (a budget, a busy session) started no run and stored nothing.
+  let started = false
   const handle = (e: AIEvent) => {
+    started = true
     if (mine === epoch) onEvent(e)
   }
   live.value.push({ kind: 'user', key: `l${++seq}`, text: content })
@@ -493,6 +500,10 @@ async function send() {
       const msg = errorMessage(e)
       live.value.push({ kind: 'note', key: `l${++seq}`, text: msg, error: true })
       emit('error', msg)
+      // A question that started no run is in no session: it goes back to
+      // the box, unless something else was typed there meanwhile, so it
+      // is not lost with the live row.
+      if (!started && !draft.value) draft.value = content
     }
   } finally {
     if (controller === ctl) controller = null

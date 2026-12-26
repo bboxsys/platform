@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 	"unicode/utf8"
 )
 
@@ -74,7 +73,13 @@ type TurnResult struct {
 // Errors before a run: ErrSessionBusy, ErrSessionNotFound (no session of
 // the caller has that id), ErrNoModelCredential, an invalid request, or a
 // setup failure (wrapping context.DeadlineExceeded when SetupTimeout
-// fired, ctx's error when ctx ended). A run that fails reports it in
+// fired, ctx's error when ctx ended). A caller ServiceOptions.Limiter
+// refuses gets the *LimitError, *InFlightError or *UncostedError
+// (errors.As), or ErrLimiterUnavailable when the limiter failed and
+// ServiceOptions.LimiterRequired is set; its text is the sentence to show
+// and TurnResult.StopReason the matching stop reason. The session is left
+// as it was, and none is created. A refusal during the run is no error:
+// TurnResult.StopReason says which and Text is the sentence. A run that fails reports it in
 // TurnResult.Error with a nil error. When ctx ends during the run the run
 // is cancelled, what it produced is persisted, and Turn returns.
 func (s *Service) Turn(ctx context.Context, caller Caller, in TurnRequest) (TurnResult, error) {
@@ -98,7 +103,17 @@ func (s *Service) Turn(ctx context.Context, caller Caller, in TurnRequest) (Turn
 		provider Provider
 		key      string
 		err      error
+		limit    = s.newRunLimit(caller)
 	)
+	defer limit.done()
+	// refused asks the limiter before the run and records a refusal.
+	refused := func() *runStop {
+		stop := limit.admit(ctx, provider)
+		if stop != nil {
+			s.recordRefusal(ctx, caller, session, provider, cred, limit, stop)
+		}
+		return stop
+	}
 	if in.SessionID == "" {
 		title := strings.TrimSpace(in.Title)
 		if utf8.RuneCountInString(title) > MaxTitleRunes {
@@ -118,6 +133,11 @@ func (s *Service) Turn(ctx context.Context, caller Caller, in TurnRequest) (Turn
 			Model:      provider.Model(),
 			Credential: cred.Name,
 			Messages:   []Message{},
+		}
+		// Before the session is stored, so a refused caller does not
+		// gather empty ones; the record then names no session.
+		if stop := refused(); stop != nil {
+			return TurnResult{StopReason: stop.reason}, stop.err
 		}
 		if err := s.opts.Sessions.Put(ctx, session); err != nil {
 			s.logErr(err, "ai: create session")
@@ -148,9 +168,12 @@ func (s *Service) Turn(ctx context.Context, caller Caller, in TurnRequest) (Turn
 		if err := sameProvider(session, provider); err != nil {
 			return TurnResult{}, fmt.Errorf("ai: %w", err)
 		}
+		if stop := refused(); stop != nil {
+			return TurnResult{SessionID: session.ID, StopReason: stop.reason}, stop.err
+		}
 	}
 
-	stats := &runStats{started: time.Now()}
+	stats := &runStats{started: limit.started, limit: limit}
 	defer s.recordRun(ctx, caller, session, provider, cred, stats)
 	s.repair(session, provider)
 
@@ -188,7 +211,7 @@ func (s *Service) Turn(ctx context.Context, caller Caller, in TurnRequest) (Turn
 			return in.Approve(ctx, call, t) && ctx.Err() == nil
 		}
 	}
-	agent, err := s.newAgent(provider, setup, approve)
+	agent, err := s.newAgent(provider, setup, limit, approve)
 	if err != nil {
 		s.logErr(err, "ai: new agent")
 		stats.err = "starting the run failed"
@@ -196,7 +219,7 @@ func (s *Service) Turn(ctx context.Context, caller Caller, in TurnRequest) (Turn
 	}
 
 	run := s.startRun(ctx, caller, agent, session, prompt, setup.prompt)
-	defer run.cancel()
+	defer run.stop()
 	gone := ctx.Done()
 	for open := true; open; {
 		select {

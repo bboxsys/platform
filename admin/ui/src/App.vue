@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import {
   BotIcon, BuildingIcon, CpuIcon, DatabaseIcon, ExternalLinkIcon, GaugeIcon, WaypointsIcon, KeyRoundIcon, ListChecksIcon, LogOutIcon, MonitorOffIcon,
-  LockKeyholeIcon, ScrollTextIcon, ServerIcon, ShieldCheckIcon, SquareTerminalIcon, UserIcon,
+  LockKeyholeIcon, ScrollTextIcon, ServerIcon, ShieldCheckIcon, SquareTerminalIcon, UserIcon, WalletIcon,
 } from '@lucide/vue'
 import logo from '@/assets/logo.svg'
 import { Toaster } from '@/components/ui/sonner'
@@ -103,6 +103,7 @@ const nav = computed(() => {
       ...(session.isSuperAdmin
         ? [
             { to: '/ai/usage', label: 'Usage', icon: GaugeIcon, match: (p: string) => p.startsWith('/ai/usage') },
+            { to: '/ai/budgets', label: 'Budgets', icon: WalletIcon, match: (p: string) => p.startsWith('/ai/budgets') },
             { to: '/ai/gateway', label: 'Gateway', icon: WaypointsIcon, match: (p: string) => p.startsWith('/ai/gateway') },
           ]
         : []),

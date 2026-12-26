@@ -139,6 +139,8 @@ func (g *AssistantGateway) ensureAll(inst *instance.Instance, opts AIOptions) er
 		Local:             local,
 		Version:           opts.Version,
 		ModelGateway:      opts.ModelGateway,
+		Budgets:           opts.budgets,
+		BudgetsRequired:   !opts.BudgetsOptional,
 		Logger:            g.adminServer.Logger,
 	})
 	if err != nil {

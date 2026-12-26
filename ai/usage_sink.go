@@ -21,6 +21,19 @@ type RunRecord struct {
 	// that names one (Claude Code's x-claude-code-agent-id); empty
 	// otherwise.
 	AgentID string `json:"agent_id,omitempty"`
+	// OnBehalfAccount and OnBehalfUser are, for a gateway call, the
+	// account and the caller that the calling deployment says the call
+	// was made for (the X-Gateway-Account and X-Gateway-User headers of
+	// an assistant with attribution on). They are that deployment's own
+	// ids and its own claim: the gateway records them and checks
+	// nothing. Empty for an assistant run and for a call that names none.
+	OnBehalfAccount string `json:"on_behalf_account,omitempty"`
+	OnBehalfUser    string `json:"on_behalf_user,omitempty"`
+	// Metered says the run's cost was already charged, call by call,
+	// through the service's RunMeter: a sink that charges from records
+	// (ai/budget) skips it. It is the service's note to its sinks and is
+	// neither stored nor published.
+	Metered bool `json:"-"`
 	// Provider is the model provider, or the gateway's upstream name.
 	// An assistant run whose provider called the model gateway
 	// (GatewayRouted) names ProviderGateway and leaves the cost to the

@@ -32,11 +32,17 @@ var gatewayAnswer = strings.Join([]string{
 
 // standInGateway is an HTTPS server that answers POST /v1/messages as the
 // model gateway would, after checking the bearer against the admin
-// account the way the gateway's Bearer middleware does.
+// account the way the gateway's Bearer middleware does. With a key
+// (newKeyedStandInGateway) it stands for the gateway of another deployment
+// instead: the bearer must be that gateway key, and GET /v1/models lists
+// the aliases.
 type standInGateway struct {
 	srv        *httptest.Server
 	accountKey string
 	mu         sync.Mutex
+	key        string
+	aliases    []instance.GatewayAlias
+	listings   int
 	bearers    []string
 	subjects   []string
 	models     []string
@@ -49,6 +55,21 @@ func newStandInGateway(t *testing.T, accountKey string) *standInGateway {
 	g.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
+		if g.key != "" && r.Method == http.MethodGet && r.URL.Path == "/v1/models" {
+			g.listings++
+			if r.Header.Get("Authorization") != "Bearer "+g.key {
+				g.problems = append(g.problems, "listing bearer refused")
+				http.Error(w, `{"error":{"message":"no"}}`, http.StatusUnauthorized)
+				return
+			}
+			data := []map[string]string{}
+			for _, a := range g.aliases {
+				data = append(data, map[string]string{"id": a.Name, "object": "model", "owned_by": "gateway", "type": a.Type, "model": a.Name})
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages" {
 			g.problems = append(g.problems, r.Method+" "+r.URL.Path)
 			http.NotFound(w, r)
@@ -58,8 +79,15 @@ func newStandInGateway(t *testing.T, accountKey string) *standInGateway {
 			g.problems = append(g.problems, "x-api-key sent")
 		}
 		bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		claims, err := user.ValidateUserToken(bearer, g.accountKey)
-		if !ok || err != nil {
+		subject := ""
+		if g.key != "" {
+			ok = ok && bearer == g.key
+		} else if claims, err := user.ValidateUserToken(bearer, g.accountKey); err != nil {
+			ok = false
+		} else {
+			subject = claims.Subject
+		}
+		if !ok {
 			g.problems = append(g.problems, "bearer refused")
 			http.Error(w, `{"type":"error","error":{"type":"authentication_error","message":"no"}}`, http.StatusUnauthorized)
 			return
@@ -74,13 +102,31 @@ func newStandInGateway(t *testing.T, accountKey string) *standInGateway {
 			g.problems = append(g.problems, "not streamed")
 		}
 		g.bearers = append(g.bearers, bearer)
-		g.subjects = append(g.subjects, claims.Subject)
+		g.subjects = append(g.subjects, subject)
 		g.models = append(g.models, body.Model)
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, gatewayAnswer)
 	}))
 	t.Cleanup(g.srv.Close)
 	return g
+}
+
+// newKeyedStandInGateway is the stand-in for another deployment's gateway,
+// which takes key as the bearer and lists aliases.
+func newKeyedStandInGateway(t *testing.T, key string, aliases ...instance.GatewayAlias) *standInGateway {
+	t.Helper()
+	g := newStandInGateway(t, "")
+	g.mu.Lock()
+	g.key, g.aliases = key, aliases
+	g.mu.Unlock()
+	return g
+}
+
+// listed is how often the aliases were asked for.
+func (g *standInGateway) listed() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.listings
 }
 
 // logCapture records every log entry the admin's logger emits.

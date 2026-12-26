@@ -688,6 +688,38 @@ func clipHeader(v string) string {
 	return v
 }
 
+// readOnBehalf reads the headers in which a client that calls for its own
+// users names the account, the user and the session of a call
+// (ai.GatewayCallerHeaders). They are the key holder's claim: they go to
+// the log line and the usage record, and authentication, grants, budgets
+// and charges never see them. Claude Code's own session header, read
+// before, wins. No request header but anthropicForward goes upstream, so
+// neither do these.
+func (c *call) readOnBehalf(r *http.Request) {
+	c.onBehalfAccount = callerValue(r.Header.Get(ai.HeaderGatewayAccount))
+	c.onBehalfUser = callerValue(r.Header.Get(ai.HeaderGatewayUser))
+	if c.sessionID == "" {
+		c.sessionID = callerValue(r.Header.Get(ai.HeaderGatewaySession))
+	}
+}
+
+// callerValue is a value of ai.GatewayCallerHeaders without the blanks
+// around it, or "" when it is not one a client may send: longer than
+// ai.MaxGatewayCallerValue or not printable ASCII. It is never cut, since
+// a cut id would name someone else.
+func callerValue(v string) string {
+	v = strings.TrimSpace(v)
+	if len(v) > ai.MaxGatewayCallerValue {
+		return ""
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] < ' ' || v[i] > '~' {
+			return ""
+		}
+	}
+	return v
+}
+
 // --- Anthropic Messages ---
 
 // handleMessages serves POST /v1/messages.
@@ -712,6 +744,7 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request, op, rou
 	defer s.finish(r, c)
 	c.sessionID = clipHeader(r.Header.Get("X-Claude-Code-Session-Id"))
 	c.agentID = clipHeader(r.Header.Get("X-Claude-Code-Agent-Id"))
+	c.readOnBehalf(r)
 	acc, ok := s.authorize(w, r, c)
 	if !ok || !s.admit(w, c) {
 		return
@@ -961,6 +994,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	c := &call{start: time.Now(), operation: ai.OperationChat, status: http.StatusOK}
 	defer s.finish(r, c)
 	c.sessionID = clipHeader(r.Header.Get("X-Claude-Code-Session-Id"))
+	c.readOnBehalf(r)
 	acc, ok := s.authorize(w, r, c)
 	if !ok || !s.admit(w, c) {
 		return

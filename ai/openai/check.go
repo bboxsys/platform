@@ -75,7 +75,7 @@ type listedModel struct {
 }
 
 func (p *Provider) listModels(ctx context.Context) ([]ai.ModelInfo, error) {
-	resp, err := p.do(ctx, http.MethodGet, p.base+"/models", nil, "application/json")
+	resp, err := p.do(ctx, http.MethodGet, p.base+"/models", nil, "application/json", nil)
 	if err != nil {
 		return nil, classify(err, "")
 	}
@@ -109,7 +109,7 @@ func (p *Provider) listModels(ctx context.Context) ([]ai.ModelInfo, error) {
 // use tools is, since the assistant needs them.
 func (p *Provider) show(ctx context.Context, res *ai.CheckResult) error {
 	body, _ := json.Marshal(map[string]string{"model": p.model})
-	resp, err := p.do(ctx, http.MethodPost, p.root+"/api/show", body, "application/json")
+	resp, err := p.do(ctx, http.MethodPost, p.root+"/api/show", body, "application/json", nil)
 	if err != nil {
 		var he *httpError
 		if errors.As(err, &he) && he.status != http.StatusUnauthorized && he.status != http.StatusForbidden {

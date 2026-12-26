@@ -113,6 +113,9 @@ func startCollectors(c *config.Config, l *logger.Logger, adminServer *admin.Admi
 		if st := adminServer.AIStore(); st != nil {
 			stores = append(stores, storemetrics.StoreInfo{Name: "ai/ai.db", Store: st})
 		}
+		if st := adminServer.AIBudgetStore(); st != nil {
+			stores = append(stores, storemetrics.StoreInfo{Name: "ai/budget.db", Store: st})
+		}
 		if qs != nil {
 			if base := qs.GetBaseStore(); base != nil {
 				stores = append(stores, storemetrics.StoreInfo{Name: "queue.db", Store: base})

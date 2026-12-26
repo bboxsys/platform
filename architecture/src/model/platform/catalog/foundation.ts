@@ -52,7 +52,7 @@ export const FOUNDATION_ELEMENTS: Element[] = [
       fact('Port in the development profile', '8901', true),
       fact('Name over NATS', 'admin_service', true),
       fact('Kinds in the endpoint map', 'login_service, admin_service', true),
-      fact('Stores', 'admin.db, logs.db, metrics.db, ai_usage.db', true),
+      fact('Stores', 'admin.db, logs.db, metrics.db, ai_usage.db, ai/budget.db', true),
     ],
     notes: [
       'It hosts the admin store, so other services in the process check callers against the same records.',

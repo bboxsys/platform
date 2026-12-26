@@ -75,7 +75,8 @@ type ModelGateway struct {
 	URL string
 	// Alias is the default model when set: a gateway alias, named after
 	// the model it serves (for example claude-opus-5-5). Its type is its
-	// entry's in Offered, else GatewayMessages. Without it the default is
+	// entry's in Offered, else in what More answers, else
+	// GatewayMessages. Without it the default is
 	// the default model credential of Options.Credentials with
 	// OfferCredentials, else the first alias offered. At least one of
 	// Alias, Offered and Aliases names an alias.
@@ -108,6 +109,19 @@ type ModelGateway struct {
 	// the gateway's certificate is checked against. Nil uses the system
 	// roots. Timeouts are the run's, through the context.
 	HTTPClient *http.Client
+	// Remote says the gateway belongs to another deployment
+	// (RemoteGateway sets it): the cost the gateway answers for each call
+	// stays on this deployment's run records. Off, the run records leave
+	// the cost to the gateway's own, which this deployment's usage store
+	// holds too. Either way the cost is read from the answers, so the
+	// instance's budgets (Options.Budgets) hold it.
+	Remote bool
+	// Attribution names the caller of each run to the gateway
+	// (ai.GatewayCallerHeaders: the account, the caller and the session),
+	// which records them on the call. Off by default: they are this
+	// deployment's ids, and a gateway of another deployment is another
+	// party.
+	Attribution bool
 }
 
 // GatewayCredentialName was the Name of the gateway's one model
@@ -132,12 +146,32 @@ func (g *ModelGateway) offered() []GatewayAlias {
 		seen[a.Name] = true
 		out = append(out, a)
 	}
+	// More is asked once, so the list is one reading of it.
+	var more []GatewayAlias
+	if g.More != nil {
+		for _, a := range g.More() {
+			if a.Type == GatewayMessages || a.Type == GatewayChat {
+				more = append(more, a)
+			}
+		}
+	}
 	if g.Alias != "" {
+		// The default's type is its entry's in Offered, else in More (a
+		// gateway that names its aliases itself), else messages.
 		a := GatewayAlias{Name: g.Alias}
+		found := false
 		for _, o := range g.Offered {
 			if o.Name == g.Alias {
-				a.Type = o.Type
+				a.Type, found = o.Type, true
 				break
+			}
+		}
+		for _, m := range more {
+			if found {
+				break
+			}
+			if m.Name == g.Alias {
+				a.Type, found = m.Type, true
 			}
 		}
 		add(a)
@@ -148,12 +182,8 @@ func (g *ModelGateway) offered() []GatewayAlias {
 	for _, name := range g.Aliases {
 		add(GatewayAlias{Name: name, Type: GatewayMessages})
 	}
-	if g.More != nil {
-		for _, a := range g.More() {
-			if a.Type == GatewayMessages || a.Type == GatewayChat {
-				add(a)
-			}
-		}
+	for _, a := range more {
+		add(a)
 	}
 	return out
 }
@@ -235,19 +265,32 @@ func (g *ModelGateway) validate() error {
 // does not offer, so the token goes to the configured URL and nowhere
 // else, for no alias but those offered.
 func (g *ModelGateway) factory(effort string, cacheConversation bool, l *logger.Logger) ai.ProviderFactory {
+	// A redirect is not followed: the prompt, and the caller headers of
+	// Attribution, go to the configured URL and nowhere a redirect names.
+	client := &http.Client{}
+	if g.HTTPClient != nil {
+		*client = *g.HTTPClient
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	aopts := anthropic.Options{
-		Effort:            effort,
-		Fallbacks:         true,
-		CacheConversation: cacheConversation,
-		HTTPClient:        g.HTTPClient,
-		GatewayToken:      g.Token,
-		Logger:            l,
+		Effort:             effort,
+		Fallbacks:          true,
+		CacheConversation:  cacheConversation,
+		HTTPClient:         client,
+		GatewayToken:       g.Token,
+		GatewayCost:        true,
+		GatewayLocal:       !g.Remote,
+		GatewayAttribution: g.Attribution,
+		Logger:             l,
 	}
 	oopts := openai.Options{
-		Effort:       effort,
-		HTTPClient:   g.HTTPClient,
-		GatewayToken: g.Token,
-		Logger:       l,
+		Effort:             effort,
+		HTTPClient:         client,
+		GatewayToken:       g.Token,
+		GatewayCost:        true,
+		GatewayLocal:       !g.Remote,
+		GatewayAttribution: g.Attribution,
+		Logger:             l,
 	}
 	return func(c ai.Credential) (ai.Provider, error) {
 		a, ok := g.lookup(c.Model)
@@ -314,10 +357,15 @@ func (g gatewayCredentials) Model(ctx context.Context, accountID, userID, name s
 		if name == "" {
 			return g.gw.credential(list[0]), nil
 		}
-		return g.gw.credential(g.gw.legacyAlias()), nil
+		// The list is read again here and may have emptied since.
+		a := g.gw.legacyAlias()
+		if a.Name == "" {
+			return ai.Credential{}, ai.ErrNoCredential
+		}
+		return g.gw.credential(a), nil
 	}
 	if name == "" {
-		return g.defaultCredential(ctx, accountID, userID), nil
+		return g.defaultCredential(ctx, accountID, userID)
 	}
 	if a := g.gw.legacyAlias(); name == GatewayCredentialName && a.Name != "" {
 		return g.gw.credential(a), nil
@@ -336,16 +384,20 @@ func (g gatewayCredentials) Model(ctx context.Context, accountID, userID, name s
 }
 
 // defaultCredential is the default of OfferCredentials: Alias, else the
-// host's first usable model credential, else the first alias.
-func (g gatewayCredentials) defaultCredential(ctx context.Context, accountID, userID string) ai.Credential {
+// host's first usable model credential, else the first alias, else
+// ai.ErrNoCredential (More may answer nothing yet).
+func (g gatewayCredentials) defaultCredential(ctx context.Context, accountID, userID string) (ai.Credential, error) {
 	list := g.gw.offered()
 	if g.gw.Alias != "" {
-		return g.gw.credential(list[0])
+		return g.gw.credential(list[0]), nil
 	}
 	if hosts := g.hostModels(ctx, accountID, userID); len(hosts) > 0 {
-		return hosts[0]
+		return hosts[0], nil
 	}
-	return g.gw.credential(list[0])
+	if len(list) == 0 {
+		return ai.Credential{}, ai.ErrNoCredential
+	}
+	return g.gw.credential(list[0]), nil
 }
 
 // hostModels are the host's model credentials that are offered: those

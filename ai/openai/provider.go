@@ -30,6 +30,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -75,6 +76,23 @@ type Options struct {
 	// credential's Bearer is never read. Its error must not carry a
 	// token. Ignored by NewOllama.
 	GatewayToken func(ctx context.Context) (string, error)
+	// GatewayCost, with GatewayToken, reads the cost the gateway puts in
+	// each answer's usage (cost_micros) into Turn.Usage.CostMicros, and
+	// marks it Usage.CostReported; ReportsCost is then true
+	// (ai.CostReporter). ai/instance sets it for every gateway. Whether
+	// that cost stays on the run's record is GatewayLocal's question. Off,
+	// the cost is not read.
+	GatewayCost bool
+	// GatewayLocal, with GatewayCost, says the gateway is this
+	// deployment's own, whose usage store holds the gateway's records:
+	// the cost is still read (ReportsCost) so a RunMeter can hold it, but
+	// GatewayCost reports false, so the run's record leaves the cost to
+	// the gateway's.
+	GatewayLocal bool
+	// GatewayAttribution, with GatewayToken, sends ai.GatewayCallerHeaders
+	// of the turn's context with every request to the gateway. Off, no
+	// such header is sent.
+	GatewayAttribution bool
 	// Logger receives debug lines; nil is silent.
 	Logger *logger.Logger
 }
@@ -93,6 +111,12 @@ type Provider struct {
 	log       *logger.Logger
 	// token is Options.GatewayToken of a gateway client; nil otherwise.
 	token func(ctx context.Context) (string, error)
+	// cost and attribution are Options.GatewayCost and
+	// Options.GatewayAttribution; only a gateway client has them set.
+	cost        bool
+	attribution bool
+	// local is Options.GatewayLocal of a gateway client.
+	local bool
 }
 
 // New builds a provider for an openai_compat credential: Endpoint is the
@@ -109,6 +133,9 @@ func New(cred ai.Credential, opts Options) (*Provider, error) {
 		cred.Bearer = ""
 		p := newProvider(ai.ProviderOpenAICompat, base, "", cred, opts)
 		p.token = opts.GatewayToken
+		p.cost = opts.GatewayCost
+		p.local = opts.GatewayLocal
+		p.attribution = opts.GatewayAttribution
 		return p, nil
 	}
 	if base == "" {
@@ -142,7 +169,45 @@ func gatewayEndpoint(base, model string) error {
 // to the gateway (ai.GatewayRouted).
 func (p *Provider) ViaGateway() bool { return p.token != nil }
 
-var _ ai.GatewayRouted = (*Provider)(nil)
+// GatewayCost reports whether the provider reads the cost the gateway puts
+// in each answer into Turn.Usage.CostMicros (Options.GatewayCost), so the
+// service's usage record keeps it (ai.GatewayCosted).
+func (p *Provider) GatewayCost() bool { return p.ReportsCost() && !p.local }
+
+// ReportsCost reports whether the provider reads the cost of its calls
+// from the gateway's answers (ai.CostReporter): Options.GatewayCost of a
+// gateway client, whichever deployment the gateway belongs to.
+func (p *Provider) ReportsCost() bool { return p.token != nil && p.cost }
+
+var _ ai.CostReporter = (*Provider)(nil)
+
+var _ ai.AssistantTexter = (*Provider)(nil)
+
+var (
+	_ ai.GatewayRouted = (*Provider)(nil)
+	_ ai.GatewayCosted = (*Provider)(nil)
+)
+
+// callerHeaders are the headers that name a turn's caller to the gateway:
+// none unless the provider is a gateway client with
+// Options.GatewayAttribution, so a model server is never told.
+func (p *Provider) callerHeaders(ctx context.Context) map[string]string {
+	if p.token == nil || !p.attribution {
+		return nil
+	}
+	return ai.GatewayCallerHeaders(ctx)
+}
+
+// costMicros reads the gateway's usage.cost_micros: 0 and false for
+// anything but a whole number that is not negative and fits. True says a
+// cost was reported, zero included (ai.Usage.CostReported).
+func costMicros(raw json.RawMessage) (int64, bool) {
+	n, err := strconv.ParseInt(string(raw), 10, 64)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
 
 // NewOllama builds a provider for an ollama credential: Endpoint is the
 // Ollama server root (ai.OllamaDefaultEndpoint when empty; a trailing /api
@@ -242,6 +307,15 @@ func (p *Provider) UserMessage(text string) ai.Message {
 	return ai.Message{Role: ai.RoleUser, Content: content, Text: text, CreatedAt: time.Now().UTC()}
 }
 
+// AssistantMessage builds an assistant message of plain text, stored as a
+// completed turn without reasoning or tool calls is (ai.AssistantTexter).
+// It has no tool_calls field at all: the dialect takes an array there, not
+// null.
+func (p *Provider) AssistantMessage(text string) ai.Message {
+	content := mustMarshal([]chatMessage{{Role: "assistant", Content: text}})
+	return ai.Message{Role: ai.RoleAssistant, Content: content, Text: text, CreatedAt: time.Now().UTC()}
+}
+
 // ToolResultMessage builds the message carrying one tool message per
 // result, in order. The dialect has no error flag on a tool message, so a
 // denied or failed call is prefixed so the model reads it as a failure.
@@ -316,6 +390,9 @@ type chunk struct {
 		PromptTokensDetails *struct {
 			CachedTokens int64 `json:"cached_tokens"`
 		} `json:"prompt_tokens_details"`
+		// CostMicros is the model gateway's own field, kept raw so that a
+		// value of another type never fails the stream (costMicros).
+		CostMicros json.RawMessage `json:"cost_micros"`
 	} `json:"usage"`
 	Error *apiError `json:"error"`
 }
@@ -331,6 +408,13 @@ type pendingCall struct {
 
 // Turn streams one chat completion, emitting text and thinking deltas as
 // they arrive, and returns the assistant message in the wire format.
+//
+// A turn that fails once the answer had begun (a chunk of it, or the
+// usage, was read) returns its error in an *ai.TurnError with the usage
+// read so far. The dialect sends the usage in the last chunk, so for most
+// such failures that is none: what the call cost is then unknown to the
+// caller, and the service estimates it. A turn that fails before anything
+// of the answer arrived is the plain error, and cost nothing.
 func (p *Provider) Turn(ctx context.Context, in ai.TurnInput, emit func(ai.Event)) (*ai.Turn, error) {
 	if emit == nil {
 		emit = func(ai.Event) {}
@@ -346,7 +430,7 @@ func (p *Provider) Turn(ctx context.Context, in ai.TurnInput, emit func(ai.Event
 	if err != nil {
 		return nil, err
 	}
-	resp, err := p.do(ctx, http.MethodPost, p.base+"/chat/completions", body, "text/event-stream")
+	resp, err := p.do(ctx, http.MethodPost, p.base+"/chat/completions", body, "text/event-stream", p.callerHeaders(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -359,9 +443,22 @@ func (p *Provider) Turn(ctx context.Context, in ai.TurnInput, emit func(ai.Event
 		finish    string
 		usage     ai.Usage
 		got       bool
+		counted   bool // a usage was read
 	)
+	// failed is the error of a turn that breaks from here on: an
+	// ai.TurnError once the answer had begun (a chunk of it or the usage
+	// was read), with the usage read so far, which in this dialect is none
+	// until the last chunk; the plain error before that, when the model
+	// produced nothing the caller could have been charged for.
+	failed := func(err error) error {
+		if !got && !counted {
+			return err
+		}
+		return &ai.TurnError{Usage: usage, Err: err}
+	}
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64<<10), maxLine)
+	done := false
 	for sc.Scan() {
 		line := sc.Bytes()
 		if !bytes.HasPrefix(line, []byte("data:")) {
@@ -372,23 +469,36 @@ func (p *Provider) Turn(ctx context.Context, in ai.TurnInput, emit func(ai.Event
 			continue
 		}
 		if bytes.Equal(data, []byte("[DONE]")) {
+			done = true
 			break
 		}
 		var c chunk
 		if err := json.Unmarshal(data, &c); err != nil {
-			return nil, fmt.Errorf("openai: stream: %w", err)
+			// A stream cut inside a line hands over the piece it had, so a
+			// caller that left can surface here too.
+			if ctx.Err() != nil {
+				return nil, failed(ctx.Err())
+			}
+			return nil, failed(fmt.Errorf("openai: stream: %w", err))
 		}
-		if c.Error != nil {
-			return nil, fmt.Errorf("openai: %s", c.Error.text())
-		}
-		got = true
+		// Before the error: one chunk can carry both.
 		if c.Usage != nil {
+			counted = true
 			usage.InputTokens = c.Usage.PromptTokens
 			usage.OutputTokens = c.Usage.CompletionTokens
 			if d := c.Usage.PromptTokensDetails; d != nil {
 				usage.CacheReadTokens = d.CachedTokens
 			}
+			if p.ReportsCost() {
+				// Like the counts, the cost is the answer's so far: a
+				// later chunk's replaces it, never adds to it.
+				usage.CostMicros, usage.CostReported = costMicros(c.Usage.CostMicros)
+			}
 		}
+		if c.Error != nil {
+			return nil, failed(fmt.Errorf("openai: %s", c.Error.text()))
+		}
+		got = true
 		for _, ch := range c.Choices {
 			d := ch.Delta
 			if d.Content != nil && *d.Content != "" {
@@ -433,12 +543,22 @@ func (p *Provider) Turn(ctx context.Context, in ai.TurnInput, emit func(ai.Event
 	}
 	if err := sc.Err(); err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, failed(ctx.Err())
 		}
-		return nil, fmt.Errorf("openai: stream: %w", err)
+		return nil, failed(fmt.Errorf("openai: stream: %w", err))
 	}
 	if !got {
-		return nil, errors.New("openai: stream ended without a message")
+		return nil, failed(errors.New("openai: stream ended without a message"))
+	}
+	// The model gateway relays its upstream's stream, and ends its own
+	// cleanly when the upstream breaks mid-answer: a stream of the gateway
+	// without [DONE] that lacks its finish reason, or its usage, was cut
+	// short on its way (the usage follows the finish reason, so a break
+	// between the two leaves an answer that reads as whole). It is a
+	// failed call, never a complete answer that happens to report no
+	// cost. A model server called directly is taken at its word, as ever.
+	if p.token != nil && !done && (finish == "" || !counted) {
+		return nil, failed(errors.New("openai: the stream ended before the message was complete"))
 	}
 	t := p.turn(text.String(), reasoning.String(), calls, finish, usage)
 	p.debug(fmt.Sprintf("openai: turn model=%s stop=%s calls=%d in=%d out=%d", model, t.StopReason, len(t.ToolCalls), usage.InputTokens, usage.OutputTokens))
@@ -531,9 +651,9 @@ func (p *Provider) request(model string, in ai.TurnInput) ([]byte, error) {
 	return json.Marshal(req)
 }
 
-// do sends a request and returns a 2xx response; any other status is read
-// and returned as an *httpError.
-func (p *Provider) do(ctx context.Context, method, url string, body []byte, accept string) (*http.Response, error) {
+// do sends a request, with extra headers when given, and returns a 2xx
+// response; any other status is read and returned as an *httpError.
+func (p *Provider) do(ctx context.Context, method, url string, body []byte, accept string, extra map[string]string) (*http.Response, error) {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -541,6 +661,9 @@ func (p *Provider) do(ctx context.Context, method, url string, body []byte, acce
 	req, err := http.NewRequestWithContext(ctx, method, url, rd)
 	if err != nil {
 		return nil, fmt.Errorf("openai: %w", err)
+	}
+	for k, v := range extra {
+		req.Header.Set(k, v)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

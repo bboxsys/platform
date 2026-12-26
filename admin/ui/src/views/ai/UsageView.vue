@@ -3,9 +3,9 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { watchDebounced } from '@vueuse/core'
 import { ActivityIcon, AlertTriangleIcon, ArrowDownToLineIcon, ArrowUpFromLineIcon, CircleDollarSignIcon, DatabaseIcon, RefreshCwIcon, XIcon } from '@lucide/vue'
-import { aiApi } from '@/api/admin'
-import { foldUsageGroups, sumUsageGroups, useAsync, usePolling, useTimeRange, errorMessage } from '@bboxsys/ui'
-import type { AIInstanceSummary, AIUsageGroup, AIUsageGroupBy, AIUsageRecord, AIUsageSession, AIUsageTotals } from '@bboxsys/ui'
+import { aiApi, type UsageGroupField } from '@/api/admin'
+import { sumUsageGroups, useAsync, usePolling, useTimeRange, errorMessage } from '@bboxsys/ui'
+import type { AIInstanceSummary, AIUsageGroup, AIUsageRecord, AIUsageSession, AIUsageTotals } from '@bboxsys/ui'
 import { fmtDateTime, fmtInt, fmtRelative, shortKey } from '@bboxsys/ui'
 import { AppNotice, DataTable, MetricTile, PageHeader, PageTabs, StatusBadge, TermList, type Column } from '@bboxsys/ui'
 import { Badge } from '@/components/ui/badge'
@@ -15,6 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import InspectorSheet, { type Fact } from '@/components/InspectorSheet.vue'
 import { fmtCost } from '@/lib/spend'
 import { useIdentityNames } from '@/lib/identityNames'
+import { ON_BEHALF_NONE, foldUsage, onBehalfText } from '@/lib/usageGroups'
 
 const route = useRoute()
 const router = useRouter()
@@ -23,8 +24,8 @@ const PAGE = 100
 const ALL = '__all__'
 const EMPTY = 'No AI instance has reported yet. Usage appears here once an assistant runs.'
 
-// The tiles and the Models, Identities, Aliases and Sessions tabs cover
-// the console's time range (the toolbar's picker). The store keeps 30
+// The tiles and the Models, Identities, Aliases, On behalf of and Sessions
+// tabs cover the console's time range (the toolbar's picker). The store keeps 30
 // days, so a longer range shows those. The Runs tab lists every run the
 // store keeps, newest first, and the Instances tab each instance's totals
 // since it started.
@@ -34,11 +35,13 @@ const instances = useAsync(() => aiApi.usage.instances(), [] as AIInstanceSummar
 // One summary read grouped by every field a tab shows, folded per field on
 // the page: the rows of each tab add up to the same totals as a read
 // grouped by that field alone.
-const GROUP_FIELDS: AIUsageGroupBy[] = ['instance', 'model', 'identity', 'alias']
+const GROUP_FIELDS: UsageGroupField[] = ['instance', 'model', 'identity', 'alias', 'on_behalf_account', 'on_behalf_user']
 const grouped = useAsync(() => aiApi.usage.summary(since(), GROUP_FIELDS, until()), [] as AIUsageGroup[])
-const byModel = computed(() => foldUsageGroups(grouped.data.value, 'model'))
-const byIdentity = computed(() => foldUsageGroups(grouped.data.value, 'identity'))
-const byAlias = computed(() => foldUsageGroups(grouped.data.value, 'alias'))
+const byModel = computed(() => foldUsage(grouped.data.value, 'model'))
+const byIdentity = computed(() => foldUsage(grouped.data.value, 'identity'))
+const byAlias = computed(() => foldUsage(grouped.data.value, 'alias'))
+const byOnBehalfAccount = computed(() => foldUsage(grouped.data.value, 'on_behalf_account'))
+const byOnBehalfUser = computed(() => foldUsage(grouped.data.value, 'on_behalf_user'))
 const groupsLoading = computed(() => grouped.loading.value && !grouped.data.value.length)
 // Sessions read the gateway's records of the period one by one: they load
 // when their tab is first shown, not with the page.
@@ -73,8 +76,8 @@ function identityText(id?: string): string {
 
 // ---- Tabs, kept in ?tab= --------------------------------------------------
 
-type Tab = 'instances' | 'runs' | 'models' | 'identities' | 'aliases' | 'sessions'
-const TAB_ORDER: Tab[] = ['instances', 'runs', 'models', 'identities', 'aliases', 'sessions']
+type Tab = 'instances' | 'runs' | 'models' | 'identities' | 'aliases' | 'on_behalf_account' | 'on_behalf_user' | 'sessions'
+const TAB_ORDER: Tab[] = ['instances', 'runs', 'models', 'identities', 'aliases', 'on_behalf_account', 'on_behalf_user', 'sessions']
 
 const tab = computed<Tab>({
   get: () => (TAB_ORDER.includes(route.query.tab as Tab) ? route.query.tab as Tab : 'instances'),
@@ -86,6 +89,9 @@ const tabItems = computed(() => [
   { value: 'models', label: 'Models', count: byModel.value.length },
   { value: 'identities', label: 'Identities', count: byIdentity.value.length },
   { value: 'aliases', label: 'Gateway aliases', count: aliasRows.value.length },
+  // Counted without the empty group: the calls that name nobody.
+  { value: 'on_behalf_account', label: 'On behalf of (account)', count: byOnBehalfAccount.value.filter(g => g.key).length },
+  { value: 'on_behalf_user', label: 'On behalf of (user)', count: byOnBehalfUser.value.filter(g => g.key).length },
   { value: 'sessions', label: 'Gateway sessions', count: sessionsLoaded.value ? sessions.data.value.length : undefined },
 ])
 
@@ -245,6 +251,17 @@ const identityColumns = groupColumns('Identity').map(c =>
 const aliasColumns = groupColumns('Alias')
 // Assistant runs have no alias; the aliases tab shows gateway calls only.
 const aliasRows = computed(() => byAlias.value.filter(g => g.key))
+
+// The account and user another deployment's assistant says a gateway call
+// was made for: that deployment's own ids, so nothing here names them.
+function onBehalfColumns(label: string): Column<AIUsageGroup>[] {
+  return groupColumns(label).map(c => (c.key === 'key' ? { ...c, value: (g: AIUsageGroup) => onBehalfText(g.key) } : c))
+}
+const onBehalfAccountColumns = onBehalfColumns('On behalf of (account)')
+const onBehalfUserColumns = onBehalfColumns('On behalf of (user)')
+const onBehalf = computed(() => (tab.value === 'on_behalf_account'
+  ? { columns: onBehalfAccountColumns, rows: byOnBehalfAccount.value, search: 'Filter accounts...' }
+  : { columns: onBehalfUserColumns, rows: byOnBehalfUser.value, search: 'Filter users...' }))
 
 const modelColumns: Column<AIUsageGroup>[] = [
   { key: 'key', label: 'Model', sortable: true, value: g => g.key || '(none)' },
@@ -508,6 +525,31 @@ usePolling(() => { instances.run() }, 30_000, false)
       search-placeholder="Filter aliases..."
       max-height="calc(100dvh - 22rem)"
     >
+      <template #cell-runs="{ row }">{{ fmtInt(row.totals.runs) }}</template>
+      <template #cell-input="{ row }">{{ fmtInt(row.totals.usage.input_tokens) }}</template>
+      <template #cell-output="{ row }">{{ fmtInt(row.totals.usage.output_tokens) }}</template>
+      <template #cell-cost="{ row }">{{ fmtCost(row.totals.usage.cost_micros) }}</template>
+      <template #cell-errors="{ row }">
+        <span :class="row.totals.errors ? 'text-destructive' : ''">{{ fmtInt(row.totals.errors) }}</span>
+      </template>
+    </DataTable>
+
+    <DataTable
+      v-else-if="tab === 'on_behalf_account' || tab === 'on_behalf_user'"
+      :key="tab"
+      :columns="onBehalf.columns"
+      :rows="onBehalf.rows"
+      :row-key="g => g.key"
+      :loading="groupsLoading"
+      :error="grouped.error.value"
+      :empty-text="EMPTY"
+      :search-placeholder="onBehalf.search"
+      max-height="calc(100dvh - 22rem)"
+    >
+      <template #cell-key="{ row }">
+        <span v-if="row.key" class="font-mono text-xs" title="As the calling deployment reports it">{{ row.key }}</span>
+        <span v-else class="text-muted-foreground" title="Runs and calls that name nobody">{{ ON_BEHALF_NONE }}</span>
+      </template>
       <template #cell-runs="{ row }">{{ fmtInt(row.totals.runs) }}</template>
       <template #cell-input="{ row }">{{ fmtInt(row.totals.usage.input_tokens) }}</template>
       <template #cell-output="{ row }">{{ fmtInt(row.totals.usage.output_tokens) }}</template>

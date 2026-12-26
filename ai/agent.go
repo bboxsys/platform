@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -46,9 +47,69 @@ type Options struct {
 	// MaxToolResultBytes truncates a tool result's content before the model
 	// sees it; zero means DefaultMaxToolResultBytes.
 	MaxToolResultBytes int
+	// Limit, when set, is asked before each model turn after the first,
+	// with what the run's turns have cost so far (Usage.CostMicros).
+	// Nil goes on; a *LimitError ends the run without calling the model
+	// again: its sentence is emitted as text and appended to the session
+	// as the last assistant message, and EventDone carries
+	// StopReasonBudget. Whether the run may start is the caller's
+	// question to ask. A Service holds its runs to
+	// ServiceOptions.Limiter itself and does not set it.
+	Limit func(ctx context.Context, spentMicros int64) *LimitError
+	// hold is the Service's hold on the one run of this agent, in place
+	// of Limit.
+	hold runHold
 	// Logger receives debug lines about the loop; nil is silent.
 	Logger *logger.Logger
 }
+
+// runHold decides between a run's model calls whether it goes on, and is
+// told of each call as soon as it ended. It holds one run, on that run's
+// goroutine.
+type runHold interface {
+	// next is asked before each model call after the first; a stop ends
+	// the run without the call.
+	next(ctx context.Context) *runStop
+	// completed is told what a call that answered used; a stop ends the
+	// run with that answer in its history.
+	completed(ctx context.Context, model string, u Usage) *runStop
+	// failed is told what a call that failed had reported, and whether
+	// the answer had begun (a TurnError) or the call was refused or never
+	// reached the model; it answers what to count for it. ctx may have
+	// ended.
+	failed(ctx context.Context, model string, u Usage, began bool) Usage
+}
+
+// runStop is why a run is refused or ended early: err's text is what the
+// caller reads, reason the stop reason.
+type runStop struct {
+	err    error
+	reason string
+}
+
+// limitHold is the hold of an agent with Options.Limit alone, or with
+// none.
+type limitHold struct {
+	limit func(ctx context.Context, spentMicros int64) *LimitError
+	spent int64
+}
+
+func (h *limitHold) next(ctx context.Context) *runStop {
+	if h.limit == nil {
+		return nil
+	}
+	if e := h.limit(ctx, h.spent); e != nil {
+		return &runStop{err: e, reason: StopReasonBudget}
+	}
+	return nil
+}
+
+func (h *limitHold) completed(_ context.Context, _ string, u Usage) *runStop {
+	h.spent += u.CostMicros
+	return nil
+}
+
+func (h *limitHold) failed(_ context.Context, _ string, u Usage, _ bool) Usage { return u }
 
 // Agent runs prompts against a provider and a tool set. It is safe for
 // concurrent use; per-run state lives in the Session.
@@ -83,7 +144,9 @@ func New(o Options) (*Agent, error) {
 // emit receives every Event of the run and may be nil.
 //
 // A provider error or a cancelled context ends the run with EventError and
-// the error; every other outcome ends with EventDone and a nil error.
+// the error; every other outcome, a refusal of Options.Limit included,
+// ends with EventDone and a nil error. What a failed call had used
+// (TurnError) is reported by an EventUsage before the EventError.
 func (a *Agent) Run(ctx context.Context, session *Session, prompt string, emit func(Event)) error {
 	if session == nil {
 		return errors.New("ai: session is required")
@@ -93,10 +156,28 @@ func (a *Agent) Run(ctx context.Context, session *Session, prompt string, emit f
 
 	a.append(session, provider.UserMessage(prompt))
 
+	hold := a.opts.hold
+	if hold == nil {
+		hold = &limitHold{limit: a.opts.Limit}
+	}
 	for turn := 0; turn < a.opts.MaxTurns; turn++ {
 		if err := ctx.Err(); err != nil {
 			emit(Event{Type: EventError, Error: err.Error()})
 			return err
+		}
+		if turn > 0 {
+			if stop := hold.next(ctx); stop != nil {
+				// The history ends in the tool results of the turn before,
+				// so no call is unanswered.
+				a.stop(session, stop, emit)
+				return nil
+			}
+			// The caller may have left while the hold was asked; a call that
+			// is not sent costs nothing.
+			if err := ctx.Err(); err != nil {
+				emit(Event{Type: EventError, Error: err.Error()})
+				return err
+			}
 		}
 		in := TurnInput{
 			System:   a.opts.System,
@@ -104,8 +185,24 @@ func (a *Agent) Run(ctx context.Context, session *Session, prompt string, emit f
 			Tools:    a.tools,
 			Model:    session.Model,
 		}
+		model := in.Model
+		if model == "" {
+			model = provider.Model()
+		}
 		t, err := provider.Turn(ctx, in, emit)
 		if err != nil {
+			// Whether the call broke or the caller left it, what it used is
+			// counted before the run ends.
+			var usage Usage
+			var failed *TurnError
+			began := errors.As(err, &failed) && failed != nil
+			if began {
+				usage = failed.Usage
+			}
+			if usage = hold.failed(ctx, model, usage, began); usage != (Usage{}) {
+				session.Usage.Add(usage)
+				emit(Event{Type: EventUsage, Usage: &usage})
+			}
 			// A cancelled context surfaces as whatever the transport wrapped
 			// it in; report the cancellation itself so callers can test for it.
 			if cerr := ctx.Err(); cerr != nil {
@@ -117,6 +214,7 @@ func (a *Agent) Run(ctx context.Context, session *Session, prompt string, emit f
 			return err
 		}
 
+		stop := hold.completed(ctx, model, t.Usage)
 		a.append(session, t.Message)
 		if session.Provider == "" {
 			session.Provider = provider.Name()
@@ -128,6 +226,15 @@ func (a *Agent) Run(ctx context.Context, session *Session, prompt string, emit f
 		usage := t.Usage
 		emit(Event{Type: EventUsage, Usage: &usage})
 		a.debug("turn", turn+1, t.StopReason, len(t.ToolCalls))
+
+		// A stop keeps the run from calling the model again. An answer
+		// that asked for no tool was the run's last call anyway: it stands
+		// as the run's answer, and the stop is the next run's to hear.
+		if stop != nil && t.StopReason == StopReasonToolUse && len(t.ToolCalls) > 0 {
+			a.append(session, notRunMessage(provider, t.ToolCalls, "not run: "+stop.err.Error()))
+			a.stop(session, stop, emit)
+			return nil
+		}
 
 		if t.StopReason != StopReasonToolUse || len(t.ToolCalls) == 0 {
 			if len(t.ToolCalls) > 0 {
@@ -159,6 +266,16 @@ func (a *Agent) Run(ctx context.Context, session *Session, prompt string, emit f
 
 	emit(Event{Type: EventDone, StopReason: StopReasonMaxTurns})
 	return nil
+}
+
+// stop ends a run early with a sentence of the loop's own. The sentence
+// joins the history, or a client that reads the session again after the
+// run would lose what it was told.
+func (a *Agent) stop(session *Session, stop *runStop, emit func(Event)) {
+	sentence := stop.err.Error()
+	a.append(session, assistantMessage(a.opts.Provider, sentence))
+	emit(Event{Type: EventText, Text: sentence})
+	emit(Event{Type: EventDone, StopReason: stop.reason})
 }
 
 // RepairDanglingToolCalls makes a session whose last message is an
@@ -193,6 +310,39 @@ func notRunMessage(provider Provider, calls []ToolCall, reason string) Message {
 	msg := provider.ToolResultMessage(results)
 	msg.ToolResults = DisplayToolResults(results)
 	return msg
+}
+
+// assistantMessage is an assistant message the loop wrote itself: the
+// provider's own when it builds one (AssistantTexter). Any other provider
+// builds native text only as a user message, so this takes that
+// one and turns the role: where the native form names the role inside
+// Content (the chat-completions dialect's [{"role":"user",...}]) it is
+// changed there too, and where it does not (the Messages API's blocks)
+// Content is already right.
+func assistantMessage(provider Provider, text string) Message {
+	if p, ok := provider.(AssistantTexter); ok {
+		return p.AssistantMessage(text)
+	}
+	m := provider.UserMessage(text)
+	m.Role = RoleAssistant
+	var parts []map[string]json.RawMessage
+	if json.Unmarshal(m.Content, &parts) != nil {
+		return m
+	}
+	changed := false
+	for _, p := range parts {
+		if string(p["role"]) == `"user"` {
+			p["role"] = json.RawMessage(`"assistant"`)
+			changed = true
+		}
+	}
+	if !changed {
+		return m
+	}
+	if content, err := json.Marshal(parts); err == nil {
+		m.Content = content
+	}
+	return m
 }
 
 // append adds m to the session and stamps both.

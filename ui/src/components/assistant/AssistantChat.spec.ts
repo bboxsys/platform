@@ -141,6 +141,53 @@ describe('AssistantChat', () => {
     expect(busy.at(-1)).toBe(false)
   })
 
+  it('adds no stop note to a run the budget ended, whose last text says why', async () => {
+    const sentence = 'your daily assistant budget of $5.00 is spent; it is available again at 2026-12-27 00:00 UTC'
+    for (const [reason, note] of [['budget_exceeded', false], ['budget_uncosted', false], ['budget_unavailable', false], ['max_turns', true]] as const) {
+      const { api } = fakeApi(enabled, [
+        { id: 'old', title: 'Older', provider: 'fake', model: 'fake-1', message_count: 0, usage, created_at: 'a', updated_at: 'a' },
+      ])
+      api.sendMessage = async (_id, _content, onEvent: (e: AIEvent) => void) => {
+        onEvent({ type: 'text', text: sentence })
+        onEvent({ type: 'done', stop_reason: reason })
+      }
+      const wrapper = mount(AssistantChat, { props: { api, layout: 'page' } })
+      await flushPromises()
+      await wrapper.find('textarea').setValue('One more question')
+      await wrapper.find('textarea').trigger('keydown.enter')
+      await flushPromises()
+      const transcript = wrapper.find('[data-slot="assistant-transcript"]').text()
+      expect(transcript.includes(`Stopped: ${reason}`)).toBe(note)
+      wrapper.unmount()
+    }
+  })
+
+  it('puts a question back in the box when the request was refused before a run', async () => {
+    const sentence = 'your daily assistant budget of $5.00 is spent; it is available again at 2026-12-27 00:00 UTC'
+    const { api } = fakeApi(enabled, [
+      { id: 'old', title: 'Older', provider: 'fake', model: 'fake-1', message_count: 0, usage, created_at: 'a', updated_at: 'a' },
+    ])
+    api.sendMessage = async () => { throw new Error(sentence) }
+    const wrapper = mount(AssistantChat, { props: { api, layout: 'page' } })
+    await flushPromises()
+    const box = wrapper.find('textarea')
+    await box.setValue('What did I spend?')
+    await box.trigger('keydown.enter')
+    await flushPromises()
+    expect((box.element as HTMLTextAreaElement).value).toBe('What did I spend?')
+    expect(wrapper.find('[data-slot="assistant-transcript"]').text()).toContain(sentence)
+
+    // A run that began and then failed keeps its question in the session,
+    // so the box stays empty.
+    api.sendMessage = async (_id, _content, onEvent: (e: AIEvent) => void) => {
+      onEvent({ type: 'text', text: 'Half an ans' })
+      throw new Error('the stream broke')
+    }
+    await box.trigger('keydown.enter')
+    await flushPromises()
+    expect((box.element as HTMLTextAreaElement).value).toBe('')
+  })
+
   it('keeps the sessions in a dropdown in the panel layout', async () => {
     const { api } = fakeApi(enabled, [
       { id: 'one', title: 'First', provider: 'fake', model: 'fake-1', message_count: 2, usage, created_at: 'a', updated_at: 'a' },

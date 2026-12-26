@@ -24,7 +24,7 @@ import ToneLabel from '@/components/ToneLabel.vue'
 import GatewayUpstreamDialog from '@/components/GatewayUpstreamDialog.vue'
 import GatewayAliasDialog from '@/components/GatewayAliasDialog.vue'
 import { consoleWarnings, sourceLabel, type ConsoleCatalog } from '@/lib/gatewayCatalog'
-import { budgetInput, budgetSourceLabel, budgetText, fmtCost, fmtSpend, fmtUsd } from '@/lib/spend'
+import { activeBudget, budgetInput, budgetSourceLabel, budgetState, budgetText, fmtCost, fmtSpend, fmtUsd, limitShare } from '@/lib/spend'
 import { useIdentityNames } from '@/lib/identityNames'
 
 const route = useRoute()
@@ -366,9 +366,10 @@ const aliasFacts = computed<Fact[]>(() => {
 
 // ---- Grants ---------------------------------------------------------------
 
+// A grant without a budget has the default's; one whose budget has no
+// limits is exempt from it.
 function budgetSummary(b?: GatewayBudget): string {
-  if (!b) return ''
-  return [b.daily_usd && `${fmtUsd(b.daily_usd)} a day`, b.monthly_usd && `${fmtUsd(b.monthly_usd)} a month`].filter(Boolean).join(', ')
+  return b ? budgetText(b) : ''
 }
 
 // A static grant comes from the host configuration, a managed one from a
@@ -566,38 +567,22 @@ async function doRevoke() {
 
 // ---- Spend ----------------------------------------------------------------
 
-// The share of a budget spent; null without that budget. A zero budget
-// allows nothing, so it is reached at once.
-function share(micros: number, usd?: string): number | null {
-  if (!usd) return null
-  const limit = Number(usd) * 1e6
-  if (!Number.isFinite(limit)) return null
-  return limit > 0 ? micros / limit : 1
-}
-
 function spendState(s: GatewaySpend): { tone: Tone; label: string } {
-  const shares = [share(s.daily_micros, s.budget?.daily_usd), share(s.monthly_micros, s.budget?.monthly_usd)]
-    .filter((x): x is number => x !== null)
-  if (!shares.length) return { tone: 'muted', label: 'No budget' }
-  const worst = Math.max(...shares)
-  if (worst >= 1) return { tone: 'bad', label: 'Budget reached' }
-  if (worst >= 0.8) return { tone: 'warn', label: 'Near budget' }
-  return { tone: 'good', label: 'Within budget' }
+  return budgetState([limitShare(s.daily_micros, s.budget?.daily_usd), limitShare(s.monthly_micros, s.budget?.monthly_usd)])
 }
-
 
 const spendColumns: Column<GatewaySpend>[] = [
   { key: 'identity', label: 'Identity', sortable: true, value: s => `${names.label(s.identity)} ${s.identity}` },
   { key: 'today', label: 'Today', sortable: true, class: 'text-right tabular-nums', value: s => s.daily_micros },
-  { key: 'daily_budget', label: 'Daily budget', class: 'text-right tabular-nums', value: s => s.budget?.daily_usd ?? '' },
+  { key: 'daily_budget', label: 'Daily budget', class: 'text-right tabular-nums', value: s => activeBudget(s.budget).daily_usd ?? '' },
   { key: 'month', label: 'This month', sortable: true, class: 'text-right tabular-nums', value: s => s.monthly_micros },
-  { key: 'monthly_budget', label: 'Monthly budget', class: 'text-right tabular-nums', value: s => s.budget?.monthly_usd ?? '' },
+  { key: 'monthly_budget', label: 'Monthly budget', class: 'text-right tabular-nums', value: s => activeBudget(s.budget).monthly_usd ?? '' },
   { key: 'state', label: 'State', sortable: true, value: s => spendState(s).label },
   { key: 'source', label: 'Budget from', sortable: true, value: s => budgetSourceLabel(s.budget_source, s.managed_by) },
 ]
 
 function pct(micros: number, usd?: string): string {
-  const r = share(micros, usd)
+  const r = limitShare(micros, usd)
   return r === null ? '' : `${Math.round(r * 100)}%`
 }
 
@@ -642,10 +627,10 @@ const spendFacts = computed<Fact[]>(() => {
     { label: 'State', value: spendState(s).label },
     { label: 'Day', value: s.day },
     { label: 'Spent today', value: fmtSpend(s.daily_micros) },
-    { label: 'Daily budget', value: fmtUsd(s.budget?.daily_usd) || 'none' },
+    { label: 'Daily budget', value: fmtUsd(activeBudget(s.budget).daily_usd) || 'none' },
     { label: 'Month', value: s.month },
     { label: 'Spent this month', value: fmtSpend(s.monthly_micros) },
-    { label: 'Monthly budget', value: fmtUsd(s.budget?.monthly_usd) || 'none' },
+    { label: 'Monthly budget', value: fmtUsd(activeBudget(s.budget).monthly_usd) || 'none' },
     { label: 'Budget from', value: budgetSourceLabel(s.budget_source, s.managed_by) || 'none' },
     ...(s.override ? [
       { label: 'Override set by', value: names.label(s.override.set_by), title: s.override.set_by },
@@ -963,7 +948,7 @@ function setTab(v: string | number) {
         <span v-if="pct(row.daily_micros, row.budget?.daily_usd)" class="block text-xs text-muted-foreground">{{ pct(row.daily_micros, row.budget?.daily_usd) }}</span>
       </template>
       <template #cell-daily_budget="{ row }">
-        <span v-if="row.budget?.daily_usd">{{ fmtUsd(row.budget.daily_usd) }}</span>
+        <span v-if="activeBudget(row.budget).daily_usd">{{ fmtUsd(row.budget.daily_usd) }}</span>
         <span v-else class="text-muted-foreground">-</span>
       </template>
       <template #cell-month="{ row }">
@@ -971,7 +956,7 @@ function setTab(v: string | number) {
         <span v-if="pct(row.monthly_micros, row.budget?.monthly_usd)" class="block text-xs text-muted-foreground">{{ pct(row.monthly_micros, row.budget?.monthly_usd) }}</span>
       </template>
       <template #cell-monthly_budget="{ row }">
-        <span v-if="row.budget?.monthly_usd">{{ fmtUsd(row.budget.monthly_usd) }}</span>
+        <span v-if="activeBudget(row.budget).monthly_usd">{{ fmtUsd(row.budget.monthly_usd) }}</span>
         <span v-else class="text-muted-foreground">-</span>
       </template>
       <template #cell-state="{ row }"><ToneLabel :tone="spendState(row).tone" :label="spendState(row).label" /></template>

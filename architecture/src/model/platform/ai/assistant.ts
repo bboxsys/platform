@@ -46,6 +46,7 @@ export const assistantModule: Module = {
         self('ai-service', 'lock the session', 'Taken before the load, by account, user and session: a second message answers 409.'),
         call('ai-service', 'ai-sessions', 'load', '404 when the caller has no session of that id.'),
         call('ai-service', 'ai-credentials', 'resolve the model', 'By the name the session keeps. 412 without one, 409 when it is of another provider kind.'),
+        self('ai-service', 'ask the budgets', 'The caller\'s own and its account\'s. 429 with Retry-After when one is spent; 409 when one holds the caller and the model reports no cost. Asked again before each further turn.'),
         self('ai-service', 'repair the history', 'A tool call left without its result by a stopped process gets one.'),
         call('ai-service', 'ai-toolset', 'tools of the caller', 'With the preamble, within 20 seconds. A caller that reads only is offered what it may run and nothing else.'),
         reply('ai-service', 'browser', 'the stream opens', 'text/event-stream, with a ping every 15 seconds.'),
@@ -58,7 +59,7 @@ export const assistantModule: Module = {
         reply('ai-service', 'browser', 'done', 'With the stop reason. The run\'s usage is recorded.', [fact('Stopped by the bound', 'max_turns', true)]),
       ],
       frames: [
-        { tag: 'loop', title: 'until the model asks for no tool, at most 25 turns', from: 8, to: 12 },
+        { tag: 'loop', title: 'until the model asks for no tool, at most 25 turns', from: 9, to: 13 },
       ],
     },
     {
@@ -132,6 +133,8 @@ export const assistantModule: Module = {
       rows: [
         { id: 'credentials', cells: { option: 'Credentials', does: 'Resolves models, embeddings, rerankers and MCP servers', default: 'required, unless ModelGateway is set' }, summary: 'The admin server passes its vault resolver. A host with no vault passes ai.StaticCredentials.', element: 'ai-credentials', sources: ['ai/credential.go'] },
         { id: 'gateway', cells: { option: 'ModelGateway', does: 'Offers the gateway\'s aliases as models', default: 'the caller\'s credentials alone' }, summary: 'With OfferCredentials the aliases stand beside the credentials. More lists aliases added since the start.', element: 'ai-model-choice', sources: ['ai/instance/gateway.go'] },
+        { id: 'remote-gateway', cells: { option: 'AIOptions.RemoteGateway', does: 'Offers the aliases of another deployment\'s gateway', default: 'no remote gateway' }, summary: 'For the admin server\'s assistant, in place of ModelGateway. The bearer is a gateway key read from a file, and it has the grant and budget of its identity in the other deployment.', facts: [fact('Turned on by', 'ai.gateway_url, ai.gateway_key_file', true), fact('Caller named to the gateway', 'only with ai.gateway_attribution = true'), fact('Aliases', 'GET /v1/models, at the start and every minute by default'), fact('Vault credentials', 'offered beside the aliases by default')], notes: ['The last list of aliases stays offered while the gateway cannot be reached.', 'StartAI owns the remote gateway and closes it.'], element: 'ai-model-choice', sources: ['ai/instance/gateway_remote.go', 'admin/ai_remote_gateway.go', 'admin/ai.go'] },
+        { id: 'budgets', cells: { option: 'Budgets', does: 'Holds each account and user to a daily and a monthly amount', default: 'nobody is held' }, summary: 'The admin server opens them itself, with no limit set. Another host opens the store and passes them; one value may serve several instances.', facts: [fact('A store that fails', 'refuses the run with BudgetsRequired, which the admin server sets unless ai.budgets_optional is true'), fact('Rules of the host\'s own', 'ai.ServiceOptions.Limiter', true)], element: 'ai-budgets', sources: ['ai/instance/instance.go', 'ai/budget/budget.go', 'ai/limit.go'] },
         { id: 'openapi', cells: { option: 'OpenAPI, Handler', does: 'One tool for each operation of the host\'s API', default: 'no API tools' }, summary: 'Both are needed: the document says what there is and the handler answers it.', element: 'ai-apitool', sources: ['ai/instance/instance.go'] },
         { id: 'filter', cells: { option: 'ToolFilter', does: 'Rejects operations that must never be tools', default: 'only the instance\'s own routes are left out' }, summary: 'The admin server denies sign-in, minting of credentials, API keys, invitations, Telegram, TOTP and every operation tagged Auth.', sources: ['admin/ai.go', 'ai/instance/instance.go'] },
         { id: 'tools', cells: { option: 'Tools', does: 'Adds tools written in Go, for one caller', default: 'none' }, summary: 'Called for every run. ai.SessionRef in its context lets a host offer a tool in one kind of conversation alone.', element: 'ai-host-tools', sources: ['ai/instance/instance.go'] },

@@ -1687,7 +1687,7 @@
       },
       "AIEvent": {
         "type": "object",
-        "description": "The data of one SSE frame on the message route. Only the fields relevant to type are set: text for text, thinking, and compaction; call for tool_use; result for tool_result; usage for usage; stop_reason for done (end_turn, max_tokens, refusal, max_turns, or provider-specific); error for error.",
+        "description": "The data of one SSE frame on the message route. Only the fields relevant to type are set: text for text, thinking, and compaction; call for tool_use; result for tool_result; usage for usage; stop_reason for done (end_turn, max_tokens, refusal, max_turns, budget_exceeded, budget_uncosted, budget_unavailable, or provider-specific); error for error.",
         "properties": {
           "type": {
             "type": "string",
@@ -1715,7 +1715,8 @@
             "$ref": "#/components/schemas/AIUsage"
           },
           "stop_reason": {
-            "type": "string"
+            "type": "string",
+            "description": "budget_exceeded: the caller's or its account's budget is spent. budget_uncosted: a budget holds the caller and a model call reported no cost. budget_unavailable: the budgets could not be read."
           },
           "error": {
             "type": "string"
@@ -1933,6 +1934,14 @@
             "type": "string",
             "description": "The client's agent within the session, for a gateway call that names one (x-claude-code-agent-id)."
           },
+          "on_behalf_account": {
+            "type": "string",
+            "description": "Model gateway call: the account another deployment said it made the call for (X-Gateway-Account); its word, unchecked. Absent when it said none."
+          },
+          "on_behalf_user": {
+            "type": "string",
+            "description": "The user it said it made the call for (X-Gateway-User), as on_behalf_account."
+          },
           "provider": {
             "type": "string"
           },
@@ -1965,7 +1974,8 @@
             "description": "Set when the usage, or part of it, was estimated rather than reported by the provider (a stream that ended without its usage). Absent means reported."
           },
           "stop_reason": {
-            "type": "string"
+            "type": "string",
+            "description": "As on the done event, and for a run refused before its first turn: budget_exceeded, budget_uncosted, budget_in_flight (too many runs of the caller in flight) or budget_unavailable."
           },
           "error": {
             "type": "string"
@@ -3229,6 +3239,213 @@
           },
           "deleted": {
             "type": "boolean"
+          }
+        }
+      },
+      "AIBudget": {
+        "type": "object",
+        "description": "A limit per UTC day and per UTC month.",
+        "properties": {
+          "daily_usd": {
+            "type": "string",
+            "description": "US dollars as a decimal string of at most six decimals, zero or more; empty or \"0\" is no limit.",
+            "example": "5.00"
+          },
+          "monthly_usd": {
+            "type": "string",
+            "description": "US dollars as a decimal string of at most six decimals, zero or more; empty or \"0\" is no limit.",
+            "example": "5.00"
+          }
+        }
+      },
+      "AIBudgetInput": {
+        "type": "object",
+        "description": "Body of the budget PUT routes. A field it does not name is refused.",
+        "properties": {
+          "daily_usd": {
+            "type": "string",
+            "description": "US dollars as a decimal string of at most six decimals, zero or more; empty or \"0\" is no limit.",
+            "example": "5.00"
+          },
+          "monthly_usd": {
+            "type": "string",
+            "description": "US dollars as a decimal string of at most six decimals, zero or more; empty or \"0\" is no limit.",
+            "example": "5.00"
+          }
+        }
+      },
+      "AIBudgetLimit": {
+        "type": "object",
+        "description": "One stored limit. For an account or a user, a budget with no amount means no limit, whatever the default says.",
+        "required": [
+          "scope",
+          "budget"
+        ],
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": [
+              "default_account",
+              "default_user",
+              "account",
+              "user"
+            ]
+          },
+          "account_id": {
+            "type": "string",
+            "description": "Set for the scopes account and user."
+          },
+          "user_id": {
+            "type": "string",
+            "description": "Set for the scope user: the user's public key."
+          },
+          "budget": {
+            "$ref": "#/components/schemas/AIBudget"
+          },
+          "set_by": {
+            "type": "string",
+            "description": "Who set it: {accountID}:{email}."
+          },
+          "set_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was set."
+          }
+        }
+      },
+      "AIBudgetDeleted": {
+        "type": "object",
+        "required": [
+          "deleted"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "boolean",
+            "description": "False when there was no limit to remove."
+          }
+        }
+      },
+      "AIBudgetRow": {
+        "type": "object",
+        "description": "What one account, or one user of it, spent in the current UTC day and month, and the budget that holds it now.",
+        "required": [
+          "account_id",
+          "day_micros",
+          "month_micros",
+          "budget"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "description": "Account id."
+          },
+          "account_name": {
+            "type": "string",
+            "description": "Absent when it is not known."
+          },
+          "user_id": {
+            "type": "string",
+            "description": "The user's public key; absent on the account's own row, which is all its users together."
+          },
+          "user_label": {
+            "type": "string",
+            "description": "The user's email or name; absent when it is not known."
+          },
+          "day_micros": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Millionths of a US dollar."
+          },
+          "month_micros": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Millionths of a US dollar."
+          },
+          "budget": {
+            "$ref": "#/components/schemas/AIBudget"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "user",
+              "default_user",
+              "account",
+              "default_account"
+            ],
+            "description": "The scope of the limit that applies; absent when none does."
+          }
+        }
+      },
+      "AIBudgetSettings": {
+        "type": "object",
+        "required": [
+          "max_in_flight",
+          "limits",
+          "rows",
+          "day_ends",
+          "month_ends"
+        ],
+        "properties": {
+          "max_in_flight": {
+            "type": "integer",
+            "description": "How many runs one caller that a budget holds may have in flight at once. A caller no budget holds has no such bound."
+          },
+          "default_account": {
+            "$ref": "#/components/schemas/AIBudgetLimit"
+          },
+          "default_user": {
+            "$ref": "#/components/schemas/AIBudgetLimit"
+          },
+          "limits": {
+            "type": "array",
+            "description": "The accounts' and users' own limits, accounts by id, each followed by its users.",
+            "items": {
+              "$ref": "#/components/schemas/AIBudgetLimit"
+            }
+          },
+          "rows": {
+            "type": "array",
+            "description": "Every account and user that spent this month or holds a limit of its own.",
+            "items": {
+              "$ref": "#/components/schemas/AIBudgetRow"
+            }
+          },
+          "day_ends": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the current UTC day ends."
+          },
+          "month_ends": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the current UTC month ends."
+          }
+        }
+      },
+      "AIBudgetMine": {
+        "type": "object",
+        "required": [
+          "user",
+          "account",
+          "day_ends",
+          "month_ends"
+        ],
+        "properties": {
+          "user": {
+            "$ref": "#/components/schemas/AIBudgetRow"
+          },
+          "account": {
+            "$ref": "#/components/schemas/AIBudgetRow"
+          },
+          "day_ends": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the current UTC day ends."
+          },
+          "month_ends": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the current UTC month ends."
           }
         }
       }
@@ -7798,7 +8015,7 @@
           "AI"
         ],
         "summary": "Send a prompt and stream the run",
-        "description": "Appends the prompt to the session and runs the agent loop. The response is text/event-stream: one frame per event (event: {type}, data: {AIEvent JSON}, blank line), a ': ping' comment every 15 seconds while the model is quiet, ending with a done or error event. The session is persisted after the run and on every usage event. Closing the connection cancels the run.",
+        "description": "Appends the prompt to the session and runs the agent loop. The response is text/event-stream: one frame per event (event: {type}, data: {AIEvent JSON}, blank line), a ': ping' comment every 15 seconds while the model is quiet, ending with a done or error event. The session is persisted after the run and on every usage event. Closing the connection cancels the run. The caller's budget and its account's are asked before the run (429, 409 or 503) and before each further model turn: one that ends a run in flight ends it with its sentence as the last text and a done event whose stop_reason is budget_exceeded, budget_uncosted or budget_unavailable.",
         "security": [
           {
             "bearerAuth": []
@@ -7864,7 +8081,7 @@
             }
           },
           "409": {
-            "description": "A run is already in progress on this session",
+            "description": "A run is already in progress on this session, or a budget holds the caller and the session's model reports no cost (recorded as budget_uncosted): choose a model whose cost is counted",
             "content": {
               "application/json": {
                 "schema": {
@@ -7883,8 +8100,36 @@
               }
             }
           },
+          "429": {
+            "description": "The caller's budget, or its account's, is spent for the UTC day or month (recorded as budget_exceeded; Retry-After gives the seconds until the period ends), or a caller a budget holds has too many runs in flight (budget_in_flight; Retry-After is 1)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The assistant's budgets cannot be opened or read, and they are a condition of answering unless ai.budgets_optional is true (recorded as budget_unavailable)",
             "content": {
               "application/json": {
                 "schema": {
@@ -8370,7 +8615,7 @@
           "AI"
         ],
         "summary": "AI usage totals by group",
-        "description": "Super admin only (an administrator of the ADMIN account). Totals of the runs since a time, grouped by one field or a comma-separated list of up to 8, each at most once: instance ({instance}@{host}), model, account (the account a record arrived from over NATS, else the run's account), day (UTC, YYYY-MM-DD), identity (the caller: user_id; a record that arrived over NATS counts apart, under {source_account}/{sender}/{user_id}, since the identity it names is its publisher's word), alias (the model gateway alias), operation (the gateway operation), provider (the provider or the gateway's upstream) or sender (the public key a record arrived under over NATS). A group's key is its values joined with | in the order asked; values maps each field asked to its value; first_at and last_at are its earliest and latest record. Days sort ascending when day is the only field, other groupings by runs descending. Totals carry the cost (usage.cost_micros) and the thinking tokens the runs reported.",
+        "description": "Super admin only (an administrator of the ADMIN account). Totals of the runs since a time, grouped by one field or a comma-separated list of up to 8, each at most once: instance ({instance}@{host}), model, account (the account a record arrived from over NATS, else the run's account), day (UTC, YYYY-MM-DD), identity (the caller: user_id; a record that arrived over NATS counts apart, under {source_account}/{sender}/{user_id}, since the identity it names is its publisher's word), alias (the model gateway alias), operation (the gateway operation), provider (the provider or the gateway's upstream), sender (the public key a record arrived under over NATS), or on_behalf_account and on_behalf_user (the account and user a deployment told the model gateway a call was made for; its word, unchecked, and empty when it told none). A group's key is its values joined with | in the order asked; values maps each field asked to its value; first_at and last_at are its earliest and latest record. Days sort ascending when day is the only field, other groupings by runs descending. Totals carry the cost (usage.cost_micros) and the thinking tokens the runs reported.",
         "security": [
           {
             "bearerAuth": []
@@ -8404,7 +8649,7 @@
             "name": "group",
             "in": "query",
             "required": false,
-            "description": "One field or up to 8 comma-separated, each at most once: instance, model, account, day, identity, alias, operation, provider, sender (default instance). Anything else is a 400.",
+            "description": "One field or up to 8 comma-separated, each at most once: instance, model, account, day, identity, alias, operation, provider, sender, on_behalf_account, on_behalf_user (default instance). Anything else is a 400.",
             "schema": {
               "type": "string",
               "default": "instance",
@@ -8532,6 +8777,748 @@
           },
           "503": {
             "description": "AI usage store not initialized (JSON-shaped body served as text/plain)"
+          }
+        }
+      }
+    },
+    "/api/v1/ai/budgets": {
+      "get": {
+        "operationId": "getAIBudgets",
+        "x-ai-read-only": false,
+        "tags": [
+          "AI"
+        ],
+        "summary": "AI budgets: limits and spend",
+        "description": "Super admin only (an administrator of the ADMIN account), with a sign-in's token: an API key is refused. Never offered to the assistant. The default limits, every account's and user's own, and the spend of the current UTC day and month of every account and user that spent this month or holds a limit, each with the budget that holds it now. A run is held by its user's budget and its account's at once. A caller a budget holds is refused on a model that reports no cost. A limit whose account or user no longer exists stays listed until it is removed.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIBudgetSettings"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: super admin required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The assistant's budgets are not available: their store could not be opened",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ai/budgets/me": {
+      "get": {
+        "operationId": "getMyAIBudget",
+        "x-ai-read-only": false,
+        "tags": [
+          "AI"
+        ],
+        "summary": "AI budgets: the caller's own",
+        "description": "Any signed-in caller, a viewer included, about itself alone: its own spend and budget, and its account's. Never offered to the assistant.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIBudgetMine"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The assistant's budgets are not available: their store could not be opened",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ai/budgets/default/{kind}": {
+      "put": {
+        "operationId": "putAIDefaultBudget",
+        "tags": [
+          "AI"
+        ],
+        "summary": "AI budgets: set a default limit",
+        "description": "Super admin only (an administrator of the ADMIN account), with a sign-in's token: an API key is refused. Never offered to the assistant. Holds at once every account, or every user, without a limit of its own.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "description": "account: the default of every account without a limit of its own; user: of every user without one.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "account",
+                "user"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AIBudgetInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIBudgetLimit"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not the expected JSON, or an amount that is not a decimal of at most six decimals, zero or more; names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: super admin required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown kind",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The assistant's budgets are not available: their store could not be opened",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteAIDefaultBudget",
+        "tags": [
+          "AI"
+        ],
+        "summary": "AI budgets: remove a default limit",
+        "description": "Super admin only (an administrator of the ADMIN account), with a sign-in's token: an API key is refused. Never offered to the assistant. Accounts, or users, without a limit of their own are then held by none. Answers deleted: false when there was no limit to remove.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "description": "account: the default of every account without a limit of its own; user: of every user without one.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "account",
+                "user"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIBudgetDeleted"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: super admin required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown kind",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The assistant's budgets are not available: their store could not be opened",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ai/budgets/accounts/{accountID}": {
+      "put": {
+        "operationId": "putAIAccountBudget",
+        "tags": [
+          "AI"
+        ],
+        "summary": "AI budgets: set an account's limit",
+        "description": "Super admin only (an administrator of the ADMIN account), with a sign-in's token: an API key is refused. Never offered to the assistant. Holds all the account's users together, in place of the default for accounts; with no amount the account has no limit.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "accountID",
+            "in": "path",
+            "required": true,
+            "description": "Account id.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AIBudgetInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIBudgetLimit"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not the expected JSON, or an amount that is not a decimal of at most six decimals, zero or more; names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: super admin required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No account has this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The assistant's budgets are not available: their store could not be opened",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteAIAccountBudget",
+        "tags": [
+          "AI"
+        ],
+        "summary": "AI budgets: remove an account's limit",
+        "description": "Super admin only (an administrator of the ADMIN account), with a sign-in's token: an API key is refused. Never offered to the assistant. The default for accounts applies again. Answers deleted: false when there was no limit to remove. Takes any id, so the limit of an account or user that no longer exists can be removed.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "accountID",
+            "in": "path",
+            "required": true,
+            "description": "Account id.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIBudgetDeleted"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: super admin required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The assistant's budgets are not available: their store could not be opened",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ai/budgets/accounts/{accountID}/users/{userID}": {
+      "put": {
+        "operationId": "putAIUserBudget",
+        "tags": [
+          "AI"
+        ],
+        "summary": "AI budgets: set a user's limit",
+        "description": "Super admin only (an administrator of the ADMIN account), with a sign-in's token: an API key is refused. Never offered to the assistant. In place of the default for users; the account's budget still holds the user. With no amount the user has no limit of their own.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "accountID",
+            "in": "path",
+            "required": true,
+            "description": "Account id.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "userID",
+            "in": "path",
+            "required": true,
+            "description": "The public key of the user, agent or service.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AIBudgetInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIBudgetLimit"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not the expected JSON, or an amount that is not a decimal of at most six decimals, zero or more; names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: super admin required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No account has this id, or no user, agent or service of the account has this public key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The assistant's budgets are not available: their store could not be opened",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteAIUserBudget",
+        "tags": [
+          "AI"
+        ],
+        "summary": "AI budgets: remove a user's limit",
+        "description": "Super admin only (an administrator of the ADMIN account), with a sign-in's token: an API key is refused. Never offered to the assistant. The default for users applies again. Answers deleted: false when there was no limit to remove. Takes any id, so the limit of an account or user that no longer exists can be removed.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "accountID",
+            "in": "path",
+            "required": true,
+            "description": "Account id.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "userID",
+            "in": "path",
+            "required": true,
+            "description": "The public key of the user, agent or service.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIBudgetDeleted"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: super admin required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The assistant's budgets are not available: their store could not be opened",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }

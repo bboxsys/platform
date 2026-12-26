@@ -28,6 +28,12 @@ import (
 // under the combination usageOverflow, whose every value is that string:
 // the totals still add up, and the index is never dropped. A count with a
 // filter walks the records while one counted so is held.
+//
+// The account and the user a gateway call was made for are the key
+// holder's word, and the host's own gateway writes them into records of no
+// sender. So one identity's combinations that name either take at most a
+// share as well (payer), and past it only those two values are counted as
+// usageOverflow: what a key holder claims never moves another field.
 
 // usageIndexMaxBytes is the most memory the indexes may hold. A million
 // records of a gateway with 8 aliases and 5 identities over 30 days take
@@ -47,7 +53,7 @@ const usageOverflow = "(other)"
 // memory, as size estimates it: the combination's key, its totals, and
 // the maps' entries.
 const (
-	usageAggCost    = 320
+	usageAggCost    = 352
 	usageInternCost = 64
 	usageHourCost   = 64
 )
@@ -56,15 +62,42 @@ const (
 // comes from the hour.
 type usageCombo struct {
 	instance, model, account, identity, alias, operation, provider, sender string
+	onBehalfAccount, onBehalfUser                                          string
 }
 
 // hourOverflow is the summary's combination of the records over a bound.
 var hourOverflow = usageCombo{usageOverflow, usageOverflow, usageOverflow, usageOverflow,
-	usageOverflow, usageOverflow, usageOverflow, usageOverflow}
+	usageOverflow, usageOverflow, usageOverflow, usageOverflow, usageOverflow, usageOverflow}
 
 func (c usageCombo) bytes() int64 {
-	return int64(len(c.instance) + len(c.model) + len(c.account) + len(c.identity) +
-		len(c.alias) + len(c.operation) + len(c.provider) + len(c.sender))
+	var n int64
+	for _, v := range c.fields() {
+		n += int64(len(v))
+	}
+	return n
+}
+
+// payer is whose share of the index the combination c takes: its
+// sender's; without one, the identity's that named whom the call was made
+// for; "" for the host's own values, which no share bounds.
+func (c usageCombo) payer() string {
+	claims := c.onBehalfAccount != "" || c.onBehalfUser != ""
+	folded := c.onBehalfAccount == usageOverflow && c.onBehalfUser == usageOverflow
+	if c.sender == "" && claims && !folded {
+		return "on behalf:" + c.identity
+	}
+	return c.sender
+}
+
+// overBound is the combination that counts the records of c when c would
+// pass a bound: c without its claims when they are what is bounded, else
+// hourOverflow.
+func (c usageCombo) overBound() usageCombo {
+	if c.payer() != c.sender {
+		c.onBehalfAccount, c.onBehalfUser = usageOverflow, usageOverflow
+		return c
+	}
+	return hourOverflow
 }
 
 func comboOf(r usage.Record) usageCombo {
@@ -77,6 +110,9 @@ func comboOf(r usage.Record) usageCombo {
 		operation: r.Operation,
 		provider:  r.Provider,
 		sender:    r.Sender,
+
+		onBehalfAccount: r.OnBehalfAccount,
+		onBehalfUser:    r.OnBehalfUser,
 	}
 }
 
@@ -101,6 +137,10 @@ func (c usageCombo) field(f string, hour int64) string {
 		return c.provider
 	case AIUsageGroupSender:
 		return c.sender
+	case AIUsageGroupOnBehalfAccount:
+		return c.onBehalfAccount
+	case AIUsageGroupOnBehalfUser:
+		return c.onBehalfUser
 	}
 	return ""
 }
@@ -123,7 +163,8 @@ type usageHours struct {
 	// aggs counts the combinations of every hour, strBytes the bytes of
 	// the strings intern holds. They size the index (size).
 	aggs, strBytes int64
-	// senderBytes is what each sender's combinations cost, as size
+	// senderBytes is what each payer's combinations cost (usageCombo.payer,
+	// a sender but for the claims of a gateway's callers), as size
 	// estimates it, their strings counted whole.
 	senderBytes map[string]int64
 }
@@ -163,7 +204,7 @@ func (h *usageHours) overflows(c usageCombo, full bool, share int64) bool {
 		return false
 	}
 	cost := usageAggCost + c.bytes()
-	return full || (share > 0 && h.senderBytes[c.sender]+cost > share)
+	return full || (share > 0 && h.senderBytes[c.payer()]+cost > share)
 }
 
 // addTo counts r in hour hr under the combination c, unless the hour was
@@ -188,7 +229,7 @@ func (h *usageHours) addAgg(hr int64, c usageCombo, a *usageAgg) {
 	c = h.interned(c)
 	b := m[c]
 	if b == nil {
-		h.senderBytes[c.sender] += usageAggCost + c.bytes()
+		h.senderBytes[c.payer()] += usageAggCost + c.bytes()
 		cp := *a
 		m[c] = &cp
 		h.aggs++
@@ -205,8 +246,11 @@ func (h *usageHours) addAgg(hr int64, c usageCombo, a *usageAgg) {
 
 // interned is c with the strings intern holds.
 func (h *usageHours) interned(c usageCombo) usageCombo {
-	return usageCombo{h.str(c.instance), h.str(c.model), h.str(c.account), h.str(c.identity),
-		h.str(c.alias), h.str(c.operation), h.str(c.provider), h.str(c.sender)}
+	f := c.fields()
+	for i, v := range f {
+		f[i] = h.str(v)
+	}
+	return comboFromFields(f)
 }
 
 // merge adds o to h, but for the hours h pruned.
@@ -251,8 +295,8 @@ func (h *usageHours) prune(before int64) {
 	for _, m := range h.hours {
 		h.aggs += int64(len(m))
 		for c := range m {
-			h.senderBytes[c.sender] += usageAggCost + c.bytes()
-			for _, v := range []string{c.instance, c.model, c.account, c.identity, c.alias, c.operation, c.provider, c.sender} {
+			h.senderBytes[c.payer()] += usageAggCost + c.bytes()
+			for _, v := range c.fields() {
 				if _, ok := h.intern[v]; !ok {
 					h.intern[v] = v
 					h.strBytes += int64(len(v))

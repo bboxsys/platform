@@ -2319,7 +2319,17 @@ ai.WithCaller(ctx, ai.Caller{AccountID, UserID, Bearer}); ai.CallerFromContext(c
 type Provider interface { Name() string; Model() string; UserMessage(string) Message
     ToolResultMessage([]ToolResult) Message; Turn(ctx, TurnInput, emit func(Event)) (*Turn, error) }
 type ProviderFactory func(cred Credential) (Provider, error)
-type GatewayRouted interface { ViaGateway() bool }                 // optional: the model is a gateway alias; the run's record carries no cost
+type GatewayRouted interface { ViaGateway() bool }                 // optional: the model is a gateway alias; the run's record carries no cost unless GatewayCosted
+type GatewayCosted interface { GatewayCost() bool }                // optional, beside it: the gateway is another deployment's; the record keeps Turn.Usage.CostMicros
+type CostReporter interface { ReportsCost() bool }                 // optional: Turn.Usage.CostMicros is what the call cost, and Turn.Usage.CostReported that one was read, zero included; without it a caller a budget holds is refused
+type AssistantTexter interface { AssistantMessage(text string) Message }   // optional: the sentence that ends a run, in the provider's own format
+ai.TurnError{Usage, Err}                                           // optional: the error of a Turn that failed after its answer had begun; the usage is counted, and a cost it does not say is estimated. A plain error costs nothing
+type RunLimiter interface { Allow(ctx, c Caller, spentMicros int64) error }   // nil goes on, *ai.LimitError refuses, another error is a failure: logged and goes on, or refused with LimiterRequired
+type RunMeter interface { Begin(ctx, c Caller, costed bool) (end func(), err error)   // optional, of a RunLimiter: admits a run (*ai.InFlightError, *ai.UncostedError)
+    Charge(ctx, c Caller, started time.Time, micros int64) error }                    // each model call's cost when it ends, 0 when it reported none (*ai.UncostedError ends a run that asked for tools); not called for a reported cost of 0; the run's record is then Metered
+ai.LimitError{Scope, Period, LimitMicros, SpentMicros, RetryAt}   // Error() is the sentence the caller reads; stop reason ai.StopReasonBudget ("budget_exceeded")
+ai.InFlightError{Max}; ai.UncostedError{Scope}; ai.ErrLimiterUnavailable   // stop reasons ai.StopReasonInFlight ("budget_in_flight"), StopReasonUncosted ("budget_uncosted"), StopReasonBudgetUnavailable ("budget_unavailable")
+ai.GatewayCallerHeaders(ctx) map[string]string                     // X-Gateway-Account, X-Gateway-User, X-Gateway-Session of the run's caller, with attribution on
 type Checker interface { Check(ctx) (CheckResult, error) }          // optional: a token-free credential test
 type ModelLister interface { ListModels(ctx) ([]ModelInfo, error) } // optional: the endpoint's models, for the form
 type CredentialResolver interface { Model(ctx, accountID, userID, name string) (Credential, error)
@@ -2328,27 +2338,30 @@ type CredentialResolver interface { Model(ctx, accountID, userID, name string) (
 type CredentialLister interface { Models(ctx, accountID, userID string) ([]Credential, error) } // optional: Status.models
 type SessionStore interface { Put; Get(ctx, accountID, userID, id); List(ctx, accountID, userID); Delete }
 ai.NewStoreSessions(st *store.Store) SessionStore   // {accountID}:ai_session:{userID}:{id}; NewMemorySessions for tests
-ai.New(ai.Options{Provider, Tools, System, MaxTurns, Approve, MaxToolResultBytes, Logger}) (*Agent, error)
+ai.New(ai.Options{Provider, Tools, System, MaxTurns, Approve, MaxToolResultBytes, Limit, Logger}) (*Agent, error)
 (*Agent).Run(ctx, session *Session, prompt string, emit func(Event)) error
 ai.RepairDanglingToolCalls(session, provider) bool  // answer an interrupted run's tool_use with error results
 ai.WithStatus(err, status) error; ai.ErrorStatus(err) int  // a provider error's HTTP status; a Service logs a run the API
     // ended as one warning "ai: run failed" (session, provider, model, credential, status), never the error's text
 ai.NewService(ai.ServiceOptions{Credentials, Providers, Sessions, Tools, System, Preamble, Memory,
-    MaxTurns, SetupTimeout, AllowWrites, AllowTools, Usage, Logger}) (*Service, error)
+    MaxTurns, SetupTimeout, AllowWrites, AllowTools, Usage, Limiter, LimiterRequired, Logger}) (*Service, error)
 ai.StaticCredentials{ModelCredential, EmbeddingCredential *Credential; MCPServerCredentials []Credential}
     // a CredentialResolver without the vault: host agents, products with a key in their own config
     // SetupTimeout default ai.DefaultSetupTimeout (20s, 504 when it fires); provider cache ai.MaxCachedProviders (256)
 (*Service).Mount(router *mux.Router, prefix string, wrap func(http.HandlerFunc) http.HandlerFunc)
 
 // ai/anthropic
-anthropic.New(cred ai.Credential, anthropic.Options{Effort, MaxTokens, Fallbacks, DisableCompaction, CacheConversation, HTTPClient, GatewayToken, Logger})
+anthropic.New(cred ai.Credential, anthropic.Options{Effort, MaxTokens, Fallbacks, DisableCompaction, CacheConversation, HTTPClient, GatewayToken, GatewayCost, GatewayLocal, GatewayAttribution, Logger})
     // CacheConversation: a top-level cache_control beside the system breakpoint, off by default; the gateway moves it onto the last block on bedrock and vertex; a step that adds more than 18 blocks (many parallel tool calls) also gets a breakpoint on the last block of the message the previous call ended with, three in all, so the next call still finds the earlier conversation within the cache's 20-block lookback
 anthropic.Factory(opts) ai.ProviderFactory          // default model claude-opus-5-5, effort medium, 16000 tokens
     // GatewayToken func(ctx) (string, error): a client of the model gateway's POST /v1/messages; cred.Endpoint the /v1 base,
     // cred.Model the alias, the token as Authorization: Bearer on every request; no API key, no environment credentials
+    // with GatewayToken only, here and in ai/openai: GatewayCost reads usage.cost_micros of the answer into Turn.Usage.CostMicros (ReportsCost);
+    // GatewayLocal beside it, for the deployment's own gateway, leaves the cost off the run's record;
+    // GatewayAttribution sends ai.GatewayCallerHeaders with every request
 
 // ai/openai: the OpenAI chat completions dialect (Ollama /v1, llama-server, vLLM, LM Studio, gateways)
-openai.New(cred ai.Credential, openai.Options{Effort, MaxTokens, HTTPClient, GatewayToken, Logger})   // openai_compat: endpoint is the base URL, required
+openai.New(cred ai.Credential, openai.Options{Effort, MaxTokens, HTTPClient, GatewayToken, GatewayCost, GatewayLocal, GatewayAttribution, Logger})   // openai_compat: endpoint is the base URL, required
     // GatewayToken func(ctx) (string, error): a client of the model gateway's POST /v1/chat/completions; cred.Endpoint the /v1 base,
     // cred.Model a chat alias, the token as Authorization: Bearer on every request; cred.Bearer never read; ViaGateway() true
 openai.NewOllama(cred, opts)                        // ollama: endpoint is the server root (default http://localhost:11434), /v1 appended
@@ -2384,18 +2397,33 @@ memory.NewRecall(index, embed) *Recall; Remember, Recall, Forget, Preamble
 memory.RememberTool(r) ai.Tool; memory.RecallTool(r) ai.Tool                      // "remember", "recall"
 
 // ai/instance: how every host runs an assistant
-instance.New(instance.Options{Name, Service, Dir, Credentials, ModelGateway, Providers, Effort, CacheConversation, System, MaxTurns,
+instance.New(instance.Options{Name, Service, Dir, Credentials, ModelGateway, Budgets, BudgetsRequired, Providers, Effort, CacheConversation, System, MaxTurns,
     SetupTimeout, AllowWrites, OpenAPI, Handler, ToolPrefix, ToolFilter,
     Publisher, Local, UsageRetention, HeartbeatInterval, Version, Logger}) (*Instance, error)
     // own store {Dir}/ai.db and index {Dir}/index; usage recorder started
-instance.ModelGateway{URL, Alias, Offered []instance.GatewayAlias{Name, Type}, Aliases, OfferCredentials, Token, HTTPClient}
+instance.ModelGateway{URL, Alias, Offered []instance.GatewayAlias{Name, Type}, Aliases, OfferCredentials, Token, HTTPClient, Remote, Attribution}
     // the gateway's messages and chat aliases; alone (Credentials optional then) or, with OfferCredentials, beside the model credentials
+    // Remote: another deployment's gateway, the cost it answers stays on the run records (off, only the budgets are charged with it); Attribution: name the caller of each run to it
+instance.NewRemoteGateway(instance.RemoteGatewayOptions{URL, KeyFile, Key, Alias, OfferCredentials, Attribution, Refresh, HTTPClient, Logger}) (*RemoteGateway, error)
+    // the gateway of another deployment, called with a gateway key; KeyFile or Key, not both
+(*RemoteGateway).ModelGateway() *ModelGateway; Aliases() []GatewayAlias; State() RemoteGatewayState; Close()
+admin.AIRemoteGateway(c admin.AIConfig, l *logger.Logger) (*instance.RemoteGateway, error)   // from the ai.gateway_* keys; nil without ai.gateway_url
 serverhost.New(srv *server.Server, opts) (*instance.Instance, error)  // ai/instance/serverhost: Publisher, Handler, Name, Logger from srv
 (*Instance).Mount(r *mux.Router, prefix string, bearer, requireAdmin func(http.HandlerFunc) http.HandlerFunc)
     // service routes, documents (POST requireAdmin), credentials/test, credentials/models, and /mcp
-(*Instance).Service() *ai.Service; Store() *store.Store; Usage() *usage.Recorder
+(*Instance).Service() *ai.Service; Store() *store.Store; Usage() *usage.Recorder; Budgets() *budget.Budgets
 (*Instance).Tools(ctx, caller) ([]ai.Tool, error); instance.CloseTools(tools); (*Instance).Close() error
 instance.PathHasPrefix(path, prefix) bool  // "*" and "{x}" match one segment; for ToolFilter deny lists
+
+// ai/budget: what an account and a user may spend per UTC day and month
+budget.New(budget.Options{Store, Now, Logger, MaxInFlight}) (*Budgets, error)   // an ai.RunLimiter, an ai.RunMeter and an ai.UsageSink; keys under ai_budget:; MaxInFlight default budget.DefaultMaxInFlight (4)
+(*Budgets).SetLimit(budget.Limit{Scope, AccountID, UserID, Budget: budget.Budget{DailyUSD, MonthlyUSD}, SetBy, SetAt}) error   // errors.Is budget.ErrInvalid
+(*Budgets).DeleteLimit(scope, accountID, userID) (bool, error); Limits() ([]Limit, error)   // scopes default_account, default_user, account, user
+(*Budgets).EffectiveAccount(accountID); EffectiveUser(accountID, userID) (Effective, error)  // the budget that holds it and its source
+(*Budgets).SpendOf(accountID, userID) (Spend, error); SpendList(accountID) ([]Spend, error)  // this UTC day and month, in micros
+(*Budgets).Held(accountID, userID) (scope string, err error)   // whose budget holds the caller, "" for none
+(*Budgets).InFlight(accountID, userID) int; MaxInFlight() int   // the runs of a held caller in flight in this process, and their bound
+budget.ParseUSD(s) (int64, error); budget.FormatUSD(micros) string
 
 // ai/usage
 usage.UsageSubjectFor(instance, publicKey) // sys.ai.usage.{instance}.{publicKey}; HeartbeatSubjectFor: sys.ai.heartbeat.{instance}.{publicKey}; SubjectWildcard sys.ai.>
@@ -2403,7 +2431,7 @@ usage.UsageSubject(instance)               // legacy sys.ai.usage.{instance}: re
 usage.NewRecorder(usage.RecorderOptions{Instance, Service, Host, Version, Store, Publisher, Local,
     Retention, HeartbeatInterval, Provider, Model, Logger}) (*Recorder, error)  // implements ai.UsageSink
 (*Recorder).Start(); Close(); Records(ctx, since, limit); Totals(); Write(puts, done); Flush()   // totals per UTC hour of the records: in memory as RecordRun adds them, and in the store as ai_usage_hour:{hour} (usage.HourPrefix), which the writer updates in each record's transaction and which expire Retention after their hour; Start gets the retention window's hour keys one by one and reads no record; a store without ai_usage_totals_version (usage.TotalsVersionKey, written before v0.41.0) has its records counted into them once, with one line "usage: the stored records counted into the hour totals, once"; the writer writes the key again in each commit of records, so a start also counts the records of a later version than the key's, stored by an older version since (a downgrade and back; "usage: records stored by an earlier version counted into the hour totals"); the writer commits through store.Update, so the store's num_keys counts its keys; a heartbeat reads no record; RecordRun does not wait on the store: a writer commits the records, several a commit, and Records answers once those recorded before it are stored; Write hands a host's own keys (usage.Put) to the same writer, puts read under its commit lock and done called with the outcome; Flush waits for what was queued before it
-AIUsageStore: Runs(q) (records, total); RunsPage(q) (records, more); CountRuns(q); Summary(since, "field[,field...]") (up to 8 of instance, model, account, day, identity, alias, operation, provider, sender; ParseAIUsageGroups); Sessions(q); Instances() (rows only)
+AIUsageStore: Runs(q) (records, total); RunsPage(q) (records, more); CountRuns(q); Summary(since, "field[,field...]") (up to 8 of instance, model, account, day, identity, alias, operation, provider, sender, on_behalf_account, on_behalf_user; ParseAIUsageGroups); Sessions(q); Instances() (rows only)
 // The store keeps the run counts and the summary's hourly totals in memory and on disk, written in each record's transaction (auh:{hour}:{digest}, auc:{expiry hour}:{digest}, aux:{instance digest}:{ULID}, the version key auv:index, rewritten with each transaction so its version marks the newest counted record). The open reads them back (`ai usage store: index filled`, keys and runs) and counts the records stored after that version without an aux key. A store written before v0.41.0 is counted once at its first open (`ai usage store: records counted into the persisted index`, records and counts). RunsPage filtered by an instance reads that instance's keys.
 
 // ai/mcp
@@ -2479,17 +2507,19 @@ token),
 `/jwt`, `/serviceendpoints`, the assistant's own routes, `/mcp`) and every
 operation tagged `Auth`; `admin_api_request` refuses the same.
 `AIOptions.ModelGateway` sends its model calls (and the All assistant's)
-through the model gateway; see below. `AI()` is its `ai.Service`, whose
-`Turn` runs one turn for a caller without HTTP, with a per-call approval
-hook and `apitool.Describe` to show a write's exact request (`docs/AI.md`
-section 20). `AIInstance()` and `AIStore()`
-expose it (the store metrics list
-`ai/ai.db` and `ai_usage.db`). On first start it moves sessions and notes
-an earlier release kept in `admin.db`, and index collections kept directly
-in `{Dir}/ai`, into the new layout. `cmd/admin` calls it unless
-`ai.enabled = false`; `ai.allow_writes` and `ai.max_turns` tune it, and
-`ai.effort`, only when set, overrides every credential's `ai_effort` tag
-(otherwise the tag applies, then `medium`).
+through the model gateway, and `AIOptions.RemoteGateway` through the
+gateway of another deployment; see below for both. `AI()` is its
+`ai.Service`, whose `Turn` runs one turn for a caller without HTTP, with
+a per-call approval hook and `apitool.Describe` to show a write's exact
+request (`docs/AI.md` section 20). `AIInstance()` and `AIStore()` expose
+it, and `AIBudgets()` and `AIBudgetStore()` its budgets (the store
+metrics list `ai/ai.db`, `ai/budget.db` and `ai_usage.db`). On first
+start it moves sessions and notes an earlier release kept in `admin.db`,
+and index collections kept directly in `{Dir}/ai`, into the new layout.
+`cmd/admin` calls it unless `ai.enabled = false`; `ai.allow_writes` and
+`ai.max_turns` tune it, `ai.budgets_optional` lets it answer when its
+budgets cannot be read, and `ai.effort`, only when set, overrides every
+credential's `ai_effort` tag (otherwise the tag applies, then `medium`).
 
 `AIOptions.Tools` adds the host's own tools to every run, built per
 caller (`func(ctx, ai.Caller) ([]ai.Tool, error)`), and
@@ -2600,7 +2630,84 @@ tokens, the caller), but a run whose provider reports `ViaGateway`
 the model, no `credential` and `cost_micros` zero. So AI > Usage's spend
 comes from the gateway's records alone; token totals summed over every
 instance count such a run twice (once per run, once per call), so read
-tokens per instance.
+tokens per instance. The assistant's budgets are charged with the cost the
+gateway answers all the same ("Budgets" below).
+
+**Through the gateway of another deployment.** `ModelGateway` with a nil
+`Token` needs a gateway that trusts this admin's accounts.
+`AIOptions.RemoteGateway` is for one that does not, because another
+operator runs it:
+
+| | `ModelGateway`, nil `Token` | `RemoteGateway` |
+|---|---|---|
+| Bearer | the JWT of this admin's `admin_assistant` service | a gateway key (`bgw_`), read from a file |
+| Grant | static, given by the host that runs both | the grant and budget of the key's identity, in the other deployment |
+| Aliases | named by the host (`Alias`, `Offered`, `More`) | read from the gateway's `GET /v1/models`, at the start and every minute by default |
+| Cost | in the gateway's records, collected by this admin | on this admin's run records, as the gateway answers it, and in the other deployment's own records |
+| Assistant's budgets | charged with the cost the gateway answers | the same |
+| Caller named to the gateway | no, unless `Attribution` is set | with `ai.gateway_attribution = true` |
+
+A product hosts it with two lines and no configuration code of its own:
+
+```go
+rg, err := admin.AIRemoteGateway(c.V, logger) // nil when ai.gateway_url is unset
+// on err: log it and go on; rg is nil and the assistant uses the vault's credentials
+err = adminServer.StartAI(admin.AIOptions{Dir: root, RemoteGateway: rg})
+```
+
+The installation sets `ai.gateway_url` and `ai.gateway_key_file`, and
+optionally `ai.gateway_alias`, `ai.gateway_offer_credentials` (default
+true), `ai.gateway_refresh` (default `1m`), `ai.gateway_ca_file` and
+`ai.gateway_attribution` (default false). The constants are
+`admin.AIGatewayURLKey` and those beside it. `StartAI` owns `rg` from
+the call on and closes it; `RemoteGateway` and `ModelGateway` together
+are an error. A gateway that cannot be reached is not an error: the last
+list of aliases stays offered. What a user sees and how to rotate the
+key are in `docs/AI.md` section 9.
+
+The code: `ai/instance/gateway_remote.go` (the key file, the alias list,
+the refresh), `admin/ai_remote_gateway.go` (the configuration) and
+`StartAI` in `admin/ai.go`. The model calls themselves are
+`ai/instance/gateway.go`'s, as for any `ModelGateway`.
+
+**Budgets.** The admin's assistant holds each account and each user to a
+daily and a monthly amount in US dollars (`ai/budget`). `StartAI` opens
+the store `{Dir}/ai/budget.db`, gives the assistant and the All assistant
+the same `*budget.Budgets`, and mounts `/api/v1/ai/budgets`. A product
+adds only the store to its metrics:
+
+```go
+if st := adminServer.AIBudgetStore(); st != nil {
+    stores = append(stores, storemetrics.StoreInfo{Name: "ai/budget.db", Store: st})
+}
+```
+
+A super administrator sets the limits on AI > Budgets; with none set
+nobody is held. Each model call is charged as soon as it ends, with the
+cost the gateway answers, whether the gateway is this deployment's or
+another's. A caller that a budget holds has at most 4 runs in flight, and
+is refused on a model that reports no cost: a vault credential, or an
+alias without a price once an answer has shown it. An alias priced at zero
+on purpose (`prices.request = "0"`) reports a cost of zero and is allowed.
+
+The budgets are a condition of answering: a store that cannot be opened or
+read refuses the runs with 503. `cmd/admin` reads `ai.budgets_optional`
+to let them go on; a product with its own `startAI` passes it:
+
+```go
+admin.AIOptions{ /* ... */ BudgetsOptional: c.V.GetBool(admin.AIBudgetsOptionalKey)}
+```
+
+A host without the admin server passes `instance.Options.Budgets` and
+`BudgetsRequired`, and one with rules of its own sets
+`ai.ServiceOptions.Limiter`. `docs/AI.md` section 21 has the refusals, the
+known limits and an example. These are not the gateway's budgets (section
+18), which hold one calling identity, such as the whole of another
+deployment.
+
+The code: `ai/budget` (limits, ledger, the check, the meter), `ai/limit.go`
+(the contract), `ai/service.go` and `ai/agent.go` (where a run asks),
+`admin/ai_budget.go` and `admin/ai_budget_handlers.go` (the routes).
 
 **Import boundary.** `ai/...` imports `admin/client`, `logger`, and
 `github.com/bboxsys/store`, never root `admin` or a product; only
@@ -3224,7 +3331,8 @@ false`, so clients do not retry it.
 store), with the identity as `user_id`, `alias` (the one that served the
 call: the fallback when it did), `operation` (`embeddings`, `rerank`,
 `chat`, `messages`), `session_id` and `agent_id` (Claude Code's
-`x-claude-code-session-id` and `x-claude-code-agent-id`), the upstream as
+`x-claude-code-session-id` and `x-claude-code-agent-id`),
+`on_behalf_account` and `on_behalf_user` (below), the upstream as
 `provider`, its model and credential name, input, output, cache-read and
 cache-write tokens, thinking tokens, `estimated` when they are an
 estimate, `cost_micros` (OpenRouter's `usage.cost`, credits, which are
@@ -3233,6 +3341,17 @@ to `UsageLocal` (the admin's `AIUsageStore` in process) or out through
 `UsagePublisher`. Every call, refused ones included, logs one line:
 identity, account, alias, operation, status, outcome, latency, tokens and
 cost.
+
+**On behalf of.** A client that calls for users of its own, such as the
+assistant of another deployment with `ai.gateway_attribution = true`, may
+name them: `X-Gateway-Account`, `X-Gateway-User` and `X-Gateway-Session`
+on the messages, `count_tokens`, chat, embeddings and rerank routes. The
+gateway puts them on the call's log line and usage record
+(`on_behalf_account`, `on_behalf_user`, and `session_id` when Claude Code's
+header is absent); `count_tokens` leaves no record, only the log line. A
+value longer than 128 bytes or not printable ASCII is dropped. They are the key holder's claim: authentication, grants, budgets
+and charges never read them, and they are not sent upstream. AI > Usage
+has a tab for the account and one for the user.
 
 **Console.** AI > Gateway (`/ai/gateway`, super admins) shows upstreams,
 aliases and grants and edits stored grants. It reads the admin's proxy,
@@ -3485,6 +3604,12 @@ curl -X POST https://gateway.example.com:9930/api/v1/gateway/keys \
 # {"id":"3f9c...","name":"laptop",...,"key":"bgw_..."}   the only time the secret is shown
 ANTHROPIC_BASE_URL=https://gateway.example.com:9930 ANTHROPIC_API_KEY=bgw_... claude
 ```
+
+The assistant of another deployment calls the gateway with such a key too
+(`admin.AIRemoteGateway`, section 13, "Through the gateway of another
+deployment"). To hold that deployment's own accounts and users, budgets
+are set there (section 13, "Budgets"); this gateway's budget holds the
+key's identity.
 
 - **Storage.** Only the SHA-256 of the secret is stored:
   `gateway_key:{sha256 hex}` holds id (16 hex), name, identity, account,

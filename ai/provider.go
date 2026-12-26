@@ -70,6 +70,54 @@ type GatewayRouted interface {
 	ViaGateway() bool
 }
 
+// GatewayCosted is implemented by a GatewayRouted provider whose gateway
+// belongs to another deployment (instance.ModelGateway.Remote): it reads
+// the cost the gateway puts in each answer (usage.cost_micros) into
+// Turn.Usage.CostMicros and reports GatewayCost true. The RunRecord of
+// its runs keeps that cost, since the gateway's own records are in the
+// other deployment and nothing here counts it twice.
+type GatewayCosted interface {
+	GatewayCost() bool
+}
+
+// CostReporter is implemented by a provider whose model calls report what
+// they cost (Turn.Usage.CostMicros): a gateway client that reads the
+// gateway's cost, whether the gateway is another deployment's or this
+// one's own. A RunMeter holds a caller's spend on such a model; a
+// provider without it, or one that reports false, spends what nothing
+// counts. GatewayCost says something else: whether that cost stays on the
+// run's record.
+type CostReporter interface {
+	ReportsCost() bool
+}
+
+// TurnError is the error of a Turn that failed after the model had begun
+// to answer: the stream broke, or the caller left, once the answer or its
+// usage had started to arrive. Providers wrap their error in it so the
+// loop can count what the call cost: the usage it carries, or, where that
+// says no cost, an estimate. A call that was refused or never reached the
+// model, and one that failed before anything of the answer arrived, is
+// the plain error, and costs nothing.
+type TurnError struct {
+	// Usage is what the failed call reported before it failed; zero when
+	// the answer had begun and no usage had arrived yet (the
+	// chat-completions dialect reports usage last).
+	Usage Usage
+	// Err is the failure.
+	Err error
+}
+
+func (e *TurnError) Error() string { return e.Err.Error() }
+func (e *TurnError) Unwrap() error { return e.Err }
+
+// AssistantTexter is implemented by a provider that can build an assistant
+// message of plain text in its own wire format: what the loop appends when
+// it ends a run with words of its own (a budget's refusal). The loop falls
+// back to turning the role of a UserMessage for a provider without it.
+type AssistantTexter interface {
+	AssistantMessage(text string) Message
+}
+
 // ProviderFactory builds a provider from a resolved credential. Hosts keep
 // one factory per Credential.Provider value.
 type ProviderFactory func(cred Credential) (Provider, error)

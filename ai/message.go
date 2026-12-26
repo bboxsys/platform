@@ -100,9 +100,15 @@ type Usage struct {
 	CacheReadTokens  int64 `json:"cache_read_tokens"`
 	CacheWriteTokens int64 `json:"cache_write_tokens"`
 	// CostMicros is what the tokens cost in millionths of a US dollar,
-	// when the provider says (OpenRouter's usage.cost through the model
-	// gateway). Zero means unknown, not free.
+	// when the provider says: the cost the model gateway answers for a
+	// call (usage.cost_micros, read by a CostReporter). Zero means
+	// unknown unless CostReported says the provider read it.
 	CostMicros int64 `json:"cost_micros,omitempty"`
+	// CostReported says the provider read a cost for these tokens, zero
+	// included: a call priced at nothing on purpose reports zero, which is
+	// not the same as a call whose cost nothing says. A RunMeter's caller
+	// tells the two apart by it.
+	CostReported bool `json:"cost_reported,omitempty"`
 	// ThinkingTokens is the part of OutputTokens the model spent thinking,
 	// when the provider says; it is included in OutputTokens, never added
 	// to it. Zero means none reported.
@@ -117,4 +123,5 @@ func (u *Usage) Add(o Usage) {
 	u.CacheReadTokens += o.CacheReadTokens
 	u.CacheWriteTokens += o.CacheWriteTokens
 	u.CostMicros += o.CostMicros
+	u.CostReported = u.CostReported || o.CostReported
 }

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -74,6 +75,23 @@ type Options struct {
 	// credentials (ANTHROPIC_API_KEY and the like) are never read. Its
 	// error must not carry a token.
 	GatewayToken func(ctx context.Context) (string, error)
+	// GatewayCost, with GatewayToken, reads the cost the gateway puts in
+	// each answer's usage (cost_micros) into Turn.Usage.CostMicros, and
+	// marks it Usage.CostReported; ReportsCost is then true
+	// (ai.CostReporter). ai/instance sets it for every gateway. Whether
+	// that cost stays on the run's record is GatewayLocal's question. Off,
+	// the cost is not read.
+	GatewayCost bool
+	// GatewayLocal, with GatewayCost, says the gateway is this
+	// deployment's own, whose usage store holds the gateway's records:
+	// the cost is still read (ReportsCost) so a RunMeter can hold it, but
+	// GatewayCost reports false, so the run's record leaves the cost to
+	// the gateway's.
+	GatewayLocal bool
+	// GatewayAttribution, with GatewayToken, sends ai.GatewayCallerHeaders
+	// of the turn's context with every request to the gateway. Off, no
+	// such header is sent.
+	GatewayAttribution bool
 	// Logger receives debug lines; nil is silent.
 	Logger *logger.Logger
 }
@@ -94,7 +112,7 @@ type Provider struct {
 func New(cred ai.Credential, opts Options) (*Provider, error) {
 	var ro []option.RequestOption
 	if opts.GatewayToken != nil {
-		gw, err := gatewayOptions(cred, opts.GatewayToken)
+		gw, err := gatewayOptions(cred, opts.GatewayToken, opts.GatewayAttribution)
 		if err != nil {
 			return nil, err
 		}
@@ -135,8 +153,9 @@ func New(cred ai.Credential, opts Options) (*Provider, error) {
 
 // gatewayOptions are the client options of a gateway client: no
 // environment credentials, the gateway's root as the SDK's base (the SDK
-// adds /v1/messages), and the bearer set on every request from token.
-func gatewayOptions(cred ai.Credential, token func(context.Context) (string, error)) ([]option.RequestOption, error) {
+// adds /v1/messages), and the bearer set on every request from token, with
+// the caller's headers beside it when attribution is on.
+func gatewayOptions(cred ai.Credential, token func(context.Context) (string, error), attribution bool) ([]option.RequestOption, error) {
 	base := strings.TrimRight(strings.TrimSpace(cred.Endpoint), "/")
 	u, err := url.Parse(base)
 	if base == "" || err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
@@ -152,6 +171,8 @@ func gatewayOptions(cred ai.Credential, token func(context.Context) (string, err
 		return nil, errors.New("anthropic: a gateway credential must name the alias as its model")
 	}
 	root := strings.TrimSuffix(base, "/v1") + "/"
+	// The SDK runs its middleware on every attempt, so a retry carries the
+	// same headers, with the context of the call.
 	bearer := func(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
 		tok, err := token(req.Context())
 		if err != nil {
@@ -162,6 +183,11 @@ func gatewayOptions(cred ai.Credential, token func(context.Context) (string, err
 		}
 		req.Header.Del("X-Api-Key")
 		req.Header.Set("Authorization", "Bearer "+tok)
+		if attribution {
+			for name, v := range ai.GatewayCallerHeaders(req.Context()) {
+				req.Header.Set(name, v)
+			}
+		}
 		return next(req)
 	}
 	return []option.RequestOption{
@@ -177,6 +203,40 @@ func gatewayOptions(cred ai.Credential, token func(context.Context) (string, err
 func (p *Provider) ViaGateway() bool { return p.opts.GatewayToken != nil }
 
 var _ ai.GatewayRouted = (*Provider)(nil)
+
+// GatewayCost reports whether the provider reads the cost another
+// deployment's gateway puts in its answers (Options.GatewayCost with
+// Options.GatewayToken), so the service's usage record keeps it
+// (ai.GatewayCosted).
+func (p *Provider) GatewayCost() bool {
+	return p.ReportsCost() && !p.opts.GatewayLocal
+}
+
+// ReportsCost reports whether the provider reads the cost of its calls
+// from the gateway's answers (ai.CostReporter): Options.GatewayCost with
+// GatewayToken, whichever deployment the gateway belongs to.
+func (p *Provider) ReportsCost() bool {
+	return p.opts.GatewayToken != nil && p.opts.GatewayCost
+}
+
+var _ ai.CostReporter = (*Provider)(nil)
+
+var _ ai.GatewayCosted = (*Provider)(nil)
+
+// costField is the gateway's own member of an answer's usage object: the
+// call's cost in millionths of a US dollar.
+const costField = "cost_micros"
+
+// costMicros reads costField from the usage of a message_delta. The SDK
+// has no such field and keeps its raw JSON among the extra ones. Anything
+// but a whole number of zero or more is zero.
+func costMicros(u anthropic.BetaMessageDeltaUsage) (int64, bool) {
+	n, err := strconv.ParseInt(u.JSON.ExtraFields[costField].Raw(), 10, 64)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
 
 // Factory returns an ai.ProviderFactory that builds providers with opts.
 func Factory(opts Options) ai.ProviderFactory {
@@ -196,6 +256,29 @@ func (p *Provider) UserMessage(text string) ai.Message {
 	content := mustMarshal([]anthropic.BetaContentBlockParamUnion{anthropic.NewBetaTextBlock(text)})
 	return ai.Message{Role: ai.RoleUser, Content: content, Text: text, CreatedAt: time.Now().UTC()}
 }
+
+// noText stands in for an assistant message without text: the API rejects
+// an empty text block, and the stored history is sent again on every run.
+const noText = "(no text)"
+
+// AssistantMessage builds an assistant message holding one text block, for
+// words the loop itself ends a run with (ai.AssistantTexter). It has the
+// stored form of a completed turn that answered text alone. It carries no
+// thinking block, which the API accepts of an earlier assistant message.
+func (p *Provider) AssistantMessage(text string) ai.Message {
+	block := text
+	if strings.TrimSpace(block) == "" {
+		block = noText
+	}
+	return ai.Message{
+		Role:      ai.RoleAssistant,
+		Content:   mustMarshal([]anthropic.BetaContentBlockParamUnion{anthropic.NewBetaTextBlock(block)}),
+		Text:      text,
+		CreatedAt: time.Now().UTC(),
+	}
+}
+
+var _ ai.AssistantTexter = (*Provider)(nil)
 
 // ToolResultMessage builds the user message carrying one tool_result block
 // per result, in order. A denied or failed call is marked is_error so the
@@ -221,6 +304,11 @@ func (p *Provider) ToolResultMessage(results []ai.ToolResult) ai.Message {
 // Turn streams one Messages request, emitting text, thinking, and
 // compaction events as they arrive, and returns the accumulated assistant
 // message with its content blocks stored verbatim.
+//
+// A turn that fails after the answer reported usage returns an
+// *ai.TurnError with the usage read so far; one that fails before returns
+// the plain error. The SDK sends a request again only while no answer was
+// handed to the stream, so that usage is always of the one attempt read.
 func (p *Provider) Turn(ctx context.Context, in ai.TurnInput, emit func(ai.Event)) (*ai.Turn, error) {
 	if emit == nil {
 		emit = func(ai.Event) {}
@@ -233,12 +321,38 @@ func (p *Provider) Turn(ctx context.Context, in ai.TurnInput, emit func(ai.Event
 	stream := p.client.Beta.Messages.NewStreaming(ctx, params)
 	defer stream.Close()
 	var msg anthropic.BetaMessage
+	var cost int64
+	// costed says a cost was read, zero included (ai.Usage.CostReported).
+	costed := false
+	var reported bool // the answer has reported usage
+	fail := func(err error) (*ai.Turn, error) {
+		if !reported {
+			return nil, err
+		}
+		// A read that a cancelled context broke may name another cause.
+		if cause := ctx.Err(); cause != nil && !errors.Is(err, cause) {
+			err = fmt.Errorf("%w: %w", cause, err)
+		}
+		return nil, &ai.TurnError{Usage: turnUsage(msg, cost, costed), Err: err}
+	}
+	stopped := false
 	for stream.Next() {
 		ev := stream.Current()
 		if err := msg.Accumulate(ev); err != nil {
-			return nil, fmt.Errorf("anthropic: accumulate %s: %w", ev.Type, err)
+			return fail(fmt.Errorf("anthropic: accumulate %s: %w", ev.Type, err))
 		}
 		switch ev.Type {
+		case "message_stop":
+			stopped = true
+		case "message_start":
+			reported = reported || ev.Message.JSON.Usage.Valid()
+		case "message_delta":
+			reported = reported || ev.JSON.Usage.Valid()
+			// The usage is a running total of the whole answer, its cost
+			// too: a later event replaces an earlier one.
+			if p.ReportsCost() {
+				cost, costed = costMicros(ev.Usage)
+			}
 		case "content_block_delta":
 			switch ev.Delta.Type {
 			case "text_delta":
@@ -263,15 +377,42 @@ func (p *Provider) Turn(ctx context.Context, in ai.TurnInput, emit func(ai.Event
 		if errors.As(err, &apiErr) {
 			err = ai.WithStatus(err, apiErr.StatusCode)
 		}
-		return nil, fmt.Errorf("anthropic: stream: %w", err)
+		return fail(fmt.Errorf("anthropic: stream: %w", err))
 	}
 	if msg.ID == "" && len(msg.Content) == 0 {
-		return nil, errors.New("anthropic: stream ended without a message")
+		return fail(errors.New("anthropic: stream ended without a message"))
 	}
-	return p.turn(msg)
+	// A stream that ends cleanly with neither a stop reason nor
+	// message_stop was cut short on its way: a gateway whose upstream
+	// broke mid-answer ends its own stream so. It is a failed call with
+	// the usage read so far, never a complete answer that happens to
+	// report no cost. (A stop reason without message_stop is a message the
+	// model ended, max_tokens included.)
+	if !stopped && msg.StopReason == "" {
+		return fail(errors.New("anthropic: the stream ended before the message was complete"))
+	}
+	t, err := p.turn(msg)
+	if err != nil {
+		return fail(err)
+	}
+	t.Usage = turnUsage(msg, cost, costed)
+	return t, nil
 }
 
-// turn projects the accumulated message onto ai.Turn.
+// turnUsage is the usage msg has reported so far, with the cost read
+// beside it.
+func turnUsage(msg anthropic.BetaMessage, cost int64, costed bool) ai.Usage {
+	return ai.Usage{
+		InputTokens:      msg.Usage.InputTokens,
+		OutputTokens:     msg.Usage.OutputTokens,
+		CacheReadTokens:  msg.Usage.CacheReadInputTokens,
+		CacheWriteTokens: msg.Usage.CacheCreationInputTokens,
+		CostMicros:       cost,
+		CostReported:     costed,
+	}
+}
+
+// turn projects the accumulated message onto ai.Turn, but for its usage.
 //
 // Two shapes a cut-off turn can take must still produce a history the API
 // accepts on the next request, because the loop appends the message
@@ -281,15 +422,7 @@ func (p *Provider) Turn(ctx context.Context, in ai.TurnInput, emit func(ai.Event
 // is stored as one text block naming the stop reason, while Turn.Text
 // stays empty for display.
 func (p *Provider) turn(msg anthropic.BetaMessage) (*ai.Turn, error) {
-	t := &ai.Turn{
-		StopReason: string(msg.StopReason),
-		Usage: ai.Usage{
-			InputTokens:      msg.Usage.InputTokens,
-			OutputTokens:     msg.Usage.OutputTokens,
-			CacheReadTokens:  msg.Usage.CacheReadInputTokens,
-			CacheWriteTokens: msg.Usage.CacheCreationInputTokens,
-		},
-	}
+	t := &ai.Turn{StopReason: string(msg.StopReason)}
 	if t.StopReason == "" {
 		t.StopReason = string(anthropic.BetaStopReasonEndTurn)
 	}

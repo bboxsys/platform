@@ -222,9 +222,15 @@ type call struct {
 	served string
 	// fellBack is the kind of failure that sent the call to the fallback.
 	fellBack string
-	// sessionID and agentID are the client's (Claude Code's headers).
+	// sessionID and agentID are the client's (Claude Code's headers, or
+	// ai.HeaderGatewaySession for the session).
 	sessionID string
 	agentID   string
+	// onBehalfAccount and onBehalfUser are whom the key holder says the
+	// call is made for (readOnBehalf): recorded and logged, never used to
+	// decide anything.
+	onBehalfAccount string
+	onBehalfUser    string
 	// release gives back the caller's slot among its calls in flight
 	// (admit); finish calls it last.
 	release func()
@@ -292,6 +298,12 @@ func (s *Server) finish(r *http.Request, c *call) {
 	if c.sessionID != "" {
 		ev = ev.Str("session", c.sessionID)
 	}
+	if c.onBehalfAccount != "" {
+		ev = ev.Str("onBehalfAccount", c.onBehalfAccount)
+	}
+	if c.onBehalfUser != "" {
+		ev = ev.Str("onBehalfUser", c.onBehalfUser)
+	}
 	ev.Msg("gateway: call")
 	if !c.recorded || c.upstream == nil {
 		return
@@ -329,6 +341,9 @@ func (s *Server) finish(r *http.Request, c *call) {
 		Error:      c.outcome,
 		Started:    c.start,
 		Duration:   latency,
+
+		OnBehalfAccount: c.onBehalfAccount,
+		OnBehalfUser:    c.onBehalfUser,
 	})
 }
 
@@ -383,6 +398,7 @@ func (s *Server) failCall(w http.ResponseWriter, c *call, e *callError) {
 func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 	c := &call{start: time.Now(), operation: ai.OperationEmbeddings, status: http.StatusOK}
 	defer s.finish(r, c)
+	c.readOnBehalf(r)
 	acc, ok := s.authorize(w, r, c)
 	if !ok || !s.admit(w, c) {
 		return
@@ -634,6 +650,7 @@ func fitDimensions(in []Embedding, dims int) ([]Embedding, bool) {
 func (s *Server) handleRerank(w http.ResponseWriter, r *http.Request) {
 	c := &call{start: time.Now(), operation: ai.OperationRerank, status: http.StatusOK}
 	defer s.finish(r, c)
+	c.readOnBehalf(r)
 	acc, ok := s.authorize(w, r, c)
 	if !ok || !s.admit(w, c) {
 		return

@@ -74,19 +74,37 @@ func instanceRange(instance string) string {
 	return aiUsageByInstancePrefix + usageDigest(instance) + ":"
 }
 
-func (c usageCombo) fields() [8]string {
-	return [8]string{c.instance, c.model, c.account, c.identity, c.alias, c.operation, c.provider, c.sender}
+// usageComboFields is how many fields a combination has, and
+// usageComboFields1 how many it had before it had the last two, whom a
+// gateway call was made for. A value written then decodes with those
+// empty, which is what its records have, and the older version reads one
+// written now without them: neither needs the records counted again.
+const (
+	usageComboFields  = 10
+	usageComboFields1 = 8
+)
+
+func (c usageCombo) fields() [usageComboFields]string {
+	return [usageComboFields]string{c.instance, c.model, c.account, c.identity, c.alias, c.operation, c.provider, c.sender,
+		c.onBehalfAccount, c.onBehalfUser}
 }
 
-func comboFromFields(f [8]string) usageCombo {
-	return usageCombo{f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]}
+func comboFromFields(f [usageComboFields]string) usageCombo {
+	return usageCombo{f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9]}
 }
 
 func (c runCombo) fields() [4]string { return [4]string{c.instance, c.host, c.account, c.model} }
 
+// hourKey is the key of one hour's totals of c. A combination that names
+// nobody the call was made for keeps the key it had before those fields
+// were part of it, so its hour goes on in the value already stored.
 func hourKey(hr int64, c usageCombo) string {
-	f := c.fields()
-	return fmt.Sprintf("%s%016x:%s", aiUsageHourPrefix, uint64(hr), usageDigest(f[:]...))
+	all := c.fields()
+	f := all[:]
+	if c.onBehalfAccount == "" && c.onBehalfUser == "" {
+		f = f[:usageComboFields1]
+	}
+	return fmt.Sprintf("%s%016x:%s", aiUsageHourPrefix, uint64(hr), usageDigest(f...))
 }
 
 func countKey(minute int64, c runCombo) string {
@@ -95,11 +113,11 @@ func countKey(minute int64, c runCombo) string {
 
 // persistedHour is the stored form of one hour's totals of one combination.
 type persistedHour struct {
-	Hour   int64        `json:"h"`
-	Combo  [8]string    `json:"c"`
-	Totals usage.Totals `json:"t"`
-	First  time.Time    `json:"f"`
-	Last   time.Time    `json:"l"`
+	Hour   int64                    `json:"h"`
+	Combo  [usageComboFields]string `json:"c"`
+	Totals usage.Totals             `json:"t"`
+	First  time.Time                `json:"f"`
+	Last   time.Time                `json:"l"`
 }
 
 // persistedCount is the stored form of the counts of one combination whose
@@ -231,8 +249,8 @@ const (
 // beside it. Unless force, it changes nothing and answers fits false when
 // the transaction could not hold them all. A combination neither the
 // transaction nor the indexes in memory hold is counted under the
-// overflow when the indexes' bounds refuse it, with the combinations this
-// transaction adds counted against them.
+// overflow (usageCombo.overBound) when the indexes' bounds refuse it,
+// with the combinations this transaction adds counted against them.
 func (x *txIndex) add(r usage.Record, minute int64, recordTTL time.Duration, extraEntries int, extraBytes int64, force bool) (ix indexedRecord, fits bool, err error) {
 	s := x.s
 	full := s.index.counts.size()+s.index.hours.size()+x.cost >= s.indexLimit
@@ -251,27 +269,21 @@ func (x *txIndex) add(r usage.Record, minute int64, recordTTL time.Duration, ext
 		ttl := time.Unix((hr+2)*3600, 0).Add(s.retention).Sub(x.now)
 		if ttl >= time.Second {
 			hs = hourSlot{hr, comboOf(r)}
-			found := x.hours[hs] != nil
-			if !found {
-				newHour, err = x.loadHour(hs, ttl)
-				if err != nil {
+			for x.hours[hs] == nil {
+				if newHour, err = x.loadHour(hs, ttl); err != nil {
 					return ix, false, err
 				}
-				if newHour == nil {
-					c := hs.c
-					hcost := usageAggCost + c.bytes()
-					if full || (share > 0 && s.index.hours.senderBytes[c.sender]+x.senderCost["h"+c.sender]+hcost > share) {
-						hs.c = hourOverflow
-						if x.hours[hs] == nil {
-							if newHour, err = x.loadHour(hs, ttl); err != nil {
-								return ix, false, err
-							}
-						}
-					} else {
-						costs["h"+c.sender] += hcost
-						cost += hcost
-					}
+				if newHour != nil || hs.c == hourOverflow {
+					break
 				}
+				hcost, payer := usageAggCost+hs.c.bytes(), hs.c.payer()
+				over := payer != "" && s.index.hours.senderBytes[payer]+x.senderCost["h"+payer]+hcost > s.indexLimit/usageSenderShares
+				if !full && !over {
+					costs["h"+payer] += hcost
+					cost += hcost
+					break
+				}
+				hs.c = hs.c.overBound()
 			}
 			if x.hours[hs] == nil {
 				if newHour == nil {

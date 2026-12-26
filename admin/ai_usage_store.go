@@ -63,6 +63,13 @@ const (
 	// AIUsageGroupSender groups by the public key a record arrived under
 	// over NATS; "" for a record that came in process.
 	AIUsageGroupSender = "sender"
+	// AIUsageGroupOnBehalfAccount and AIUsageGroupOnBehalfUser group by
+	// the account and the user a model gateway call was made for, as the
+	// key holder named them (RunRecord.OnBehalfAccount, OnBehalfUser): a
+	// claim nothing checked. Records that name none, every record stored
+	// before the fields existed among them, fall in the "" group.
+	AIUsageGroupOnBehalfAccount = "on_behalf_account"
+	AIUsageGroupOnBehalfUser    = "on_behalf_user"
 )
 
 // AIInstanceSummary is one running AI instance ({instance}@{host}) as the
@@ -1149,7 +1156,7 @@ func addGroup(groups map[string]*AIUsageGroup, fields, values []string, t usage.
 
 // AISessionSpend is what one client session spent through the model
 // gateway: the records of one identity that carry one session id (Claude
-// Code's x-claude-code-session-id).
+// Code's x-claude-code-session-id, or X-Gateway-Session).
 type AISessionSpend struct {
 	SessionID string `json:"session_id"`
 	// Identity is the caller (RunRecord.UserID). A session id is the
@@ -1293,11 +1300,12 @@ const AIUsageMaxGroupFields = 8
 var aiUsageGroupFields = []string{
 	AIUsageGroupInstance, AIUsageGroupModel, AIUsageGroupAccount, AIUsageGroupDay, AIUsageGroupIdentity,
 	AIUsageGroupAlias, AIUsageGroupOperation, AIUsageGroupProvider, AIUsageGroupSender,
+	AIUsageGroupOnBehalfAccount, AIUsageGroupOnBehalfUser,
 }
 
 // errAIUsageGroup reports a grouping that is not one to eight known
 // fields, each named once.
-var errAIUsageGroup = errors.New("group must be one to 8 of instance, model, account, day, identity, alias, operation, provider and sender, comma-separated, each at most once")
+var errAIUsageGroup = errors.New("group must be one to 8 of instance, model, account, day, identity, alias, operation, provider, sender, on_behalf_account and on_behalf_user, comma-separated, each at most once")
 
 // ParseAIUsageGroups splits a summary's group, one field or a
 // comma-separated list of up to AIUsageMaxGroupFields, each named at most
@@ -1343,6 +1351,9 @@ var aiUsageGroupValue = map[string]func(usage.Record) string{
 	AIUsageGroupOperation: func(r usage.Record) string { return r.Operation },
 	AIUsageGroupProvider:  func(r usage.Record) string { return r.Provider },
 	AIUsageGroupSender:    func(r usage.Record) string { return r.Sender },
+
+	AIUsageGroupOnBehalfAccount: func(r usage.Record) string { return r.OnBehalfAccount },
+	AIUsageGroupOnBehalfUser:    func(r usage.Record) string { return r.OnBehalfUser },
 }
 
 // PruneInstances removes instances not seen for AIInstancePruneAfter and

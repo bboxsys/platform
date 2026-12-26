@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -111,8 +113,33 @@ type ServiceOptions struct {
 	// Usage receives one RunRecord after every run SendMessage or Turn
 	// starts, however it ends (done, error, cancellation, a setup failure after the
 	// model credential resolved, a panic). Requests rejected before a run
-	// (validation, 404, 409, 412) are not recorded. nil records nothing.
+	// (validation, 404, 409, 412) are not recorded, except one the
+	// Limiter refused. nil records nothing.
 	Usage UsageSink
+	// Limiter, when set, is asked before every run and before each
+	// further model turn of it whether the caller may go on spending
+	// (RunLimiter). Before a further turn it is asked with the run's cost
+	// that is not in its ledger yet plus the cost of the run's last turn,
+	// so a turn is not started when one like the last would reach the
+	// limit. A refusal before the run answers 429 with the LimitError's
+	// sentence and records the run with StopReasonBudget and no turn; one
+	// during the run ends it with that stop reason and the sentence as its
+	// last text. Optional.
+	//
+	// A Limiter that is a RunMeter also admits each run (Begin) and is
+	// charged for every model call as soon as it ended (Charge), so only a
+	// charge that failed is not in its ledger. Its *InFlightError answers
+	// 429, its *UncostedError 409, or ends a run in flight as above. A
+	// call that failed with no cost known, on a provider that reports cost
+	// (CostReporter), counts as what the last completed call of its model
+	// in this process cost, and the record is Estimated.
+	Limiter RunLimiter
+	// LimiterRequired makes a failing Limiter refuse: an error that is no
+	// refusal of its own (a store that cannot be read, a panic) answers
+	// 503 with ErrLimiterUnavailable before a run and ends a run in
+	// flight with StopReasonBudgetUnavailable, in place of being logged
+	// and letting the run go on.
+	LimiterRequired bool
 	// RunContext, when set, derives the context of every run (SendMessage
 	// and Turn) from the one the service built, which carries the Caller:
 	// ai/instance installs the API tools' per-run failure guard
@@ -138,6 +165,16 @@ type Service struct {
 
 	runsMu sync.Mutex
 	runs   map[string]struct{}
+
+	// callCosts is what the last completed call of each model cost, by
+	// callCostKey; at most maxCallCosts entries, evicted in the order
+	// callCostKeys records.
+	callCostsMu sync.Mutex
+	callCosts   map[string]int64
+	// uncosted is when a model that should report cost last answered
+	// without one, by callCostKey (noteCostReported), under callCostsMu.
+	uncosted     map[string]time.Time
+	callCostKeys []string
 }
 
 // NewService validates o and returns a Service.
@@ -161,6 +198,7 @@ func NewService(o ServiceOptions) (*Service, error) {
 		opts:      o,
 		providers: make(map[string]Provider),
 		runs:      make(map[string]struct{}),
+		callCosts: make(map[string]int64),
 	}, nil
 }
 
@@ -617,7 +655,14 @@ func (s *Service) DeleteSession(w http.ResponseWriter, r *http.Request) {
 // bounded by SetupTimeout (504 when it fires). A panic in the run ends it
 // with an error event; the session is still persisted and unlocked. Every
 // run that got past resolving the model credential is reported to
-// ServiceOptions.Usage. Turn is the same run for a host, without HTTP.
+// ServiceOptions.Usage. A caller ServiceOptions.Limiter refuses is answered
+// with the refusal's sentence, and the session is left as it was: 429 with
+// a Retry-After for a *LimitError or an *InFlightError, 409 for an
+// *UncostedError, 503 for a limiter that failed when
+// ServiceOptions.LimiterRequired is set. A refusal during the run ends the
+// stream with the sentence as text and done with its stop reason
+// (StopReasonBudget and those beside it). Turn is the same
+// run for a host, without HTTP.
 func (s *Service) SendMessage(w http.ResponseWriter, r *http.Request) {
 	caller := CallerFromRequest(r)
 	if !s.requireCaller(w, caller) {
@@ -659,9 +704,16 @@ func (s *Service) SendMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
+	limit := s.newRunLimit(caller)
+	defer limit.done()
+	if stop := limit.admit(r.Context(), provider); stop != nil {
+		s.recordRefusal(r.Context(), caller, session, provider, cred, limit, stop)
+		writeRefusal(w, stop)
+		return
+	}
 	// From here on the request is a run, and it is recorded however it
 	// ends. Deferred after the unlock, so it runs before it.
-	stats := &runStats{started: time.Now()}
+	stats := &runStats{started: limit.started, limit: limit}
 	defer s.recordRun(r.Context(), caller, session, provider, cred, stats)
 	s.repair(session, provider)
 
@@ -684,7 +736,7 @@ func (s *Service) SendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	defer closeTools(setup.tools)
 
-	agent, err := s.newAgent(provider, setup, func(_ context.Context, _ ToolCall, t Tool) bool {
+	agent, err := s.newAgent(provider, setup, limit, func(_ context.Context, _ ToolCall, t Tool) bool {
 		return caller.MayRun(t, s.opts.AllowWrites, s.allowed(t.Name()))
 	})
 	if err != nil {
@@ -701,7 +753,7 @@ func (s *Service) SendMessage(w http.ResponseWriter, r *http.Request) {
 	flush(w)
 
 	run := s.startRun(r.Context(), caller, agent, session, prompt, setup.prompt)
-	defer run.cancel()
+	defer run.stop()
 
 	ticker := time.NewTicker(HeartbeatInterval)
 	defer ticker.Stop()
@@ -833,14 +885,321 @@ func (s *Service) offered(caller Caller, tools []Tool) []Tool {
 	return out
 }
 
+// runLimit holds one run to ServiceOptions.Limiter (runHold): admit and
+// done on the request's goroutine, before and after the run, the rest on
+// the run's. With no limiter it still counts what failed calls cost.
+type runLimit struct {
+	s       *Service
+	caller  Caller
+	limiter RunLimiter
+	// meter is limiter when it is a RunMeter, else nil.
+	meter RunMeter
+	// started is when the run was admitted: the start on its record and
+	// the time its calls are charged to.
+	started time.Time
+	// provider is the name of the run's provider, and costed whether it
+	// reports what its calls cost.
+	provider string
+	costed   bool
+	// end is what the meter's Begin answered, until done calls it.
+	end func()
+	// uncharged is what the run cost that is not in the limiter's ledger:
+	// all of it without a meter, the charges that failed with one.
+	uncharged int64
+	// last is what the run's last completed call cost.
+	last int64
+	// estimated is set once a failed call's cost was estimated.
+	estimated bool
+	// logged is set once a failure of the limiter was logged, so a store
+	// that cannot be read gives one line per run.
+	logged bool
+}
+
+func (s *Service) newRunLimit(caller Caller) *runLimit {
+	l := &runLimit{s: s, caller: caller, limiter: s.opts.Limiter}
+	l.meter, _ = l.limiter.(RunMeter)
+	return l
+}
+
+// admit asks whether the run may start, and begins it with a meter; done
+// must follow.
+func (l *runLimit) admit(ctx context.Context, provider Provider) *runStop {
+	l.started = time.Now()
+	l.provider = provider.Name()
+	if c, ok := provider.(CostReporter); ok {
+		l.costed = c.ReportsCost()
+	}
+	if l.limiter == nil {
+		return nil
+	}
+	if stop := l.judge(l.allow(ctx, 0)); stop != nil || l.meter == nil {
+		return stop
+	}
+	// A model that should report cost and lately did not (a gateway alias
+	// without a price) is begun as one that reports none.
+	costed := l.costed && !l.s.uncostedLately(callCostKey(l.provider, provider.Model()))
+	return l.judge(guardLimiter(func() error {
+		end, err := l.meter.Begin(ctx, l.caller, costed)
+		if err == nil {
+			l.end = end
+		}
+		return err
+	}))
+}
+
+// done tells the meter that the run it admitted has ended; it does so
+// once, and nothing when none was admitted.
+func (l *runLimit) done() {
+	end := l.end
+	if end == nil {
+		return
+	}
+	l.end = nil
+	if err := guardLimiter(func() error { end(); return nil }); err != nil {
+		l.s.logErr(err, "ai: ending a run in the run limiter failed")
+	}
+}
+
+// next implements runHold: it asks with the cost that is not in the
+// ledger yet plus that of the run's last call, so a call is not made when
+// one like the last would reach the limit.
+func (l *runLimit) next(ctx context.Context) *runStop {
+	if l.limiter == nil {
+		return nil
+	}
+	err := l.allow(ctx, l.uncharged+l.last)
+	if ctx.Err() != nil {
+		// The caller left while the limiter was asked: the loop ends the
+		// run as cancelled, and the limiter did not fail.
+		return nil
+	}
+	return l.judge(err)
+}
+
+// completed implements runHold.
+func (l *runLimit) completed(ctx context.Context, model string, u Usage) *runStop {
+	l.last = u.CostMicros
+	if l.costed {
+		key := callCostKey(l.provider, model)
+		if u.CostMicros > 0 {
+			l.s.rememberCallCost(key, u.CostMicros)
+		}
+		// A cost above zero is a reported one, whether or not the
+		// provider marks it.
+		l.s.noteCostReported(key, u.CostReported || u.CostMicros > 0)
+	}
+	if u.CostMicros == 0 && u.CostReported {
+		// Priced at nothing on purpose: there is nothing to charge, and it
+		// is not a call whose cost nothing says.
+		return nil
+	}
+	return l.charge(ctx, u.CostMicros)
+}
+
+// failed implements runHold: a call that failed once its answer had begun,
+// with no cost known, on a provider that reports cost, is taken to have
+// cost what the last completed call of its model did. A call that was
+// refused or never reached the model cost nothing and is not estimated.
+// A stop is not answered: the run ends with the call's own failure.
+func (l *runLimit) failed(ctx context.Context, model string, u Usage, began bool) Usage {
+	if began && u.CostMicros == 0 && !u.CostReported && l.costed {
+		if micros := l.s.lastCallCost(callCostKey(l.provider, model)); micros > 0 {
+			u.CostMicros = micros
+			l.estimated = true
+		}
+	}
+	if u.CostMicros > 0 {
+		l.charge(ctx, u.CostMicros)
+	}
+	return u
+}
+
+// charge puts one call's cost in the meter's ledger, on a context the
+// client leaving does not cancel, bounded by UsageTimeout.
+func (l *runLimit) charge(ctx context.Context, micros int64) *runStop {
+	if l.meter == nil {
+		l.uncharged += micros
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), UsageTimeout)
+	defer cancel()
+	err := guardLimiter(func() error { return l.meter.Charge(ctx, l.caller, l.started, micros) })
+	if err != nil {
+		l.uncharged += micros
+	}
+	return l.judge(err)
+}
+
+func (l *runLimit) allow(ctx context.Context, spentMicros int64) error {
+	return guardLimiter(func() error { return l.limiter.Allow(ctx, l.caller, spentMicros) })
+}
+
+// judge turns the limiter's answer into a stop: a refusal of its own, or,
+// with LimiterRequired, its failure. Nil lets the run go on. A failure is
+// logged once per run either way.
+func (l *runLimit) judge(err error) *runStop {
+	if err == nil {
+		return nil
+	}
+	var (
+		limit    *LimitError
+		inFlight *InFlightError
+		uncosted *UncostedError
+	)
+	switch {
+	case errors.As(err, &limit) && limit != nil:
+		return &runStop{err: limit, reason: StopReasonBudget}
+	case errors.As(err, &inFlight) && inFlight != nil:
+		return &runStop{err: inFlight, reason: StopReasonInFlight}
+	case errors.As(err, &uncosted) && uncosted != nil:
+		return &runStop{err: uncosted, reason: StopReasonUncosted}
+	}
+	required := l.s.opts.LimiterRequired
+	if !l.logged {
+		l.logged = true
+		msg := "ai: the run limiter failed; the run goes on"
+		if required {
+			msg = "ai: the run limiter failed; the run is refused"
+		}
+		l.s.logErr(err, msg)
+	}
+	if !required {
+		return nil
+	}
+	return &runStop{err: ErrLimiterUnavailable, reason: StopReasonBudgetUnavailable}
+}
+
+// guardLimiter is fn's answer, a panic in it as an ordinary error.
+func guardLimiter(fn func() error) (err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			err = fmt.Errorf("ai: run limiter panicked: %v", v)
+		}
+	}()
+	return fn()
+}
+
+// maxCallCosts bounds the models whose last call's cost is remembered;
+// past it the one first seen longest ago is forgotten.
+const maxCallCosts = 256
+
+func callCostKey(provider, model string) string { return provider + "\x00" + model }
+
+// uncostedFor is how long a model that should report cost and did not is
+// begun as one that reports none: long enough that a caller a budget
+// holds does not get a call for nothing with every question, short enough
+// that a price set in the gateway is found without a restart.
+const uncostedFor = 5 * time.Minute
+
+// noteCostReported keeps whether the last completed call of a model
+// reported a cost: one that did not is remembered for uncostedFor, one
+// that did clears it.
+func (s *Service) noteCostReported(key string, reported bool) {
+	s.callCostsMu.Lock()
+	defer s.callCostsMu.Unlock()
+	if reported {
+		delete(s.uncosted, key)
+		return
+	}
+	if s.uncosted == nil {
+		s.uncosted = make(map[string]time.Time)
+	}
+	// The map is bounded like the costs: the stalest entries go first.
+	for len(s.uncosted) >= maxCallCosts {
+		oldest, at := "", time.Time{}
+		for k, t := range s.uncosted {
+			if oldest == "" || t.Before(at) {
+				oldest, at = k, t
+			}
+		}
+		delete(s.uncosted, oldest)
+	}
+	s.uncosted[key] = time.Now()
+}
+
+// uncostedLately reports whether noteCostReported saw the model answer
+// without a cost within uncostedFor.
+func (s *Service) uncostedLately(key string) bool {
+	s.callCostsMu.Lock()
+	defer s.callCostsMu.Unlock()
+	at, ok := s.uncosted[key]
+	if !ok {
+		return false
+	}
+	if time.Since(at) > uncostedFor {
+		delete(s.uncosted, key)
+		return false
+	}
+	return true
+}
+
+// rememberCallCost keeps what the last completed call of a model cost.
+func (s *Service) rememberCallCost(key string, micros int64) {
+	s.callCostsMu.Lock()
+	defer s.callCostsMu.Unlock()
+	if _, known := s.callCosts[key]; !known {
+		for len(s.callCostKeys) >= maxCallCosts {
+			delete(s.callCosts, s.callCostKeys[0])
+			s.callCostKeys = s.callCostKeys[1:]
+		}
+		s.callCostKeys = append(s.callCostKeys, key)
+	}
+	s.callCosts[key] = micros
+}
+
+// lastCallCost is what rememberCallCost kept, zero when nothing.
+func (s *Service) lastCallCost(key string) int64 {
+	s.callCostsMu.Lock()
+	defer s.callCostsMu.Unlock()
+	return s.callCosts[key]
+}
+
+// recordRefusal records a run the limiter refused before its first turn.
+func (s *Service) recordRefusal(ctx context.Context, caller Caller, session *Session, provider Provider, cred Credential, limit *runLimit, stop *runStop) {
+	s.recordRun(ctx, caller, session, provider, cred, &runStats{started: limit.started, limit: limit, stopReason: stop.reason})
+}
+
+// writeRefusal answers a run the limiter refused before its first turn.
+func writeRefusal(w http.ResponseWriter, stop *runStop) {
+	status := http.StatusTooManyRequests
+	var wait int64
+	switch stop.reason {
+	case StopReasonInFlight:
+		wait = 1
+	case StopReasonUncosted:
+		status = http.StatusConflict
+	case StopReasonBudgetUnavailable:
+		status = http.StatusServiceUnavailable
+	default:
+		var limit *LimitError
+		if errors.As(stop.err, &limit) {
+			wait = retryAfter(limit)
+		}
+	}
+	if wait > 0 {
+		w.Header().Set("Retry-After", strconv.FormatInt(wait, 10))
+	}
+	writeError(w, status, stop.err.Error())
+}
+
+// retryAfter is the whole seconds until the refusal's period ends, at
+// least one; zero when it does not say.
+func retryAfter(e *LimitError) int64 {
+	if e.RetryAt.IsZero() {
+		return 0
+	}
+	return max(1, int64(math.Ceil(time.Until(e.RetryAt).Seconds())))
+}
+
 // newAgent builds the loop for one run.
-func (s *Service) newAgent(provider Provider, setup setupResult, approve func(context.Context, ToolCall, Tool) bool) (*Agent, error) {
+func (s *Service) newAgent(provider Provider, setup setupResult, limit *runLimit, approve func(context.Context, ToolCall, Tool) bool) (*Agent, error) {
 	return New(Options{
 		Provider: provider,
 		Tools:    setup.runTools,
 		System:   setup.system,
 		MaxTurns: s.opts.MaxTurns,
 		Approve:  approve,
+		hold:     limit,
 		Logger:   s.opts.Logger,
 	})
 }
@@ -857,6 +1216,16 @@ type activeRun struct {
 	userIndex int
 }
 
+// stop cancels the run and drains what it still emits, so that it has
+// ended when stop returns; at once for a run that already has. Deferred,
+// it keeps a panic on the request's goroutine from leaving the run behind
+// with its session unlocked and its place at the limiter given up.
+func (r *activeRun) stop() {
+	r.cancel()
+	for range r.events {
+	}
+}
+
 // startRun runs agent on session in its own goroutine. The run outlives
 // parent's cancellation, so it can finish the current tool results and
 // persist; the caller cancels it explicitly (activeRun.cancel) when its
@@ -867,7 +1236,7 @@ type activeRun struct {
 // persists what the session holds and its deferred unlock releases the
 // session.
 func (s *Service) startRun(parent context.Context, caller Caller, agent *Agent, session *Session, prompt, fullPrompt string) *activeRun {
-	runCtx, cancel := context.WithCancel(WithCaller(context.WithoutCancel(parent), caller))
+	runCtx, cancel := context.WithCancel(WithRunSession(WithCaller(context.WithoutCancel(parent), caller), session.ID))
 	if s.opts.RunContext != nil {
 		runCtx = s.opts.RunContext(runCtx)
 	}
@@ -884,7 +1253,9 @@ func (s *Service) startRun(parent context.Context, caller Caller, agent *Agent, 
 		}()
 		emit := func(e Event) {
 			if e.Type == EventUsage {
-				s.persist(runCtx, session, userIndex, prompt, fullPrompt)
+				// The usage of a call the client left comes on a context
+				// that has ended.
+				s.persist(context.WithoutCancel(runCtx), session, userIndex, prompt, fullPrompt)
 			}
 			events <- e
 		}
@@ -905,7 +1276,9 @@ func (s *Service) startRun(parent context.Context, caller Caller, agent *Agent, 
 // runStats counts what one run did, from its events. It is only touched
 // on the handler's goroutine.
 type runStats struct {
-	started    time.Time
+	started time.Time
+	// limit is the run's limiter, read once the run has ended.
+	limit      *runLimit
 	turns      int
 	toolCalls  int
 	usage      Usage
@@ -955,6 +1328,8 @@ func (s *Service) recordRun(ctx context.Context, caller Caller, session *Session
 		Turns:      st.turns,
 		ToolCalls:  st.toolCalls,
 		Usage:      st.usage,
+		Metered:    st.limit.meter != nil,
+		Estimated:  st.limit.estimated,
 		StopReason: st.stopReason,
 		Error:      redact(st.err, cred.Bearer, caller.Bearer),
 		Started:    st.started,
@@ -977,7 +1352,11 @@ func (s *Service) recordRun(ctx context.Context, caller Caller, session *Session
 		rec.Provider = ProviderGateway
 		rec.Alias = rec.Model
 		rec.Credential = ""
-		rec.Usage.CostMicros = 0
+		// A gateway of another deployment keeps its records there: the
+		// cost it answered stays on this record (GatewayCosted).
+		if c, ok := provider.(GatewayCosted); !ok || !c.GatewayCost() {
+			rec.Usage.CostMicros = 0
+		}
 	}
 	sinkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), UsageTimeout)
 	defer cancel()

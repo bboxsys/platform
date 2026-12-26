@@ -75,6 +75,7 @@ import (
 	"github.com/bboxsys/platform/ai"
 	"github.com/bboxsys/platform/ai/anthropic"
 	"github.com/bboxsys/platform/ai/apitool"
+	"github.com/bboxsys/platform/ai/budget"
 	"github.com/bboxsys/platform/ai/docsearch"
 	"github.com/bboxsys/platform/ai/memory"
 	"github.com/bboxsys/platform/ai/openai"
@@ -129,6 +130,19 @@ type Options struct {
 	// ModelGateway.OfferCredentials (see ModelGateway). Nil calls the
 	// model with the caller's model credential.
 	ModelGateway *ModelGateway
+	// Budgets, when set, holds the callers' spend against their budgets
+	// (ai/budget): it is the service's RunLimiter, and every run record
+	// reaches it before the usage recorder, so a run's cost is charged
+	// whether or not usage is reported anywhere. One value may be given to
+	// several instances, which then share the budgets. The host opens and
+	// closes its store. Nil: no budgets.
+	Budgets *budget.Budgets
+	// BudgetsRequired makes the budgets a condition of answering: with
+	// Budgets set, a budget store that fails refuses the run
+	// (ai.ServiceOptions.LimiterRequired); with Budgets nil, every run is
+	// refused with ai.ErrLimiterUnavailable, for a host whose budget store
+	// could not be opened and that must not answer unheld.
+	BudgetsRequired bool
 	// Providers maps ai.Credential.Provider values to factories. Default:
 	// anthropic (with Effort and server-side fallbacks), ollama, and
 	// openai_compat (both ai/openai, with Effort).
@@ -385,7 +399,12 @@ func New(o Options) (*Instance, error) {
 	if g := o.ModelGateway; g != nil {
 		offered := g.offered()
 		if g.Alias != "" || !g.OfferCredentials {
-			provider, model = ai.ProviderGateway, offered[0].Name
+			// More may answer nothing yet (a remote gateway that cannot
+			// be reached at the start): then the default has no name.
+			provider, model = ai.ProviderGateway, ""
+			if len(offered) > 0 {
+				model = offered[0].Name
+			}
 		}
 		i.log.InfoE().Str("default", g.Alias).Int("aliases", len(offered)).Bool("credentials", g.OfferCredentials).Msg("ai: the model gateway's aliases are offered")
 	}
@@ -406,6 +425,16 @@ func New(o Options) (*Instance, error) {
 		return nil, fmt.Errorf("ai/instance: %w", err)
 	}
 
+	// The budgets are charged first, so a run's cost counts whatever
+	// becomes of its usage record.
+	var sink ai.UsageSink = i.recorder
+	var limiter ai.RunLimiter
+	if o.Budgets != nil {
+		sink = usageSinks{log: o.Logger, sinks: []ai.UsageSink{o.Budgets, i.recorder}}
+		limiter = o.Budgets
+	} else if o.BudgetsRequired {
+		limiter = noBudgets{}
+	}
 	svcOpts := ai.ServiceOptions{
 		Credentials:  credentials,
 		Providers:    serviceProviders,
@@ -419,7 +448,10 @@ func New(o Options) (*Instance, error) {
 		Product:      o.Product,
 		AllowWrites:  o.AllowWrites,
 		AllowTools:   memoryTools,
-		Usage:        i.recorder,
+		Usage:        sink,
+		Limiter:      limiter,
+		// With no budgets it is what turns noBudgets into a refusal.
+		LimiterRequired: o.BudgetsRequired,
 		// Each run gets its own API tool failure guard, a Turn as well as
 		// a run started through Mount's routes.
 		RunContext: apitool.WithRunState,
@@ -471,6 +503,42 @@ func (i *Instance) Index() *rag.Index { return i.index }
 
 // Usage returns the usage recorder.
 func (i *Instance) Usage() *usage.Recorder { return i.recorder }
+
+// Budgets returns the budgets that hold the instance's callers
+// (Options.Budgets), or nil.
+func (i *Instance) Budgets() *budget.Budgets { return i.opts.Budgets }
+
+// noBudgets is the limiter of an instance whose budgets are required and
+// were not given: it fails every run.
+type noBudgets struct{}
+
+// Allow implements ai.RunLimiter.
+func (noBudgets) Allow(context.Context, ai.Caller, int64) error {
+	return errors.New("ai/instance: budgets are required and there are none")
+}
+
+// usageSinks hands each run record to every sink, in order. A panic in one
+// is logged and does not keep the record from the next.
+type usageSinks struct {
+	log   *logger.Logger
+	sinks []ai.UsageSink
+}
+
+// RecordRun implements ai.UsageSink.
+func (u usageSinks) RecordRun(ctx context.Context, r ai.RunRecord) {
+	for _, s := range u.sinks {
+		u.record(ctx, s, r)
+	}
+}
+
+func (u usageSinks) record(ctx context.Context, s ai.UsageSink, r ai.RunRecord) {
+	defer func() {
+		if v := recover(); v != nil {
+			u.log.ErrorE().Err(fmt.Errorf("%v", v)).Msg("ai: usage sink panicked")
+		}
+	}()
+	s.RecordRun(ctx, r)
+}
 
 // APITools returns the tools generated from the OpenAPI document.
 func (i *Instance) APITools() []ai.Tool { return i.apiTools }

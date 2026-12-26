@@ -1,7 +1,7 @@
 # Upgrading the platform
 
 This guide is for a product built on platform v0.22.x or later that moves
-to a newer release, up to v0.56.0. Read the section of every release after
+to a newer release, up to v0.57.0. Read the section of every release after
 the one the product is built on, the oldest first. One built on v0.22.x,
 with store v0.3.0 and `@bboxsys/ui` 0.22, reads
 [Before you start](#before-you-start) and [v0.39.0](#v0390) first, then
@@ -19,6 +19,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.57.0](#v0570)
 - [v0.56.0](#v0560)
 - [v0.55.1](#v0551)
 - [v0.55.0](#v0550)
@@ -34,6 +35,184 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.57.0
+
+The admin's assistant can call its models through the model gateway of
+another deployment, with a gateway key read from a file. Its spend can be
+held to budgets per account and per user. No configuration key and no code
+is needed to upgrade. Two things change without any. The admin's assistant
+opens a budget store at its start and answers only while it can read it
+("Budgets" below). An answer that was cut off on its way is an error in
+every assistant, no longer a finished answer ("A cut answer is an error"
+below).
+
+What a product that hosts the admin's assistant with its own `startAI`
+adds, to have the mode:
+
+```go
+rg, err := admin.AIRemoteGateway(c.V, logger) // nil when ai.gateway_url is unset
+// on err: log it and start the assistant without the gateway
+adminServer.StartAI(admin.AIOptions{ /* ... */ RemoteGateway: rg})
+```
+
+The installation then sets `ai.gateway_url` and `ai.gateway_key_file`.
+The other keys are optional: `ai.gateway_alias`,
+`ai.gateway_offer_credentials`, `ai.gateway_refresh` and
+`ai.gateway_ca_file`. The aliases come from the gateway, and the vault's
+model credentials stay offered beside them by default. A product that sets
+`AIOptions.ModelGateway` leaves `RemoteGateway` nil: both together are an
+error. [The assistant's guide](AI.md#the-model-gateway-of-another-deployment)
+has the rest. `cmd/admin` reads the keys already.
+
+A host that runs an assistant through `ai/instance` uses
+`instance.NewRemoteGateway` (assistant guide, section 10).
+
+**Cost on the run records.** A run through the gateway of another
+deployment keeps the cost that gateway answers, so AI > Usage shows the
+dollars of each user and AI > Budgets those of each account and user.
+Nothing has to be set. A run through a gateway of the same deployment is
+recorded with cost zero, as before, since the gateway's own records
+count it. A host that builds an `instance.ModelGateway` with a `Token`
+of its own for another deployment's gateway sets `Remote: true` to keep
+the cost. What a model call that failed after its answer had begun had
+used is now on the run's record too, and the record is marked `estimated`
+when its cost was estimated. A call that was refused or never reached the
+model costs nothing.
+
+**A cut answer is an error.** A model stream that ends without saying that
+the answer is complete now fails the run: `error` in the stream,
+`TurnResult.Error` from `Turn`. Before, a host got what had arrived as a
+finished answer, with stop reason `end_turn`. It is what a gateway sends
+when its upstream breaks in the middle of an answer. On the Messages API
+it is a stream with neither a stop reason nor `message_stop`; on chat
+completions through the gateway, one with neither a `finish_reason` nor
+`[DONE]`. A chat-completions server that is called directly is still taken
+at its word. A host that relied on the partial answer handles the error;
+the text that arrived was sent as `text` events and is not in the stored
+conversation.
+
+**Budgets.** The admin's assistant can hold each account and each user to
+an amount per UTC day and month. A super administrator sets limits on
+AI > Budgets, and until one is set nobody is held. Each model call is
+charged when it ends, through this deployment's own gateway as through
+another's. Before setting a limit, know what a held caller meets:
+
+- 429 with `Retry-After` when the budget is spent, and when 4 runs of the
+  caller are in flight already;
+- 409 on a model that reports no cost: every vault credential, and a
+  gateway alias without a price. Price the aliases first, and give one
+  that is free on purpose `prices = { request = "0" }`: it counts as
+  costing nothing and is allowed. That an alias has no price shows only in
+  an answer, so one call can be made on it before the refusals begin. The
+  vault's credentials may stay offered, for callers no budget holds.
+
+[The assistant's guide](AI.md#21-budgets-aibudget) has the rules and the
+known limits.
+
+`StartAI` opens a new store for them, `{Dir}/ai/budget.db`, and the
+budgets are a condition of answering, also with no limit set. When the
+store cannot be opened or read, every message is refused with 503. To let
+the assistant answer without budgets then, an installation sets
+`ai.budgets_optional = true`. `cmd/admin` reads the key; a product with
+its own `startAI` passes it on:
+
+```go
+admin.AIOptions{ /* ... */ BudgetsOptional: c.V.GetBool(admin.AIBudgetsOptionalKey)}
+```
+
+A product that lists the admin's stores for its store metrics, or backs
+them up, adds the new one:
+
+```go
+if st := adminServer.AIBudgetStore(); st != nil {
+    stores = append(stores, storemetrics.StoreInfo{Name: "ai/budget.db", Store: st})
+}
+```
+
+An assistant outside the admin server has budgets when its host passes
+`instance.Options.Budgets`. There a store that fails lets the run go on,
+unless the host sets `BudgetsRequired`.
+
+**Attribution.** `ai.gateway_attribution = true` names the caller of each
+run to the gateway in the headers `X-Gateway-Account`, `X-Gateway-User`
+and `X-Gateway-Session`. It is off by default, because it sends this
+deployment's ids to another party. The gateway records them from this
+release on; an earlier one ignores them.
+
+New in the Go API and the records:
+
+- `ai.RunRecord` has `OnBehalfAccount` and `OnBehalfUser`
+  (`on_behalf_account`, `on_behalf_user`), set on a gateway call that
+  named its caller. `GET /api/v1/ai/usage/summary` groups by both.
+- Four stop reasons: `budget_exceeded`, `budget_uncosted`,
+  `budget_in_flight` and `budget_unavailable` (`ai.StopReasonBudget` and
+  those beside it). All four are on the record of a run refused before its
+  first turn. All but `budget_in_flight` can also end a run that has
+  started, in the `done` event and in `TurnResult.StopReason`. A client
+  that lists the stop reasons it knows adds them.
+- `ai.Service.Turn` can answer an `*ai.LimitError`, an
+  `*ai.InFlightError`, an `*ai.UncostedError` or
+  `ai.ErrLimiterUnavailable` before a run. A host that relays its errors
+  shows their text to the user.
+- `ai.RunLimiter`, `ai.RunMeter`, `ai.ServiceOptions.Limiter` and
+  `LimiterRequired`, and package `ai/budget`.
+- For providers, all optional: `ai.CostReporter`, `ai.GatewayCosted`,
+  `ai.AssistantTexter` and `ai.TurnError`.
+- `AdminServer.AIBudgets()` and `AIBudgetStore()`, and the routes under
+  `/api/v1/ai/budgets`. A product that keeps a generated copy of the
+  admin's OpenAPI document, or of the gateway's, whose descriptions name
+  the new headers, regenerates it.
+- In the kit, `AssistantChat` shows no "Stopped:" note for a stop reason
+  that begins with `budget_`, since the last text says it.
+
+A host with its own `ai.Provider` changes nothing, and none of the new
+interfaces is required. What each one adds:
+
+- `ai.CostReporter`, when the provider fills `Turn.Usage.CostMicros`.
+  Without it, a caller that a budget holds is refused on this provider.
+  Such a provider also sets the new `Turn.Usage.CostReported` when it read
+  a cost: without that, a call that cost zero counts as one without a
+  cost.
+- `ai.GatewayCosted`, when it reports `ViaGateway` and its gateway belongs
+  to another deployment. Without it the cost is cleared from the run's
+  record, as before.
+- `*ai.TurnError` around the error of a call that failed after its answer
+  had begun, with the usage read so far. Its cost is estimated when the
+  provider reports cost and that usage has none. Without it the call counts
+  as costing nothing.
+- `ai.AssistantTexter`, to build the sentence that ends a run in the
+  provider's own message format. Without it the loop turns the role of a
+  `UserMessage`.
+
+A host with its own `ai.RunLimiter` needs `Allow` alone. Before a further
+turn it is asked with the run's cost so far plus the cost of the last
+turn. One that is an `ai.RunMeter` too is charged call by call, and is
+asked with the cost of the last turn and of any charge that failed. An
+error that is no refusal lets the run go
+on, unless `LimiterRequired` is set.
+
+A host with its own `ai.UsageSink` now also receives runs that a budget
+refused, with a `budget_` stop reason and no turns, and should not count
+them as answered. `RunRecord.Metered` says that the limiter has charged
+the run's cost already: a sink that charges the same ledger from records
+skips such a record.
+
+One fix: with an `instance.ModelGateway` that offers the host's
+credentials too, whose `More` answers no alias, and a host with no model
+credential, asking for the default model panicked. It now answers
+`ai.ErrNoCredential`, as an assistant without a model credential does.
+Two more of the same kind: an instance whose gateway is all there is
+(`OfferCredentials` off), with no `Alias` and a `More` that answers
+nothing yet, panicked at its start and now starts with no model; and an
+`Alias` that `Offered` does not name takes its type from what `More`
+answers, so a chat alias as the default is called on
+`/v1/chat/completions` and no longer as a messages alias.
+
+```sh
+go get github.com/bboxsys/platform@v0.57.0
+npm install @bboxsys/ui@0.57.0
+```
 
 ## v0.56.0
 

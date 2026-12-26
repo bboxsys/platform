@@ -832,7 +832,11 @@ export interface AIEvent {
   call?: AIToolCall
   result?: AIToolResult
   usage?: AIUsage
-  // end_turn, max_tokens, refusal, max_turns, or a provider-specific reason.
+  // end_turn, max_tokens, refusal, max_turns, a budget_ reason
+  // (budget_exceeded: the caller's or the account's assistant budget is
+  // spent; budget_uncosted: a budget holds the caller and the model reports
+  // no cost; budget_unavailable: the budgets cannot be read), or a
+  // provider-specific reason.
   stop_reason?: string
   error?: string
 }
@@ -1027,9 +1031,13 @@ export interface AIInstanceSummary {
 // to 8, each named once (sent comma-separated). instance is
 // "{instance}@{host}"; day the UTC date YYYY-MM-DD; identity the run's
 // user_id (a gateway caller's identity); alias, operation and provider the
-// model gateway's; sender the public key that published the record.
+// model gateway's; sender the public key that published the record;
+// on_behalf_account and on_behalf_user the account and the caller another
+// deployment's assistant said a gateway call was made for (an admin from
+// platform v0.57.0 on; an earlier one answers 400 for them).
 export type AIUsageGroupBy =
   | 'instance' | 'model' | 'account' | 'day' | 'identity' | 'alias' | 'operation' | 'provider' | 'sender'
+  | 'on_behalf_account' | 'on_behalf_user'
 
 // One row of GET /api/v1/ai/usage/summary. key is the values joined with
 // "|" in the order asked (the value itself for one field); values maps each

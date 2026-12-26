@@ -84,7 +84,8 @@ func (adminServer *AdminServer) GetAIUsageRuns(w http.ResponseWriter, r *http.Re
 // Query params: since (RFC 3339, default 30 days ago), until (RFC 3339,
 // after since; default none), group (one field or
 // up to 8 comma-separated, each once, of instance, model, account, day,
-// identity, alias, operation, provider and sender; default instance)
+// identity, alias, operation, provider, sender, on_behalf_account and
+// on_behalf_user; default instance)
 func (adminServer *AdminServer) GetAIUsageSummary(w http.ResponseWriter, r *http.Request) {
 	us := adminServer.aiUsageStore
 	if us == nil {

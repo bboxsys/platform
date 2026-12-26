@@ -17,6 +17,71 @@ export type CatalogUpstream = GatewayUpstream & { source?: CatalogSource; settin
 // An alias with where it comes from, and every price key the gateway keeps.
 export type CatalogAlias = Omit<GatewayAlias, 'prices'> & { source?: CatalogSource; prices?: PricesInput }
 
+// What the usage summary may be grouped by: the kit's fields, and the
+// account and user another deployment's assistant says a gateway call was
+// made for (platform ai.RunRecord OnBehalfAccount, OnBehalfUser).
+export type UsageGroupField = AIUsageGroupBy | 'on_behalf_account' | 'on_behalf_user'
+
+// The assistant's budgets (platform ai/budget, admin/ai_budget.go). Amounts
+// are US dollars as decimal strings; empty or "0" is no limit for that UTC
+// day or month. Spend is in millionths of a US dollar.
+export interface AIBudget {
+  daily_usd?: string
+  monthly_usd?: string
+}
+
+export type AIBudgetScope = 'default_account' | 'default_user' | 'account' | 'user'
+
+// One stored limit. An account's or a user's with no amount is no limit at
+// all, whatever the default says.
+export interface AIBudgetLimit {
+  scope: AIBudgetScope
+  account_id?: string
+  user_id?: string
+  budget: AIBudget
+  set_by?: string
+  set_at?: string
+}
+
+// One account's (user_id absent) or one user's spend, with the budget that
+// holds it now and the scope of the limit it comes from, absent for none.
+export interface AIBudgetRow {
+  account_id: string
+  account_name?: string
+  user_id?: string
+  user_label?: string
+  day_micros: number
+  month_micros: number
+  budget: AIBudget
+  source?: AIBudgetScope
+}
+
+export interface AIBudgetSettings {
+  // How many runs one caller that a budget holds may have in flight at once.
+  max_in_flight: number
+  default_account?: AIBudgetLimit
+  default_user?: AIBudgetLimit
+  limits: AIBudgetLimit[] | null
+  rows: AIBudgetRow[] | null
+  day_ends: string
+  month_ends: string
+}
+
+export interface AIBudgetMine {
+  user: AIBudgetRow
+  account: AIBudgetRow
+  day_ends: string
+  month_ends: string
+}
+
+function accountBudgetPath(accountId: string): string {
+  return `/api/v1/ai/budgets/accounts/${encodeURIComponent(accountId)}`
+}
+
+function userBudgetPath(accountId: string, userId: string): string {
+  return `${accountBudgetPath(accountId)}/users/${encodeURIComponent(userId)}`
+}
+
 // The SPA is served by the admin server, so the API is always same-origin
 // (or VITE_ADMIN_URL in development). The service endpoint map is only
 // used to link out to other services.
@@ -349,12 +414,32 @@ export const aiApi = {
     // group is one field or up to eight, each once; foldUsageGroups turns
     // a read grouped by several into the rows of each.
     // until (after since) ends the period; absent is now.
-    summary: (since?: string, group?: AIUsageGroupBy | AIUsageGroupBy[], until?: string) =>
-      call<AIUsageGroup[]>('/api/v1/ai/usage/summary', { query: { since, until, group: group === undefined ? undefined : usageGroupParam(group) } }),
+    summary: (since?: string, group?: UsageGroupField | UsageGroupField[], until?: string) =>
+      call<AIUsageGroup[]>('/api/v1/ai/usage/summary', { query: { since, until, group: group === undefined ? undefined : usageGroupParam(group as AIUsageGroupBy | AIUsageGroupBy[]) } }),
     // Model gateway spend per client session, newest last call first, at
     // most 200.
     sessions: (since?: string, identity?: string, until?: string) =>
       call<AIUsageSession[]>('/api/v1/ai/usage/sessions', { query: { since, until, identity } }),
+  },
+  // What accounts and users may spend on the assistant (super admins; mine
+  // is any caller's own). Without budgets every call answers 503, which the
+  // Budgets page shows as an empty state. A put replaces the limit.
+  budgets: {
+    get: () => call<AIBudgetSettings>('/api/v1/ai/budgets'),
+    putDefault: (kind: 'account' | 'user', b: AIBudget) =>
+      call<AIBudgetLimit>(`/api/v1/ai/budgets/default/${kind}`, { method: 'PUT', json: b }),
+    deleteDefault: (kind: 'account' | 'user') =>
+      call<{ deleted: boolean }>(`/api/v1/ai/budgets/default/${kind}`, { method: 'DELETE' }),
+    putAccount: (accountId: string, b: AIBudget) =>
+      call<AIBudgetLimit>(accountBudgetPath(accountId), { method: 'PUT', json: b }),
+    deleteAccount: (accountId: string) =>
+      call<{ deleted: boolean }>(accountBudgetPath(accountId), { method: 'DELETE' }),
+    // userId is the user's public key.
+    putUser: (accountId: string, userId: string, b: AIBudget) =>
+      call<AIBudgetLimit>(userBudgetPath(accountId, userId), { method: 'PUT', json: b }),
+    deleteUser: (accountId: string, userId: string) =>
+      call<{ deleted: boolean }>(userBudgetPath(accountId, userId), { method: 'DELETE' }),
+    mine: () => call<AIBudgetMine>('/api/v1/ai/budgets/me'),
   },
   // The model gateway (platform ai/gateway), proxied by the admin server to
   // the model_gateway endpoint (super admins). Without that endpoint every

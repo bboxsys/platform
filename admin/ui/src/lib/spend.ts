@@ -1,4 +1,4 @@
-import { shortKey } from '@bboxsys/ui'
+import { shortKey, type Tone } from '@bboxsys/ui'
 
 // Cost is reported in millionths of a US dollar (usage.cost_micros), only
 // by providers that say what a call cost (the model gateway). Zero is shown
@@ -44,11 +44,55 @@ export function budgetSourceLabel(source?: string, managedBy?: string): string {
   }
 }
 
+// The rules of a budget amount, the gateway's and the assistant's alike
+// (ParseUSD in platform ai/gateway and ai/budget): a decimal of at most six
+// decimals, where empty and zero are no limit for the period.
+const AMOUNT = /^\d+(\.\d{1,6})?$/
+
+export function isAmount(text: string): boolean {
+  return AMOUNT.test(text)
+}
+
+// An amount in millionths of a US dollar, or null for no limit: empty,
+// zero, or text that is no amount.
+export function limitMicros(usd?: string): number | null {
+  const v = usd?.trim() ?? ''
+  if (!isAmount(v)) return null
+  const [whole, frac = ''] = v.split('.')
+  return Number(whole) * 1e6 + Number(frac.padEnd(6, '0')) || null
+}
+
+// A budget without the periods that are no limit, so "0" reads as none.
+export function activeBudget(b?: { daily_usd?: string; monthly_usd?: string }): { daily_usd?: string; monthly_usd?: string } {
+  const out: { daily_usd?: string; monthly_usd?: string } = {}
+  if (limitMicros(b?.daily_usd)) out.daily_usd = b?.daily_usd
+  if (limitMicros(b?.monthly_usd)) out.monthly_usd = b?.monthly_usd
+  return out
+}
+
+// The part of a limit spent, null without one.
+export function limitShare(micros: number, usd?: string): number | null {
+  const limit = limitMicros(usd)
+  return limit === null ? null : micros / limit
+}
+
 // A budget in one line: "$5.00 a day, $250 a month", or "no limit".
 export function budgetText(b?: { daily_usd?: string; monthly_usd?: string }): string {
-  const parts = [b?.daily_usd ? `${fmtUsd(b.daily_usd)} a day` : '', b?.monthly_usd ? `${fmtUsd(b.monthly_usd)} a month` : '']
+  const { daily_usd, monthly_usd } = activeBudget(b)
+  const parts = [daily_usd ? `${fmtUsd(daily_usd)} a day` : '', monthly_usd ? `${fmtUsd(monthly_usd)} a month` : '']
     .filter(Boolean)
   return parts.length ? parts.join(', ') : 'no limit'
+}
+
+// How spend stands against its budgets: shares are the parts spent of each
+// (null for a period without a budget), and the fullest one decides.
+export function budgetState(shares: (number | null)[]): { tone: Tone; label: string } {
+  const set = shares.filter((x): x is number => x !== null)
+  if (!set.length) return { tone: 'muted', label: 'No budget' }
+  const worst = Math.max(...set)
+  if (worst >= 1) return { tone: 'bad', label: 'Budget reached' }
+  if (worst >= 0.8) return { tone: 'warn', label: 'Near budget' }
+  return { tone: 'good', label: 'Within budget' }
 }
 
 // A budget amount typed in a form: empty, or a decimal amount of US

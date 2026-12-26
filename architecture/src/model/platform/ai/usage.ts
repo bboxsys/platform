@@ -63,8 +63,8 @@ export const usageModule: Module = {
       rows: [
         { id: 'instances', cells: { route: 'GET instances', answers: 'Each running assistant and gateway' }, summary: 'With its totals, its version and whether it is online: three missed heartbeats and it is not.', sources: ['admin/ai_usage_handlers.go', 'admin/ai_usage_store.go'] },
         { id: 'runs', cells: { route: 'GET runs', answers: 'The records, newest first' }, summary: 'Filtered by instance, host, account and model.', facts: [fact('A page', '100 by default, 500 at most')], sources: ['admin/ai_usage_handlers.go'] },
-        { id: 'summary', cells: { route: 'GET summary', answers: 'Totals by one to eight fields' }, summary: 'From 30 days ago unless since says otherwise.', facts: [fact('Group by', 'instance, model, account, day, identity, alias, operation, provider, sender', true)], sources: ['admin/ai_usage_handlers.go'] },
-        { id: 'sessions', cells: { route: 'GET sessions', answers: 'Gateway calls by the client\'s session' }, summary: 'For a coding tool that names its session in a header.', facts: [fact('At most', '200')], sources: ['admin/ai_usage_handlers.go', 'ai/gateway/passthrough.go'] },
+        { id: 'summary', cells: { route: 'GET summary', answers: 'Totals by one to eight fields' }, summary: 'From 30 days ago unless since says otherwise.', facts: [fact('Group by', 'instance, model, account, day, identity, alias, operation, provider, sender, on_behalf_account, on_behalf_user', true)], sources: ['admin/ai_usage_handlers.go'] },
+        { id: 'sessions', cells: { route: 'GET sessions', answers: 'Gateway calls by the client\'s session' }, summary: 'For a client that names its session in a header: a coding tool, or another deployment\'s assistant with attribution on.', facts: [fact('At most', '200')], sources: ['admin/ai_usage_handlers.go', 'ai/gateway/passthrough.go'] },
       ],
     },
     {
@@ -83,12 +83,13 @@ export const usageModule: Module = {
       type: 'reference',
       id: 'cost',
       title: 'Whose record carries the cost',
-      summary: 'An assistant\'s call through the gateway is seen twice, once by each. Only one of the two counts money.',
+      summary: 'An assistant\'s call through the gateway is seen twice, once by each. In one deployment only one of the two counts money.',
       columns: [{ key: 'record', label: 'Record' }, { key: 'provider', label: 'Provider field' }, { key: 'cost', label: 'Cost' }],
       rows: [
         { id: 'direct', cells: { record: 'A run on a model credential', provider: 'the credential\'s provider', cost: 'none known' }, summary: 'The tokens are there, and no price list is.', element: 'assistant', sources: ['ai/service.go', 'ai/usage_sink.go'] },
-        { id: 'routed', cells: { record: 'A run through the gateway', provider: 'gateway', cost: '0' }, summary: 'It names the alias and no credential. The gateway\'s own records hold the cost.', element: 'ai-model-choice', sources: ['ai/service.go'] },
-        { id: 'call', cells: { record: 'A gateway call', provider: 'the upstream\'s name', cost: 'reported, priced or estimated' }, summary: 'One for each model turn, under the calling identity.', element: 'gateway', sources: ['ai/gateway/handlers.go'] },
+        { id: 'routed', cells: { record: 'A run through the deployment\'s own gateway', provider: 'gateway', cost: '0' }, summary: 'It names the alias and no credential. The gateway\'s own records hold the cost. The budgets are charged all the same.', element: 'ai-model-choice', sources: ['ai/service.go'] },
+        { id: 'remote', cells: { record: 'A run through another deployment\'s gateway', provider: 'gateway', cost: 'as the gateway answered it' }, summary: 'That gateway\'s own records are in the other deployment, so nothing is counted twice here. The budgets are charged with the same cost, call by call.', element: 'ai-budgets', sources: ['ai/provider.go', 'ai/service.go'] },
+        { id: 'call', cells: { record: 'A gateway call', provider: 'the upstream\'s name', cost: 'reported, priced or estimated' }, summary: 'One for each model turn, under the calling identity.', facts: [fact('Made for', 'on_behalf_account and on_behalf_user, when the caller names them', true)], notes: ['Whom a call was made for is the key holder\'s claim. The gateway records it and checks nothing.'], element: 'gateway', sources: ['ai/gateway/handlers.go'] },
       ],
     },
   ],

@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/bboxsys/platform/ai"
+	"github.com/bboxsys/platform/ai/budget"
 	"github.com/bboxsys/platform/ai/instance"
 	"github.com/bboxsys/platform/ai/memory"
 	"github.com/bboxsys/platform/ai/usage"
@@ -34,17 +37,25 @@ const (
 	// AIDirName is the assistant's directory under AIOptions.Dir: its own
 	// store at {Dir}/ai/ai.db and its index at {Dir}/ai/index.
 	AIDirName = "ai"
+	// AIBudgetStoreName is the store of the assistants' budgets (their
+	// limits and the ledger of what was spent), under {Dir}/{AIDirName}.
+	AIBudgetStoreName = "budget.db"
+	// AIBudgetsOptionalKey is the configuration key a host reads
+	// AIOptions.BudgetsOptional from. Default false.
+	AIBudgetsOptionalKey = "ai.budgets_optional"
 )
 
 // aiDeniedRoutes are the routes never offered to the model, as path
 // segment prefixes ("*" matches any one segment, a template segment
-// included). They cover the assistant itself, credential minting (a GET
-// that creates a NATS user and returns its seed), sign-in and sign-out,
-// OAuth and OIDC redirects, an agent's configuration (its answer carries
-// the new agent's seed and private key), invitations (the list and the create answer
-// their tokens, and every route below holds one), the account JWT routes,
-// and the unauthenticated bootstrap. Every operation tagged
-// aiDeniedTag in the OpenAPI document is denied as well.
+// included). They cover the assistant itself with its budgets (a model
+// that could set one would raise its own caller's limit), credential
+// minting (a GET that creates a NATS user and returns its seed), sign-in
+// and sign-out, OAuth and OIDC redirects, an agent's configuration (its
+// answer carries the new agent's seed and private key), invitations (the
+// list and the create answer their tokens, and every route below holds
+// one), the account JWT routes, and the unauthenticated bootstrap. Every
+// operation tagged aiDeniedTag in the OpenAPI document is denied as
+// well.
 var aiDeniedRoutes = []string{
 	AIMountPrefix,
 	MCPPath,
@@ -121,6 +132,21 @@ type AIOptions struct {
 	// that identity every alias offered. Nil calls the model with the
 	// caller's vault credential, as before.
 	ModelGateway *instance.ModelGateway
+	// RemoteGateway, when set, is the model gateway of another deployment
+	// (instance.RemoteGateway, from AIRemoteGateway): its ModelGateway()
+	// stands for ModelGateway, which must then be nil. The bearer is the
+	// gateway key the RemoteGateway holds, never the admin's own identity
+	// token. StartAI owns it from then on: it is closed when StartAI
+	// fails and when the admin server closes.
+	RemoteGateway *instance.RemoteGateway
+	// BudgetsOptional lets the assistant answer without its budgets: when
+	// the budget store cannot be opened or read, the failure is logged
+	// and no limit is held. Off, the default, the budgets are a condition
+	// of answering: a store that cannot be opened leaves the assistant
+	// started and every run refused with 503 (ai.ErrLimiterUnavailable),
+	// and one that fails later refuses the run it fails for. A host reads
+	// it from AIBudgetsOptionalKey.
+	BudgetsOptional bool
 	// Tools adds tools of the host's own to every run, after the admin
 	// API's (a name already taken is skipped and logged): for example a
 	// product service's read operations, built with apitool from its
@@ -136,6 +162,13 @@ type AIOptions struct {
 	// beside the system prompt and tools (instance.Options.CacheConversation),
 	// with the default factories or the model gateway. Off by default.
 	CacheConversation bool
+
+	// budgets and budgetStore are what StartAI opened: one value that the
+	// assistant and the All assistant share, and the store it is kept in.
+	// Nil when the store could not be opened: BudgetsOptional then says
+	// whether the two answer.
+	budgets     *budget.Budgets
+	budgetStore *store.Store
 }
 
 // defaultBrandingName is the console's name when the host sets none.
@@ -172,7 +205,26 @@ func (adminServer *AdminServer) aiProduct(opts AIOptions) string {
 // Start so the router is not changed while it serves. The SPA fallback
 // (ServeUI) is the router's NotFoundHandler, never a route, so it cannot
 // shadow routes registered at any time.
+//
+// The callers' budgets (ai/budget) are kept in a store of their own,
+// {Dir}/ai/budget.db, opened here and closed with the assistant; its
+// routes are in ai_budget.go. When it cannot be opened the assistant
+// starts all the same, with its status, sessions and history readable, and
+// refuses every run with 503 until a start that opens the store; with
+// AIOptions.BudgetsOptional it answers and no limit is held. The budget
+// routes answer 503 either way.
+//
+// StartAI owns AIOptions.RemoteGateway from the call on, whatever it
+// answers: it is closed when StartAI fails, when the assistant already
+// runs (the first call's options stay), and else when the admin server
+// closes.
 func (adminServer *AdminServer) StartAI(opts AIOptions) error {
+	remoteTaken := false
+	defer func() {
+		if opts.RemoteGateway != nil && !remoteTaken {
+			opts.RemoteGateway.Close()
+		}
+	}()
 	if adminServer.Srv == nil || adminServer.Srv.Handler == nil {
 		return errors.New("ai: admin server has no handler")
 	}
@@ -182,9 +234,19 @@ func (adminServer *AdminServer) StartAI(opts AIOptions) error {
 	adminServer.aiMu.Lock()
 	defer adminServer.aiMu.Unlock()
 	if adminServer.ai != nil {
+		// The running assistant keeps its own gateway, also when the host
+		// passes that same one again.
+		remoteTaken = opts.RemoteGateway == adminServer.aiOpts.RemoteGateway
 		return nil
 	}
-	if opts.ModelGateway != nil {
+	if opts.RemoteGateway != nil {
+		if opts.ModelGateway != nil {
+			return errors.New("ai: AIOptions.RemoteGateway and AIOptions.ModelGateway are both set; set one")
+		}
+		// Its Token is the gateway key: the admin's own identity token means
+		// nothing to another deployment's gateway and is never sent there.
+		opts.ModelGateway = opts.RemoteGateway.ModelGateway()
+	} else if opts.ModelGateway != nil {
 		mg := *opts.ModelGateway
 		if mg.Token == nil {
 			mg.Token = adminServer.aiGatewayToken
@@ -196,6 +258,13 @@ func (adminServer *AdminServer) StartAI(opts AIOptions) error {
 	if err != nil {
 		return fmt.Errorf("ai: api tools: %w", err)
 	}
+	opts.budgets, opts.budgetStore = adminServer.openAIBudgets(opts.Dir, opts.BudgetsOptional)
+	started := false
+	defer func() {
+		if !started {
+			adminServer.closeAIBudgetStore(opts.budgetStore)
+		}
+	}()
 	var local usage.Local
 	if us := adminServer.aiUsageStore; us != nil {
 		local = us
@@ -226,9 +295,13 @@ func (adminServer *AdminServer) StartAI(opts AIOptions) error {
 		Local:        local,
 		Version:      opts.Version,
 		ModelGateway: opts.ModelGateway,
-		Tools:        opts.Tools,
-		Instructions: opts.Instructions,
-		Logger:       adminServer.Logger,
+		Budgets:      opts.budgets,
+		// With no budgets, because their store could not be opened, this
+		// refuses every run.
+		BudgetsRequired: !opts.BudgetsOptional,
+		Tools:           opts.Tools,
+		Instructions:    opts.Instructions,
+		Logger:          adminServer.Logger,
 	})
 	if err != nil {
 		return fmt.Errorf("ai: %w", err)
@@ -240,6 +313,7 @@ func (adminServer *AdminServer) StartAI(opts AIOptions) error {
 	}
 	adminServer.ai = inst
 	adminServer.aiOpts = opts
+	remoteTaken, started = true, true
 
 	adminAccountID := adminServer.AdminAccountID()
 	// A conversation is open to a viewer: BearerViewer. Each tool call
@@ -252,8 +326,22 @@ func (adminServer *AdminServer) StartAI(opts AIOptions) error {
 		return func(w http.ResponseWriter, r *http.Request) { adminServer.auth.RequireAdmin(adminAccountID, h)(w, r) }
 	}
 	inst.Mount(adminServer.Router, AIMountPrefix, bearer, requireAdmin)
+	// requireAdmin lets an administrator of any account through; the
+	// limits are a super administrator's alone.
+	adminServer.mountAIBudgets(bearer, func(h http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			adminServer.auth.RequireSuperAdmin(adminAccountID, h)(w, r)
+		}
+	})
 
-	adminServer.Logger.InfoE().Int("apiTools", len(inst.APITools())).Str("effort", opts.Effort).Bool("allowWrites", opts.AllowWrites).Bool("usageLocal", local != nil).Bool("modelGateway", opts.ModelGateway != nil).Msg("ai: assistant started")
+	adminServer.Logger.InfoE().Int("apiTools", len(inst.APITools())).Str("effort", opts.Effort).Bool("allowWrites", opts.AllowWrites).Bool("usageLocal", local != nil).Bool("modelGateway", opts.ModelGateway != nil).Bool("budgets", opts.budgets != nil).Bool("budgetsOptional", opts.BudgetsOptional).Msg("ai: assistant started")
+	if opts.RemoteGateway != nil {
+		host := ""
+		if u, err := url.Parse(opts.ModelGateway.URL); err == nil {
+			host = u.Host
+		}
+		adminServer.Logger.InfoE().Str("gateway", host).Msg("ai: the assistant uses a remote model gateway")
+	}
 	// A gateway mounted first, with services already registered, gets its
 	// All assistant now; one mounted later starts it on registration.
 	if g := adminServer.AssistantGateway(); g != nil {
@@ -306,15 +394,82 @@ func (adminServer *AdminServer) AIStore() *store.Store {
 	return nil
 }
 
+// AIBudgets returns the budgets the assistant and the All assistant share,
+// or nil when there are none: before StartAI, after Close, or when their
+// store could not be opened.
+func (adminServer *AdminServer) AIBudgets() *budget.Budgets {
+	adminServer.aiMu.Lock()
+	defer adminServer.aiMu.Unlock()
+	return adminServer.aiOpts.budgets
+}
+
+// AIBudgetStore returns the store of the budgets (for store metrics), or
+// nil when there is none (see AIBudgets).
+func (adminServer *AdminServer) AIBudgetStore() *store.Store {
+	adminServer.aiMu.Lock()
+	defer adminServer.aiMu.Unlock()
+	return adminServer.aiOpts.budgetStore
+}
+
+// openAIBudgets opens the budgets kept under dir. A failure is logged and
+// answers nil for both: the assistant then refuses every run, or, with
+// optional (AIOptions.BudgetsOptional), answers with no limit held.
+func (adminServer *AdminServer) openAIBudgets(dir string, optional bool) (*budget.Budgets, *store.Store) {
+	location := filepath.Join(dir, AIDirName, AIBudgetStoreName)
+	failed := func(err error) (*budget.Budgets, *store.Store) {
+		msg := "ai: the budget store cannot be opened; the assistant refuses every run until a restart opens it (" + AIBudgetsOptionalKey + " = true runs it without budgets)"
+		if optional {
+			msg = "ai: the budget store cannot be opened; the assistant runs without budgets and no spending limit is held (" + AIBudgetsOptionalKey + " is set)"
+		}
+		adminServer.Logger.ErrorE().Err(err).Str("location", location).Msg(msg)
+		return nil, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(location), 0o700); err != nil {
+		return failed(err)
+	}
+	st, err := store.NewStore(&store.Options{
+		Location:    location,
+		Application: "ai",
+		Component:   "ai_budget_store",
+		SyncWrites:  true, // what was spent survives the machine stopping
+	})
+	if err != nil {
+		return failed(err)
+	}
+	b, err := budget.New(budget.Options{Store: st, Logger: adminServer.Logger})
+	if err != nil {
+		adminServer.closeAIBudgetStore(st)
+		return failed(err)
+	}
+	return b, st
+}
+
+func (adminServer *AdminServer) closeAIBudgetStore(st *store.Store) {
+	if st == nil {
+		return
+	}
+	if err := st.Close(); err != nil {
+		adminServer.Logger.ErrorE().Err(err).Msg("error closing ai budget store")
+	}
+}
+
 func (adminServer *AdminServer) closeAI() {
 	adminServer.aiMu.Lock()
-	inst := adminServer.ai
+	inst, remote := adminServer.ai, adminServer.aiOpts.RemoteGateway
+	budgetStore := adminServer.aiOpts.budgetStore
+	adminServer.aiOpts.budgets, adminServer.aiOpts.budgetStore = nil, nil
 	adminServer.aiMu.Unlock()
+	if remote != nil {
+		remote.Close()
+	}
 	if inst != nil {
 		if err := inst.Close(); err != nil {
 			adminServer.Logger.ErrorE().Err(err).Msg("error closing ai instance")
 		}
 	}
+	// After the assistant, and after the All assistant, which
+	// closeAssistantGateway closed: both charge their runs to it.
+	adminServer.closeAIBudgetStore(budgetStore)
 	adminServer.closeAISession()
 }
 

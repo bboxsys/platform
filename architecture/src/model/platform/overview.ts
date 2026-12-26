@@ -162,6 +162,7 @@ export const overview: Module = {
         pkg('ai/anthropic', 'The client for the Anthropic API.', 'Models and providers', 'model-provider'),
         pkg('ai/openai', 'The client for OpenAI-compatible servers.', 'Models and providers'),
         pkg('ai/gateway', 'The model gateway: upstreams behind aliases, with grants, budgets and usage.', 'Model gateway; Grants, budgets and spend', 'gateway'),
+        pkg('ai/budget', 'What an account and a user may spend on the assistant\'s models: limits, spend and the check.', 'Assistant budgets', 'ai-budgets'),
         pkg('ai/apitool', 'Tools made from a service\'s OpenAPI document.', 'Tools and MCP'),
         pkg('ai/mcp', 'MCP: tools from a remote server, and a tool set served to MCP clients.', 'Tools and MCP'),
         pkg('ai/memory', 'What an assistant keeps about a user between conversations.', 'Memory'),
