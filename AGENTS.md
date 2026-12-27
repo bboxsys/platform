@@ -142,6 +142,10 @@ wiring a new service or changing any exported surface.
   answer 409 `managed by ...` for them. Routes that carry credentials or
   values are tagged `Auth` in `openapi.json`, and every `/api/v1` route is
   documented there (`TestOpenAPIDocumentsRoutes`).
+- A member of a fleet follows `docs/FLEET.md` (`fleet/`): it answers pages
+  of its log and nothing else, `limit_fields` is applied before an entry
+  leaves the process, and nothing in the package stops a product from
+  starting. Do not add a call that changes something.
 - Nodes follow `docs/NODES.md` (`admin/nodes.go`, `node/`). The host
   turns the hub on with `AdminServer.EnableNodes()` when its controller
   has a leaf port; the `nodes` account never gets JetStream. A node's user

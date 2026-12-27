@@ -241,6 +241,7 @@ func (s *Server) Stop()
 func (s *Server) ServeOpenAPI(spec []byte)     // GET /api/v1/openapi.json, unauthenticated
 func SPAHandler(fsys fs.FS) http.Handler
 func VersionHandler(b Build) http.Handler      // GET VersionPath (/api/v1/version), unauthenticated
+func HealthHandler(ready func() bool) http.Handler // GET HealthPath (/api/v1/health), unauthenticated
 ```
 
 A service whose routes are described by `apicontract` serves the
@@ -379,6 +380,14 @@ kit's `VersionLabel` shows the version and offers the reload, and its
 `recoverFromStaleBuild(router)` reloads a tab whose page files the upgrade
 replaced (UI kit guide, "Version and upgrades"). Nothing in a `Build` is a
 secret; put nothing in it that is.
+
+`HealthHandler(ready)` answers `GET /api/v1/health` (`HealthPath`) beside
+it: 200 `{"status":"ok"}` while `ready()` is true, 503
+`{"status":"unavailable"}` otherwise, without a sign-in and never cached.
+Mount it on the server its console is loaded from, with a `ready` that
+reads a flag (every service of the process is up): anyone may ask, and an
+outside probe asks once a minute. It names no service; a monitor learns
+which one is down from the member's status ([FLEET.md](FLEET.md)).
 
 Serving an OpenAPI spec: embed the JSON and call
 `srv.ServeOpenAPI(openapiSpec)`. Every service should expose one; the shared
@@ -1587,7 +1596,19 @@ rate-limited and fire-and-forget, on `sys.log.{service}.{publicKey}`, the
 key being what the publisher's `PublicKey()` method answers
 (`*messenger.Client`: the key of its seed). A publisher without the
 method, or with an empty key, publishes nothing, since the collectors
-refuse a subject without the key; its lines stay on the console. Third-party libs with their own logging get adapters
+refuse a subject without the key; its lines stay on the console.
+
+A logger keeps its last 200 lines (256 KiB) while it has nowhere to publish:
+before `AttachPublisher`, and while the publisher is disconnected. They are
+published once it can, each with the time it was written in the field
+`writtenAt`. So call `StartCollectors` before `AttachPublisher`: what a
+service logged while it started is then in the log store. Lines that could
+not be kept, and lines over the rate limit, are counted in a warn entry,
+`logger: lines not published`. `Fatal` waits up to a second for its line to
+leave the process. A crash of the Go runtime itself writes no line; a
+monitor sees it as a new start.
+
+Third-party libs with their own logging get adapters
 (see `letsencrypt.NewLegoLogger`).
 
 `logentry.LogEntry{ID(ulid), Timestamp, Service, Level, Message,
@@ -1614,6 +1635,9 @@ publisher claims:
 - control characters become U+FFFD;
 - an entry over `logentry.MaxEntryBytes` (16 KiB) is cut and marked
   truncated.
+
+`LogStore.LogEntriesAfter(LogPageQuery)` reads forward from a cursor, for a
+reader outside the process that must miss nothing (package `fleet`).
 
 What is dropped is counted, and one warn line, `collectors: dropped`, per
 account and kind each minute names the account, the sender, the kind, the

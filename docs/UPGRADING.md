@@ -1,7 +1,7 @@
 # Upgrading the platform
 
 This guide is for a product built on platform v0.22.x or later that moves
-to a newer release, up to v0.60.0. Read the section of every release after
+to a newer release, up to v0.61.0. Read the section of every release after
 the one the product is built on, the oldest first. One built on v0.22.x,
 with store v0.3.0 and `@bboxsys/ui` 0.22, reads
 [Before you start](#before-you-start) and [v0.39.0](#v0390) first, then
@@ -19,6 +19,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.61.0](#v0610)
 - [v0.60.0](#v0600)
 - [v0.59.0](#v0590)
 - [v0.58.0](#v0580)
@@ -38,6 +39,23 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.61.0
+
+Three things a product should take up; nothing breaks without them.
+
+- **Order of the log's start.** A logger now keeps what it wrote before its
+  publisher was attached and publishes it then. Call
+  `AdminServer.StartCollectors` before `Logger.AttachPublisher`, or those
+  lines are published before anyone listens.
+- **Health.** Mount `server.HealthHandler` at `server.HealthPath` beside
+  `VersionHandler`.
+- **Fleet.** Package `fleet` joins the installation to a monitor
+  ([FLEET.md](FLEET.md)). Without a `[fleet]` section it does nothing.
+
+A log store may gain a new warn entry, `logger: lines not published`, where
+lines over the rate limit used to vanish. `messenger.Client` gains `Flush`.
+The kit is unchanged from v0.59.0.
 
 ## v0.60.0
 

@@ -17,7 +17,7 @@ export const nodesModule: Module = {
       nodes: [
         ...nodes('user'),
         ...inZone('z-wk-hub', 'wk-hub-nodes', 'wk-hub-calls', 'controller', 'admin-store'),
-        ...inZone('z-wk-node', 'node', 'wk-node-controller', 'wk-node-publisher', 'wk-node-calls', 'wk-node-credentials'),
+        ...inZone('z-wk-node', 'node', 'wk-node-controller', 'wk-node-publisher', 'wk-node-calls', 'wk-fleet-member', 'wk-node-credentials'),
       ],
       relations: [
         rel('manage', 'user', 'wk-hub-nodes', 'pairs and removes', 'Super administrators alone.'),
@@ -27,6 +27,7 @@ export const nodesModule: Module = {
         rel('creds', 'wk-node-controller', 'wk-node-credentials', 'signs with', 'Read by the product and handed over as a LeafRemote.'),
         rel('runs', 'node', 'wk-node-publisher', 'runs', 'With a Collect function that says what the status holds.'),
         rel('answers', 'node', 'wk-node-calls', 'handles', 'With a function that decides what the hub may know or do.'),
+        rel('fleet', 'wk-fleet-member', 'wk-node-calls', 'answers log pages', 'The one call a member of a fleet answers. It changes nothing.'),
         rel('publish', 'wk-node-publisher', 'wk-node-controller', 'status', 'On the node\'s own server, in the account the link is bound to.', { facts: [fact('That account', 'the node\'s choice, never the system account')] }),
         rel('serve', 'wk-node-calls', 'wk-node-controller', 'replies and events', 'node.{name}.reply and node.{name}.event.'),
         rel('call', 'wk-hub-calls', 'controller', 'calls a node', 'node.{name}.call.{op}.'),

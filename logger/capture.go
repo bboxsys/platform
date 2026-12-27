@@ -1,6 +1,7 @@
 package logger
 
 import (
+	"bytes"
 	"encoding/json"
 	"sync"
 	"sync/atomic"
@@ -32,6 +33,33 @@ type captureWriter struct {
 	maxPerSec   atomic.Int64
 	mu          sync.Mutex
 	dropped     atomic.Int64
+
+	// pending holds the raw events written while there was nowhere to
+	// publish them: before AttachPublisher, and while the publisher was
+	// not connected. The oldest go first when it is full.
+	pendingMu    sync.Mutex
+	pending      [][]byte
+	pendingBytes int
+	pendingLost  int64
+}
+
+const (
+	// maxPendingEvents and maxPendingBytes bound what a logger keeps while
+	// it cannot publish. The events are published in one go, so their
+	// number stays under the burst the collector takes from one sender.
+	maxPendingEvents = 200
+	maxPendingBytes  = 256 << 10
+	// fatalFlushWait bounds how long a fatal event holds the exit so that
+	// it leaves the process; fatalCollectWait is then given to a collector
+	// in this same process to store it.
+	fatalFlushWait   = time.Second
+	fatalCollectWait = 250 * time.Millisecond
+)
+
+// flusher is a publisher that can wait until what it published has left,
+// as *messenger.Client can.
+type flusher interface {
+	Flush(timeout time.Duration) error
 }
 
 // publisherRef wraps a NATSPublisher so it can be stored in an atomic.Pointer.
@@ -71,25 +99,111 @@ func (cw *captureWriter) attach(pub NATSPublisher, service string, maxPerSec int
 		cw.publisher.Store(nil)
 		return
 	}
-	cw.publisher.Store(&publisherRef{pub: pub, subject: subject})
+	ref := &publisherRef{pub: pub, subject: subject}
+	cw.publisher.Store(ref)
+	if pub.IsConnected() {
+		cw.publishPending(ref)
+	}
+}
+
+// keep adds an event to pending, dropping the oldest ones it has no room
+// for.
+func (cw *captureWriter) keep(p []byte) {
+	if len(p) > maxPendingBytes {
+		return
+	}
+	cw.pendingMu.Lock()
+	defer cw.pendingMu.Unlock()
+	cw.pending = append(cw.pending, append([]byte(nil), p...))
+	cw.pendingBytes += len(p)
+	for len(cw.pending) > maxPendingEvents || cw.pendingBytes > maxPendingBytes {
+		cw.pendingBytes -= len(cw.pending[0])
+		cw.pending[0] = nil
+		cw.pending = cw.pending[1:]
+		cw.pendingLost++
+	}
+}
+
+// publishPending publishes the kept events in the order they were written.
+// The collector stamps an entry with its arrival, so each carries the time
+// it was written in the field "writtenAt".
+func (cw *captureWriter) publishPending(ref *publisherRef) {
+	cw.pendingMu.Lock()
+	events, lost := cw.pending, cw.pendingLost
+	cw.pending, cw.pendingBytes, cw.pendingLost = nil, 0, 0
+	cw.pendingMu.Unlock()
+	if len(events) == 0 {
+		return
+	}
+	go func() {
+		if lost > 0 {
+			cw.publishDropped(ref, lost, "kept no more while the publisher was away")
+		}
+		for _, p := range events {
+			if data := cw.entry(p, true); data != nil {
+				_ = ref.pub.PublishRaw(ref.subject, data)
+			}
+		}
+	}()
+}
+
+// publishDropped publishes one warn entry that says how many lines the
+// log store will not have. It goes to the publisher alone: written through
+// the logger it would be counted itself.
+func (cw *captureWriter) publishDropped(ref *publisherRef, n int64, why string) {
+	entry := logentry.NewLogEntryWithFields(cw.service, "warn", "logger: lines not published", cw.defaultComponent,
+		map[string]interface{}{"count": n, "reason": why})
+	if data, err := json.Marshal(entry); err == nil {
+		_ = ref.pub.PublishRaw(ref.subject, data)
+	}
 }
 
 // Write implements io.Writer. It parses one zerolog JSON event, builds a
 // logentry.LogEntry carrying the remaining keys as Fields, and publishes it
-// fire-and-forget. It always returns len(p), nil so logging is never broken.
+// fire-and-forget. An event that cannot be published yet is kept, up to a
+// bound, and published once it can be. A fatal event, after which zerolog
+// ends the process, is published before Write returns. It always returns
+// len(p), nil so logging is never broken.
 func (cw *captureWriter) Write(p []byte) (int, error) {
 	ref := cw.publisher.Load()
-	if ref == nil || ref.pub == nil || !ref.pub.IsConnected() {
+	if ref == nil || !ref.pub.IsConnected() {
+		cw.keep(p)
+		// An attach or a reconnect in between saw nothing to publish.
+		if ref = cw.publisher.Load(); ref != nil && ref.pub.IsConnected() {
+			cw.publishPending(ref)
+		}
 		return len(p), nil
 	}
-	if !cw.allowEntry() {
+	cw.publishPending(ref)
+	fatal := bytes.Contains(p, []byte(`"level":"fatal"`))
+	if !cw.allowEntry(ref) && !fatal {
 		return len(p), nil
 	}
+	data := cw.entry(p, false)
+	if data == nil {
+		return len(p), nil
+	}
+	if fatal {
+		_ = ref.pub.PublishRaw(ref.subject, data)
+		if f, ok := ref.pub.(flusher); ok && f.Flush(fatalFlushWait) == nil {
+			time.Sleep(fatalCollectWait)
+		}
+		return len(p), nil
+	}
+	// Fire-and-forget: don't block the caller.
+	go func() {
+		_ = ref.pub.PublishRaw(ref.subject, data)
+	}()
+	return len(p), nil
+}
 
+// entry is the JSON of the logentry.LogEntry for one zerolog event, nil
+// for one that does not parse. late adds the time the event was written.
+func (cw *captureWriter) entry(p []byte, late bool) []byte {
 	var raw map[string]interface{}
 	if err := json.Unmarshal(p, &raw); err != nil {
 		// Not valid JSON (shouldn't happen with zerolog) -- never break logging.
-		return len(p), nil
+		return nil
 	}
 
 	// Extract level and message.
@@ -105,34 +219,30 @@ func (cw *captureWriter) Write(p []byte) (int, error) {
 	if comp, ok := raw["component"].(string); ok && comp != "" {
 		component = comp
 	}
+	written := raw["time"]
 
 	// Remove the standard keys, leaving the remainder as structured fields.
 	for _, k := range standardKeys {
 		delete(raw, k)
+	}
+	if late && written != nil {
+		raw["writtenAt"] = written
 	}
 	var fields map[string]interface{}
 	if len(raw) > 0 {
 		fields = raw
 	}
 
-	entry := logentry.NewLogEntryWithFields(cw.service, level, message, component, fields)
-	data, err := json.Marshal(entry)
+	data, err := json.Marshal(logentry.NewLogEntryWithFields(cw.service, level, message, component, fields))
 	if err != nil {
-		return len(p), nil
+		return nil
 	}
-
-	subject := ref.subject
-	pub := ref.pub
-	// Fire-and-forget: don't block the caller.
-	go func() {
-		_ = pub.PublishRaw(subject, data)
-	}()
-
-	return len(p), nil
+	return data
 }
 
-// allowEntry returns true if this entry is within the per-second rate limit.
-func (cw *captureWriter) allowEntry() bool {
+// allowEntry returns true if this entry is within the per-second rate
+// limit. The first entry of a new window reports what the last one dropped.
+func (cw *captureWriter) allowEntry(ref *publisherRef) bool {
 	now := time.Now().UnixNano()
 	windowStart := cw.windowStart.Load()
 	elapsed := now - windowStart
@@ -141,7 +251,9 @@ func (cw *captureWriter) allowEntry() bool {
 	if elapsed >= int64(time.Second) {
 		cw.mu.Lock()
 		if time.Now().UnixNano()-cw.windowStart.Load() >= int64(time.Second) {
-			cw.dropped.Swap(0)
+			if n := cw.dropped.Swap(0); n > 0 {
+				go cw.publishDropped(ref, n, "over the rate limit")
+			}
 			cw.count.Store(0)
 			cw.windowStart.Store(time.Now().UnixNano())
 		}

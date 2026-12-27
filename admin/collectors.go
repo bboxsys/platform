@@ -18,6 +18,10 @@ import (
 	"github.com/nats-io/nkeys"
 )
 
+// collectFlushWait bounds the wait for the server to confirm an account's
+// subscriptions.
+const collectFlushWait = 2 * time.Second
+
 // collectorService is the per-account service user the collectors connect as.
 const collectorService = "log_collector"
 
@@ -163,6 +167,13 @@ func (col *Collectors) AddAccount(accountID, accountName string) {
 	if api := col.adminServer.NATSAPI(); api != nil {
 		if err := api.Serve(accountID, mc.Client.Conn); err != nil {
 			l.ErrorE().Str("accountID", accountID).Str("account", accountName).Err(err).Msg("collectors: nats api serve failed")
+		}
+	}
+	// The server has the subscriptions before AddAccount returns, so what a
+	// logger attached after StartCollectors kept until then is collected.
+	if mc.IsConnected() {
+		if err := mc.Flush(collectFlushWait); err != nil {
+			l.WarnE().Str("accountID", accountID).Str("account", accountName).Err(err).Msg("collectors: subscriptions not confirmed")
 		}
 	}
 	// The nodes account's connection also takes node statuses (nodes.go).

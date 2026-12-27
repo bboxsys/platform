@@ -287,6 +287,15 @@ func (mc *Client) PublishRaw(subject string, data []byte) error {
 	return mc.Client.Conn.Publish(subject, data)
 }
 
+// Flush waits until the server has what was published before it, at most
+// timeout.
+func (mc *Client) Flush(timeout time.Duration) error {
+	if mc.Client == nil || mc.Client.Conn == nil {
+		return nats.ErrConnectionClosed
+	}
+	return mc.Client.Conn.FlushTimeout(timeout)
+}
+
 // IsConnected returns true if the NATS connection is established and not closed.
 func (mc *Client) IsConnected() bool {
 	if mc.Client == nil || mc.Client.Conn == nil {

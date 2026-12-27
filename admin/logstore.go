@@ -604,6 +604,9 @@ type LogBucket struct {
 // LogSummaryFields are the fields GetLogSummary groups by.
 var LogSummaryFields = []string{"service", "host", "level", "component", "message", "account"}
 
+// errLogCursor is LogEntriesAfter's error for a cursor it did not answer.
+var errLogCursor = errors.New("log cursor: not an entry id")
+
 // errUnknownSummaryField is GetLogSummary's error for a field not in
 // LogSummaryFields; it does not repeat the field it was given.
 var errUnknownSummaryField = errors.New("unknown field: use one of " + strings.Join(LogSummaryFields, ", "))

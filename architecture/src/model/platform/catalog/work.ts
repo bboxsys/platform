@@ -362,6 +362,20 @@ export const WORK_ELEMENTS: Element[] = [
     module: 'platform/nodes',
   },
   {
+    id: 'wk-fleet-member', name: 'Fleet member', kind: 'service', icon: 'activity',
+    summary: 'fleet.Member: lets a monitor see the installation\'s status and read its log, page by page.',
+    status: 'optional',
+    needs: 'a [fleet] section and a pairing with a monitor',
+    facts: [
+      fact('Call', 'logs.page', true),
+      fact('Account', 'fleet-link'),
+      fact('Read by', 'a cursor the monitor keeps'),
+      fact('Limits', 'fleet.limit_fields, applied before an entry leaves'),
+    ],
+    sources: ['fleet/fleet.go', 'admin/logpage.go', 'docs/FLEET.md'],
+    module: 'platform/nodes',
+  },
+  {
     id: 'wk-node-credentials', name: 'Node credentials file', kind: 'store', icon: 'file-key',
     summary: 'What pairing answered: the node\'s user key and JWT, a client certificate and the leaf URLs.',
     facts: [fact('Mode', '0600'), fact('Written by', 'node.Save', true)],
