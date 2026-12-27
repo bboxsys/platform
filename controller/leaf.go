@@ -34,6 +34,11 @@ func ValidateLeafRemotes(cfg ControllerConfig) error {
 	return nil
 }
 
+// LeafRemoteOptions is r as nats-server takes it, for a process that runs a
+// server of its own for the link alone and no controller. The remote names
+// an account of that server.
+func LeafRemoteOptions(r LeafRemote) (*natsd.RemoteLeafOpts, error) { return remoteLeafOpts(r, "") }
+
 // remoteLeafOpts turns r into nats-server's remote. The connection is
 // signed from memory: the seed never reaches a file or an error.
 func remoteLeafOpts(r LeafRemote, systemAccount string) (*natsd.RemoteLeafOpts, error) {
