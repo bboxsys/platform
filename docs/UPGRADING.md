@@ -54,7 +54,8 @@ Three things a product should take up; nothing breaks without them.
   ([FLEET.md](FLEET.md)). Without a `[fleet]` section it does nothing.
 
 A log store may gain a new warn entry, `logger: lines not published`, where
-lines over the rate limit used to vanish. `messenger.Client` gains `Flush`.
+lines over the rate limit used to vanish. `messenger.Client` gains `Flush`
+and `supervisor.RoutineSupervisor` `IsReady`.
 The kit is unchanged from v0.59.0.
 
 ## v0.60.0

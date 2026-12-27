@@ -51,8 +51,8 @@ messages should move them into fields first.
    # fields = []
    ```
 
-3. The product's command spends the token with `fleet.Pair` (read it from
-   standard input, never from an argument) and the process is restarted.
+3. The product's `fleet pair` command (`fleet.NewCommand`) spends the token, read from
+   standard input, and the process is restarted.
 
 The credentials last a year. Pair again to renew them, and to move to
 another monitor.

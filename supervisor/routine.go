@@ -61,3 +61,9 @@ func (rs *RoutineSupervisor) WaitReady() {
 func (rs *RoutineSupervisor) WaitClose() {
 	rs.waitingClose.Wait()
 }
+
+// IsReady reports whether the routine has said it is ready and has not
+// ended since.
+func (rs *RoutineSupervisor) IsReady() bool {
+	return atomic.LoadInt32(&rs.ready) > 0 && atomic.LoadInt32(&rs.running) > 0
+}
