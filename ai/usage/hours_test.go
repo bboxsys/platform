@@ -288,7 +288,8 @@ func TestRecorderHourTotalsExpireWithTheirRecords(t *testing.T) {
 
 // TestRecorderWriteCommitsTheHostsKeys: a host's write is committed by
 // the writer, with the newest values puts gives at the commit, done hears
-// the outcome, and Flush waits for it. After Close it is written at once.
+// the outcome after it, and Flush waits for the write. After Close it is
+// written at once.
 func TestRecorderWriteCommitsTheHostsKeys(t *testing.T) {
 	s := newStore(t)
 	r, err := NewRecorder(RecorderOptions{Instance: "svc", Store: s, Local: &fakeLocal{}, HeartbeatInterval: time.Hour})
@@ -345,11 +346,14 @@ func TestRecorderWriteCommitsTheHostsKeys(t *testing.T) {
 	if got := read("host:gone"); got != "absent" {
 		t.Errorf("host:gone = %q, want it deleted", got)
 	}
-	mu.Lock()
-	if len(outcomes) != 1 || outcomes[0] != nil {
-		t.Errorf("done heard %v, want one nil", outcomes)
+	// Flush waits for the write, and done is called just after it.
+	heard := func() []error { mu.Lock(); defer mu.Unlock(); return append([]error(nil), outcomes...) }
+	for deadline := time.Now().Add(5 * time.Second); len(heard()) == 0 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
 	}
-	mu.Unlock()
+	if got := heard(); len(got) != 1 || got[0] != nil {
+		t.Errorf("done heard %v, want one nil", got)
+	}
 
 	r.beforeWrite = nil
 	r.Close()
