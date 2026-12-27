@@ -186,10 +186,17 @@ func (m *Member) Remotes(as *admin.AdminServer) ([]controller.LeafRemote, error)
 	if err != nil {
 		return nil, err
 	}
+	remotes := []controller.LeafRemote{node.Remote(m.link, session.Credentials().AccountID)}
+	// NewController ends the process for a remote it cannot use, and a
+	// damaged pairing must not do that.
+	if err := controller.ValidateLeafRemotes(controller.ControllerConfig{LeafRemotes: remotes}); err != nil {
+		session.Close()
+		return nil, fmt.Errorf("fleet: the pairing cannot be used, pair again: %w", err)
+	}
 	m.mu.Lock()
 	m.session = session
 	m.mu.Unlock()
-	return []controller.LeafRemote{node.Remote(m.link, session.Credentials().AccountID)}, nil
+	return remotes, nil
 }
 
 // Start answers the monitor's calls and publishes the status, until Close.

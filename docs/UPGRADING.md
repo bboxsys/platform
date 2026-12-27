@@ -1,7 +1,7 @@
 # Upgrading the platform
 
 This guide is for a product built on platform v0.22.x or later that moves
-to a newer release, up to v0.61.0. Read the section of every release after
+to a newer release, up to v0.61.1. Read the section of every release after
 the one the product is built on, the oldest first. One built on v0.22.x,
 with store v0.3.0 and `@bboxsys/ui` 0.22, reads
 [Before you start](#before-you-start) and [v0.39.0](#v0390) first, then
@@ -19,6 +19,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.61.1](#v0611)
 - [v0.61.0](#v0610)
 - [v0.60.0](#v0600)
 - [v0.59.0](#v0590)
@@ -39,6 +40,11 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.61.1
+
+Nothing to change. `fleet.Member.Remotes` answers an error for a pairing the
+controller cannot use, where v0.61.0 let it end the process at the start.
 
 ## v0.61.0
 
