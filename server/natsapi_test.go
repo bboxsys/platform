@@ -251,6 +251,10 @@ func TestFollowAccounts(t *testing.T) {
 		opened = append(opened, id)
 		return nc, nc.Close, nil
 	}
+	// Connected before, so that the announcement below follows at once: it
+	// is heard only if FollowAccounts returns with its subscription in place.
+	notifier := connect(t, srv)
+	msg, _ := json.Marshal(admin.TenantCreatedNotification{AccountID: "tenant-b", AccountName: "b"})
 	ac, err := s.FollowAccounts(provider, []AccountRef{
 		{ID: accountID, Name: "primary"}, // skipped: served by StartNATSAPI
 		{ID: "tenant-a", Name: "a"},
@@ -259,6 +263,13 @@ func TestFollowAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ac.Close()
+	// A new tenant announced on the primary connection is followed.
+	if err := notifier.Publish(admin.SubjectTenantCreated, msg); err != nil {
+		t.Fatal(err)
+	}
+	if err := notifier.Flush(); err != nil {
+		t.Fatal(err)
+	}
 	if !has(ac.Accounts(), "tenant-a") || has(ac.Accounts(), accountID) {
 		t.Fatalf("accounts %v", ac.Accounts())
 	}
@@ -266,12 +277,6 @@ func TestFollowAccounts(t *testing.T) {
 		t.Fatalf("served %v", s.NATSAPI.Accounts())
 	}
 
-	// A new tenant announced on the primary connection is followed.
-	notifier := connect(t, srv)
-	msg, _ := json.Marshal(admin.TenantCreatedNotification{AccountID: "tenant-b", AccountName: "b"})
-	if err := notifier.Publish(admin.SubjectTenantCreated, msg); err != nil {
-		t.Fatal(err)
-	}
 	waitFor(t, "tenant-b to be served", func() bool { return has(s.NATSAPI.Accounts(), "tenant-b") })
 	// Announcing it again does not open a second connection.
 	notifier.Publish(admin.SubjectTenantCreated, msg)

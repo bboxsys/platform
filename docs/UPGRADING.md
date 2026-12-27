@@ -45,6 +45,8 @@ Contents:
 
 Nothing to change. `fleet.Member.Remotes` answers an error for a pairing the
 controller cannot use, where v0.61.0 let it end the process at the start.
+`server.FollowAccounts` returns once the NATS server has its subscriptions: an
+account created in that moment used to be missed until the next start.
 
 ## v0.61.0
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	client "github.com/bboxsys/platform/admin/client"
 	"github.com/bboxsys/platform/messenger"
@@ -54,6 +55,10 @@ type AccountConnections struct {
 	closed bool
 }
 
+// followFlushWait bounds the wait for the server to confirm the
+// subscriptions of FollowAccounts.
+const followFlushWait = 2 * time.Second
+
 // FollowAccounts serves the NATS API inside each of accounts (except the
 // server's own messenger account, which StartNATSAPI serves) and keeps
 // following tenant lifecycle notifications on the primary messenger
@@ -98,6 +103,14 @@ func (server *Server) FollowAccounts(provider AccountCredentialsProvider, accoun
 		return nil, fmt.Errorf("follow accounts: subscribe deleted: %w", err)
 	}
 	ac.subs = append(ac.subs, deleted)
+	// The server has both subscriptions before this returns: an account
+	// announced while they were on their way would never be served. A
+	// connection that is down gets them when it is back.
+	if server.MessengerClient.IsConnected() {
+		if err := server.MessengerClient.Flush(followFlushWait); err != nil {
+			server.Logger.WarnE().Err(err).Msg("follow accounts: subscriptions not confirmed")
+		}
+	}
 	return ac, nil
 }
 
