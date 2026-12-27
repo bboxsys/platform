@@ -1,7 +1,7 @@
 # Upgrading the platform
 
 This guide is for a product built on platform v0.22.x or later that moves
-to a newer release, up to v0.58.0. Read the section of every release after
+to a newer release, up to v0.59.0. Read the section of every release after
 the one the product is built on, the oldest first. One built on v0.22.x,
 with store v0.3.0 and `@bboxsys/ui` 0.22, reads
 [Before you start](#before-you-start) and [v0.39.0](#v0390) first, then
@@ -19,6 +19,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.59.0](#v0590)
 - [v0.58.0](#v0580)
 - [v0.57.0](#v0570)
 - [v0.56.0](#v0560)
@@ -36,6 +37,16 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.59.0
+
+Nothing to change. The kit's `AssistantDrawer` gains `beside`: the drawer
+stands beside the page instead of over it, with no dimmed layer, and the
+page keeps its clicks, keys and scrolling. `ASSISTANT_DRAWER_WIDTH` is the
+room it takes on a wide screen, for a host that pads its page while the
+drawer is open. `SheetContent` gains `overlay` (default true) for the same
+purpose. No Go change: a product may take the kit at 0.59 with the module
+at v0.57.0 or v0.58.0.
 
 ## v0.58.0
 
