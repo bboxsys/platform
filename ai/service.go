@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -110,6 +111,13 @@ type ServiceOptions struct {
 	// scope, such as the memory tools, so the assistant keeps memory
 	// without being allowed to change the tenant's records.
 	AllowTools []string
+	// AllowWriteTools names write tools the model may run even when
+	// AllowWrites is off, for a caller that may write: never for one that
+	// reads only (Caller.ReadOnly), which is not offered them. A host lists
+	// the few writes its assistant is meant to make, such as saving a draft,
+	// without opening every write. The tools keep saying that they write,
+	// so a Turn with its own Approve is still asked about them.
+	AllowWriteTools []string
 	// Usage receives one RunRecord after every run SendMessage or Turn
 	// starts, however it ends (done, error, cancellation, a setup failure after the
 	// model credential resolved, a panic). Requests rejected before a run
@@ -737,7 +745,7 @@ func (s *Service) SendMessage(w http.ResponseWriter, r *http.Request) {
 	defer closeTools(setup.tools)
 
 	agent, err := s.newAgent(provider, setup, limit, func(_ context.Context, _ ToolCall, t Tool) bool {
-		return caller.MayRun(t, s.opts.AllowWrites, s.allowed(t.Name()))
+		return s.mayRun(caller, t)
 	})
 	if err != nil {
 		s.logErr(err, "ai: new agent")
@@ -878,7 +886,7 @@ func (s *Service) offered(caller Caller, tools []Tool) []Tool {
 	}
 	out := make([]Tool, 0, len(tools))
 	for _, t := range tools {
-		if caller.MayRun(t, s.opts.AllowWrites, s.allowed(t.Name())) {
+		if s.mayRun(caller, t) {
 			out = append(out, t)
 		}
 	}
@@ -1716,6 +1724,14 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// mayRun is the service's own write policy for one tool: Caller.MayRun with
+// the tools named in AllowTools, and with writes allowed for the tools named
+// in AllowWriteTools.
+func (s *Service) mayRun(caller Caller, t Tool) bool {
+	writes := s.opts.AllowWrites || slices.Contains(s.opts.AllowWriteTools, t.Name())
+	return caller.MayRun(t, writes, s.allowed(t.Name()))
 }
 
 // allowed reports whether name is in AllowTools.

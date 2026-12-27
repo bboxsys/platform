@@ -191,6 +191,11 @@ type Options struct {
 	// client applies its own approval: without it only read-only tools and
 	// the memory tools are served there.
 	AllowWrites bool
+	// AllowWriteTools names write tools the model may run in a conversation
+	// though AllowWrites is off, for a caller that may write; see
+	// ai.ServiceOptions.AllowWriteTools. They are not served on MCPPath,
+	// whose client is another program and not this assistant.
+	AllowWriteTools []string
 
 	// OpenAPI is the host's OpenAPI document; with Handler it yields one
 	// tool per operation plus a generic {ToolPrefix}api_request tool, each
@@ -452,8 +457,11 @@ func New(o Options) (*Instance, error) {
 		Product:      o.Product,
 		AllowWrites:  o.AllowWrites,
 		AllowTools:   memoryTools,
-		Usage:        sink,
-		Limiter:      limiter,
+
+		AllowWriteTools: o.AllowWriteTools,
+
+		Usage:   sink,
+		Limiter: limiter,
 		// With no budgets it is what turns noBudgets into a refusal.
 		LimiterRequired: o.BudgetsRequired,
 		// Each run gets its own API tool failure guard, a Turn as well as

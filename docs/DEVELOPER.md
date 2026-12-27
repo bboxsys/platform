@@ -2369,7 +2369,7 @@ ai.RepairDanglingToolCalls(session, provider) bool  // answer an interrupted run
 ai.WithStatus(err, status) error; ai.ErrorStatus(err) int  // a provider error's HTTP status; a Service logs a run the API
     // ended as one warning "ai: run failed" (session, provider, model, credential, status), never the error's text
 ai.NewService(ai.ServiceOptions{Credentials, Providers, Sessions, Tools, System, Preamble, Memory,
-    MaxTurns, SetupTimeout, AllowWrites, AllowTools, Usage, Limiter, LimiterRequired, Logger}) (*Service, error)
+    MaxTurns, SetupTimeout, AllowWrites, AllowTools, AllowWriteTools, Usage, Limiter, LimiterRequired, Logger}) (*Service, error)
 ai.StaticCredentials{ModelCredential, EmbeddingCredential *Credential; MCPServerCredentials []Credential}
     // a CredentialResolver without the vault: host agents, products with a key in their own config
     // SetupTimeout default ai.DefaultSetupTimeout (20s, 504 when it fires); provider cache ai.MaxCachedProviders (256)
@@ -2423,7 +2423,7 @@ memory.RememberTool(r) ai.Tool; memory.RecallTool(r) ai.Tool                    
 
 // ai/instance: how every host runs an assistant
 instance.New(instance.Options{Name, Service, Dir, Credentials, ModelGateway, Budgets, BudgetsRequired, Providers, Effort, CacheConversation, System, MaxTurns,
-    SetupTimeout, AllowWrites, OpenAPI, Handler, ToolPrefix, ToolFilter,
+    SetupTimeout, AllowWrites, AllowWriteTools, OpenAPI, Handler, ToolPrefix, ToolFilter,
     Publisher, Local, UsageRetention, HeartbeatInterval, Version, Logger}) (*Instance, error)
     // own store {Dir}/ai.db and index {Dir}/index; usage recorder started
 instance.ModelGateway{URL, Alias, Offered []instance.GatewayAlias{Name, Type}, Aliases, More, OfferCredentials, Token, HTTPClient, Remote, Accounts, Attribution}
@@ -2523,7 +2523,7 @@ every account into `ai_usage.db`; super admins read it on AI > Usage.
 See `docs/AI.md` section 11.
 
 **Admin hosting.** `adminServer.StartAI(admin.AIOptions{Dir, Providers,
-Effort, CacheConversation, System, MaxTurns, AllowWrites, Version})` builds the instance
+Effort, CacheConversation, System, MaxTurns, AllowWrites, AllowWriteTools, Version})` builds the instance
 `admin_service` in `{Dir}/ai` over the vault resolver, with `admin_*` tools
 from the embedded OpenAPI document over `Srv.Handler`, and mounts it under
 `/api/v1/ai` and `/mcp`. Its usage goes into the AI usage store in-process
@@ -2793,6 +2793,11 @@ works with writes off. API tools dispatch through the service's own
 handler with the caller's bearer: there is never a tool-only path to a
 store. Remote MCP tools are writes unless their credential sets
 `mcp_trust_read_only = "true"`.
+`AllowWriteTools` (also in `instance.Options` and `AIOptions`) names writes
+the assistant may make in a conversation though `AllowWrites` is off, such
+as saving a draft: for a user who may write, never for a viewer, and not on
+`/mcp`. The tools keep saying that they write; do not mark a write tool
+read-only to get it past the policy.
 
 ---
 

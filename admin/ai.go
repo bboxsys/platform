@@ -117,6 +117,12 @@ type AIOptions struct {
 	// It also governs /mcp: without it the endpoint serves only read-only
 	// tools and the memory tools.
 	AllowWrites bool
+	// AllowWriteTools names write tools, usually of Tools, that the admin
+	// assistant may run in a conversation though AllowWrites is off, for a
+	// user who may write. A viewer is not offered them, and they are not on
+	// /mcp nor given to the All assistant. For the few writes a host's
+	// assistant is meant to make.
+	AllowWriteTools []string
 	// Version is reported in usage heartbeats; empty means the platform
 	// module's build version.
 	Version string
@@ -157,8 +163,8 @@ type AIOptions struct {
 	// product service's read operations, built with apitool from its
 	// OpenAPI document and dispatched with the caller's bearer, so the
 	// service applies the caller's own grants. Read-only tools run
-	// without approval; others follow AllowWrites. They are offered on
-	// /mcp too. Optional.
+	// without approval; others follow AllowWrites and AllowWriteTools. They
+	// are offered on /mcp too, the writes only with AllowWrites. Optional.
 	Tools func(ctx context.Context, c ai.Caller) ([]ai.Tool, error)
 	// Instructions are appended to the system prompt: the host's standing
 	// guidance, for example what its tools cover. Optional.
@@ -291,6 +297,7 @@ func (adminServer *AdminServer) StartAI(opts AIOptions) error {
 		Charts:            opts.Charts,
 		MaxTurns:          opts.MaxTurns,
 		AllowWrites:       opts.AllowWrites,
+		AllowWriteTools:   opts.AllowWriteTools,
 		OpenAPI:           openapiSpec,
 		Handler:           adminServer.Srv.Handler,
 		ToolPrefix:        AIToolPrefix,

@@ -1,7 +1,7 @@
 # Upgrading the platform
 
 This guide is for a product built on platform v0.22.x or later that moves
-to a newer release, up to v0.59.0. Read the section of every release after
+to a newer release, up to v0.60.0. Read the section of every release after
 the one the product is built on, the oldest first. One built on v0.22.x,
 with store v0.3.0 and `@bboxsys/ui` 0.22, reads
 [Before you start](#before-you-start) and [v0.39.0](#v0390) first, then
@@ -19,6 +19,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.60.0](#v0600)
 - [v0.59.0](#v0590)
 - [v0.58.0](#v0580)
 - [v0.57.0](#v0570)
@@ -37,6 +38,14 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.60.0
+
+Nothing to change. `admin.AIOptions`, `instance.Options` and
+`ai.ServiceOptions` gain `AllowWriteTools`: the names of write tools the
+assistant may run in a conversation though `AllowWrites` is off, for a user
+who may write. A viewer is not offered them, and they are not served on
+`/mcp` nor given to the All assistant. The kit is unchanged from v0.59.0.
 
 ## v0.59.0
 

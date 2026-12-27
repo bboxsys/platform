@@ -218,3 +218,54 @@ func TestTurnThroughTheAdminAssistant(t *testing.T) {
 	adminServer.Srv.Handler.ServeHTTP(rr, tokenRequest(t, tenant, tenantAdmin, http.MethodGet, "/api/v1/ai/sessions/"+res.SessionID, "", nil))
 	assert.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 }
+
+// A write a host names in AIOptions.AllowWriteTools runs in the admin
+// assistant though AllowWrites is off; one it does not name is refused, and
+// a caller that reads only runs neither.
+func TestTheAdminAssistantRunsTheWritesTheHostNames(t *testing.T) {
+	adminServer := newTestAdminServer(t, t.TempDir()+"/admin.db")
+	t.Cleanup(adminServer.Close)
+	tenant := makeAccount(t, adminServer, "tenant")
+	adminServer.AddHandlers()
+	tenantAdmin := makeTokenTestUser(t, adminServer, tenant, "admin@tenant.local", []string{user.RoleAdministrator})
+	var ran []string
+	write := func(name string) ai.Tool {
+		return ai.NewTool(name, name, nil, false, func(context.Context, json.RawMessage) (ai.Result, error) {
+			ran = append(ran, name)
+			return ai.Result{Content: "saved"}, nil
+		})
+	}
+	provider := &aiFakeProvider{}
+	require.NoError(t, adminServer.StartAI(AIOptions{
+		Dir:       t.TempDir(),
+		Providers: map[string]ai.ProviderFactory{ai.ProviderAnthropic: func(ai.Credential) (ai.Provider, error) { return provider, nil }},
+		Tools: func(context.Context, ai.Caller) ([]ai.Tool, error) {
+			return []ai.Tool{write("save_draft"), write("delete_all")}, nil
+		},
+		AllowWriteTools: []string{"save_draft"},
+	}))
+	rr := httptest.NewRecorder()
+	adminServer.Srv.Handler.ServeHTTP(rr, tokenRequest(t, tenant, tenantAdmin, http.MethodPost, "/api/v1/accounts/me/apitokens",
+		`{"name":"claude","type":"bearer","token":"sk-test-key","metadata":{"resource_type":"ai_model","tags":{"ai_provider":"anthropic","ai_model":"claude-test"}}}`, nil))
+	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
+
+	for _, tc := range []struct {
+		name     string
+		readOnly bool
+		want     []string
+	}{
+		{"a user", false, []string{"save_draft"}},
+		{"a viewer", true, nil},
+	} {
+		ran = nil
+		provider.script(
+			aiFakeStep{calls: []ai.ToolCall{aiCall("w1", "save_draft", `{}`)}},
+			aiFakeStep{calls: []ai.ToolCall{aiCall("w2", "delete_all", `{}`)}},
+			aiFakeStep{text: "done"},
+		)
+		caller := ai.Caller{AccountID: tenant, UserID: tenantAdmin.user.PublicKey, ReadOnly: tc.readOnly}
+		_, err := adminServer.AI().Turn(context.Background(), caller, ai.TurnRequest{Prompt: "go"})
+		require.NoError(t, err, tc.name)
+		assert.Equal(t, tc.want, ran, tc.name)
+	}
+}

@@ -36,7 +36,8 @@ type TurnRequest struct {
 	// adds.
 	Tools func([]Tool) []Tool
 	// Approve decides each call of a tool that is not read-only and not in
-	// ServiceOptions.AllowTools; AllowWrites is not consulted. Read-only
+	// ServiceOptions.AllowTools; AllowWrites and AllowWriteTools are not
+	// consulted. Read-only
 	// and allowed tools never reach it. It may block (a button press)
 	// until ctx ends, and is given the run's context, which ends with
 	// Turn's; a call approved after that context ended is refused all the
@@ -196,7 +197,7 @@ func (s *Service) Turn(ctx context.Context, caller Caller, in TurnRequest) (Turn
 	defer closeTools(setup.tools)
 
 	approve := func(_ context.Context, _ ToolCall, t Tool) bool {
-		return caller.MayRun(t, s.opts.AllowWrites, s.allowed(t.Name()))
+		return s.mayRun(caller, t)
 	}
 	if in.Approve != nil {
 		approve = func(ctx context.Context, call ToolCall, t Tool) bool {

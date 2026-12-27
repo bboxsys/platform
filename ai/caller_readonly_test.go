@@ -202,3 +202,68 @@ func sortedWords(s string) string {
 	sort.Strings(words)
 	return strings.Join(words, " ")
 }
+
+// A write named in AllowWriteTools runs with AllowWrites off for a caller
+// that may write, and for no one else; a write that is not named stays
+// refused. A tool in AllowTools runs for everyone, as before.
+func TestAllowWriteToolsOpensTheNamedWritesToThoseWhoMayWrite(t *testing.T) {
+	svc := &Service{opts: ServiceOptions{AllowTools: []string{"memory"}, AllowWriteTools: []string{"draft"}}}
+	user, viewer := Caller{}, Caller{ReadOnly: true}
+	for _, tc := range []struct {
+		tool         policyTool
+		user, viewer bool
+	}{
+		{policyTool{"read", true}, true, true},
+		{policyTool{"memory", false}, true, true},
+		{policyTool{"draft", false}, true, false},
+		{policyTool{"delete", false}, false, false},
+	} {
+		if got := svc.mayRun(user, tc.tool); got != tc.user {
+			t.Errorf("%s for a user = %v, want %v", tc.tool.Name(), got, tc.user)
+		}
+		if got := svc.mayRun(viewer, tc.tool); got != tc.viewer {
+			t.Errorf("%s for a viewer = %v, want %v", tc.tool.Name(), got, tc.viewer)
+		}
+	}
+	names := func(tools []Tool) string {
+		var out []string
+		for _, tool := range tools {
+			out = append(out, tool.Name())
+		}
+		return strings.Join(out, " ")
+	}
+	all := []Tool{policyTool{"read", true}, policyTool{"memory", false}, policyTool{"draft", false}, policyTool{"delete", false}}
+	if got := names(svc.offered(viewer, all)); got != "read memory" {
+		t.Errorf("a viewer is offered %q", got)
+	}
+}
+
+func TestServiceAllowWriteTools(t *testing.T) {
+	h := newServiceHarness(t)
+	for _, tc := range []struct {
+		name   string
+		allow  []string
+		denied bool
+	}{
+		{"named", []string{"write"}, false},
+		{"another named", []string{"other"}, true},
+	} {
+		h.svc.opts.AllowWriteTools = tc.allow
+		session := h.newSession()
+		h.provider.steps = []scriptStep{{turn: toolUseTurn(call("c1", "write", `{}`))}, {turn: endTurn("ok")}}
+		rr := h.do("alice", http.MethodPost, "/api/v1/ai/sessions/"+session.ID+"/messages", `{"content":"write"}`)
+		events, _ := parseSSE(t, rr.Body.String())
+		results := 0
+		for _, e := range events {
+			if e.Type == EventToolResult {
+				results++
+				if e.Result.Denied != tc.denied {
+					t.Errorf("%s: denied = %v, want %v", tc.name, e.Result.Denied, tc.denied)
+				}
+			}
+		}
+		if results != 1 {
+			t.Errorf("%s: %d tool results, want 1", tc.name, results)
+		}
+	}
+}

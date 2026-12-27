@@ -427,7 +427,9 @@ func TestDocumentsRoutes(t *testing.T) {
 
 func TestMCPWriteFilter(t *testing.T) {
 	for _, allow := range []bool{false, true} {
-		h := newHarness(t, func(o *Options) { o.AllowWrites = allow })
+		// A write the assistant may make in a conversation is still not
+		// served here without AllowWrites: the client is another program.
+		h := newHarness(t, func(o *Options) { o.AllowWrites, o.AllowWriteTools = allow, []string{"t_create_thing"} })
 		srv := httptest.NewServer(h.router)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		client, err := mcp.Connect(ctx, "srv", srv.URL+MCPPath, "tok-alice")
