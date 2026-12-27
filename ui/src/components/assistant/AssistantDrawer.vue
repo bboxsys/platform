@@ -32,7 +32,14 @@ withDefaults(defineProps<{
   context?: () => string
   // The host's components for fenced blocks of a reply, by language tag.
   blocks?: AssistantBlocks
-}>(), { title: 'Assistant', description: '' })
+  // Stand beside the page instead of over it: no dimmed layer, the page
+  // behind stays clear and takes clicks, keys and scrolling, and a click on
+  // it does not close the drawer. For a page the conversation is about,
+  // such as a map the user moves while asking. The host makes room for the
+  // drawer if it wants the page not to run under it (the drawer is at most
+  // ASSISTANT_DRAWER_WIDTH wide, and full width on a narrow screen).
+  beside?: boolean
+}>(), { title: 'Assistant', description: '', beside: false })
 
 const emit = defineEmits<{
   error: [message: string]
@@ -46,6 +53,12 @@ const open = defineModel<boolean>('open', { default: false })
 // The id of the assistant in use.
 const service = defineModel<string>('service', { default: 'admin' })
 
+// Beside a page, a click or a focus move outside is the user working on
+// the page, not a wish to close the drawer.
+function keepOpen(event: Event) {
+  event.preventDefault()
+}
+
 const busy = ref(false)
 // While a request is in flight the picker is locked: the chat is keyed by
 // the service, so a switch would unmount it under its own reply.
@@ -58,8 +71,15 @@ const pickerDisabled = computed(() => busy.value)
 </script>
 
 <template>
-  <Sheet :open="open" @update:open="v => (open = v)">
-    <SheetContent side="right" class="flex w-full flex-col gap-0 p-0 data-[side=right]:sm:max-w-xl" data-slot="assistant-drawer">
+  <Sheet :open="open" :modal="!beside" @update:open="v => (open = v)">
+    <SheetContent
+      side="right"
+      class="flex w-full flex-col gap-0 p-0 data-[side=right]:sm:max-w-xl"
+      data-slot="assistant-drawer"
+      :data-beside="beside ? '' : undefined"
+      :overlay="!beside"
+      @interact-outside="e => beside && keepOpen(e)"
+    >
       <SheetHeader class="shrink-0 gap-1 border-b px-4 py-3 pr-14">
         <SheetTitle class="flex items-center gap-2 text-sm">
           <BotIcon class="size-4" />

@@ -108,6 +108,7 @@ export { default as ThemeToggle } from './components/ThemeToggle.vue'
 // reply.
 export { default as AssistantChat } from './components/assistant/AssistantChat.vue'
 export { default as AssistantDrawer } from './components/assistant/AssistantDrawer.vue'
+export { ASSISTANT_DRAWER_WIDTH } from './components/assistant/drawer'
 export { default as AssistantMarkdown } from './components/assistant/AssistantMarkdown.vue'
 // A host's components for fenced blocks of its own languages in a reply.
 export type { AssistantBlocks, AssistantBlockProps } from './components/assistant/AssistantMarkdown.vue'

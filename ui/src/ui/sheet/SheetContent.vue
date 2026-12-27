@@ -18,6 +18,9 @@ interface SheetContentProps extends DialogContentProps {
   class?: HTMLAttributes['class']
   side?: 'top' | 'right' | 'bottom' | 'left'
   showCloseButton?: boolean
+  // The dimmed layer over the page behind the sheet. A sheet that stands
+  // beside a page still in use (a non-modal Sheet) turns it off.
+  overlay?: boolean
 }
 
 defineOptions({
@@ -27,17 +30,18 @@ defineOptions({
 const props = withDefaults(defineProps<SheetContentProps>(), {
   side: 'right',
   showCloseButton: true,
+  overlay: true,
 })
 const emits = defineEmits<DialogContentEmits>()
 
-const delegatedProps = reactiveOmit(props, 'class', 'side', 'showCloseButton')
+const delegatedProps = reactiveOmit(props, 'class', 'side', 'showCloseButton', 'overlay')
 
 const forwarded = useForwardPropsEmits(delegatedProps, emits)
 </script>
 
 <template>
   <DialogPortal>
-    <SheetOverlay />
+    <SheetOverlay v-if="overlay" />
     <DialogContent
       data-slot="sheet-content"
       :data-side="side"

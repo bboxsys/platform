@@ -1523,7 +1523,12 @@ Props: `client: AssistantClient`, `services: AssistantService[]` (what
 `client.services()` returned), `v-model:open`, `v-model:service` (the id
 in use; the host sets the default, normally the assistant of the module
 on screen, and may follow the module as the route changes), `title`,
-`description`. Emits `error`; forwards `#unconfigured`. The drawer holds
+`description`, and `beside` (stand beside the page instead of over it: no
+dimmed layer, the page keeps its clicks, keys and scrolling, and a click on
+it does not close the drawer; for a page the conversation is about, such as
+a map; the drawer is at most `ASSISTANT_DRAWER_WIDTH` wide, so a host that
+does not want the page under it pads the page by that much while the drawer
+is open). Emits `error`; forwards `#unconfigured`. The drawer holds
 no app knowledge: which assistants exist, which module is on screen and
 where credentials live all come from the host. An app shows the toolbar
 button that opens it only when the current module has an assistant (the

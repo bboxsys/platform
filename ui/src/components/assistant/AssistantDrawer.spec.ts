@@ -61,4 +61,25 @@ describe('AssistantDrawer', () => {
     expect(chat.props('blocks')).toBeUndefined()
     wrapper.unmount()
   })
+  it('dims the page behind it unless it stands beside the page', async () => {
+    const props = { client: fakeClient(), services: [{ id: 'admin', name: 'Admin' }], open: true }
+    const over = mount(AssistantDrawer, { props, attachTo: document.body })
+    await flushPromises()
+    expect(document.body.querySelector('[data-slot="sheet-overlay"]')).not.toBeNull()
+    expect(document.body.querySelector('[data-slot="assistant-drawer"]')?.hasAttribute('data-beside')).toBe(false)
+    over.unmount()
+
+    const beside = mount(AssistantDrawer, { props: { ...props, beside: true }, attachTo: document.body })
+    await flushPromises()
+    expect(document.body.querySelector('[data-slot="sheet-overlay"]')).toBeNull()
+    const drawer = document.body.querySelector('[data-slot="assistant-drawer"]')
+    expect(drawer?.hasAttribute('data-beside')).toBe(true)
+
+    // A click on the page is work on the page: the drawer stays open.
+    document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    await flushPromises()
+    expect(beside.emitted('update:open')).toBeUndefined()
+    expect(document.body.querySelector('[data-slot="assistant-drawer"]')).not.toBeNull()
+    beside.unmount()
+  })
 })
