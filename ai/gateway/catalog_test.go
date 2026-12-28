@@ -66,6 +66,14 @@ func TestConsoleUpstreamsAndAliases(t *testing.T) {
 	assert.Equal(t, SourceConfig, sources["embed"])
 	assert.Equal(t, TypeEmbedding, f.gw.AliasTypes()["embed-lab"])
 
+	// The host reads both kinds of entry whole, and changes nothing by it.
+	live := f.gw.LiveConfig()
+	assert.Equal(t, "vendor/embed", live.Aliases["embed-lab"].Model)
+	assert.Equal(t, f.up.URL+"/v1", live.Upstreams["lab"].BaseURL)
+	assert.Contains(t, live.Aliases, "embed")
+	delete(live.Aliases, "embed-lab")
+	assert.Contains(t, f.gw.LiveConfig().Aliases, "embed-lab")
+
 	// A grant may name it now.
 	r = f.do(t, f.admin, "PUT", "/api/v1/gateway/grants/"+f.nobody.identity, GrantInput{Aliases: []string{"embed-lab"}}, true)
 	assert.Equal(t, http.StatusOK, r.status, r.body)

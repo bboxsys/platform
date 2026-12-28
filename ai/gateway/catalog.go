@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -513,6 +515,22 @@ func keyImportReason(err error) string {
 		return OutcomeKeyType
 	}
 	return OutcomeVault
+}
+
+// LiveConfig is what the gateway calls through now: the configuration's
+// upstreams and aliases with the console's, merged (an entry the
+// configuration takes hides the console's of its name). For the host's own
+// readers in the process: it names credentials and never holds a key. The
+// maps and each alias's providers are the caller's own.
+func (s *Server) LiveConfig() Config {
+	cfg := s.catalog().cfg
+	cfg.Upstreams = maps.Clone(cfg.Upstreams)
+	cfg.Aliases = maps.Clone(cfg.Aliases)
+	for name, a := range cfg.Aliases {
+		a.Providers = slices.Clone(a.Providers)
+		cfg.Aliases[name] = a
+	}
+	return cfg
 }
 
 // AliasTypes are the aliases the gateway serves now, configured and

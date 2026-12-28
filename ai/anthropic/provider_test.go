@@ -365,6 +365,69 @@ func TestTurnErrorsAndFactory(t *testing.T) {
 	}
 }
 
+// A thinking block the API no longer takes, because the tools changed
+// since it was made (Claude 5.6), costs the session its reasoning and not
+// the turn: the request is sent once more, asking for such blocks to be
+// dropped. Any other refusal is answered as it is.
+func TestTurnDropsThinkingBoundElsewhere(t *testing.T) {
+	message := "messages.1.content.0: this thinking block is bound to a different conversation"
+	var bodies []map[string]any
+	var betas []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		bodies = append(bodies, body)
+		betas = append(betas, strings.Join(r.Header.Values("anthropic-beta"), ","))
+		if len(bodies)%2 == 1 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprintf(w, `{"type":"error","error":{"type":"invalid_request_error","message":%q}}`, message)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, `event: message_start
+data: {"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude-opus-5-6","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"17"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+`)
+	}))
+	t.Cleanup(srv.Close)
+	p, err := New(ai.Credential{Bearer: "k", Endpoint: srv.URL, Model: "claude-opus-5-6"}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := ai.TurnInput{Messages: []ai.Message{p.UserMessage("x")}, Tools: testTools()}
+	turn, err := p.Turn(context.Background(), in, nil)
+	if err != nil || turn.Text != "17" || len(bodies) != 2 {
+		t.Fatalf("%d requests, %+v, %v", len(bodies), turn, err)
+	}
+	const beta = "thinking-binding-controls-2026-08-01"
+	if dig(t, bodies[0], "thinking", "block_binding") != nil || strings.Contains(betas[0], beta) {
+		t.Error("the first request asks to drop blocks nobody refused")
+	}
+	if got := dig(t, bodies[1], "thinking", "block_binding", "prefix_mismatch_behavior"); got != "drop_block" || !strings.Contains(betas[1], beta) {
+		t.Errorf("the second request: %v, betas %q", got, betas[1])
+	}
+	message = "bad model"
+	if _, err := p.Turn(context.Background(), in, nil); err == nil || len(bodies) != 3 {
+		t.Errorf("another refusal: %d requests, %v", len(bodies), err)
+	}
+}
+
 func TestTurnContextCancelled(t *testing.T) {
 	started := make(chan struct{})
 	var once sync.Once

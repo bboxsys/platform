@@ -317,7 +317,41 @@ func (p *Provider) Turn(ctx context.Context, in ai.TurnInput, emit func(ai.Event
 	if err != nil {
 		return nil, err
 	}
+	t, err := p.stream(ctx, params, emit)
+	if boundElsewhere(err) {
+		dropBoundBlocks(&params)
+		t, err = p.stream(ctx, params, emit)
+	}
+	return t, err
+}
 
+// boundElsewhere reports the refusal of a thinking block that no longer
+// follows what it was made after. From Claude 5.6 on the API checks, for
+// each thinking block sent back, that the system prompt, the tools and the
+// messages before it are what they were. A session outlives those: a new
+// release words a tool anew, a tool set follows the caller's rights.
+func boundElsewhere(err error) bool {
+	var e *anthropic.Error
+	return errors.As(err, &e) && e.StatusCode == http.StatusBadRequest && strings.Contains(e.RawJSON(), "bound to a different conversation")
+}
+
+// dropBoundBlocks asks the API to leave such blocks out: the turn goes on
+// without the model's earlier reasoning, and with every message of the
+// session. It is asked for after a refusal alone, so a session whose
+// prefix stands keeps its reasoning, and an upstream that does not know
+// the setting never sees it.
+func dropBoundBlocks(params *anthropic.BetaMessageNewParams) {
+	if params.Thinking.OfAdaptive == nil {
+		return
+	}
+	params.Betas = append(params.Betas, anthropic.AnthropicBetaThinkingBindingControls2026_08_01)
+	params.Thinking.OfAdaptive.BlockBinding = anthropic.BetaThinkingBlockBindingParam{
+		PrefixMismatchBehavior: anthropic.BetaThinkingPrefixMismatchBehaviorDropBlock,
+	}
+}
+
+// stream sends one request and reads its answer.
+func (p *Provider) stream(ctx context.Context, params anthropic.BetaMessageNewParams, emit func(ai.Event)) (*ai.Turn, error) {
 	stream := p.client.Beta.Messages.NewStreaming(ctx, params)
 	defer stream.Close()
 	var msg anthropic.BetaMessage

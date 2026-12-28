@@ -1,7 +1,7 @@
 # Upgrading the platform
 
 This guide is for a product built on platform v0.22.x or later that moves
-to a newer release, up to v0.62.0. Read the section of every release after
+to a newer release, up to v0.63.0. Read the section of every release after
 the one the product is built on, the oldest first. One built on v0.22.x,
 with store v0.3.0 and `@bboxsys/ui` 0.22, reads
 [Before you start](#before-you-start) and [v0.39.0](#v0390) first, then
@@ -19,6 +19,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.63.0](#v0630)
 - [v0.62.0](#v0620)
 - [v0.61.0](#v0610)
 - [v0.60.0](#v0600)
@@ -40,6 +41,23 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.63.0
+
+Take this release before a deployment's assistant, or a gateway alias it
+uses, moves to Claude Opus 5.6 or Sonnet 5.6. From 5.6 on the Messages API
+refuses a conversation whose system prompt or tools changed since the model
+last thought in it, and a new release of a product changes both for every
+session that is still open. The `anthropic` provider now sends such a turn
+once more without the model's earlier reasoning, and the session goes on.
+Nothing to change in the product.
+
+`gateway.Server.LiveConfig` answers the upstreams and aliases the gateway
+calls through now, the console's included, for a host that checks them.
+`instance.Options` gains `LiveInstructions`: a block of the system prompt
+asked for at each run, for guidance that is kept elsewhere.
+
+In the kit, a vertical `Separator` is centered in its row.
 
 ## v0.62.0
 

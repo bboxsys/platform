@@ -70,6 +70,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -170,6 +171,10 @@ type Options struct {
 	// System), one block each: a host's standing guidance that does not
 	// replace the platform rules. Optional.
 	Instructions []string
+	// LiveInstructions, when set, is one block more, asked for at each run
+	// and placed after Instructions: guidance that is kept elsewhere and
+	// may change while the host runs. "" adds none. Optional.
+	LiveInstructions func() string
 	// Docs are the documentation corpora the assistant can search and
 	// cite: each adds its {ToolPrefix}docs_search and docs_read tools and
 	// its guidance to the system prompt. The host builds, starts and
@@ -475,7 +480,7 @@ func New(o Options) (*Instance, error) {
 			extras = append(extras, corpus.Guidance(o.ToolPrefix))
 		}
 	}
-	if o.System != "" || len(extras) > 0 {
+	if o.System != "" || len(extras) > 0 || o.LiveInstructions != nil {
 		base, charts, product := o.System, o.Charts, o.Product
 		svcOpts.System = func(ctx context.Context, c ai.Caller) string {
 			system := base
@@ -485,7 +490,13 @@ func New(o Options) (*Instance, error) {
 					system += "\n" + ai.ChartGuidance
 				}
 			}
-			for _, e := range extras {
+			blocks := extras
+			if o.LiveInstructions != nil {
+				if e := o.LiveInstructions(); strings.TrimSpace(e) != "" {
+					blocks = append(slices.Clone(extras), e)
+				}
+			}
+			for _, e := range blocks {
 				system += "\n" + strings.TrimSpace(e) + "\n"
 			}
 			return system

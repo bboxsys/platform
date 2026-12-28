@@ -3267,7 +3267,8 @@ and not applied (`shadowed`); a configuration that no longer fits the
 console's entries applies none of them and says why (`problem`).
 `Server.AliasTypes` is the live list, for a host that offers aliases
 (`instance.ModelGateway.More`); a static grant of `"*"` covers console
-aliases too.
+aliases too. `Server.LiveConfig` is the merged configuration itself, a
+copy, for a host that checks what its aliases call.
 
 The last call of each upstream survives a restart: it is kept in the
 gateway's store under `gateway_upstream:{name}` and loaded at start,

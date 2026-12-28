@@ -628,3 +628,25 @@ func TestTheSystemPromptNamesTheProduct(t *testing.T) {
 	bare := newHarness(t, func(o *Options) { o.Product = "Acme" })
 	assert.Equal(t, "Acme", bare.inst.Service().Options().Product)
 }
+
+// TestLiveInstructions: a block of guidance kept elsewhere is asked for at
+// each run, so a change is in the next one, and an empty answer adds nothing.
+func TestLiveInstructions(t *testing.T) {
+	live := "Answer in one line."
+	h := newHarness(t, func(o *Options) {
+		o.Instructions = []string{"Host guidance."}
+		o.LiveInstructions = func() string { return live }
+	})
+	system := h.inst.Service().Options().System
+	require.NotNil(t, system)
+	caller := ai.Caller{AccountID: "ACCT", UserID: "alice"}
+	first := system(context.Background(), caller)
+	assert.Less(t, strings.Index(first, "Host guidance."), strings.Index(first, "Answer in one line."))
+	assert.Contains(t, first, "Host guidance.")
+	live = "Answer at length."
+	second := system(context.Background(), caller)
+	assert.Contains(t, second, "Answer at length.")
+	assert.NotContains(t, second, "in one line")
+	live = " "
+	assert.Equal(t, strings.TrimSuffix(second, "\nAnswer at length.\n"), system(context.Background(), caller))
+}
