@@ -22,6 +22,7 @@ copy of your dependencies.
 | **Page parts** | `PageHeader`, `PageTabs`, `MetricTile`, `AccentSurface`, `AppNotice`, `TermList`, `StatusBadge`, `ConfirmDialog` |
 | **API tools** | `ApiExplorer` for OpenAPI documents, `ApiTokenAuthFields` for static bearer or OIDC credentials |
 | **Assistant** | `AssistantChat`, `AssistantDrawer`, `AssistantMarkdown` and the conversation client behind them; a host's page context, block components (`AssistantBlocks`) and link clicks (`appLinkPath`); `sanitizeHTML`, `SANITIZE_CONFIG`, `safeChartOption` |
+| **Editor** | `MarkdownEditor` (formatted while it is written, or the source of YAML, JSON and other languages), `MarkdownCompare` for an old and a new text, `MarkdownView`; from `@bboxsys/ui/editor` |
 | **Docs** | `DocsGate` and `openDocsSession` for a signed-in documentation site, with a Starlight config and theme |
 | **Primitives** | A self-contained copy of the shadcn-vue primitives the components use |
 
@@ -40,7 +41,9 @@ npm install vue pinia @vueuse/core @lucide/vue reka-ui clsx \
 ```
 
 `@astrojs/starlight` is an optional peer, needed only for a documentation
-site.
+site. CodeMirror and Mermaid are optional peers of `@bboxsys/ui/editor`; the
+[developer guide](https://github.com/bboxsys/platform/blob/main/ui/docs/DEVELOPER.md#text-editor)
+has the install line.
 
 Upgrading from 0.22: see the [upgrade guide](https://github.com/bboxsys/platform/blob/main/docs/UPGRADING.md).
 
@@ -71,6 +74,7 @@ import { createSessionStore, LoginCard, ObjectTable, request } from '@bboxsys/ui
 | Import | Purpose |
 |---|---|
 | `@bboxsys/ui` | Components, composables, helpers and types |
+| `@bboxsys/ui/editor` | The text editor, its view and its comparison; needs CodeMirror and Mermaid |
 | `@bboxsys/ui/theme.css` | Theme tokens and Tailwind utilities, light and dark |
 | `@bboxsys/ui/brands/blue.css`, `orange.css` | Brand presets |
 | `@bboxsys/ui/vite` | Dev-server helpers: `devProxy`, `devEndpoints`, `brandTokens` |

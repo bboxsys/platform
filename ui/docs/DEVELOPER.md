@@ -41,6 +41,7 @@ built on the platform.
 - [AppNotice / AppNoticeBand](#appnotice--appnoticeband)
 - [ApiExplorer](#apiexplorer)
 - [Assistant (createAssistantClient, AssistantChat, AssistantDrawer, AssistantMarkdown)](#assistant)
+- [Text editor (@bboxsys/ui/editor: MarkdownEditor, MarkdownCompare, MarkdownView)](#text-editor)
 - [Documentation site and gate (docsSite, DocsGate, openDocsSession)](#documentation-site-and-gate)
 - [Vendored shadcn primitives (src/ui)](#vendored-shadcn-primitives)
 
@@ -90,9 +91,10 @@ Required app-side setup:
    brand, status and chart tokens, the Tailwind color utilities over them,
    the `dark` variant and both themes. See [Theme](#theme).
 4. Import ONLY from the package root: `import { DataTable } from '@bboxsys/ui'`.
-   The exceptions are the non-TypeScript entry points:
-   `@bboxsys/ui/vite` (dev server helpers), `@bboxsys/ui/theme.css` and the
-   `@bboxsys/ui/brands/*.css` presets.
+   The exceptions are `@bboxsys/ui/editor` (the [text editor](#text-editor),
+   whose CodeMirror and Mermaid only an app that uses it installs) and the
+   non-TypeScript entry points: `@bboxsys/ui/vite` (dev server helpers),
+   `@bboxsys/ui/theme.css` and the `@bboxsys/ui/brands/*.css` presets.
 
 ## Release process
 
@@ -1648,6 +1650,168 @@ each `sanitizeHTML` call and removed by reference at its end, so another
 caller of the instance neither sees them nor can take them away;
 `SANITIZE_CONFIG` alone is not the whole rule. Tests that assert what is
 removed run under jsdom (`// @vitest-environment jsdom`).
+
+## Text editor
+
+`@bboxsys/ui/editor` has the one text editor of the fleet, on CodeMirror 6:
+
+- `MarkdownEditor` edits Markdown shown formatted while it is written, or
+  the source of another language (YAML, JSON, ...);
+- `MarkdownCompare` shows an old text beside a new one, the new one
+  editable;
+- `MarkdownView` shows a Markdown text rendered.
+
+It is an entry of its own, not part of the package root, because an app
+resolves everything the root reaches when it type-checks and builds, also
+what is imported dynamically. From the root, every app would have to install
+CodeMirror and Mermaid. An app that does not import this entry needs none of
+the packages below.
+
+### Install
+
+The packages are optional peers, so npm neither installs them nor says that
+they are missing. An app that imports the entry installs them all:
+
+```sh
+npm install @codemirror/commands @codemirror/lang-markdown @codemirror/language \
+  @codemirror/language-data @codemirror/merge @codemirror/search \
+  @codemirror/state @codemirror/view @lezer/common @lezer/highlight \
+  @lezer/markdown mermaid
+```
+
+In `vite.config.ts`, name Mermaid for the dev server. It imports CommonJS
+packages, which Vite converts only for a dependency it knows of, and it does
+not look for one inside the kit. Without the line a diagram shows as its
+source in development; a build is not affected.
+
+```ts
+optimizeDeps: { include: ['mermaid'] },
+```
+
+There must be one copy of `@codemirror/state` and `@codemirror/view`
+(`npm ls @codemirror/state`): CodeMirror refuses extensions made with
+another.
+
+`MarkdownEditor` and `MarkdownCompare` are async components. Their code is
+loaded when one is first shown, a language's parser when a text first needs
+it, and Mermaid with the first diagram. An app imports them statically and
+does not wrap them in `defineAsyncComponent`. A template ref is null until
+the component has loaded.
+
+### MarkdownEditor
+
+```vue
+<script setup lang="ts">
+import { ref } from 'vue'
+import { MarkdownEditor } from '@bboxsys/ui/editor'
+
+const MAX = 2000
+const text = ref('')
+const length = ref(0)
+const editor = ref<InstanceType<typeof MarkdownEditor> | null>(null)
+</script>
+
+<template>
+  <div class="h-64 rounded-md border">
+    <MarkdownEditor
+      ref="editor" v-model="text" label="Entry" placeholder="What did you see?"
+      :maxlength="MAX" @length="length = $event"
+    />
+  </div>
+  <p class="text-xs text-muted-foreground">{{ length }} / {{ MAX }}</p>
+  <button type="button" @click="editor?.focus()">Write</button>
+</template>
+```
+
+The editor fills the height of its parent and scrolls inside it: give the
+parent a height. In a parent without one it grows with the text.
+
+| Prop | Default | |
+|---|---|---|
+| `modelValue` (`v-model`) | required | The text. A value set from outside replaces it, as a change that can be undone. |
+| `language` | `'markdown'` | `markdown`, or a name or alias `@codemirror/language-data` knows, matched whole: `yaml`, `json`, `go`, `sql`, ... Another language makes it a source editor, with no live preview and none of Markdown's rules. A name not known is plain text. |
+| `livePreview` | `true` | Markdown shown formatted, its marks hidden except on the lines the cursor is on. `false` shows the source with its marks colored. |
+| `wikiLinks` | `false` | Read `[[Title]]`, `[[Title\|shown]]`, `[[Title#Section]]` and `#tag`. Off, they are text. |
+| `maxlength` | none | The most characters, counted as `String.length`. See below. |
+| `readonly` | `false` | Not editable; a click on a link then opens it. |
+| `placeholder` | `''` | |
+| `label` | the language | The editor's name for a screen reader. |
+| `autofocus` | `false` | Focus it once it is shown. |
+| `selection` | none | `{ anchor, head? }`, the selection it starts with. |
+
+| Event | |
+|---|---|
+| `update:modelValue(text)` | After every change. |
+| `length(n)` | The text's length, once the editor is there and after every change: for a counter. |
+| `navigate-wikilink(title)` | A wiki link followed (Cmd or Ctrl+click; a click when read-only), with the title it names. Only with `wikiLinks`. |
+
+Exposed: `focus()` and `select(anchor, head?)`, which also focuses.
+
+`maxlength` refuses input past it as a textarea does: what is typed, pasted
+or dropped is cut to what fits. A change in several places at once (replace
+all) that does not fit is refused whole. A longer text from the app is shown
+whole and can be edited as long as it does not grow, and undo is never
+refused. The server still checks the length.
+
+The text is what was typed, byte for byte, but for line breaks: CodeMirror
+reads CRLF as LF, so a text with CRLF comes back with LF after the first
+change. Undo is Mod-z, search Mod-f. Tab leaves the editor.
+
+In live preview, headings, emphasis, lists, quotes and links are styled,
+tables drawn, `[ ]` boxes checked with a click, and fenced code is colored by
+its language with a button to copy it. A closed `mermaid` block is drawn as
+its diagram in the theme's light or dark colors. Cmd or Ctrl+click opens a
+link in a new tab. A diagram is an `<img>` of a `data:` URL, so a Content
+Security Policy needs `img-src data:`. The HTML of a table's cells goes
+through `sanitizeHTML`, and the editor asks nothing of another host.
+
+### MarkdownCompare
+
+What an approval of a changed text needs: the old text on the left, never
+editable, and the new one on the right.
+
+```vue
+<div class="h-96 rounded-md border">
+  <MarkdownCompare
+    v-model="proposed" :original="current"
+    original-label="Now" label="Proposed" :maxlength="2000" @length="length = $event"
+  />
+</div>
+```
+
+| Prop | Default | |
+|---|---|---|
+| `original` | required | The old text. |
+| `modelValue` (`v-model`) | required | The new text. |
+| `readonly` | `false` | The new text is not editable either. |
+| `originalLabel`, `label` | `'Current'`, `'Proposed'` | The names above the two sides, also for a screen reader. |
+| `layout` | `'auto'` | `split` (side by side), `unified` (one column, what was removed struck through above what replaces it), or `auto`: side by side from 640 px of the component's own width. |
+| `language`, `wikiLinks`, `maxlength` | as `MarkdownEditor` | |
+
+It emits `update:modelValue` and `length` for the new text and exposes
+`focus()` and `select(anchor, head?)`, as the editor does. Both sides show
+the source, not the live preview, so a changed mark is seen too. When the
+layout changes (a phone turned), the text, selection, focus and undo history
+stay.
+
+### MarkdownView
+
+`<MarkdownView :text="text" />` is `AssistantMarkdown` with the code of a
+fenced block colored as the editor colors it. It is sanitized the same way
+and emits the same `link(href, event)`. It draws no diagrams, no check boxes
+and no charts, and shows wiki links as they are written. It loads a parser
+only for a block whose language it knows.
+
+### Wiki links
+
+For an app whose texts link to each other by title:
+
+```vue
+<MarkdownEditor v-model="text" wiki-links @navigate-wikilink="open" />
+```
+
+The title is without the section after `#`; `wikiTitle(target)`, from the
+same entry, takes it off a target the app reads elsewhere.
 
 ## Documentation site and gate
 

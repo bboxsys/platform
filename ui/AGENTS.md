@@ -13,7 +13,14 @@ lib functions, consumer contract). Read it before changing exports.
   release.yml`, which publishes `@bboxsys/ui` at that version to npm. `version` in package.json is informational; the tag wins.
 - Everything consumers use is exported from `src/index.ts` (the barrel).
   Apps import only from the package root -- never add code that requires
-  deep imports. The one exception is `@bboxsys/ui/vite` (`src/vite/`), the
+  deep imports. Two entries stand beside it. `@bboxsys/ui/editor`
+  (`src/components/editor/index.ts`) is the text editor, its view and its
+  comparison: an app resolves everything the barrel reaches, dynamic
+  imports included, when it type-checks and builds, so CodeMirror and
+  Mermaid in the barrel would have to be installed by every app. They are
+  optional peers of this entry alone, and nothing the barrel reaches may
+  import a file of `components/editor/` (`entry.spec.ts` walks the imports
+  and fails). The other is `@bboxsys/ui/vite` (`src/vite/`), the
   dev-server helpers an app's `vite.config.ts` imports: plain `.mjs` with a
   `.d.mts`, because Node loads that config rather than the bundler. Browser
   code must never import it. `brandTokens()` there is the one build-time
@@ -147,6 +154,20 @@ lib functions, consumer contract). Read it before changing exports.
   throws) and the `link` event (a click on a link of a reply, which the
   host may send through its router with `appLinkPath`). The kit never
   reads a host block's source and never routes.
+- `src/components/editor/` is the one text editor of the fleet:
+  `MarkdownEditor`, `MarkdownCompare` and `MarkdownView`, over
+  `livePreview.ts`, `codeHighlight.ts`, `mermaid.ts` and `setup.ts` (what
+  the editor and the comparison share: theme, colors, language). It writes
+  nothing back into the text but what was typed. Its colors are the theme's
+  tokens. HTML from a text is made in one place, a table's cells
+  (`cellHTML`), and goes through `sanitizeHTML`; a diagram is an `<img>` of
+  a `data:` URL. `[[wiki links]]` and `#tags` are behind `wikiLinks`, off by
+  default, because they mean something only in Brian, whose service reads
+  the same syntax: change `markdownSyntax.ts` with it. The entry exports the
+  two components with CodeMirror as async components, so a page that shows
+  only a `MarkdownView` does not load an editor; keep it so. A new
+  `@codemirror/*` or `@lezer/*` import is an optional peer, a
+  devDependency and a word in the install line of DEVELOPER.md.
 - `src/starlight/` (`@bboxsys/ui/starlight`, `@bboxsys/ui/starlight.css`)
   is the third non-TypeScript entry point beside `./vite` and `./theme.css`:
   `docsSite()` builds a product's Astro configuration around the Starlight

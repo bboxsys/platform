@@ -1,7 +1,7 @@
 # Upgrading the platform
 
 This guide is for a product built on platform v0.22.x or later that moves
-to a newer release, up to v0.63.0. Read the section of every release after
+to a newer release, up to v0.64.0. Read the section of every release after
 the one the product is built on, the oldest first. One built on v0.22.x,
 with store v0.3.0 and `@bboxsys/ui` 0.22, reads
 [Before you start](#before-you-start) and [v0.39.0](#v0390) first, then
@@ -19,6 +19,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.64.0](#v0640)
 - [v0.63.0](#v0630)
 - [v0.62.0](#v0620)
 - [v0.61.0](#v0610)
@@ -41,6 +42,14 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.64.0
+
+Nothing to change. The kit gains a text editor, a comparison of two texts and
+a view, in an entry of their own, `@bboxsys/ui/editor` ([the kit's
+guide](../ui/docs/DEVELOPER.md#text-editor)). CodeMirror and Mermaid are
+optional peers for it: an app that does not import the entry installs
+nothing.
 
 ## v0.63.0
 
