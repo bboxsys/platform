@@ -59,14 +59,17 @@ async function draw(source: string, dark: boolean): Promise<string> {
   const mermaid = await loaded
   const theme = dark ? 'dark' : 'default'
   if (configured !== theme) {
-    mermaid.initialize({
+    // Mermaid 11 reads flowchart.htmlLabels, which 13 no longer declares:
+    // typed loosely, so that the kit compiles with either.
+    const config: object = {
       startOnLoad: false,
       securityLevel: 'strict',
       theme,
       fontFamily: FONT,
       htmlLabels: false,
       flowchart: { htmlLabels: false },
-    })
+    }
+    mermaid.initialize(config)
     configured = theme
   }
   const { svg } = await mermaid.render(`lp-mermaid-${++counter}`, source)
