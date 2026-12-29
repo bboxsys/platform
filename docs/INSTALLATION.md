@@ -160,6 +160,13 @@ whose file was given out before then is deleted first, which makes a new key
 at the host's next start: the log's lines `credentials file` with `outcome`
 `issued` say whose were.
 
+**Its bearer stays off NATS.** A request over NATS (package `natsapi`)
+carries its bearer in a message of the account, which the account's
+administrators hear, and so does an identity whose subscribe list takes the
+subject in: whoever hears it holds the capabilities, in every account, until
+the JWT expires. A process with a capability sends its own bearer over HTTPS
+alone ([section 13](#13-calls-between-processes)).
+
 ## 2. Service processes
 
 ```go
