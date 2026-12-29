@@ -15,6 +15,7 @@ import (
 
 	"github.com/bboxsys/platform/admin/client"
 	"github.com/bboxsys/platform/logger"
+	"github.com/bboxsys/platform/natsapi"
 	"github.com/bboxsys/platform/pki"
 	"github.com/bboxsys/platform/user"
 	"github.com/gorilla/mux"
@@ -228,10 +229,24 @@ func (adminServer *AdminServer) spendServicePairingToken(process, secret string)
 	return false, nil
 }
 
+// refusedOverNATS answers a request the NATS bridge delivered and reports
+// true: the routes whose answer is a process's credentials are asked over
+// HTTPS alone, since an answer over NATS is a message of the account.
+func refusedOverNATS(w http.ResponseWriter, r *http.Request) bool {
+	if requestTransport(r) != natsapi.TransportNATS {
+		return false
+	}
+	writeErrorJSON(w, http.StatusForbidden, "a service process's credentials are asked for over HTTPS")
+	return true
+}
+
 // PairService serves POST /api/v1/services/pair (no bearer): the first
 // caller with a token gets the credentials of the one process it was made
 // for. A wrong, spent or expired token is the same 401.
 func (adminServer *AdminServer) PairService(w http.ResponseWriter, r *http.Request) {
+	if refusedOverNATS(w, r) {
+		return
+	}
 	var in client.ServicePairRequest
 	if !decodeJSONBody(w, r, agentRequestLimit, &in) {
 		return
@@ -296,6 +311,9 @@ func (adminServer *AdminServer) PairService(w http.ResponseWriter, r *http.Reque
 // verifier names the process, which gets its credentials. What cannot be
 // judged now is a 503 and never a refusal.
 func (adminServer *AdminServer) SignInService(w http.ResponseWriter, r *http.Request) {
+	if refusedOverNATS(w, r) {
+		return
+	}
 	var in client.ServiceSignInRequest
 	if !decodeJSONBody(w, r, agentRequestLimit, &in) {
 		return
@@ -372,6 +390,9 @@ func (adminServer *AdminServer) SignInService(w http.ResponseWriter, r *http.Req
 // it now. Nothing else of the request is read: not a bearer, not a query,
 // and no field that would name a service or ask for a permission.
 func (adminServer *AdminServer) RenewService(w http.ResponseWriter, r *http.Request) {
+	if refusedOverNATS(w, r) {
+		return
+	}
 	var in client.ServiceRenewRequest
 	if !decodeJSONBody(w, r, agentRequestLimit, &in) {
 		return

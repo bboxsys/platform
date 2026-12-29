@@ -2,11 +2,15 @@ package admin
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/bboxsys/platform/admin/client"
+	"github.com/bboxsys/platform/natsapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -99,4 +103,36 @@ func (f *vaultFixture) send(t *testing.T, bearer, account, method, path string, 
 func mustSubject(t *testing.T, token string) string {
 	t.Helper()
 	return userClaims(t, token).Subject
+}
+
+// TestAProcesssCredentialsAreAskedOverHTTPSAlone: an answer over NATS is a
+// message of the account, and these answers hold seeds and keys. Nothing is
+// spent by the asking.
+func TestAProcesssCredentialsAreAskedOverHTTPSAlone(t *testing.T) {
+	f := newProcessFixture(t)
+	library, token := f.pair(t, "library").Services[0], f.mint(t, "library").Token
+	require.NoError(t, f.as.StartNATSAPI(NATSAPIOptions{}))
+	srv := startTestNATS(t)
+	require.NoError(t, f.as.NATSAPI().Serve(f.tenant, natsConnect(t, srv)))
+	overNATS := natsapi.NewClient(natsConnect(t, srv))
+	for path, body := range map[string]any{
+		servicePairPath:   client.ServicePairRequest{Token: token},
+		serviceSignInPath: client.ServiceSignInRequest{Kind: AgentKindKubernetes, Credential: "x"},
+		serviceRenewPath:  client.ServiceRenewRequest{RenewProof: proofOf(t, library.Seed), Certificate: true},
+	} {
+		raw, err := json.Marshal(body)
+		require.NoError(t, err)
+		r, err := natsapi.NewRequest(context.Background(), http.MethodPost, AdminNATSService, path, bytes.NewReader(raw))
+		require.NoError(t, err)
+		resp, err := overNATS.Do(r)
+		require.NoError(t, err, path)
+		answer, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		resp.Body.Close()
+		assert.Equal(t, http.StatusForbidden, resp.StatusCode, path)
+		assert.NotContains(t, string(answer), "seed", path)
+		assert.NotContains(t, string(answer), "jwt", path)
+	}
+	assert.Equal(t, http.StatusOK, f.do(t, "", "", "POST", servicePairPath, client.ServicePairRequest{Token: token}).status, "the token is not spent")
+	assert.Equal(t, http.StatusOK, f.renew(t, library, false).status)
 }
