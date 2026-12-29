@@ -239,10 +239,11 @@ func (s *Server) seedUpstreamSpend(now time.Time) error {
 	records := 0
 	err := s.st.View(func(tx *store.Tx) error {
 		return tx.Scan(store.ScanOptions{Prefix: usage.RecordPrefix, Start: usage.RecordPrefix + first.String()}, func(_ string, v []byte) error {
-			// The three fields of a usage.Record the counter needs.
+			// The fields of a usage.Record the counter needs.
 			var rec struct {
 				Provider string    `json:"provider"`
 				Started  time.Time `json:"started"`
+				Notional bool      `json:"notional"`
 				Usage    struct {
 					CostMicros int64 `json:"cost_micros"`
 				} `json:"usage"`
@@ -251,7 +252,7 @@ func (s *Server) seedUpstreamSpend(now time.Time) error {
 				return nil
 			}
 			records++
-			if rec.Usage.CostMicros > 0 && !rec.Started.Before(start) && namePattern.MatchString(rec.Provider) {
+			if !rec.Notional && rec.Usage.CostMicros > 0 && !rec.Started.Before(start) && namePattern.MatchString(rec.Provider) {
 				sums[rec.Provider] += rec.Usage.CostMicros
 			}
 			return nil

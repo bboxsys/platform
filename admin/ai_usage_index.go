@@ -269,6 +269,7 @@ func mergeTotals(t *usage.Totals, o usage.Totals) {
 	t.ToolCalls += o.ToolCalls
 	t.Errors += o.Errors
 	t.Usage.Add(o.Usage)
+	t.NotionalMicros += o.NotionalMicros
 }
 
 // prune drops the hours before the given one; the reads walk the records
@@ -416,10 +417,9 @@ func (s *AIUsageStore) countedRuns(q AIRunQuery) (int, bool) {
 // exactFrom is the first hour whose records the index holds exactly at
 // now: every record of a later hour is still held, since a record is
 // stored at most collectAhead before its time and kept the retention from
-// then. The records of earlier hours may have expired one by one.
-func (s *AIUsageStore) exactFrom(now time.Time) int64 {
-	return hourOf(now.Add(-s.retention).Add(collectAhead+time.Second)) + 1
-}
+// then. The records of earlier hours may have expired one by one. It
+// knows every retention the store was opened with (usageEpochs).
+func (s *AIUsageStore) exactFrom(now time.Time) int64 { return s.epochs.exactFrom(now) }
 
 // indexedSummary adds to groups the index's totals of the hours from
 // fromHour on and before toHour (0: no end); false while the index is not

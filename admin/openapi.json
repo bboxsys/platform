@@ -1909,6 +1909,11 @@
           },
           "usage": {
             "$ref": "#/components/schemas/AIUsage"
+          },
+          "notional_micros": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What the notional records' tokens would have cost at list price, in millionths of a US dollar: never money spent, and never part of usage.cost_micros. Absent when there is none."
           }
         }
       },
@@ -1976,6 +1981,10 @@
           },
           "usage": {
             "$ref": "#/components/schemas/AIUsage"
+          },
+          "notional": {
+            "type": "boolean",
+            "description": "The cost in usage is what the tokens would have cost at list price, reported by a tool on a subscription: never money spent. The totals keep it in notional_micros. Absent means the cost, if any, was spent."
           },
           "estimated": {
             "type": "boolean",

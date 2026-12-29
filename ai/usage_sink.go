@@ -57,6 +57,12 @@ type RunRecord struct {
 	// than reported by the provider (a stream that ended without its
 	// usage, for example).
 	Estimated bool `json:"estimated,omitempty"`
+	// Notional says that Usage's cost is what the tokens would have cost at
+	// list price, reported by a tool on a subscription: never money spent.
+	// The totals keep it apart (usage.Totals.NotionalMicros), and what
+	// charges from records (ai/budget, the gateway's month counters)
+	// charges nothing for it.
+	Notional bool `json:"notional,omitempty"`
 	// StopReason is the final stop reason (end_turn, max_turns, refusal,
 	// ...); Error is set when the run failed instead, with no secret in it.
 	StopReason string        `json:"stop_reason,omitempty"`

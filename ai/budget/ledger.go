@@ -93,13 +93,14 @@ func addMicros(a, b int64) int64 {
 // RecordRun implements ai.UsageSink: it adds the run's cost to the ledger
 // of its account and of its user, for the UTC day and month the run
 // started in. A run without cost, account or user changes nothing, nor
-// does a Metered one, whose calls Charge has charged. It never fails the
-// caller: a store error is logged.
+// does a Metered one, whose calls Charge has charged, nor a Notional one,
+// whose cost nobody paid. It never fails the caller: a store error is
+// logged.
 //
 // The charge is made whatever became of ctx: a run whose caller went away
 // has still cost what it cost.
 func (b *Budgets) RecordRun(ctx context.Context, r ai.RunRecord) {
-	if r.Metered {
+	if r.Metered || r.Notional {
 		return
 	}
 	err := b.charge(r.AccountID, r.UserID, r.Started, r.Usage.CostMicros)

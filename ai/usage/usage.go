@@ -95,9 +95,30 @@ type Totals struct {
 	ToolCalls int64    `json:"tool_calls"`
 	Errors    int64    `json:"errors"`
 	Usage     ai.Usage `json:"usage"`
+	// NotionalMicros is the cost of the notional records
+	// (ai.RunRecord.Notional); Usage.CostMicros never holds it.
+	NotionalMicros int64 `json:"notional_micros,omitempty"`
 }
 
-// Add accumulates one record.
+// split is r's usage as Totals count it: the tokens with the money spent,
+// and the notional cost apart.
+func split(r Record) (u ai.Usage, notionalMicros int64) {
+	u = r.Usage
+	if r.Notional {
+		notionalMicros = u.CostMicros
+		u.CostMicros, u.CostReported = 0, false
+	}
+	return u, notionalMicros
+}
+
+// negated is u with every count negative, so that Add takes it back.
+func negated(u ai.Usage) ai.Usage {
+	return ai.Usage{InputTokens: -u.InputTokens, OutputTokens: -u.OutputTokens, CacheReadTokens: -u.CacheReadTokens,
+		CacheWriteTokens: -u.CacheWriteTokens, CostMicros: -u.CostMicros, ThinkingTokens: -u.ThinkingTokens}
+}
+
+// Add accumulates one record. The cost of a notional record goes into
+// NotionalMicros and not into Usage; its tokens count as any.
 func (t *Totals) Add(r Record) {
 	t.Runs++
 	t.Turns += int64(r.Turns)
@@ -105,7 +126,9 @@ func (t *Totals) Add(r Record) {
 	if r.Error != "" {
 		t.Errors++
 	}
-	t.Usage.Add(r.Usage)
+	u, notional := split(r)
+	t.Usage.Add(u)
+	t.NotionalMicros += notional
 }
 
 // remove takes back one record Add accumulated.
@@ -116,9 +139,9 @@ func (t *Totals) remove(r Record) {
 	if r.Error != "" {
 		t.Errors--
 	}
-	u := r.Usage
-	t.Usage.Add(ai.Usage{InputTokens: -u.InputTokens, OutputTokens: -u.OutputTokens, CacheReadTokens: -u.CacheReadTokens,
-		CacheWriteTokens: -u.CacheWriteTokens, CostMicros: -u.CostMicros, ThinkingTokens: -u.ThinkingTokens})
+	u, notional := split(r)
+	t.Usage.Add(negated(u))
+	t.NotionalMicros -= notional
 }
 
 // unmerge takes o from t.
@@ -127,9 +150,8 @@ func (t *Totals) unmerge(o Totals) {
 	t.Turns -= o.Turns
 	t.ToolCalls -= o.ToolCalls
 	t.Errors -= o.Errors
-	u := o.Usage
-	t.Usage.Add(ai.Usage{InputTokens: -u.InputTokens, OutputTokens: -u.OutputTokens, CacheReadTokens: -u.CacheReadTokens,
-		CacheWriteTokens: -u.CacheWriteTokens, CostMicros: -u.CostMicros, ThinkingTokens: -u.ThinkingTokens})
+	t.Usage.Add(negated(o.Usage))
+	t.NotionalMicros -= o.NotionalMicros
 }
 
 // merge adds o to t.
@@ -139,6 +161,7 @@ func (t *Totals) merge(o Totals) {
 	t.ToolCalls += o.ToolCalls
 	t.Errors += o.Errors
 	t.Usage.Add(o.Usage)
+	t.NotionalMicros += o.NotionalMicros
 }
 
 // Heartbeat reports that an instance is running and what it has spent.

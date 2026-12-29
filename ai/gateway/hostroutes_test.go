@@ -1,0 +1,135 @@
+package gateway
+
+import (
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	admin "github.com/bboxsys/platform/admin/client"
+	"github.com/bboxsys/platform/ai"
+	"github.com/bboxsys/platform/ai/usage"
+	"github.com/bboxsys/platform/user"
+	"github.com/bboxsys/store"
+	"github.com/oklog/ulid/v2"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// A host's route is behind what the model routes are behind: the
+// gateway's sign-in and a grant, and the handler hears who calls.
+func TestAHostsRouteTakesACallerWithAGrantAlone(t *testing.T) {
+	keys := map[string]admin.APIKey{}
+	f := newFixture(t, func(o *Options) { o.IdentityStore = apiKeys{o.IdentityStore.(*identities), keys} })
+	f.gw.HandleCaller(http.MethodGet, "/export/v1/state", func(w http.ResponseWriter, _ *http.Request, _ Caller) {
+		w.WriteHeader(http.StatusAccepted)
+	})
+	var got []Caller
+	var bodies []string
+	f.gw.HandleCaller(http.MethodPost, "/export/v1/things", func(w http.ResponseWriter, r *http.Request, c Caller) {
+		raw, _ := io.ReadAll(r.Body)
+		got, bodies = append(got, c), append(bodies, string(raw))
+		w.WriteHeader(http.StatusAccepted)
+	})
+	const path = "/export/v1/things"
+	key := f.createKey(t, f.user, "exporter", 0)
+	for _, c := range []struct {
+		name   string
+		id     identity
+		header bool
+		status int
+		who    string
+		kind   string
+		key    bool
+	}{
+		{"a gateway key", asKey(key.Key), false, http.StatusAccepted, f.user.identity, CallerUser, true},
+		{"a user's token", f.user, true, http.StatusAccepted, f.user.identity, CallerUser, false},
+		{"a token without the account header", f.user, false, http.StatusAccepted, f.user.identity, CallerUser, false},
+		{"an agent's token, granted by the configuration", f.agent, true, http.StatusAccepted, f.agent.identity, CallerMachine, false},
+		{"an administrator", f.admin, true, http.StatusAccepted, f.admin.identity, CallerUser, false},
+		{"a user without a grant", f.nobody, true, http.StatusForbidden, "", "", false},
+		{"a user of an account the gateway does not trust", f.stranger, true, http.StatusUnauthorized, "", "", false},
+		{"a key that is none", asKey(KeyPrefix + "nothing"), false, http.StatusUnauthorized, "", "", false},
+		{"nobody", identity{}, false, http.StatusUnauthorized, "", "", false},
+	} {
+		got, bodies = nil, nil
+		r := f.do(t, c.id, http.MethodPost, path, map[string]any{"a": 1}, c.header)
+		assert.Equal(t, c.status, r.status, c.name)
+		if c.who == "" {
+			assert.Empty(t, got, c.name)
+			continue
+		}
+		require.Len(t, got, 1, c.name)
+		assert.Equal(t, c.who, got[0].Identity, c.name)
+		assert.Equal(t, c.kind, got[0].Kind, c.name)
+		assert.Equal(t, c.key, got[0].KeyID != "", c.name)
+		assert.Equal(t, f.home.id, got[0].Account, c.name)
+		assert.JSONEq(t, `{"a":1}`, bodies[0], c.name)
+	}
+	// A viewer and a read-only API key read and do not write, whatever
+	// their grant; a gateway key of a viewer's is no way around it.
+	viewer := mint(t, f.ids, f.home, "viewer@example.com", false, user.RoleViewer)
+	require.NoError(t, f.gw.putGrant(Grant{Identity: viewer.identity, Aliases: []string{"embed"}}))
+	viewerKey := f.createKey(t, viewer, "mine", 0)
+	keys["bbk_reader"] = admin.APIKey{ID: "k1", AccountID: f.home.id, PublicKey: f.user.key, ReadOnly: true}
+	keys["bbk_writer"] = admin.APIKey{ID: "k2", AccountID: f.home.id, PublicKey: f.user.key}
+	for name, c := range map[string]struct {
+		id    identity
+		write int
+	}{
+		"a viewer":                {viewer, http.StatusForbidden},
+		"a viewer's gateway key":  {asKey(viewerKey.Key), http.StatusForbidden},
+		"a read-only API key":     {identity{account: f.home.id, token: "bbk_reader"}, http.StatusForbidden},
+		"an API key that writes":  {identity{account: f.home.id, token: "bbk_writer"}, http.StatusAccepted},
+		"a gateway key of a user": {asKey(key.Key), http.StatusAccepted},
+	} {
+		assert.Equal(t, c.write, f.do(t, c.id, http.MethodPost, path, map[string]any{}, c.id.account != "").status, name)
+		assert.Equal(t, http.StatusAccepted, f.do(t, c.id, http.MethodGet, "/export/v1/state", nil, c.id.account != "").status, name)
+	}
+	assert.Equal(t, http.StatusMethodNotAllowed, f.do(t, f.user, http.MethodGet, path, nil, true).status)
+	assert.NotContains(t, string(f.gw.contract.Document()), path, "the host documents its route")
+	assert.Empty(t, f.usage.records, "no usage of the gateway's own")
+}
+
+// A host cannot take a path of the gateway's, by any method, nor register
+// one twice or once the gateway runs.
+func TestAHostsRouteTakesNoPathOfTheGateways(t *testing.T) {
+	f := newFixture(t)
+	h := func(http.ResponseWriter, *http.Request, Caller) {}
+	for _, c := range [][2]string{
+		{"POST", "/v1/messages"}, {"GET", "/v1/messages"}, {"PUT", "/api/v1/models"}, {"POST", "/api/v1/openapi.json"},
+		{"GET", "/api/v1/gateway/grants/{identity}"}, {"POST", "/api/v1/gateway/keys"},
+	} {
+		assert.Panics(t, func() { f.gw.HandleCaller(c[0], c[1], h) }, strings.Join(c[:], " "))
+	}
+	assert.NotPanics(t, func() { f.gw.HandleCaller("POST", "/export", h) })
+	assert.NotPanics(t, func() { f.gw.HandleCaller("GET", "/export", h) }, "another method of the host's own path")
+	assert.Panics(t, func() { f.gw.HandleCaller("GET", "/export", h) }, "twice")
+	assert.Panics(t, func() { f.gw.HandleCaller("GET", "export", h) })
+	assert.Panics(t, func() { f.gw.HandleCaller("GET", "/other", nil) })
+	f.gw.mu.Lock()
+	f.gw.ready = true
+	f.gw.mu.Unlock()
+	assert.Panics(t, func() { f.gw.HandleCaller("GET", "/late", h) })
+	f.gw.mu.Lock()
+	f.gw.ready = false
+	f.gw.mu.Unlock()
+}
+
+// The month counters are seeded from the money spent: a notional record in
+// the store adds nothing.
+func TestTheMonthCountersSkipANotionalRecord(t *testing.T) {
+	f := newFixture(t)
+	now := time.Now().UTC()
+	for i, notional := range []bool{false, true} {
+		rec := usage.Record{ID: ulid.Make().String(), Instance: UsageInstance, At: now, RunRecord: ai.RunRecord{
+			Provider: "openrouter", Started: now, Notional: notional, Usage: ai.Usage{CostMicros: int64(100 + i)}}}
+		require.NoError(t, f.gw.st.PutOne(usage.RecordPrefix+rec.ID, rec))
+	}
+	require.NoError(t, f.gw.st.Update(func(tx *store.Tx) error { return tx.Delete(upstreamSpendSeeded) }))
+	require.NoError(t, f.gw.seedUpstreamSpend(now))
+	micros, err := f.gw.counter(upstreamMonthKey("openrouter", now))
+	require.NoError(t, err)
+	assert.Equal(t, int64(100), micros)
+}

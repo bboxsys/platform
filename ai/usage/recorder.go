@@ -710,6 +710,7 @@ type recordCounts struct {
 	ToolCalls int       `json:"tool_calls"`
 	Error     string    `json:"error"`
 	Usage     ai.Usage  `json:"usage"`
+	Notional  bool      `json:"notional"`
 }
 
 // load sets the buckets from the hour totals the store keeps, after
@@ -890,7 +891,7 @@ func scanRecords(txn *badger.Txn, since uint64) (int, map[int64]*Totals) {
 			continue // a record that does not decode counts for nothing
 		}
 		records++
-		rec := Record{At: c.At, RunRecord: ai.RunRecord{Turns: c.Turns, ToolCalls: c.ToolCalls, Error: c.Error, Usage: c.Usage}}
+		rec := Record{At: c.At, RunRecord: ai.RunRecord{Turns: c.Turns, ToolCalls: c.ToolCalls, Error: c.Error, Usage: c.Usage, Notional: c.Notional}}
 		addToBucket(hours, c.At, func(t *Totals) { t.Add(rec) })
 	}
 	return records, hours

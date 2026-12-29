@@ -33,7 +33,9 @@ import (
 //   - auv:index is the version of the three, written once every record
 //     has its aux key, and again in each transaction that stores records
 //     while that holds: a later record without an aux key was stored by
-//     an older version (indexCurrent).
+//     an older version (indexCurrent);
+//   - auv:retention is the retentions the store was opened with
+//     (ai_usage_retention.go).
 //
 // A digest is the first 16 bytes of a SHA-256 of the values, so no value a
 // publisher chooses is part of a key. The combinations are those the
@@ -266,7 +268,7 @@ func (x *txIndex) add(r *usage.Record, minute int64, recordTTL time.Duration, ex
 	var hs hourSlot
 	var newHour *pendingHour
 	if hr := hourOf(r.At); hr >= s.index.hours.prunedBefore {
-		ttl := time.Unix((hr+2)*3600, 0).Add(s.retention).Sub(x.now)
+		ttl := s.epochs.hourEnd(hr).Sub(x.now)
 		if ttl >= time.Second {
 			hs = hourSlot{hr, comboOf(*r)}
 			for x.hours[hs] == nil {

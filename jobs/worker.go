@@ -62,8 +62,9 @@ func (j *Job) Decode(v any) error {
 
 // Handler does one run of a job and answers its result, a JSON object of
 // at most 64 KiB (nil for none). ctx ends when the job is cancelled or its
-// time runs out. An error is retried until the kind's Attempts; wrap it
-// with Permanent or Fail to fail the job at once.
+// time runs out. An error is retried until the kind's Attempts (never for
+// an AtMostOnce kind); wrap it with Permanent or Fail to fail the job at
+// once.
 type Handler func(ctx context.Context, j *Job) (json.RawMessage, error)
 
 type failure struct {
@@ -96,6 +97,9 @@ type WorkerConfig struct {
 	// OnError receives a failed run's error with its job id, for the
 	// product to log as it may; the record never holds it.
 	OnError func(id string, err error)
+	// ackWait, when set (tests), is how long an unanswered delivery stays
+	// with its worker; zero means workqueue's.
+	ackWait time.Duration
 }
 
 // Worker runs one kind's jobs until it is stopped.
@@ -104,7 +108,8 @@ type Worker struct {
 }
 
 // Stop stops taking jobs and waits for runs in progress, as long as ctx
-// allows; a run still going then is delivered again later.
+// allows; a run still going then is delivered again later (which ends the
+// job of an AtMostOnce kind as interrupted).
 func (w *Worker) Stop(ctx context.Context) error {
 	return w.c.Stop(ctx)
 }
@@ -121,23 +126,14 @@ func (s *Service) Work(ctx context.Context, kind string, cfg WorkerConfig, handl
 		Name:          "jobs_" + strings.NewReplacer(".", "_", "-", "_").Replace(kind),
 		Subject:       RunPrefix + kind,
 		Concurrency:   cfg.Concurrency,
+		AckWait:       cfg.ackWait,
 		MaxDeliveries: attempts + 2,
 		Backoff:       cfg.Backoff,
 		OnFailed: func(ctx context.Context, f workqueue.Failure) {
-			// Every attempt went unanswered: the worker's process stopped.
-			rec, err := s.update(ctx, string(f.Data), func(r *Record) error {
-				if r.State.Final() {
-					return ErrConflict
-				}
-				s.finish(r, StateFailed)
-				return nil
-			})
-			if err == nil {
-				s.logState(rec, "failed: attempts ran out")
-			}
+			s.ranOut(ctx, k, string(f.Data))
 		},
 	}, func(ctx context.Context, m workqueue.Message) error {
-		return s.run(ctx, k, attempts, cfg, handler, string(m.Data))
+		return s.run(ctx, k, attempts, cfg, handler, string(m.Data), m.Attempt)
 	})
 	if err != nil {
 		return nil, err
@@ -145,15 +141,46 @@ func (s *Service) Work(ctx context.Context, kind string, cfg WorkerConfig, handl
 	return &Worker{c: c}, nil
 }
 
-// run is one delivery of a job. It answers nil when the job is done with
-// (whatever its outcome) and an error only for a retry.
-func (s *Service) run(ctx context.Context, k Kind, attempts int, cfg WorkerConfig, handler Handler, id string) error {
+// ranOut ends a job whose every delivery went unanswered: the worker's
+// process stopped, or the bucket did not answer.
+func (s *Service) ranOut(ctx context.Context, k Kind, id string) {
+	rec, err := s.update(ctx, id, func(r *Record) error {
+		if r.State.Final() {
+			return ErrConflict
+		}
+		if k.AtMostOnce && r.State == StateRunning {
+			s.interrupt(r)
+			return nil
+		}
+		s.finish(r, StateFailed)
+		return nil
+	})
+	if err == nil {
+		s.logState(rec, "failed: attempts ran out")
+	}
+}
+
+// run is one delivery of a job, the delivery-th of its message. It answers
+// nil when the job is done with (whatever its outcome) and an error only
+// for a retry.
+func (s *Service) run(ctx context.Context, k Kind, attempts int, cfg WorkerConfig, handler Handler, id string, delivery int) error {
 	var rec *Record
-	skip := false
+	skip, interrupted := false, false
 	rec, err := s.update(ctx, id, func(r *Record) error {
 		if r.State != StateQueued && r.State != StateRunning {
 			skip = true
 			return ErrConflict
+		}
+		if interrupted = k.AtMostOnce && r.State == StateRunning; interrupted {
+			if delivery <= 1 {
+				// The job was queued twice (the reconciler, past the
+				// stream's duplicate window) and the other message's run
+				// goes on: that message, or the sweep, ends the job.
+				skip = true
+				return ErrConflict
+			}
+			s.interrupt(r)
+			return nil
 		}
 		if r.Cancel != nil {
 			s.finish(r, StateCancelled)
@@ -175,6 +202,10 @@ func (s *Service) run(ctx context.Context, k Kind, attempts int, cfg WorkerConfi
 	}
 	if err != nil {
 		return err // the bucket did not answer: try again
+	}
+	if interrupted {
+		s.logState(rec, "interrupted")
+		return nil
 	}
 	if rec.State != StateRunning {
 		s.logState(rec, "not run")
@@ -208,7 +239,7 @@ func (s *Service) run(ctx context.Context, k Kind, attempts int, cfg WorkerConfi
 
 	var final State
 	code := 0
-	retry := false
+	retry, stopped := false, false
 	switch {
 	case errors.Is(context.Cause(runCtx), errCancelled):
 		final = StateCancelled
@@ -227,6 +258,9 @@ func (s *Service) run(ctx context.Context, k Kind, attempts int, cfg WorkerConfi
 		var f *failure
 		if errors.As(herr, &f) {
 			final, code = StateFailed, f.code
+		} else if k.AtMostOnce {
+			// A Stop that ran out of time ended ctx under the handler.
+			final, stopped = StateFailed, ctx.Err() != nil
 		} else if rec.Attempts < attempts {
 			retry = true
 		} else {
@@ -244,6 +278,10 @@ func (s *Service) run(ctx context.Context, k Kind, attempts int, cfg WorkerConfi
 		}
 		if retry {
 			r.State = StateQueued
+			return nil
+		}
+		if stopped {
+			s.interrupt(r)
 			return nil
 		}
 		s.finish(r, final)

@@ -155,6 +155,9 @@ type AIUsageStore struct {
 	retention time.Duration
 	mu        sync.Mutex
 	now       func() time.Time
+	// epochs are the retentions the store's records were written with
+	// (ai_usage_retention.go); set at the open.
+	epochs usageEpochs
 
 	// gate holds the collector's rate buckets and uncounted drops.
 	gate *collectGate
@@ -203,7 +206,9 @@ var _ usage.QueuedLocal = (*AIUsageStore)(nil)
 const maxQueuedRecords = 4096
 
 // NewAIUsageStore opens the store at location. A zero retention means
-// DefaultAIUsageRetention. Opening deletes the instance rows dated more
+// DefaultAIUsageRetention. It may differ from the last open's: a record
+// and what the indexes count of it keep the life they were written with,
+// and those stored from now on have the new one. Opening deletes the instance rows dated more
 // than a minute after the open, by last seen or by heartbeat: the
 // instance's next heartbeat writes its row again. It gives a row without
 // a heartbeat that an older version wrote the totals of its records, once.
@@ -213,6 +218,11 @@ func NewAIUsageStore(location string, retention time.Duration, l *logger.Logger)
 
 // newAIUsageStore is NewAIUsageStore with the limit of its indexes.
 func newAIUsageStore(location string, retention time.Duration, l *logger.Logger, indexLimit int64) (*AIUsageStore, error) {
+	return openAIUsageStore(location, retention, l, indexLimit, time.Now)
+}
+
+// openAIUsageStore is newAIUsageStore with its clock.
+func openAIUsageStore(location string, retention time.Duration, l *logger.Logger, indexLimit int64, now func() time.Time) (*AIUsageStore, error) {
 	memTableSize, err := usageMemTableSize(location)
 	if err != nil {
 		return nil, err
@@ -239,11 +249,15 @@ func newAIUsageStore(location string, retention time.Duration, l *logger.Logger,
 		Store:      st,
 		log:        l,
 		retention:  retention,
-		now:        time.Now,
+		now:        now,
 		gate:       newCollectGate(usageCollectLimits),
 		reserved:   map[string]bool{},
 		index:      newUsageIndex(),
 		indexLimit: indexLimit,
+	}
+	if err := s.loadEpochs(); err != nil {
+		_ = st.Close()
+		return nil, err
 	}
 	removed, err := s.removeRowsAhead()
 	if err != nil {
@@ -391,15 +405,24 @@ func (s *AIUsageStore) getInstance(id string) (aiInstanceRow, bool, error) {
 // ignored, so retries never count twice. The instance it came from is
 // created or updated in the same transaction.
 func (s *AIUsageStore) PutRecord(r usage.Record) error {
+	_, err := s.AddRecord(r)
+	return err
+}
+
+// AddRecord is PutRecord that says whether the record was new: false for
+// one whose ID is already stored. A record is kept the retention from now
+// whatever its time, so an import may bring one older than that.
+func (s *AIUsageStore) AddRecord(r usage.Record) (added bool, err error) {
 	if r.ID == "" || r.Instance == "" {
-		return errors.New("ai usage: record needs id and instance")
+		return false, errors.New("ai usage: record needs id and instance")
 	}
 	if r.At.IsZero() {
 		r.At = s.now()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.storeRecords([]usage.Record{r})[0]
+	news, errs := s.addRecords([]usage.Record{r})
+	return news[0], errs[0]
 }
 
 // QueueRecord takes a record of an in-process Recorder (usage.QueuedLocal)
@@ -494,17 +517,25 @@ func (s *AIUsageStore) logQueued(r usage.Record, err error) {
 	}
 }
 
-// storeRecords stores recs as PutRecord does, in as few transactions as
-// hold them, and answers the outcome of each; the caller holds s.mu. A
-// transaction that fails fails every record in it.
+// storeRecords is addRecords without what was new.
 func (s *AIUsageStore) storeRecords(recs []usage.Record) []error {
-	errs := make([]error, len(recs))
+	_, errs := s.addRecords(recs)
+	return errs
+}
+
+// addRecords stores recs as PutRecord does, in as few transactions as
+// hold them, and answers of each whether it was new and why it was not
+// stored; the caller holds s.mu. A transaction that fails fails every
+// record in it.
+func (s *AIUsageStore) addRecords(recs []usage.Record) (news []bool, errs []error) {
+	news, errs = make([]bool, len(recs)), make([]error, len(recs))
 	for start := 0; start < len(recs); {
 		var stored []indexedRecord
+		var at []int // the place in recs of each of stored
 		end := start
 		minute := expiryMinute(uint64(max(s.now().Add(s.retention).Unix(), 1)))
 		err := s.Store.Update(func(tx *store.Tx) error {
-			stored, end = stored[:0], start
+			stored, at, end = stored[:0], at[:0], start
 			x := s.newTxIndex(tx)
 			for end < len(recs) {
 				ix, ok, fits, err := s.putRecordTx(x, &recs[end], minute, len(stored) == 0)
@@ -517,7 +548,7 @@ func (s *AIUsageStore) storeRecords(recs []usage.Record) []error {
 					end++
 					return err
 				} else if ok {
-					stored = append(stored, ix)
+					stored, at = append(stored, ix), append(at, end)
 				}
 				end++
 			}
@@ -530,12 +561,13 @@ func (s *AIUsageStore) storeRecords(recs []usage.Record) []error {
 			start = end
 			continue
 		}
-		for _, ix := range stored {
+		for i, ix := range stored {
 			s.indexStored(ix)
+			news[at[i]] = true
 		}
 		start = end
 	}
-	return errs
+	return news, errs
 }
 
 // putRecordTx writes r and its instance's row in x's transaction, and
@@ -1080,7 +1112,8 @@ func (s *AIUsageStore) Runs(q AIRunQuery) ([]usage.Record, int, error) {
 // order asked; values maps each field to its value. Groups sort by day
 // ascending when day is the only field, otherwise by runs, most first,
 // then by key. The totals carry the cost of the runs that reported one
-// (usage.cost_micros).
+// (usage.cost_micros), and apart from it that of the notional records
+// (notional_micros).
 //
 // The whole hours after since whose records the store still holds come
 // from the index (ai_usage_index.go); the rest, the part of an hour after
@@ -1279,7 +1312,12 @@ func (s *AIUsageStore) Sessions(q AISessionQuery) ([]AISessionSpend, error) {
 		if r.Error != "" {
 			a.Errors++
 		}
-		a.Usage.Add(r.Usage)
+		u := r.Usage
+		if r.Notional {
+			// Never money spent, as in usage.Totals.
+			u.CostMicros, u.CostReported = 0, false
+		}
+		a.Usage.Add(u)
 		if r.Alias != "" {
 			a.aliases[r.Alias] = true
 		}

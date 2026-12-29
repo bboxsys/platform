@@ -75,6 +75,10 @@ const (
 	DefaultDeadline = time.Hour
 	// DefaultAttempts is how many times a run is tried.
 	DefaultAttempts = 3
+	// OutcomeInterrupted is the Record.Outcome of a failed job of an
+	// AtMostOnce kind whose run was started and whose end nobody heard:
+	// whether it took effect is not known.
+	OutcomeInterrupted = "interrupted"
 )
 
 // State is where a job is in its life.
@@ -128,6 +132,14 @@ type Kind struct {
 	// Attempts is how many times a run is tried; zero means
 	// DefaultAttempts.
 	Attempts int
+	// AtMostOnce: a run that was started is never started again. Attempts is
+	// 1; a delivery that finds the record running ends it failed, with the
+	// outcome OutcomeInterrupted: whether the run took effect is not known.
+	// So does the sweep past the deadline. A handler's error ends the job
+	// failed, as any kind's last attempt does. A job still queued was not
+	// started, and runs. For work that must not happen twice, such as a
+	// message sent to a person.
+	AtMostOnce bool
 	// Describe checks a payload and says what the job will do, in words
 	// a person approves: the record's summary. An error refuses the
 	// payload; its text goes back to the submitter.
@@ -198,8 +210,8 @@ type Record struct {
 	Progress  *Progress       `json:"progress,omitempty"`
 	Decision  *Decision       `json:"decision,omitempty"`
 	Cancel    *Cancel         `json:"cancel,omitempty"`
-	// Outcome is the final state's word; Code an HTTP-like status a
-	// handler gave its failure.
+	// Outcome is the final state's word, or OutcomeInterrupted; Code an
+	// HTTP-like status a handler gave its failure.
 	Outcome string          `json:"outcome,omitempty"`
 	Code    int             `json:"code,omitempty"`
 	Result  json.RawMessage `json:"result,omitempty"`
@@ -308,6 +320,9 @@ func (s *Service) Register(k Kind) error {
 	}
 	if k.Describe == nil {
 		return fmt.Errorf("jobs: kind %s has no Describe", k.Name)
+	}
+	if k.AtMostOnce {
+		k.Attempts = 1
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -521,6 +536,14 @@ func (s *Service) finish(r *Record, st State) {
 			r.Summary = k.RedactedSummary
 		}
 	}
+}
+
+// interrupt ends a running job of an AtMostOnce kind whose run was started
+// and never heard of again.
+func (s *Service) interrupt(r *Record) {
+	s.finish(r, StateFailed)
+	r.Outcome = OutcomeInterrupted
+	r.Code = 0
 }
 
 // Decide approves or rejects a job awaiting approval. ErrConflict: the

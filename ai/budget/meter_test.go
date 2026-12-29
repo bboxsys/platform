@@ -387,6 +387,15 @@ func TestMeteredRecords(t *testing.T) {
 	}
 }
 
+// TestANotionalRecordIsNotCharged: a cost nobody paid takes nothing from
+// an allowance.
+func TestANotionalRecordIsNotCharged(t *testing.T) {
+	b, _ := newBudgets(t)
+	b.RecordRun(context.Background(), ai.RunRecord{AccountID: "a", UserID: "u", Started: noon,
+		Notional: true, Usage: ai.Usage{CostMicros: 9_000_000}})
+	assert.Empty(t, storeKeys(t, b.opts.Store))
+}
+
 func TestConcurrentMeterAndRecords(t *testing.T) {
 	b, _ := newBudgets(t)
 	const workers, each = 20, 20

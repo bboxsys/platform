@@ -28,7 +28,8 @@ func (s *Service) sweepLoop(ctx context.Context) {
 
 // Sweep expires the jobs that waited too long: an approval past its
 // expiry, a queued job past its deadline, and fails a running job well
-// past its deadline (its worker stopped). The service runs it every
+// past its deadline (its worker stopped), as interrupted when its kind is
+// AtMostOnce. The service runs it every
 // Config.SweepEvery.
 func (s *Service) Sweep(ctx context.Context) {
 	ids, err := s.ids(ctx)
@@ -56,6 +57,10 @@ func (s *Service) Sweep(ctx context.Context) {
 		out, err := s.update(ctx, id, func(r *Record) error {
 			if r.State != rec.State {
 				return ErrConflict
+			}
+			if k, _ := s.Kind(r.Kind); to == StateFailed && k.AtMostOnce {
+				s.interrupt(r)
+				return nil
 			}
 			s.finish(r, to)
 			if to == StateFailed {

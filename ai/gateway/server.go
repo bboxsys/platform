@@ -186,6 +186,10 @@ type Server struct {
 
 	// now is the clock SigV4 signs with; tests fix it.
 	now func() time.Time
+
+	// hostRoutes and hostPaths are what HandleCaller registered, by method
+	// and path and by path (hostroutes.go).
+	hostRoutes, hostPaths map[string]bool
 }
 
 // NewServer validates the configuration, opens the store, builds the
@@ -424,7 +428,12 @@ type routeHandle func(method, path string, h http.HandlerFunc)
 func (s *Server) authenticate(h http.HandlerFunc) http.HandlerFunc {
 	// BearerViewer: a model call is a POST that writes nothing of the
 	// account's, and the grant decides who may make it, a viewer included.
-	bearer := s.auth.BearerViewer(h)
+	return s.withKeys(s.auth.BearerViewer(h), h)
+}
+
+// withKeys lets a request with a gateway key through to h, as the key's
+// caller, and gives any other to bearer.
+func (s *Server) withKeys(bearer, h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		token := admin.BearerCredential(r.Header.Get("Authorization"))
 		if !IsGatewayKey(token) {

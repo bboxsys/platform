@@ -42,6 +42,9 @@ type Caller struct {
 	// KeyID is the gateway key the request authenticated with; empty for
 	// a platform token. A key may call models but never manage keys.
 	KeyID string
+	// readOnly is set for a user whose record is a viewer's
+	// (user.ReadOnly), a gateway key of one included.
+	readOnly bool
 }
 
 var errNoCaller = errors.New("the request carries no account or identity")
@@ -107,6 +110,7 @@ func identityCaller(ids IdentityStore, account, publicKey string) (c Caller, onR
 		c.Identity = account + ":" + u.Email
 	}
 	c.Admin = user.HasRole(u.Roles, user.RoleAdministrator)
+	c.readOnly = user.ReadOnly(u.Roles)
 	return c, true
 }
 
