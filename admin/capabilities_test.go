@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"go/ast"
 	"go/parser"
@@ -537,4 +538,55 @@ func TestEveryCapabilityIsNamed(t *testing.T) {
 	}
 	var _ CapabilityLookup = (*Store)(nil)
 	assert.ErrorIs(t, ErrIdentitiesUnavailable, client.ErrIdentitiesUnavailable)
+}
+
+// TestACapabilityOpensNothingOutsideTheAPIsRoutes walks what the walk above
+// does not see: the assistant with its streams, the relay to the services'
+// assistants, which is registered without a method, /mcp, the account JWTs
+// and the console's own paths. A service that holds every capability is
+// answered there as one that holds none.
+func TestACapabilityOpensNothingOutsideTheAPIsRoutes(t *testing.T) {
+	f := newCapabilityFixture(t)
+	require.NoError(t, f.as.StartAI(AIOptions{Dir: t.TempDir()}))
+	f.as.MountAssistantGateway(AssistantGatewayOptions{})
+	seen := map[string]bool{}
+	for _, rt := range walkAdminRoutes(t, newCapabilityFixture(t).as) {
+		seen[rt[0]+" "+rt[1]] = true
+	}
+	var walked []string
+	require.NoError(t, f.as.Router.Walk(func(r *mux.Route, _ *mux.Router, _ []*mux.Route) error {
+		template, err := r.GetPathTemplate()
+		if err != nil {
+			return nil
+		}
+		methods, err := r.GetMethods()
+		if err != nil {
+			methods = []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
+		}
+		for _, method := range methods {
+			if seen[method+" "+template] {
+				continue
+			}
+			walked = append(walked, method+" "+template)
+			answer := func(name string) (int, string) {
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				defer cancel()
+				rq := httptest.NewRequest(method, pathVar.ReplaceAllString(template, "walkvalue"), strings.NewReader("{}")).WithContext(ctx)
+				rq.Header.Set("X-Blackbox-AccountID", f.adminAccount)
+				rq.Header.Set("Authorization", "Bearer "+f.bearers[name])
+				rr := httptest.NewRecorder()
+				f.as.Srv.Handler.ServeHTTP(rr, rq)
+				return rr.Code, answerShape(rr.Body.Bytes())
+			}
+			status, shape := answer("holds_none")
+			gotStatus, gotShape := answer("holds_all")
+			assert.Equal(t, status, gotStatus, method+" "+template)
+			assert.Equal(t, shape, gotShape, method+" "+template)
+		}
+		return nil
+	}))
+	for _, want := range []string{"POST " + MCPPath, "GET " + AssistantServicesPath + "/{service}/{path:.*}", "GET /jwt/v1/accounts/{accountID}"} {
+		assert.Contains(t, walked, want)
+	}
+	assert.Greater(t, len(walked), 30)
 }
