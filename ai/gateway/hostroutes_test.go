@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/bboxsys/platform/ai/usage"
 	"github.com/bboxsys/platform/user"
 	"github.com/bboxsys/store"
+	"github.com/dgraph-io/badger/v4"
 	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -90,6 +92,85 @@ func TestAHostsRouteTakesACallerWithAGrantAlone(t *testing.T) {
 	assert.Equal(t, http.StatusMethodNotAllowed, f.do(t, f.user, http.MethodGet, path, nil, true).status)
 	assert.NotContains(t, string(f.gw.contract.Document()), path, "the host documents its route")
 	assert.Empty(t, f.usage.records, "no usage of the gateway's own")
+}
+
+// faultyIdentities is an identity store that cannot be read while err is
+// set.
+type faultyIdentities struct {
+	apiKeys
+	err error
+}
+
+func (f *faultyIdentities) GetUserByPublicKey(accountID, publicKey string) (*user.User, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.apiKeys.GetUserByPublicKey(accountID, publicKey)
+}
+
+// A caller the gateway could not judge, because a store did not answer, is
+// told to come again and is not refused; a caller it refuses stays refused.
+func TestACallerWhoseGrantOrIdentityCannotBeReadIsAskedToTryAgain(t *testing.T) {
+	keys := map[string]admin.APIKey{}
+	ids := &faultyIdentities{}
+	f := newFixture(t, func(o *Options) {
+		ids.apiKeys = apiKeys{o.IdentityStore.(*identities), keys}
+		o.IdentityStore = ids
+	})
+	calls := 0
+	f.gw.HandleCaller(http.MethodPost, "/export", func(http.ResponseWriter, *http.Request, Caller) { calls++ })
+	keys["bbk_writer"] = admin.APIKey{ID: "k1", AccountID: f.home.id, PublicKey: f.user.key}
+	key := f.createKey(t, f.user, "exporter", 0)
+	post := func(id identity) *http.Response {
+		req, err := http.NewRequest(http.MethodPost, f.http.URL+"/export", strings.NewReader("{}"))
+		require.NoError(t, err)
+		if id.token != "" {
+			req.Header.Set("Authorization", "Bearer "+id.token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+		return resp
+	}
+	callers := map[string]identity{"a token": f.user, "a gateway key": asKey(key.Key), "an API key": asKey("bbk_writer")}
+	each := func(what string, status int) {
+		t.Helper()
+		calls = 0
+		for name, id := range callers {
+			resp := post(id)
+			assert.Equal(t, status, resp.StatusCode, "%s: %s", what, name)
+			if status == http.StatusServiceUnavailable {
+				assert.NotEmpty(t, resp.Header.Get("Retry-After"), "%s: %s", what, name)
+			}
+		}
+		if status == http.StatusOK {
+			assert.Equal(t, len(callers), calls, what)
+		} else {
+			assert.Zero(t, calls, what)
+		}
+	}
+	each("all is well", http.StatusOK)
+
+	ids.err = errors.New("the store did not answer")
+	each("the identities cannot be read", http.StatusServiceUnavailable)
+	for name, id := range map[string]identity{"nobody": {}, "no token": {token: "x.y.z"}, "a key that is none": asKey(KeyPrefix + "nothing")} {
+		assert.Equal(t, http.StatusUnauthorized, post(id).StatusCode, name)
+	}
+	ids.err = badger.ErrKeyNotFound
+	each("an identity that is not on record", http.StatusUnauthorized)
+	ids.err = nil
+
+	// A grant whose record cannot be read.
+	require.NoError(t, f.gw.st.Update(func(tx *store.Tx) error { return tx.Put(grantPrefix+f.user.identity, []byte("not json")) }))
+	each("the grant cannot be read", http.StatusServiceUnavailable)
+	require.NoError(t, f.gw.st.DeleteOneByKey(grantPrefix+f.user.identity))
+	each("no grant", http.StatusForbidden)
+	require.NoError(t, f.gw.putGrant(Grant{Identity: f.user.identity, Aliases: []string{"embed"}}))
+	each("the grant is back", http.StatusOK)
+
+	// A gateway key whose record cannot be read.
+	require.NoError(t, f.gw.st.Update(func(tx *store.Tx) error { return tx.Put(keyPrefix+keyHash(key.Key), []byte("not json")) }))
+	assert.Equal(t, http.StatusServiceUnavailable, post(asKey(key.Key)).StatusCode)
 }
 
 // A host cannot take a path of the gateway's, by any method, nor register

@@ -428,12 +428,7 @@ type routeHandle func(method, path string, h http.HandlerFunc)
 func (s *Server) authenticate(h http.HandlerFunc) http.HandlerFunc {
 	// BearerViewer: a model call is a POST that writes nothing of the
 	// account's, and the grant decides who may make it, a viewer included.
-	return s.withKeys(s.auth.BearerViewer(h), h)
-}
-
-// withKeys lets a request with a gateway key through to h, as the key's
-// caller, and gives any other to bearer.
-func (s *Server) withKeys(bearer, h http.HandlerFunc) http.HandlerFunc {
+	bearer := s.auth.BearerViewer(h)
 	return func(w http.ResponseWriter, r *http.Request) {
 		token := admin.BearerCredential(r.Header.Get("Authorization"))
 		if !IsGatewayKey(token) {

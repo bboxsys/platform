@@ -3789,7 +3789,9 @@ gw.Start()
 The caller is one the gateway authenticates (a gateway key, an API key, a
 platform token) that has a grant; without one it is 403, and a viewer (by
 a gateway key of its own too) and a read-only API key are refused every
-method that is no read. The handler gets the caller (`Account`,
+method that is no read. A caller whose key, identity or grant could not be
+read is answered 503 with `Retry-After`, so that an exporter sends its
+batch again. The handler gets the caller (`Account`,
 `Identity`, `Kind`). Which aliases the grant names does not matter. The
 handler bounds the body itself; the gateway charges nothing and records
 nothing for the call. A path the gateway serves itself, one registered

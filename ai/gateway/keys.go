@@ -172,32 +172,41 @@ func newKey() (secret, id string, err error) {
 // and for a key of an account the gateway no longer trusts. The caller's
 // kind and administrator rights are those its identity has now.
 func (s *Server) keyCaller(ctx context.Context, token string) (Caller, bool) {
+	c, ok, _ := s.readKeyCaller(ctx, token, s.opts.IdentityStore)
+	return c, ok
+}
+
+// readKeyCaller is keyCaller with the identities of ids. err is set when
+// the key's record could not be read, which says nothing about the key; a
+// fault of ids is for ids to note (notedIdentities).
+func (s *Server) readKeyCaller(ctx context.Context, token string, ids IdentityStore) (c Caller, ok bool, err error) {
 	if !wellFormedKey(token) {
-		return Caller{}, false
+		return Caller{}, false, nil
 	}
 	hash := keyHash(token)
 	var k keyRecord
 	if err := s.st.GetOne(keyPrefix+hash, &k); err != nil {
 		if !errors.Is(err, badger.ErrKeyNotFound) {
 			s.Logger.ErrorE().Err(err).Msg("gateway: reading a key")
+			return Caller{}, false, err
 		}
-		return Caller{}, false
+		return Caller{}, false, nil
 	}
 	now := time.Now().UTC()
 	if k.expired(now) {
-		return Caller{}, false
+		return Caller{}, false, nil
 	}
 	if a := admin.AccountIDFromContext(ctx); a != "" && a != k.Account {
-		return Caller{}, false
+		return Caller{}, false, nil
 	}
 	s.trustAccount(k.Account)
 	if !s.auth.IsPublicKeyTrusted(k.Account) {
-		return Caller{}, false
+		return Caller{}, false, nil
 	}
-	c, onRecord := identityCaller(s.opts.IdentityStore, k.Account, k.PublicKey)
-	if s.opts.IdentityStore != nil {
+	c, onRecord := identityCaller(ids, k.Account, k.PublicKey)
+	if ids != nil {
 		if !onRecord || c.Identity != k.Identity {
-			return Caller{}, false
+			return Caller{}, false, nil
 		}
 	} else {
 		c = Caller{Account: k.Account, Identity: k.Identity, Kind: k.Kind}
@@ -206,7 +215,7 @@ func (s *Server) keyCaller(ctx context.Context, token string) (Caller, bool) {
 	if k.LastUsedAt == nil || now.Sub(*k.LastUsedAt) >= keyTouchInterval {
 		s.touchKey(hash, now)
 	}
-	return c, true
+	return c, true, nil
 }
 
 // touchKey records a key's use. A key revoked meanwhile stays revoked.

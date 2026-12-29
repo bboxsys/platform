@@ -72,6 +72,9 @@ Additive. Nothing to change in the product.
   one whose effect is not known.
 - **`gateway.Server.HandleCaller`** serves a route of the host's on the
   gateway's port ([DEVELOPER.md](DEVELOPER.md#a-route-of-the-hosts-v0670)).
+  A client of such a route sees 401 or 403 when it is refused, and 503
+  with `Retry-After` when the gateway could not read its key, its identity
+  or its grant: that one is to be sent again.
 - **New packages**: `ai/agentkit`, one bounded model run for a program
   ([AI.md](AI.md#22-one-bounded-run-for-a-program-aiagentkit)), and
   `textsafe` ([DEVELOPER.md](DEVELOPER.md#19-text-from-outside-textsafe)).
