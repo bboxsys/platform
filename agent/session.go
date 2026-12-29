@@ -57,6 +57,31 @@ type session struct {
 // errSignInRefused is the admin's 401 to a sign-in.
 var errSignInRefused = errors.New("sign-in refused")
 
+// callError is a call of the agent to the admin that did not get what it
+// asked for: the status it was answered, 0 when no answer came.
+type callError struct {
+	err    error
+	status int
+}
+
+func (e *callError) Error() string { return e.err.Error() }
+func (e *callError) Unwrap() error { return e.err }
+
+// identityRefused reports whether err is the admin's 401: what it answers an
+// agent that is not on record. It has no 403 for one, so a 403 is somebody
+// else's, as a 5xx is.
+func identityRefused(err error) bool {
+	var call *callError
+	return errors.As(err, &call) && call.status == http.StatusUnauthorized
+}
+
+// cannotTell reports whether err says nothing of the agent: no answer came,
+// or a 5xx, the admin's own when it cannot judge a sign-in yet included.
+func cannotTell(err error) bool {
+	var call *callError
+	return errors.As(err, &call) && (call.status == 0 || call.status >= 500)
+}
+
 // load reads the paired configuration, or signs in.
 func (s *session) load(ctx context.Context) error {
 	if s.signIn != "" {
@@ -124,6 +149,12 @@ func (s *session) expiry() (expires, renewAt time.Time) {
 	return expires, issued.Add(time.Duration(float64(lifetime) * renewFraction))
 }
 
+// expired reports whether the JWT's own time is over.
+func (s *session) expired() bool {
+	expires, _ := s.expiry()
+	return !expires.IsZero() && !time.Now().Before(expires)
+}
+
 // renewDue reports whether the JWT should be renewed now.
 func (s *session) renewDue() bool {
 	_, at := s.expiry()
@@ -149,9 +180,9 @@ func (s *session) adminBase() string {
 
 // renewed reports what a renewal changed.
 type renewed struct {
-	// identity is set when more than the JWT changed (a sign-in answered
-	// another key, certificate or transports): the connection must be
-	// opened again.
+	// identity is set when a sign-in answered another agent, trust or
+	// transports: the connection must be opened again, and the product with
+	// it.
 	identity bool
 }
 
@@ -198,9 +229,15 @@ func (s *session) renew(ctx context.Context, l *link) (renewed, error) {
 	return renewed{}, nil
 }
 
+// identityChanged reports whether a sign-in answered more than fresh
+// credentials for the same agent. The certificate is no part of it: the
+// admin issues a new one at every sign-in, and a sign-in follows every
+// config notice, so it would end the product at each change of its section.
+// The link keeps the one it was opened with, and the next one takes the
+// current one; a link whose certificate the server refuses at a reconnect is
+// lost and opened again.
 func identityChanged(old, cfg *host.AgentConfig) bool {
-	if old.Seed != cfg.Seed || old.AccountID != cfg.AccountID ||
-		!bytes.Equal(old.Certificate, cfg.Certificate) || !bytes.Equal(old.CA, cfg.CA) ||
+	if old.Seed != cfg.Seed || old.AccountID != cfg.AccountID || !bytes.Equal(old.CA, cfg.CA) ||
 		len(old.Transports) != len(cfg.Transports) {
 		return true
 	}
@@ -308,7 +345,7 @@ func readRenewAnswer(resp *http.Response) (renewAnswer, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		io.Copy(io.Discard, resp.Body)
-		return renewAnswer{}, errUnauthorized
+		return renewAnswer{}, &callError{errUnauthorized, resp.StatusCode}
 	}
 	if resp.StatusCode != http.StatusOK {
 		io.Copy(io.Discard, resp.Body)
@@ -355,16 +392,16 @@ func (s *session) doSignIn(ctx context.Context) (*host.AgentConfig, error) {
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, &callError{err: err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		io.Copy(io.Discard, resp.Body)
-		return nil, errSignInRefused
+		return nil, &callError{errSignInRefused, resp.StatusCode}
 	}
 	if resp.StatusCode != http.StatusOK {
 		io.Copy(io.Discard, resp.Body)
-		return nil, fmt.Errorf("sign-in answered %d", resp.StatusCode)
+		return nil, &callError{fmt.Errorf("sign-in answered %d", resp.StatusCode), resp.StatusCode}
 	}
 	var cfg host.AgentConfig
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&cfg); err != nil {

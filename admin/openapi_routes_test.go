@@ -81,7 +81,7 @@ func TestOpenAPIDocumentsRoutes(t *testing.T) {
 		"GET /api/v1/managed-agents",
 		"GET /api/v1/pairing-tokens", "POST /api/v1/pairing-tokens", "DELETE /api/v1/pairing-tokens/{id}",
 		"POST /api/v1/agents/pair", "POST /api/v1/agents/signin", "POST /api/v1/agents/renew",
-		"GET /api/v1/agents/me/secrets",
+		"GET /api/v1/agents/me/secrets", "GET /api/v1/agents/me/config", "POST /api/v1/agents/me/status",
 		"GET /api/v1/secrets", "GET /api/v1/secrets/{name}", "PUT /api/v1/secrets/{name}", "DELETE /api/v1/secrets/{name}",
 		"GET /api/v1/secrets/{name}/value", "GET /api/v1/secrets/{name}/audit",
 		"PUT /api/v1/secrets/{name}/grants/{identity}", "DELETE /api/v1/secrets/{name}/grants/{identity}",
@@ -111,7 +111,7 @@ func TestAssistantNeverHandlesAgentCredentials(t *testing.T) {
 		{"POST", "/api/v1/pairing-tokens"}, {"GET", "/api/v1/secrets/db/value"}, {"PUT", "/api/v1/secrets/db"},
 		{"POST", "/api/v1/nodes/pair"}, {"POST", "/api/v1/nodes/pairing-tokens"},
 		{"GET", "/api/v1/oidc/config"}, {"GET", "/api/v1/oidc/connection"}, {"PUT", "/api/v1/oidc/connection"},
-		{"GET", "/api/v1/servicecredentials/a/b"},
+		{"GET", "/api/v1/servicecredentials/a/b"}, {"POST", "/api/v1/agents/me/status"},
 	} {
 		assert.False(t, include(c.method, c.path), "%s %s", c.method, c.path)
 	}

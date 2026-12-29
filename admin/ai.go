@@ -61,6 +61,8 @@ var aiDeniedRoutes = []string{
 	MCPPath,
 	"/api/v1/servicecredentials",
 	"/api/v1/agents/configuration",
+	// An agent's own report: no user may send one.
+	"/api/v1/agents/me/status",
 	"/api/v1/login",
 	"/api/v1/logout",
 	"/api/v1/register",

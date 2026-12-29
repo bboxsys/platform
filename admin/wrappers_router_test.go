@@ -20,6 +20,7 @@ import (
 var machineBearerRoutes = map[string]bool{
 	"GET /api/v1/agents/me/secrets":    true,
 	"GET /api/v1/agents/me/config":     true,
+	"POST /api/v1/agents/me/status":    true,
 	"POST /api/v1/agents/renew":        true,
 	"GET /api/v1/secrets/{name}/value": true,
 	"GET /api/v1/apitokens":            true,

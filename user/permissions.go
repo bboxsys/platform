@@ -260,11 +260,11 @@ func ReadOnlyAPIPermissions(services ...string) *NATSPermissions {
 // publishes on (its logs, request replies and body pulls) with the three
 // admin API subjects an agent's own routes need
 // (docs/AGENT_PAIRING_AND_SECRETS.md): GET agents (agents/me/secrets,
-// agents/me/config), POST agents (agents/renew) and GET secrets
-// (secrets/{name}/value), and the admin's cancel subject, so that a call
-// the agent leaves ends on the admin too. A natsapi subject carries only
-// the first path segment, so these also reach GET and POST /api/v1/agents,
-// which the admin's wrappers close to agents.
+// agents/me/config), POST agents (agents/renew, agents/me/status) and GET
+// secrets (secrets/{name}/value), and the admin's cancel subject, so that a
+// call the agent leaves ends on the admin too. A natsapi subject carries
+// only the first path segment, so these also reach GET and POST
+// /api/v1/agents, which the admin's wrappers close to agents.
 var (
 	AgentSessionSubscribeSubjects = []string{"secrets.rotated.>", "_INBOX.>"}
 	AgentSessionPublishSubjects   = append(BaselinePublishSubjects(),

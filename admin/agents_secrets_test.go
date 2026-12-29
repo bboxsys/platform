@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -447,6 +448,42 @@ func (v fakeVerifier) VerifySignIn(_ context.Context, kind, credential string) (
 		return "", "", errors.New("refused: " + credential)
 	}
 	return v.account, v.name, nil
+}
+
+// verifierFunc is a SignInVerifier of one function.
+type verifierFunc func(credential string) (string, string, error)
+
+func (v verifierFunc) VerifySignIn(_ context.Context, _, credential string) (string, string, error) {
+	return v(credential)
+}
+
+// TestASignInTheVerifierCannotJudgeIsNoRefusal: ErrSignInUnavailable, wrapped
+// or not, is a 503 with a Retry-After; any other error stays the one 401. No
+// answer and no log line says why, or holds the credential.
+func TestASignInTheVerifierCannotJudgeIsNoRefusal(t *testing.T) {
+	f := newVaultFixture(t)
+	const credential = "a-credential-of-a-pod"
+	for name, c := range map[string]struct {
+		err    error
+		status int
+		body   string
+		retry  string
+	}{
+		"unavailable":          {ErrSignInUnavailable, http.StatusServiceUnavailable, "sign-in is not available now", "5"},
+		"unavailable, wrapped": {fmt.Errorf("the cluster did not judge %s: %w", credential, ErrSignInUnavailable), http.StatusServiceUnavailable, "sign-in is not available now", "5"},
+		"refused":              {errors.New("refused " + credential), http.StatusUnauthorized, errSignInRefused, ""},
+		"timed out":            {context.DeadlineExceeded, http.StatusUnauthorized, errSignInRefused, ""},
+	} {
+		f.as.SetSignInVerifier(verifierFunc(func(string) (string, string, error) { return "", "", c.err }))
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/agents/signin", strings.NewReader(`{"kind":"kubernetes","credential":"`+credential+`"}`))
+		rr := httptest.NewRecorder()
+		f.as.Srv.Handler.ServeHTTP(rr, r)
+		assert.Equal(t, c.status, rr.Code, name)
+		assert.JSONEq(t, `{"error":"`+c.body+`"}`, rr.Body.String(), name)
+		assert.Equal(t, c.retry, rr.Header().Get("Retry-After"), name)
+	}
+	time.Sleep(50 * time.Millisecond)
+	f.noLeak(t, []string{credential, "did not judge"})
 }
 
 func TestSignInAndRenew(t *testing.T) {

@@ -84,6 +84,8 @@ func (a *app) register(accountID, adminServerURL, authToken string) error {
 		return fmt.Errorf("registration rejected: %s: %s", resp.Status, bytes.TrimSpace(body))
 	}
 
+	// A section kept from before is another registration's.
+	a.removeCopy()
 	path := a.configFile
 	if err := writeFileAtomic(path, body); err != nil {
 		return fmt.Errorf("error writing configuration to disk: %w", err)

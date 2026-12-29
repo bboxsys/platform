@@ -937,7 +937,8 @@ st, err := adminServer.ApplyManagedAgent(admin.ManagedAgent{
     Config:      json.RawMessage(`{"jobs":["sweep"]}`),          // the product section, opaque; nil for none
     Permissions: &user.NATSPermissions{PublishAllow: []string{"api.brian.>"}}, // nil: its own subjects and API calls
 })
-// st.ConfigVersion is the hex SHA-256 of the stored (compacted) section
+// st.ConfigVersion is the hex SHA-256 of the stored (compacted) section,
+// st.ConfigGeneration counts its changes, st.Report is what the agent last said it runs
 adminServer.DeleteManagedAgent(accountID, "reader") // identity, grants, pairing tokens
 adminServer.SetSignInVerifier(verifier)             // POST /api/v1/agents/signin
 ```
@@ -1009,10 +1010,11 @@ for hosts, else (and always for kubernetes) `controller_service` and
 | `POST /api/v1/pairing-tokens` | account administrators | `{agent, ttl_minutes}` (60, at most 1440); 201 with `token` once; a managed kubernetes agent 409 |
 | `GET /api/v1/pairing-tokens`, `DELETE .../{id}` | account administrators | unspent, unexpired tokens without `token`; `{id, deleted}` |
 | `POST /api/v1/agents/pair` | no bearer | `{token, hostname, host_id}`: `AgentConfiguration`; every failure the same 401 `pairing token not valid` |
-| `POST /api/v1/agents/signin` | no bearer | `{kind: "kubernetes", credential}` through the verifier; else 401 `sign-in refused` |
+| `POST /api/v1/agents/signin` | no bearer | `{kind: "kubernetes", credential}` through the verifier; 503 when it answers `ErrSignInUnavailable`; else 401 `sign-in refused` |
 | `POST /api/v1/agents/renew` | the agent's bearer, or a seed proof | `{jwt, jwt_expires_at}`; the account header is required |
-| `GET /api/v1/managed-agents` | account administrators; super admins all accounts, or the one of `?account_id=` | `ManagedAgentState` list (with `config`, `config_version`, `permissions`) |
-| `GET /api/v1/agents/me/config` | the agent's bearer (any identity on record) | `{config, version}`; a managed agent's section, else `{"config": null, "version": ""}` |
+| `GET /api/v1/managed-agents` | account administrators; super admins all accounts, or the one of `?account_id=` | `ManagedAgentState` list (with `config`, `config_version`, `config_generation`, `permissions`, `report`, `first_report_at`) |
+| `GET /api/v1/agents/me/config` | the agent's bearer (any identity on record) | `{config, version, generation}`; a managed agent's section, else `{"config": null, "version": "", "generation": 0}` |
+| `POST /api/v1/agents/me/status` | the agent's bearer (agents alone) | the agent's report of the section it runs, at most 32 KiB; 204. Kept in memory, listed as `report` |
 
 A token is `bbp1.` + base64url(`{"u","a","s"}`); the store keeps the
 SHA-256 of `s`, and the first pairing deletes the record. A token for a
@@ -1022,8 +1024,9 @@ agent its configuration again. A seed proof is
 `{public_key, at, signature}` with the base64url nkey signature of
 `renew:{public_key}:{at}` (`admin.RenewProofMessage`), `at` within five
 minutes, each proof once; kubernetes agents sign in again instead.
-Pairing, sign-in, renewal and every secret read set `last_seen` (kept
-apart from the agent record, `lastseen` prefix).
+Pairing, sign-in, renewal, a read of the section, a report and every
+secret read set `last_seen` (kept apart from the agent record, `lastseen`
+prefix).
 
 **Secrets.** A secret is a record (`secret`), sealed versions
 (`secretversion`, one sealed JSON document of the values per version with
@@ -1384,6 +1387,8 @@ func main() {
         ConfigDir:  "/etc/acme-agent",          // default: ~/.config/blackbox, /etc/blackbox with --as-service
         SecretsDir: "/run/acme-agent/secrets",  // default: {config dir}/secrets
         Run:        runProduct,                 // optional: the product's own work on the connection
+        Version:    version,                    // optional: reported to the admin
+        // Live, RunOffline: Run takes a changed section, and an Env without the hub
     }); err != nil {
         os.Exit(1)
     }
@@ -1505,6 +1510,20 @@ send time and `X-Blackbox-AccountID`, and the client has no timeout of
 its own. `Report(v)` writes a JSON object of at most 16 KiB under
 `product` in the status file; `status` prints it under a `product`
 heading and `status --json` returns it.
+
+The agent keeps a copy of the section (`{config dir}/section.json`, 0600;
+`--section-file`, `--no-section-copy`), which names the agent it is of. With
+`Options.RunOffline`, after 30 s without a good read of the section and until
+there is one, it calls `Run` with the copy, `Env.Offline` set, `Env.NATS` nil
+and `Env.Client` answering `ErrOffline`, while it was read less than
+`--section-max-age` ago (`Options.SectionMaxAge`, 24 h) and the admin has not
+refused the agent (401). Without it `Run` is called on a connection alone. With `Options.Live` a changed section is
+delivered on `Env.Sections()` and `Run` goes on; `Env.Applied(version,
+generation)` says which one it runs. While connected the agent reports
+that, `Options.Version` and the last `Report` to the admin
+(`POST /api/v1/agents/me/status`) on a change and every 60 s. The rules are
+in `docs/AGENT_PAIRING_AND_SECRETS.md`, "The copy, live sections and the
+report, on the agent".
 
 **schedule** -- cron-style schedules for products (no third-party
 dependency): `schedule.Parse(spec, loc)` reads five fields (minute,

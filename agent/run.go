@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os/signal"
 	"sync"
 	"syscall"
@@ -34,7 +35,9 @@ func (a *app) newRunCmd() *cobra.Command {
 configuration, renews its JWT before it expires and writes it back, and
 starts again when the file is changed by anyone else. With --signin
 kubernetes it signs in with the pod's ServiceAccount token at start and
-before each expiry, and keeps the configuration in memory.
+before each expiry, and keeps the configuration in memory; while the admin
+server does not answer or cannot judge the sign-in yet it tries again, and
+it ends when the sign-in is refused.
 
 It connects over the configuration's transports in order, falls back to
 the next after three failed attempts, and tries the first again every five
@@ -46,7 +49,16 @@ current, each as a link to a directory of one version.
 With --bearer-file the current JWT is kept in that file (mode 0600,
 replaced by rename) for programs beside the agent, and removed when the
 agent stops. Once the agent holds a JWT, has written the bearer file and
-every granted secret, its status says ready (status --check).`,
+every granted secret, its status says ready (status --check).
+
+Each product section it reads is kept in section.json in the
+configuration directory (mode 0600; --section-file moves it,
+--no-section-copy keeps none). When the section cannot be read from the
+admin server for 30 s, at start or after a connection was lost, a product
+that can run without it runs from that copy until it can be read, as long as
+the copy is this agent's and was read less than --section-max-age ago. The
+copy is removed when the admin server refuses the agent's identity. While
+connected the agent reports to the admin which section the product runs.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if s.signIn != "" {
@@ -56,6 +68,13 @@ every granted secret, its status says ready (status --check).`,
 				if s.adminURL == "" {
 					return errors.New("--signin needs --admin-url")
 				}
+				// Said at once: a sign-in that gets no answer is tried again.
+				if u, err := url.Parse(s.adminURL); err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+					return errors.New("--admin-url is not an https URL")
+				}
+			}
+			if a.sectionMaxAge <= 0 {
+				return errors.New("--section-max-age is a positive duration; --no-section-copy keeps no copy")
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
@@ -66,6 +85,9 @@ every granted secret, its status says ready (status --check).`,
 	cmd.Flags().StringVar(&s.adminURL, "admin-url", "", "admin server URL to sign in at (with --signin)")
 	cmd.Flags().StringVar(&s.tokenFile, "token-file", DefaultTokenFile, "ServiceAccount token to sign in with (with --signin kubernetes)")
 	cmd.Flags().StringVar(&s.bearerFile, "bearer-file", "", "file to keep the agent's current JWT in, for programs beside it")
+	cmd.Flags().StringVar(&a.sectionFileFlag, "section-file", "", "file to keep the copy of the product section in (default: "+SectionFileName+" in the configuration directory)")
+	cmd.Flags().BoolVar(&a.noSectionCopy, "no-section-copy", false, "keep no copy of the product section, and remove one kept before")
+	cmd.Flags().DurationVar(&a.sectionMaxAge, "section-max-age", a.opts.SectionMaxAge, "how old the copy of the product section may be for the product to run from it without the admin server")
 	a.addSecretsDirFlag(cmd)
 	return cmd
 }
@@ -83,27 +105,66 @@ func (a *app) run(ctx context.Context, s *session) error {
 	// A status left by an agent that did not stop cleanly says nothing of
 	// this one.
 	a.removeStatus()
-	if err := s.load(ctx); err != nil {
+	defer a.removeStatus()
+	if a.noSectionCopy {
+		a.removeCopy()
+	}
+	if err := a.load(ctx, s); err != nil {
+		if ctx.Err() != nil && cannotTell(err) {
+			// Stopped while it waited for the admin: a clean stop.
+			return nil
+		}
+		if identityRefused(err) {
+			a.refused(s, nil)
+		}
 		return fmt.Errorf("error loading the agent configuration: %w", err)
 	}
 	defer s.removeBearer()
+	a.dropForeignCopy(s.publicKey())
+	// off runs the product from the section's copy until it is read from
+	// the hub; the product's loop stops it then, a link alone does not. It
+	// starts once the agent knows who it is: the copy names its agent.
+	off := a.startOffline(ctx, s)
+	defer func() { off.stop() }()
+	owner := s.current()
 	var changed <-chan struct{}
 	if s.signIn == "" {
 		changed = a.watchConfig(ctx)
 	}
-	defer a.removeStatus()
 
 	var next *link
 	// from is the transport to try first: the one after a transport that
 	// was lost, else the first.
 	from := 0
 	for ctx.Err() == nil {
+		if next == nil {
+			// serve takes a change of the file while a link is up. Without
+			// one it is taken here, or the agent this was would be tried,
+			// and its product run from the copy, until it connects.
+			select {
+			case <-changed:
+				if a.reloadConfig(s) {
+					a.l.Info("configuration changed")
+					from = 0
+				}
+			default:
+			}
+		}
 		if next == nil && s.renewDue() {
 			if _, err := s.renew(ctx, nil); err != nil {
 				a.l.WarnE().Str("reason", errReason(err)).Msg("renewal failed")
+				if identityRefused(err) {
+					a.refused(s, off)
+				}
 			} else {
 				a.l.Info("JWT renewed")
 			}
+		}
+		if cfg := s.current(); !sameIdentity(owner, cfg) {
+			// The copy is of the section of the agent this was.
+			off.stop()
+			a.removeCopy()
+			off, owner = a.startOffline(ctx, s), cfg
 		}
 		l := next
 		next = nil
@@ -126,9 +187,16 @@ func (a *app) run(ctx context.Context, s *session) error {
 			}
 		}
 		var out outcome
-		out, next, from = a.serve(ctx, s, l, changed)
+		out, next, from = a.serve(ctx, s, l, off, changed)
 		if out == outcomeStop {
 			break
+		}
+		if off.stopped {
+			// The section was read on that link, and its product has ended
+			// with it: the wait begins again. One that was not goes on.
+			off = a.startOffline(ctx, s)
+		} else if a.productRuns() {
+			a.writeStatus(s, nil)
 		}
 	}
 	if next != nil {
@@ -137,12 +205,43 @@ func (a *app) run(ctx context.Context, s *session) error {
 	return nil
 }
 
+// load loads the configuration. A sign-in that says nothing of the agent
+// (cannotTell) is tried again, each wait twice the one before up to
+// renewRetry; a refused one, and a file that cannot be read, is its error.
+func (a *app) load(ctx context.Context, s *session) error {
+	wait := a.attemptWait
+	for logged := false; ; logged = true {
+		err := s.load(ctx)
+		if err == nil || !cannotTell(err) || ctx.Err() != nil {
+			return err
+		}
+		if !logged {
+			a.l.WarnE().Str("reason", errReason(err)).Msg("cannot sign in yet; trying again")
+		}
+		if !sleep(ctx, wait) {
+			return err
+		}
+		wait = min(2*wait, max(a.renewRetry, a.attemptWait))
+	}
+}
+
+// reloadConfig reads the configuration file after a change of it and
+// reports whether it holds another configuration.
+func (a *app) reloadConfig(s *session) bool {
+	ok, err := s.reloadIfChanged()
+	if err != nil {
+		a.l.WarnE().Err(err).Msg("configuration file changed but cannot be read; keeping the running one")
+	}
+	return ok
+}
+
 // serve runs the host agent and the secrets over l (nil: no control
 // plane) until the link is lost, the JWT changes identity, the
 // configuration file changes, the first transport is back, or ctx ends.
 // It answers the link to use next when it found one, else the index of
-// the transport to try first.
-func (a *app) serve(ctx context.Context, s *session, l *link, changed <-chan struct{}) (outcome, *link, int) {
+// the transport to try first. off goes on until the product section is read
+// over l.
+func (a *app) serve(ctx context.Context, s *session, l *link, off *offline, changed <-chan struct{}) (outcome, *link, int) {
 	cfg := s.current()
 	agent, err := host.NewAgent(cfg)
 	if err != nil {
@@ -194,6 +293,7 @@ func (a *app) serve(ctx context.Context, s *session, l *link, changed <-chan str
 		if prod != nil {
 			prod.wait()
 		}
+		a.setReporter(nil)
 		agent.SignalAndWaitAllClosed()
 		if l != nil {
 			l.close()
@@ -201,8 +301,16 @@ func (a *app) serve(ctx context.Context, s *session, l *link, changed <-chan str
 		wg.Wait()
 	}
 
-	if l != nil && a.opts.Run != nil {
-		prod = a.startProduct(sctx, s, l)
+	var rep *reporter
+	if l != nil {
+		rep = newReporter(a, l)
+		a.setReporter(rep)
+		background(func() { rep.loop(sctx) })
+		if a.opts.Run != nil {
+			prod = a.startProduct(sctx, s, l, off)
+		} else {
+			rep.pokeApplied()
+		}
 	}
 
 	lost := make(chan struct{})
@@ -230,6 +338,7 @@ func (a *app) serve(ctx context.Context, s *session, l *link, changed <-chan str
 				if prod != nil {
 					prod.notify()
 				}
+				rep.pokeReconnected()
 				background(syncNow)
 			})
 			if _, err := sc.Follow(sctx, nc); err != nil {
@@ -300,12 +409,7 @@ func (a *app) serve(ctx context.Context, s *session, l *link, changed <-chan str
 			teardown()
 			return outcomeReconnect, nil, from
 		case <-changed:
-			ok, err := s.reloadIfChanged()
-			if err != nil {
-				a.l.WarnE().Err(err).Msg("configuration file changed but cannot be read; keeping the running one")
-				continue
-			}
-			if ok {
+			if a.reloadConfig(s) {
 				a.l.Info("configuration changed, restarting agent")
 				teardown()
 				return outcomeReconnect, nil, 0
@@ -316,6 +420,9 @@ func (a *app) serve(ctx context.Context, s *session, l *link, changed <-chan str
 			r, err := s.renew(sctx, l)
 			if err != nil {
 				a.l.WarnE().Str("reason", errReason(err)).Msg("renewal failed; trying again")
+				if identityRefused(err) {
+					a.refused(s, off)
+				}
 				resetRenew(a.renewRetry)
 				continue
 			}

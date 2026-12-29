@@ -26,7 +26,7 @@ describe('adminOperations.json', () => {
     const wrappers = table.wrappers as Record<string, string>
     for (const [operation, need] of Object.entries(table.handlers)) {
       expect(wrappers[operation], operation).toBe('Bearer')
-      expect(['administrator', 'superAdministrator'], operation).toContain(need)
+      expect(['administrator', 'superAdministrator', 'agent'], operation).toContain(need)
     }
   })
 

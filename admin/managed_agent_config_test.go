@@ -115,7 +115,7 @@ func TestManagedAgentConfig(t *testing.T) {
 	assert.Empty(t, st4.ConfigVersion)
 	notice(st.PublicKey)
 	r = f.do(t, bearer, f.tenant, "GET", "/api/v1/agents/me/config", nil)
-	assert.JSONEq(t, `{"config":null,"version":""}`, string(r.body))
+	assert.JSONEq(t, `{"config":null,"version":"","generation":3}`, string(r.body))
 	_, err = apply("")
 	require.NoError(t, err)
 	noNotice("none to none")
@@ -139,10 +139,10 @@ func TestManagedAgentConfig(t *testing.T) {
 	_, plainBearer := f.agentToken(t, f.tenant, "plain")
 	r = f.do(t, plainBearer, f.tenant, "GET", "/api/v1/agents/me/config", nil)
 	require.Equal(t, http.StatusOK, r.status)
-	assert.JSONEq(t, `{"config":null,"version":""}`, string(r.body))
+	assert.JSONEq(t, `{"config":null,"version":"","generation":0}`, string(r.body))
 	r = f.as_(f.tenantAdmin, f.tenant, "GET", "/api/v1/agents/me/config", nil, t)
 	require.Equal(t, http.StatusOK, r.status)
-	assert.JSONEq(t, `{"config":null,"version":""}`, string(r.body))
+	assert.JSONEq(t, `{"config":null,"version":"","generation":0}`, string(r.body))
 	assert.Equal(t, http.StatusUnauthorized, f.do(t, "", f.tenant, "GET", "/api/v1/agents/me/config", nil).status)
 
 	// Over natsapi, as over HTTPS.
@@ -159,7 +159,7 @@ func TestManagedAgentConfig(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
-	assert.JSONEq(t, `{"config":{"over":"nats"},"version":"`+hexSHA256(`{"over":"nats"}`)+`"}`, string(body))
+	assert.JSONEq(t, `{"config":{"over":"nats"},"version":"`+hexSHA256(`{"over":"nats"}`)+`","generation":4}`, string(body))
 }
 
 func TestManagedAgentPermissions(t *testing.T) {

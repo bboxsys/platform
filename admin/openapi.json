@@ -508,7 +508,7 @@
           "last_seen": {
             "type": "string",
             "format": "date-time",
-            "description": "Last pairing, sign-in, renewal or secret read"
+            "description": "Last pairing, sign-in, renewal, read of the section or a secret, or status report"
           }
         },
         "description": "As the routes answer it: no seed and no stored token. Only the credentials routes, agent pairing, sign-in and renewal, node pairing and the service credentials answer those."
@@ -2215,6 +2215,19 @@
             "type": "string",
             "description": "Lowercase hex SHA-256 of the stored section; absent when there is none"
           },
+          "config_generation": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many times the stored section changed, its removal included; absent when it is 0 (never a section, or one stored before v0.65.0 that has not changed)"
+          },
+          "report": {
+            "$ref": "#/components/schemas/AgentReport"
+          },
+          "first_report_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the agent reported for the first time ever, kept across starts of the admin; absent when it never did"
+          },
           "permissions": {
             "$ref": "#/components/schemas/NATSPermissions"
           },
@@ -2453,6 +2466,84 @@
           "version": {
             "type": "string",
             "description": "Lowercase hex SHA-256 of the section; empty when there is none"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many times the managed agent's section changed, its removal included; 0 for any other identity and for a section stored before v0.65.0 that has not changed"
+          }
+        }
+      },
+      "AgentStatusReport": {
+        "type": "object",
+        "required": [
+          "source"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "description": "The version of the section the agent's product runs; empty for none"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The generation of that section; 0 for none"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "hub",
+              "copy"
+            ],
+            "description": "Whether the section was read from the admin or from the agent's own copy"
+          },
+          "agent_version": {
+            "type": "string"
+          },
+          "transport": {
+            "type": "string"
+          },
+          "product": {
+            "type": "object",
+            "nullable": true,
+            "additionalProperties": true,
+            "description": "The product's own report, opaque to the platform; at most 16 KiB"
+          }
+        }
+      },
+      "AgentReport": {
+        "type": "object",
+        "description": "An agent's last report, kept in memory; absent when none arrived since the admin started",
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "hub",
+              "copy"
+            ]
+          },
+          "agent_version": {
+            "type": "string"
+          },
+          "transport": {
+            "type": "string"
+          },
+          "product": {
+            "type": "object",
+            "nullable": true,
+            "additionalProperties": true
+          },
+          "reported_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the report arrived, by the admin's clock"
           }
         }
       },
@@ -10713,7 +10804,7 @@
           "Auth"
         ],
         "summary": "Sign in a managed kubernetes agent",
-        "description": "No bearer. The host's verifier names a managed kubernetes agent; any refusal is 401 {\"error\": \"sign-in refused\"}.",
+        "description": "No bearer. The host's verifier names a managed kubernetes agent; any refusal is 401 {\"error\": \"sign-in refused\"}. A verifier that cannot tell yet is a 503, which refuses nothing: the agent tries again.",
         "security": [],
         "parameters": [],
         "requestBody": {
@@ -10739,6 +10830,23 @@
           },
           "401": {
             "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in cannot be judged now; Retry-After says when to try again, in seconds",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -10854,7 +10962,7 @@
           "Agents"
         ],
         "summary": "The caller's product section",
-        "description": "Any identity on record: a managed agent's product section and its version; null and an empty version for any other identity. An agent reads it after each connection, on agents.config.{public key}, and every five minutes over HTTPS.",
+        "description": "Any identity on record: a managed agent's product section, its version and its generation; null, an empty version and 0 for any other identity. An agent reads it after each connection, on agents.config.{public key}, and every five minutes over HTTPS.",
         "security": [
           {
             "bearerAuth": []
@@ -10878,6 +10986,81 @@
           },
           "401": {
             "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/me/status": {
+      "post": {
+        "operationId": "reportMyAgentStatus",
+        "tags": [
+          "Agents"
+        ],
+        "summary": "The calling agent's report",
+        "description": "Agents alone: which product section the agent runs, with the product's own report. The admin keeps each agent's last one in memory and lists it with the managed agents; a report counts as the agent being seen. A body is at most 32 KiB.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentStatusReport"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Kept"
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an agent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Larger than 32 KiB",
             "content": {
               "application/json": {
                 "schema": {

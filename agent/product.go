@@ -30,20 +30,25 @@ const (
 )
 
 // product runs Options.Run on one link: it reads the section, calls Run
-// with it, and calls it again when the section's version changes or after
+// with it, and calls it again when the section's version changes (with
+// Options.Live it hands the running call the new section instead) or after
 // an error.
 type product struct {
 	a *app
 	s *session
 	l *link
+	// off is the offline run, or the wait for one, that the first good read
+	// ends.
+	off *offline
 	// poke asks for the section to be read again.
 	poke chan struct{}
 	done chan struct{}
 }
 
-// startProduct starts the product's loop on l; ctx ends it.
-func (a *app) startProduct(ctx context.Context, s *session, l *link) *product {
-	p := &product{a: a, s: s, l: l, poke: make(chan struct{}, 1), done: make(chan struct{})}
+// startProduct starts the product's loop on l; ctx ends it. off goes on
+// until the loop has read the section.
+func (a *app) startProduct(ctx context.Context, s *session, l *link, off *offline) *product {
+	p := &product{a: a, s: s, l: l, off: off, poke: make(chan struct{}, 1), done: make(chan struct{})}
 	go p.loop(ctx)
 	return p
 }
@@ -65,11 +70,31 @@ type runCall struct {
 	exited chan error
 }
 
+// callProduct calls Run with env in its own goroutine.
+func (a *app) callProduct(ctx context.Context, env *Env) *runCall {
+	rctx, cancel := context.WithCancel(ctx)
+	c := &runCall{cancel: cancel, exited: make(chan error, 1)}
+	go func() {
+		defer cancel()
+		c.exited <- callRun(rctx, a.opts.Run, env)
+	}()
+	return c
+}
+
+// stop cancels the call and waits for Run to return; nil is none.
+func (c *runCall) stop() {
+	if c == nil {
+		return
+	}
+	c.cancel()
+	<-c.exited
+}
+
 func (p *product) loop(ctx context.Context) {
 	defer close(p.done)
 	a := p.a
 
-	var tick <-chan time.Time
+	poll := a.configPoll
 	if p.l.mc != nil && p.l.mc.Client != nil {
 		pk := p.s.publicKey()
 		sub, err := p.l.mc.Client.Conn.Subscribe(user.AgentConfigSubject(pk), func(*nats.Msg) { p.notify() })
@@ -78,17 +103,30 @@ func (p *product) loop(ctx context.Context) {
 		} else {
 			defer sub.Unsubscribe()
 		}
-	} else {
-		t := time.NewTicker(a.configPoll)
+		// Notices say when the section changed. It is read now and then all
+		// the same, so that a link lost after days leaves a copy whose age
+		// counts from about then.
+		poll = 0
+		if a.keepsCopy() {
+			poll = max(a.sectionMaxAge/copyReads, time.Minute)
+		}
+	}
+	var tick <-chan time.Time
+	if poll > 0 {
+		t := time.NewTicker(poll)
 		defer t.Stop()
 		tick = t.C
 	}
 
 	var (
-		cur     *runCall
-		config  json.RawMessage
-		version string
-		known   bool
+		cur    *runCall
+		run    *sectionRun
+		sec    Section
+		readAt time.Time
+		known  bool
+		// live is the current call's Env.Sections, nil without
+		// Options.Live. This loop alone sends on it.
+		live chan Section
 		// retry calls Run again after it failed; reread reads the
 		// section again after a read failed.
 		retry  = newRetry(a.runRetry)
@@ -96,46 +134,79 @@ func (p *product) loop(ctx context.Context) {
 	)
 	defer retry.clear()
 	defer reread.clear()
-	stop := func() {
-		if cur == nil {
-			return
+	defer func() {
+		if run != nil {
+			a.endRun(run)
 		}
-		cur.cancel()
-		<-cur.exited
-		cur = nil
-	}
-	defer stop()
+	}()
+	defer func() { cur.stop() }()
 	start := func() {
 		retry.clear()
-		rctx, cancel := context.WithCancel(ctx)
-		c := &runCall{cancel: cancel, exited: make(chan error, 1)}
-		env := p.env(config, version)
-		go func() {
-			defer cancel()
-			c.exited <- callRun(rctx, a.opts.Run, env)
-		}()
-		cur = c
+		if a.opts.Live {
+			live = make(chan Section, 1)
+		}
+		run = a.beginRun(p.s, p.l, sec, sourceHub, readAt)
+		cur = a.callProduct(ctx, a.env(p.s, p.l, sec, run, live))
+	}
+	// deliver leaves sec on the channel in the place of one not read yet.
+	deliver := func() {
+		select {
+		case <-live:
+		default:
+		}
+		live <- sec
 	}
 	refresh := func() {
-		cfg, ver, err := p.read(ctx)
+		// Taken before the read: a copy named by the key before a sign-in
+		// answered another is not used, one named by the key after it might
+		// hold the section of the agent this was.
+		publicKey := p.s.publicKey()
+		got, err := p.read(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
+			}
+			// A JWT past its time is refused whoever holds it: its renewal
+			// says whether the agent is.
+			if identityRefused(err) && !p.s.expired() {
+				a.refused(p.s, p.off)
 			}
 			a.l.WarnE().Str("reason", errReason(err)).Msg("product section not read")
 			reread.set()
 			return
 		}
 		reread.clear()
-		if known && ver == version {
-			return
+		readAt = time.Now()
+		a.keepSection(got, publicKey, readAt)
+		changed, regenerated := got.Version != sec.Version, got.Generation != sec.Generation
+		wasKnown := known
+		sec, known = got, true
+		running := a.opts.Live && cur != nil
+		switch {
+		case wasKnown && !changed && regenerated && running:
+			// The same bytes under a new generation: the product says when
+			// it runs that one.
+			deliver()
+		case wasKnown && !changed:
+			a.sectionSeen(p.s, p.l, sec, readAt)
+		case wasKnown && running:
+			a.l.InfoE().Str("version", sec.Version).Int64("generation", sec.Generation).Msg("product section changed; handing it to the running product")
+			deliver()
+		default:
+			if !wasKnown {
+				// The hand-over: the offline run has returned before the
+				// product runs on this link.
+				p.off.stop()
+				if ctx.Err() != nil {
+					return
+				}
+			} else {
+				a.l.InfoE().Str("version", sec.Version).Msg("product section changed; running the product again")
+			}
+			cur.stop()
+			cur = nil
+			start()
 		}
-		if known {
-			a.l.InfoE().Str("version", ver).Msg("product section changed; running the product again")
-		}
-		stop()
-		config, version, known = cfg, ver, true
-		start()
 	}
 
 	refresh()
@@ -153,9 +224,19 @@ func (p *product) loop(ctx context.Context) {
 			refresh()
 		case err := <-exited:
 			cur = nil
-			if err != nil && ctx.Err() == nil {
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
 				a.l.WarnE().Str("reason", errReason(err)).Dur("retry", a.runRetry).Msg("product run failed; running it again later")
 				retry.set()
+				continue
+			}
+			// A section delivered as Run returned was read by nobody.
+			select {
+			case <-live:
+				start()
+			default:
 			}
 		case <-retry.c:
 			retry.clear()
@@ -206,48 +287,51 @@ func callRun(ctx context.Context, run func(context.Context, *Env) error, env *En
 
 // read asks the admin for the product section. An admin that does not
 // know the route (404) has none for the agent.
-func (p *product) read(ctx context.Context) (json.RawMessage, string, error) {
+func (p *product) read(ctx context.Context) (Section, error) {
 	rctx, cancel := context.WithTimeout(ctx, configReadTimeout)
 	defer cancel()
 	resp, err := p.l.Do(rctx, http.MethodGet, configPath, nil)
 	if err != nil {
-		return nil, "", err
+		return Section{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
 		io.Copy(io.Discard, resp.Body)
-		return nil, "", nil
+		return Section{}, nil
 	}
 	if resp.StatusCode != http.StatusOK {
 		io.Copy(io.Discard, resp.Body)
-		return nil, "", fmt.Errorf("%s answered %d", configPath, resp.StatusCode)
+		return Section{}, &callError{fmt.Errorf("%s answered %d", configPath, resp.StatusCode), resp.StatusCode}
 	}
 	var ans struct {
 		Config  json.RawMessage `json:"config"`
 		Version string          `json:"version"`
+		// Generation is omitted by an admin from before v0.65.0.
+		Generation int64 `json:"generation"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&ans); err != nil {
-		return nil, "", fmt.Errorf("%s: %w", configPath, err)
+		return Section{}, fmt.Errorf("%s: %w", configPath, err)
 	}
 	cfg := bytes.TrimSpace(ans.Config)
 	if len(cfg) == 0 || bytes.Equal(cfg, []byte("null")) {
-		return nil, "", nil
+		return Section{}, nil
 	}
-	return json.RawMessage(cfg), ans.Version, nil
+	return Section{Config: cfg, Version: ans.Version, Generation: ans.Generation}, nil
 }
 
-// env is the Env of one call of Run.
-func (p *product) env(config json.RawMessage, version string) *Env {
-	a, s, l := p.a, p.s, p.l
+// env is the Env of one call of Run with sec: over l, or from the copy
+// when l is nil.
+func (a *app) env(s *session, l *link, sec Section, r *sectionRun, live chan Section) *Env {
 	cfg := s.current()
 	st := statusOf(cfg)
 	e := &Env{
 		Name:       st.Name,
 		AccountID:  cfg.AccountID,
 		PublicKey:  st.PublicKey,
-		Config:     config,
-		Version:    version,
-		Transport:  l.kind,
+		Config:     sec.Config,
+		Version:    sec.Version,
+		Generation: sec.Generation,
+		Offline:    l == nil,
 		SecretsDir: a.secretsDir,
 		ConfigDir:  a.configDir,
 		Member:     a.member != "",
@@ -256,10 +340,15 @@ func (p *product) env(config json.RawMessage, version string) *Env {
 		httpsClient: func() (*http.Client, error) {
 			return a.httpClient(s.current().CA, "")
 		},
-		report: func(data json.RawMessage) { a.reportProduct(s, l, data) },
+		report:   func(data json.RawMessage) { a.reportProduct(s, l, data) },
+		sections: live,
+		applied:  func(version string, generation int64) { a.setApplied(s, l, r, version, generation) },
 	}
-	if l.mc != nil && l.mc.Client != nil {
-		e.NATS = l.mc.Client.Conn
+	if l != nil {
+		e.Transport = l.kind
+		if l.mc != nil && l.mc.Client != nil {
+			e.NATS = l.mc.Client.Conn
+		}
 	}
 	return e
 }

@@ -8,8 +8,9 @@ import table from './adminOperations.json'
 // included; write a user who is not a viewer; administrator the
 // administrator role in the account (RequireAdmin, or a handler that asks
 // for an account administrator); superAdministrator an administrator of the
-// ADMIN account (RequireSuperAdmin), who has every other one too.
-export type Need = 'signedIn' | 'write' | 'administrator' | 'superAdministrator'
+// ADMIN account (RequireSuperAdmin), who has every other one too; agent an
+// agent for itself, which no user is, a super administrator included.
+export type Need = 'signedIn' | 'write' | 'administrator' | 'superAdministrator' | 'agent'
 
 export interface Caller {
   readonly canWrite: boolean
@@ -23,6 +24,7 @@ export function refusal(caller: Caller, need: Need = 'signedIn'): string {
     case 'write': return caller.canWrite ? '' : 'Your account is read-only'
     case 'administrator': return caller.canAdminister ? '' : 'Needs an account administrator'
     case 'superAdministrator': return caller.isSuperAdmin ? '' : 'Needs a super administrator'
+    case 'agent': return 'An agent calls it for itself'
     default: return ''
   }
 }

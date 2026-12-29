@@ -106,6 +106,8 @@ type AdminServer struct {
 	renewProofs   map[string]time.Time
 	vaultMu       sync.Mutex
 	secretOverlap atomic.Int64
+	// agentReports are the agents' last status reports (agent_report.go).
+	agentReports agentReports
 	// Nodes (nodes.go): nil until EnableNodes.
 	nodesHub      atomic.Pointer[nodeHub]
 	nodesEnableMu sync.Mutex
@@ -387,23 +389,8 @@ func (adminServer *AdminServer) AgentConfiguration(aco *user.AgentConfigurationO
 	} else if aco.Roles != nil || aco.Permissions != nil {
 		// A re-registration that names roles or permissions updates the
 		// agent and reissues its token so the JWT carries them.
-		if aco.Roles != nil {
-			agent.Roles = aco.Roles
-		}
-		if aco.Permissions != nil {
-			agent.Permissions = aco.Permissions
-			if agent.Permissions.IsEmpty() {
-				agent.Permissions = nil
-			}
-		}
-		kp, err := adminServer.st.GetAccountKeyPair(account.ID)
+		agent, err = adminServer.updateAgentAccess(account.ID, aco)
 		if err != nil {
-			return &ac, err
-		}
-		if err := agent.Reissue(kp); err != nil {
-			return &ac, err
-		}
-		if err := adminServer.st.PutAgent(account.ID, agent); err != nil {
 			return &ac, err
 		}
 		adminServer.Logger.InfoE().Str("agentID", agent.ID).Strs("roles", agent.Roles).Msg("AgentConfiguration: updated agent roles and permissions")
@@ -431,6 +418,36 @@ func (adminServer *AdminServer) AgentConfiguration(aco *user.AgentConfigurationO
 		return &ac, err
 	}
 	return &ac, nil
+}
+
+// updateAgentAccess gives the agent with the host id the roles and
+// permissions aco names. It reads the record under agentNames, as every
+// write of one does, so that a first report stored meanwhile
+// (Store.markFirstReport) is not lost, nor these to it.
+func (adminServer *AdminServer) updateAgentAccess(accountID string, aco *user.AgentConfigurationOptions) (*user.Agent, error) {
+	kp, err := adminServer.st.GetAccountKeyPair(accountID)
+	if err != nil {
+		return nil, err
+	}
+	adminServer.st.agentNames.Lock()
+	defer adminServer.st.agentNames.Unlock()
+	agent, err := adminServer.st.GetAgentByHostID(accountID, aco.HostID)
+	if err != nil {
+		return nil, err
+	}
+	if aco.Roles != nil {
+		agent.Roles = aco.Roles
+	}
+	if aco.Permissions != nil {
+		agent.Permissions = aco.Permissions
+		if agent.Permissions.IsEmpty() {
+			agent.Permissions = nil
+		}
+	}
+	if err := agent.Reissue(kp); err != nil {
+		return nil, err
+	}
+	return agent, adminServer.st.PutAgent(accountID, agent)
 }
 
 func NewAdminServer(options *server.ServerOptions) (*AdminServer, error) {
@@ -831,6 +848,7 @@ func (adminServer *AdminServer) AddHandlers() {
 	adminServer.Router.HandleFunc("/api/v1/agents/renew", adminServer.RenewAgent).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/agents/me/secrets", adminServer.auth.Bearer(adminServer.GetMySecrets)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/agents/me/config", adminServer.auth.Bearer(adminServer.GetMyConfig)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/agents/me/status", adminServer.auth.Bearer(adminServer.PostMyStatus)).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/pairing-tokens", adminServer.auth.Bearer(adminServer.GetPairingTokens)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/pairing-tokens", adminServer.auth.Bearer(adminServer.CreatePairingToken)).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/pairing-tokens/{id}", adminServer.auth.Bearer(adminServer.DeletePairingToken)).Methods("DELETE")
@@ -1352,6 +1370,7 @@ func (adminServer *AdminServer) DeleteAccount(w http.ResponseWriter, r *http.Req
 	}
 	adminServer.auth.RemoveTrustedAccount(accountID)
 	adminServer.accountHooks.deleted(accountID)
+	adminServer.agentReports.dropAccount(accountID)
 	adminServer.revokeDeletedAccount(accountID)
 	// The account's API keys are unscoped records: its data's deletion
 	// does not take them. One left behind authenticates nothing.

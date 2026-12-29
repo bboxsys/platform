@@ -8,12 +8,12 @@ const superAdministrator: Caller = { canWrite: true, canAdminister: true, isSupe
 
 describe('refusal', () => {
   it('lets each caller do what it may and says why not otherwise', () => {
-    const needs: Need[] = ['signedIn', 'write', 'administrator', 'superAdministrator']
+    const needs: Need[] = ['signedIn', 'write', 'administrator', 'superAdministrator', 'agent']
     const refused = (c: Caller) => needs.filter(n => refusal(c, n))
-    expect(refused(viewer)).toEqual(['write', 'administrator', 'superAdministrator'])
-    expect(refused(user)).toEqual(['administrator', 'superAdministrator'])
-    expect(refused(administrator)).toEqual(['superAdministrator'])
-    expect(refused(superAdministrator)).toEqual([])
+    expect(refused(viewer)).toEqual(['write', 'administrator', 'superAdministrator', 'agent'])
+    expect(refused(user)).toEqual(['administrator', 'superAdministrator', 'agent'])
+    expect(refused(administrator)).toEqual(['superAdministrator', 'agent'])
+    expect(refused(superAdministrator)).toEqual(['agent'])
     expect(refusal(viewer, 'write')).toBe('Your account is read-only')
     expect(refusal(user, 'administrator')).toBe('Needs an account administrator')
     expect(refusal(administrator, 'superAdministrator')).toBe('Needs a super administrator')
@@ -44,6 +44,7 @@ describe('operationNeed', () => {
     ['GET', '/api/v1/secrets', 'administrator'],
     ['GET', '/api/v1/telegram/links', 'superAdministrator'],
     ['DELETE', '/api/v1/users/{id}/totp', 'administrator'],
+    ['POST', '/api/v1/agents/me/status', 'agent'],
   ])('%s %s needs %s', (method, path, need) => {
     expect(operationNeed(method, path)).toBe(need)
   })

@@ -1,7 +1,7 @@
 # Upgrading the platform
 
 This guide is for a product built on platform v0.22.x or later that moves
-to a newer release, up to v0.64.0. Read the section of every release after
+to a newer release, up to v0.65.0. Read the section of every release after
 the one the product is built on, the oldest first. One built on v0.22.x,
 with store v0.3.0 and `@bboxsys/ui` 0.22, reads
 [Before you start](#before-you-start) and [v0.39.0](#v0390) first, then
@@ -19,6 +19,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.65.0](#v0650)
 - [v0.64.0](#v0640)
 - [v0.63.0](#v0630)
 - [v0.62.0](#v0620)
@@ -42,6 +43,48 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.65.0
+
+Upgrade the admin before the agents. Nothing to change in the product.
+
+A managed agent's section has a generation, which the admin raises at each
+change: `AgentConfigResponse.Generation`, `ManagedAgentState.ConfigGeneration`.
+A section stored by an earlier release is generation 0 until it changes. An
+agent says which section it runs at `POST /api/v1/agents/me/status`, and
+`ManagedAgentState.Report` carries its last report, nil until one arrives
+after a start of the admin. `ManagedAgentState.FirstReportAt` is the time of
+its first report ever, which is stored: zero is an agent that never sent one,
+such as one older than this release
+([AGENT_PAIRING_AND_SECRETS.md](AGENT_PAIRING_AND_SECRETS.md#the-sections-generation-and-the-agents-report-v0650)).
+A product that checks every admin operation against a list of its own has
+one more to place.
+
+A product's agent now keeps its section in `{config dir}/section.json`,
+unless it runs with `--no-section-copy`. `Run` is still called on a
+connection alone. A product that can work without the hub sets
+`Options.RunOffline`: after 30 s without reading the section from the hub
+`Run` is called with the copy and `Env.Offline` set, until the first good
+read on a connection (one behind a proxy that answers for a hub that is down
+does not end it). `Env.NATS` is nil then and `Env.Client` answers
+`ErrOffline`: look at `Env.Offline` before either. An agent the admin
+answers 401 loses the copy and stops running from it.
+
+A `SignInVerifier` that cannot tell yet whose a credential is (it is not
+ready after a start, or what it asks does not answer) returns
+`admin.ErrSignInUnavailable`: the sign-in is a 503 then. Any other error is
+the 401 it was, and an agent now takes a 401 for the loss of its identity.
+An agent that signs in no longer ends when its first sign-in gets no answer
+or a 5xx: it asks again.
+
+An agent that met an admin without the
+report route asks it again every 15 minutes and at a NATS reconnect, so an
+admin upgraded under it gets reports without a restart of the agent.
+An agent that signs in (`--signin kubernetes`) no longer opens its link and
+calls `Run` again at each sign-in for the new certificate alone.
+`Options.Live`, `Options.RunOffline` and `Options.Version` are there to take
+up
+([AGENT_PAIRING_AND_SECRETS.md](AGENT_PAIRING_AND_SECRETS.md#the-copy-live-sections-and-the-report-on-the-agent-v0650)).
 
 ## v0.64.0
 

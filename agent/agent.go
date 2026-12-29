@@ -28,7 +28,9 @@
 //     `--signin kubernetes --admin-url URL` it signs in with the pod's
 //     ServiceAccount token instead and keeps the configuration in memory.
 //     With `--bearer-file PATH` it also keeps its current JWT in PATH for
-//     programs beside it.
+//     programs beside it. It keeps a copy of the product section, from
+//     which a product with Options.RunOffline runs while the control plane
+//     is out of reach.
 //   - `secret get NAME [KEY]`, `secret list` and `status` read what the
 //     running agent keeps; `status --check` exits 0 only once a running
 //     agent is ready (a startup probe).
@@ -90,11 +92,30 @@ type Options struct {
 	// for) before the connection is torn down, before a restart for a
 	// changed configuration file or identity, and when the section's
 	// version changes, after which Run is called again with the new
-	// section. An error return is logged and Run called again after 30 s
+	// section, or with Live the change is delivered on Env.Sections. An
+	// error return is logged and Run called again after 30 s
 	// while the connection lasts; nil is "nothing to do" until one of
 	// those events. Without a transport Run is not called. Nil runs
 	// nothing.
 	Run func(ctx context.Context, env *Env) error
+	// Live says that Run takes a changed section while it goes on, from
+	// Env.Sections, and is not cancelled for one.
+	Live bool
+	// RunOffline says that Run may be called without the hub: after 30 s
+	// without a read of the section, at start or after a connection was
+	// lost, with the section's copy and Env.Offline set, when there is one
+	// younger than SectionMaxAge. Env.NATS is nil then and Env.Client
+	// answers ErrOffline. That call is cancelled when the section is read,
+	// and when the admin refuses the agent's identity. Without RunOffline
+	// Run is called on a connection alone; the copy is kept either way.
+	RunOffline bool
+	// Version is the binary's own version, as its build stamped it: the
+	// agent reports it to the admin. Empty is unknown.
+	Version string
+	// SectionMaxAge is how old the copy of the product section may be for
+	// Run to be called with it (RunOffline). Zero is
+	// DefaultSectionMaxAge; --section-max-age overrides it.
+	SectionMaxAge time.Duration
 }
 
 func (o Options) withDefaults() Options {
@@ -109,6 +130,9 @@ func (o Options) withDefaults() Options {
 workload with the central admin service, stores the credentials and
 configuration it receives, and keeps the host's network services in step
 with that configuration while it runs.`
+	}
+	if o.SectionMaxAge == 0 {
+		o.SectionMaxAge = DefaultSectionMaxAge
 	}
 	return o
 }
@@ -131,6 +155,13 @@ type app struct {
 	secretsDirFlag string
 	secretsDir     string
 	caFile         string
+	// sectionFile is where the copy of the product section is kept
+	// (--section-file, else the configuration directory); noSectionCopy
+	// keeps none; sectionMaxAge is how old it may be to be run from.
+	sectionFileFlag string
+	sectionFile     string
+	noSectionCopy   bool
+	sectionMaxAge   time.Duration
 	// agentFlag is --agent: act on that agent of the members folder
 	// instead of the configuration directory's own (members.go).
 	agentFlag string
@@ -148,20 +179,43 @@ type app struct {
 	// configPoll how often the product section is read over HTTPS.
 	runRetry   time.Duration
 	configPoll time.Duration
+	// offlineAfter is how long without a read of the section the product
+	// waits to run from the copy; statusEvery, statusGap and statusProbe
+	// pace the reports to the admin.
+	offlineAfter time.Duration
+	statusEvery  time.Duration
+	statusGap    time.Duration
+	statusProbe  time.Duration
 	// pingInterval and reconnectWait tune how a NATS connection is
 	// watched (zero reconnectWait is the messenger's default).
 	pingInterval  time.Duration
 	reconnectWait time.Duration
 	dialNATS      func(*messenger.ClientOptions) (*messenger.Client, error)
 
-	// statusMu orders the writes of the status file and guards the
-	// readiness below: synced once a sync wrote every granted secret,
+	// statusMu orders the writes of the status file and guards what is
+	// below: synced once a sync wrote every granted secret,
 	// ready once that, a JWT and the bearer file were there together.
 	statusMu sync.Mutex
 	synced   bool
 	ready    bool
 	// product is the product's last report (Env.Report).
 	product json.RawMessage
+	// applied is what the running product applied, nil while none runs;
+	// sectionReadAt is when the section was last read from the hub.
+	applied       *sectionRun
+	sectionReadAt time.Time
+	// reporter sends the reports of the current link, nil without one;
+	// reportDown is set while they fail, copyWarned once the copy could not
+	// be kept.
+	reporter   *reporter
+	reportDown bool
+	copyWarned bool
+
+	// copyMu orders the writes and removals of the section's copy;
+	// copyRefused is set once the admin refused the agent's identity, until
+	// a copy is written again.
+	copyMu      sync.Mutex
+	copyRefused bool
 }
 
 // NewCommand returns the root cobra command with the `pair`, `register`,
@@ -185,6 +239,10 @@ func newCommand(opts Options) (*cobra.Command, *app) {
 		runRetry:     DefaultRunRetry,
 		configPoll:   DefaultConfigPoll,
 		pingInterval: DefaultPingInterval,
+		offlineAfter: DefaultOfflineAfter,
+		statusEvery:  DefaultStatusEvery,
+		statusGap:    defaultStatusGap,
+		statusProbe:  DefaultStatusProbe,
 		dialNATS:     messenger.Dial,
 	}
 	a.connect = a.connectNATS
@@ -262,6 +320,10 @@ func (a *app) initConfig() error {
 		a.secretsDir = a.opts.SecretsDir
 	default:
 		a.secretsDir = filepath.Join(a.configDir, "secrets")
+	}
+	a.sectionFile = a.sectionFileFlag
+	if a.sectionFile == "" {
+		a.sectionFile = filepath.Join(a.configDir, SectionFileName)
 	}
 	// The agent config is JSON (the admin server's answer written
 	// verbatim), whatever the extension.

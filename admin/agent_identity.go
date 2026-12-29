@@ -40,7 +40,12 @@ var (
 	// ErrAgentNotManaged is returned by DeleteManagedAgent for an agent the
 	// console or a pairing created.
 	ErrAgentNotManaged = errors.New("admin: the agent is not managed")
-	errAgentNotFound   = errors.New("admin: no such agent")
+	// ErrSignInUnavailable is what a SignInVerifier returns, wrapped or not,
+	// when it cannot tell yet whose the credential is: it is not ready, or
+	// what it asks does not answer. The sign-in is a 503 then and not a
+	// refusal, which an agent takes for the loss of its identity.
+	ErrSignInUnavailable = errors.New("admin: the sign-in cannot be judged now")
+	errAgentNotFound     = errors.New("admin: no such agent")
 )
 
 var dnsLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -162,7 +167,7 @@ func (s *Store) freeAgentKey(accountID, want string) string {
 }
 
 // agentSeen is the last time an agent paired, signed in, renewed, read its
-// section or read a secret.
+// section or a secret, or reported its status.
 type agentSeen struct {
 	At time.Time `json:"at"`
 }

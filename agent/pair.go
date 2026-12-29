@@ -118,6 +118,8 @@ func (a *app) pair(ctx context.Context, out io.Writer, token string) error {
 	if err := json.Unmarshal(data, &cfg); err != nil || cfg.JWT == "" || cfg.Seed == "" {
 		return errors.New("the admin server answered no agent configuration")
 	}
+	// A section kept from before is another pairing's.
+	a.removeCopy()
 	if err := writeFileAtomic(a.configFile, data); err != nil {
 		return fmt.Errorf("error writing the configuration: %w", err)
 	}

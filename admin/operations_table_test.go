@@ -63,7 +63,8 @@ func TestTheConsolesOperationsTable(t *testing.T) {
 		t.Errorf("%s: %q is no wrapper", operation, table.Wrappers[operation])
 		return ""
 	}
-	levels := []string{"signedIn", "write", "administrator", "superAdministrator"}
+	// "agent" is a route an agent calls for itself: every user is refused.
+	levels := []string{"signedIn", "write", "administrator", "superAdministrator", "agent"}
 	for operation := range table.Handlers {
 		assert.Equal(t, "Bearer", table.Wrappers[operation], operation+": a handler's line is for a Bearer route")
 	}

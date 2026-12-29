@@ -154,12 +154,76 @@ type fakeAdmin struct {
 	// configFailures is how many reads of it answer 500 first.
 	config         json.RawMessage
 	configFailures int
+	// generation is the section's, counted by setConfig.
+	generation int64
+	// proxy is what a proxy in front of the admin answers for it over
+	// HTTPS while the admin is down; 0 is an admin that is up.
+	proxy int
+	// renewCode is what a renewal is answered instead of a JWT, 0 for one.
+	renewCode int
+	// signInCode is what a sign-in is answered, 0 for the usual.
+	signInCode int
+	// statusCode is the answer of POST agents/me/status; 0 is an admin
+	// from before the route, 404. reports are the bodies it took with a
+	// 204, reportsAt when.
+	statusCode int
+	reports    []reportBody
+	reportsAt  []time.Time
+}
+
+// reportBody is a body of POST agents/me/status, as raw keys.
+type reportBody map[string]json.RawMessage
+
+// section is "version generation source" of a report.
+func (b reportBody) section() string {
+	var version, source string
+	json.Unmarshal(b["version"], &version)
+	json.Unmarshal(b["source"], &source)
+	return fmt.Sprintf("%s %s %s", version, b["generation"], source)
+}
+
+func (f *fakeAdmin) setProxy(code int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.proxy = code
+}
+
+func (f *fakeAdmin) setRenewCode(code int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.renewCode = code
+}
+
+func (f *fakeAdmin) setSignInCode(code int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.signInCode = code
+}
+
+func (f *fakeAdmin) failConfigReads(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.configFailures = n
+}
+
+func (f *fakeAdmin) setStatusCode(code int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.statusCode = code
+}
+
+// reported answers the reports taken so far and when each came.
+func (f *fakeAdmin) reported() ([]reportBody, []time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]reportBody(nil), f.reports...), append([]time.Time(nil), f.reportsAt...)
 }
 
 // setConfig replaces the product section; nil is none.
 func (f *fakeAdmin) setConfig(v any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.generation++
 	if v == nil {
 		f.config = nil
 		return
@@ -192,6 +256,13 @@ func (f *fakeAdmin) httpsURL() string {
 // startNATS runs an embedded NATS server with TLS (and WebSocket) on the
 // given ports (0 for any) and serves the admin API over it.
 func (f *fakeAdmin) startNATS(port, wsPort int) {
+	f.t.Helper()
+	f.startNATSServer(port, wsPort)
+	f.serveNATS()
+}
+
+// startNATSServer is startNATS without the admin behind it.
+func (f *fakeAdmin) startNATSServer(port, wsPort int) {
 	t := f.t
 	t.Helper()
 	opts := &natsd.Options{Host: "127.0.0.1", Port: port, NoSigs: true, NoLog: true, TLS: true, TLSConfig: f.pki.serverTLS(), TLSTimeout: 5}
@@ -213,6 +284,12 @@ func (f *fakeAdmin) startNATS(port, wsPort int) {
 	}
 	t.Cleanup(srv.Shutdown)
 	f.nats = srv
+}
+
+// serveNATS serves the admin API over the NATS server.
+func (f *fakeAdmin) serveNATS() {
+	t := f.t
+	t.Helper()
 	nc := f.serverConn()
 	svc, err := natsapi.New(natsapi.Options{Service: "admin_service", Handler: f})
 	if err != nil {
@@ -329,6 +406,11 @@ func (f *fakeAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	f.calls = append(f.calls, call{method: r.Method, path: r.URL.Path, bearer: bearer, transport: transport})
 
+	if f.proxy != 0 && transport == "https" {
+		w.WriteHeader(f.proxy)
+		return
+	}
+
 	authorized := func() bool {
 		if !f.issued[bearer] || r.Header.Get(natsapi.HeaderAccountID) != f.accountID {
 			return false
@@ -347,6 +429,8 @@ func (f *fakeAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.pairToken = ""
 		writeJSON(w, http.StatusOK, f.configuration("host"))
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/agents/signin" && f.signInCode != 0:
+		w.WriteHeader(f.signInCode)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/agents/signin":
 		var body map[string]string
 		json.NewDecoder(r.Body).Decode(&body)
@@ -356,6 +440,8 @@ func (f *fakeAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.signIns++
 		writeJSON(w, http.StatusOK, f.configuration("kubernetes"))
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/agents/renew" && f.renewCode != 0:
+		w.WriteHeader(f.renewCode)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/agents/renew":
 		var body map[string]string
 		json.NewDecoder(r.Body).Decode(&body)
@@ -424,7 +510,22 @@ func (f *fakeAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sum := sha256.Sum256(f.config)
-		writeJSON(w, http.StatusOK, map[string]any{"config": f.config, "version": hex.EncodeToString(sum[:])})
+		writeJSON(w, http.StatusOK, map[string]any{"config": f.config, "version": hex.EncodeToString(sum[:]), "generation": f.generation})
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/agents/me/status" && f.statusCode != 0:
+		if !authorized() {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		var body reportBody
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "not JSON"})
+			return
+		}
+		if f.statusCode == http.StatusNoContent {
+			f.reports = append(f.reports, body)
+			f.reportsAt = append(f.reportsAt, time.Now())
+		}
+		w.WriteHeader(f.statusCode)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/secrets/") && strings.HasSuffix(r.URL.Path, "/value"):
 		if !authorized() {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})

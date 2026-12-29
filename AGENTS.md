@@ -202,9 +202,13 @@ wiring a new service or changing any exported surface.
   `Options.Run` gets an `agent.Env` with the managed agent's product
   section (`admin.ManagedAgent.Config`, opaque to the platform, read at
   `GET /api/v1/agents/me/config`) and is cancelled and waited for before
-  any teardown; `schedule` is the cron parser and runner products use
-  with it (no third-party dependency). Keep the
-  agent free of product imports. It never skips TLS verification (system
+  any teardown; with `Options.Live` a changed section reaches it on
+  `Env.Sections` instead. The agent keeps the section in `section.json`
+  (0600, never logged, naming its agent), runs a product with
+  `Options.RunOffline` from it until the hub answers a read, removes it on
+  the admin's 401, and reports what is applied (`agent/section.go`,
+  `report.go`); `schedule` is the cron parser and runner products use with
+  it (no third-party dependency). Keep the agent free of product imports. It never skips TLS verification (system
   roots plus the configuration's CA plus `--ca-file`) and never logs a
   token, seed, key or secret value; `agent/secrets` writes each granted
   secret's version as 0600 files in a directory of its own and swaps the

@@ -101,8 +101,12 @@ A pairing token lets one host become one agent, once.
   "credential": "<projected ServiceAccount token>"}` answers 200 with the
   `AgentConfiguration` JSON, or 401 `{"error": "sign-in refused"}`.
 - The admin calls the `SignInVerifier` the host set
-  (`SetSignInVerifier`); without one every sign-in is 401. The verifier
-  answers the account and the name of a managed agent of kind
+  (`SetSignInVerifier`); without one every sign-in is 401. A verifier that
+  cannot tell yet (it is not ready, or what it asks does not answer) returns
+  `admin.ErrSignInUnavailable`, wrapped or not (v0.65.0): 503 `{"error":
+  "sign-in is not available now"}` with `Retry-After: 5`. Every other error
+  is the 401, and an agent takes a 401 for the loss of its identity. The
+  verifier answers the account and the name of a managed agent of kind
   `kubernetes`; the admin issues for that agent. The platform holds no
   Kubernetes code: Brian's verifier calls TokenReview with audience
   `brian`.
@@ -327,7 +331,8 @@ platform never reads the section.
   platform, stored with the agent (`user.Agent.ManagedConfig`) and
   replaced by every apply. Empty or `null` is no section; anything but
   one object is refused with an error that names no value. It is stored
-  compacted (`json.Compact`; keys keep their order), so whitespace alone
+  compacted (`json.Compact`; keys keep their order) with `<`, `>`, `&`,
+  U+2028 and U+2029 as escapes (`json.HTMLEscape`), so whitespace alone
   is no change. `ManagedAgentState` carries it back, with
   `ConfigVersion` (`admin.ConfigVersion`), the lowercase hex SHA-256 of
   the stored bytes ("" when none).
@@ -502,3 +507,179 @@ not end a connection. An agent whose record has no subscribe allow list
 hears its own subjects alone; an administrator who means every subject
 writes `>` in the list.
 `user.AgentSessionPermissions(p)` is the same without a key.
+
+### The section's generation and the agent's report (v0.65.0)
+
+- A managed agent's section has a generation
+  (`user.Agent.ManagedConfigGeneration`): `ApplyManagedAgent` raises it by
+  one in the write that changes the stored bytes. The first section is 1;
+  removing one is a change too, and so is putting an earlier one back. An
+  apply that changes nothing, or anything but the section, keeps it. A
+  section stored before v0.65.0 is 0 until it changes.
+- `GET /api/v1/agents/me/config` answers `{"config", "version",
+  "generation"}`. After a removal it is `{"config": null, "version": "",
+  "generation": N}`; any identity but a managed agent gets 0.
+  `ManagedAgentState` has it as `ConfigGeneration` (`config_generation`,
+  absent when 0). The version says whether two sections are the same, the
+  generation which came later.
+- `POST /api/v1/agents/me/status` (the agent's bearer; over HTTPS and
+  natsapi like `agents/me/config`) is the agent's report
+  (`admin.AgentStatusReport`): `{"version", "generation", "source",
+  "agent_version", "transport", "product"}`. `version` and `generation`
+  are the section the product runs, `""` and 0 for none; `source` is
+  `hub` or `copy` and is required; `product` is the product's own object
+  or `null`, which the platform never reads.
+
+  | Status | When |
+  |---|---|
+  | 204 | kept, no body |
+  | 400 | not the expected JSON, another `source`, or a `product` that is no object or is over 16 KiB compacted (`admin.MaxAgentReportProductBytes`) |
+  | 401 | an identity not on record |
+  | 403 | a user or a service |
+  | 413 | a body over 32 KiB (`admin.MaxAgentStatusBytes`) |
+
+  An error names no value, and a refused report changes nothing.
+- The admin keeps each agent's last report in memory, by account and
+  public key, with the time it arrived by its own clock.
+  `ManagedAgentState.Report` (`report`: the fields above and
+  `reported_at`; `admin.AgentReport`) carries it, nil when none arrived
+  since the admin started. It is in no store and no backup, and goes with
+  the agent or its account. An unmanaged agent may report too; no list
+  shows it.
+- The time of an agent's first report ever is stored with the agent
+  (`user.Agent.FirstReportAt`, `ManagedAgentState.FirstReportAt`,
+  `first_report_at`, absent until then) and kept by every apply and
+  pairing: after a start of the admin it tells an agent that reports and
+  has gone silent from one older than v0.65.0.
+- A report counts as the agent being seen (`last_seen`).
+- The natsapi subject is `api.admin_service.POST.agents`, which every
+  agent's JWT already has for its renewals
+  (`user.AgentSessionPublishSubjects`): a JWT issued before v0.65.0 can
+  report.
+- Nothing of a report is logged. The route is no tool of the assistant.
+
+### The copy, live sections and the report, on the agent (v0.65.0)
+
+`agent.Options` gains `Live`, `RunOffline`, `Version` (the binary's own,
+for the report; empty is unknown) and `SectionMaxAge` (zero is 24 h), and
+`Env`:
+
+```go
+type Env struct {
+    // ...
+    Generation int64 // the section's; 0 when none or from an admin before v0.65.0
+    Offline    bool  // the product runs from the copy, without the hub: Transport "", NATS nil (RunOffline alone)
+}
+
+type Section struct {
+    Config     json.RawMessage // nil when the agent has no section any more
+    Version    string
+    Generation int64
+}
+
+// Sections delivers a changed section to a product with Options.Live. It
+// is never closed, and never delivers without Live or offline.
+func (e *Env) Sections() <-chan Section
+// Applied says which section the product runs now.
+func (e *Env) Applied(version string, generation int64)
+// Client answers ErrOffline while Offline.
+```
+
+**The copy.** After each read that answers a section the agent writes
+`{config dir}/section.json` (`agent.SectionFileName`; 0600, a temporary
+file beside it and a rename): `{"public_key": "U...", "config": {...},
+"version": "...", "generation": N, "read_at": "RFC 3339"}`. A read that
+answers none, a 404 included, removes it. It is kept whether or not the
+product sets `RunOffline`.
+
+- `run --section-file PATH` moves it, `--no-section-copy` keeps none and
+  removes one kept before, `--section-max-age DURATION` is how old it may
+  be used (`Options.SectionMaxAge`, 24 h). A member keeps its copy in its
+  own folder, wherever the flag puts the directory's.
+- `config` is the bytes `version` is the hash of: those the admin answered,
+  or the same with `<`, `>` and `&` unescaped when the hash is of those. A
+  section whose hash cannot be reproduced is not kept.
+- `public_key` is the agent the section is of. A copy that names another
+  than the configuration's, or none, is removed when the agent runs, with
+  one line, and never used or shown by `status`.
+- A copy that cannot be kept is one warning, never an error.
+- Over NATS, where only a notice or a reconnect makes the agent read, it
+  also reads the section 24 times within the maximum age (hourly), so the
+  copy is young when a link is lost.
+- `pair` and `register` remove the copy in the configuration directory,
+  and a running agent whose identity changed removes its own.
+- The section is never logged. `status` prints its version, generation,
+  source and read time.
+
+**Without the hub.** A product with `Options.RunOffline` also runs without
+a connection. Without it `Run` is called on a connection alone, as before
+v0.65.0, and nothing below applies but the removal of the copy. After 30 s
+(`agent.DefaultOfflineAfter`) without a good read of the section, counted
+from the start or from the loss of a link it was read on, `Run` is called
+with the copy when it names this agent, is younger than the maximum age and
+its version is its hash. A copy that is there and not used is one line.
+
+- The first good read of the section on a link ends the wait or the offline
+  run: `Run` is cancelled and waited for, then called with the section
+  read. A link alone ends neither: a proxy's 503 for a hub that is down is
+  a link, and so is a NATS server whose admin does not answer yet. The read
+  is tried again every 30 s beside the offline run.
+- When the copy passes its age `Run` is cancelled, with one line, until the
+  section is read, whatever the link does. The age is read from the wall
+  clock at least once a minute.
+- Once the section was read on a link, reads that fail on it change
+  nothing for the product: it keeps the section it has.
+- A 401 is the admin's answer to an agent that is not on record (deleted,
+  or its account): to the read of the section, to a renewal (by bearer and
+  then by proof) or to a sign-in. The wait or the offline run ends, `Run`
+  cancelled and waited for, the copy is removed, with one line, and nothing
+  runs from a copy until a good read has written another. A 401 to the read
+  with a JWT past its own expiry does not count: the renewal decides. A 403
+  (the admin has none for an agent it does not know), a 5xx, a timeout and
+  a failed connection change nothing. An agent that reaches neither the
+  admin nor a link hears no 401: a NATS server that refuses it is a failed
+  connection, and the copy's age ends the run.
+- An error return is called again after 30 s, as on a link.
+- The identity is the paired configuration's. `run --signin kubernetes` has
+  none until it signed in, so a pod that starts while the hub is away does
+  not run from its copy, whatever the file names. It asks again while no
+  answer comes or a 5xx does, after 2 s and then twice as long each time up
+  to 30 s, with one line, and the copy stays (until v0.64.0 `run` ended with
+  the error). Any other failure of the first sign-in, a refusal above all,
+  still ends `run`. From its first sign-in on, the copy that names the agent
+  it signed in as is used like a host's.
+
+**Live sections.** With `Options.Live` a changed section does not cancel
+`Run`: it is delivered on `Env.Sections`, the latest alone when several
+came before the product read one, a nil `Config` when it went away, and
+the same bytes again under a new generation. A `Run` that had returned is
+called again with it. A lost or changed transport, a changed identity, a
+stop and the end of an offline run cancel `Run` as before. Without `Live`
+nothing changes. The new certificate each sign-in answers is no changed
+identity: a pod signs in again on every config notice and keeps its link,
+and the next link takes the certificate (until v0.64.0 each sign-in opened
+the link again and called `Run` again, with `Live` or not).
+
+**What is applied.** A product that never calls `Applied` runs the section
+its `Run` was called with. A call of `Run` that is over is not heard any
+more.
+
+**The report.** While a link is up the agent posts to
+`POST /api/v1/agents/me/status` over it: at once when what is applied
+changed, for a changed `Env.Report` at most every 10 s (the latest), and
+every 60 s (`agent.DefaultStatusEvery`). An agent without a product
+reports too, with no section.
+
+- 404 is an admin from before v0.65.0 (405 is one up to v0.53.0 that serves
+  the console): neither a change nor the beat sends
+  anything more on that link, and the agent asks again every 15 minutes
+  (`agent.DefaultStatusProbe`) and at once after a NATS reconnect; any
+  other answer resumes the reports.
+- Any other failure is one warning per outage, and one line when a report
+  arrives again. Neither names the body.
+- `source` is `copy` while the product runs from the copy beside a link on
+  which the section could not be read yet, else `hub`.
+
+The status file gains `"section": {"version", "generation", "source",
+"read_at"}` while a product runs: what it applied, and when the agent last
+read its section from the hub.

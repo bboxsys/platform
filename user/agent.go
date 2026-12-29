@@ -79,11 +79,21 @@ type Agent struct {
 	// ManagedConfig is a managed agent's product section: a JSON object
 	// the platform stores and hands back without reading it.
 	ManagedConfig json.RawMessage `json:"managed_config,omitempty"`
+	// ManagedConfigGeneration goes up by one each time the stored
+	// ManagedConfig changes, its removal included: the first section is 1.
+	// One stored before the counter existed (v0.65.0) is 0 until it changes.
+	ManagedConfigGeneration int64 `json:"managed_config_generation,omitempty"`
 	// PairedAt is when the agent first received its configuration by
 	// pairing or sign-in.
 	PairedAt time.Time `json:"paired_at,omitzero"`
-	// LastSeen is when the agent last paired, signed in, renewed or read
-	// a secret. The admin keeps it apart and fills it in its lists.
+	// FirstReportAt is when the agent first reported its status
+	// (POST /api/v1/agents/me/status), written once and kept: it tells an
+	// agent that sends reports from one too old to, after a start of the
+	// admin, which keeps the reports themselves in memory.
+	FirstReportAt time.Time `json:"first_report_at,omitzero"`
+	// LastSeen is when the agent last paired, signed in, renewed, read its
+	// section or a secret, or reported its status. The admin keeps it apart
+	// and fills it in its lists.
 	LastSeen time.Time `json:"last_seen,omitzero"`
 }
 

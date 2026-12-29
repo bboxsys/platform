@@ -34,6 +34,8 @@ const (
 	signInTimeout          = 15 * time.Second
 	errPairingTokenInvalid = "pairing token not valid"
 	errSignInRefused       = "sign-in refused"
+	errSignInNotNow        = "sign-in is not available now"
+	signInRetryAfter       = "5" // seconds, with errSignInNotNow
 	errRenewalRefused      = "renewal refused"
 )
 
@@ -405,6 +407,13 @@ func (adminServer *AdminServer) SignInAgent(w http.ResponseWriter, r *http.Reque
 	ctx, cancel := context.WithTimeout(r.Context(), signInTimeout)
 	defer cancel()
 	account, name, err := v.VerifySignIn(ctx, in.Kind, in.Credential)
+	if errors.Is(err, ErrSignInUnavailable) {
+		// Nor is this one's text, for the same reason as below.
+		adminServer.Logger.InfoE().Str("outcome", "unavailable").Msg("agent sign-in")
+		w.Header().Set("Retry-After", signInRetryAfter)
+		writeErrorJSON(w, http.StatusServiceUnavailable, errSignInNotNow)
+		return
+	}
 	if err != nil {
 		// The verifier's error is not logged: it may quote the credential.
 		refuse("", "", "verifier")

@@ -20,6 +20,7 @@
     "POST /api/v1/agents/configuration": "RequireSuperAdmin",
     "GET /api/v1/agents/me/config": "Bearer",
     "GET /api/v1/agents/me/secrets": "Bearer",
+    "POST /api/v1/agents/me/status": "Bearer",
     "POST /api/v1/agents/pair": "open",
     "POST /api/v1/agents/renew": "open",
     "POST /api/v1/agents/signin": "open",
@@ -181,6 +182,7 @@
     "GET /serviceendpoints/": "open"
   },
   "handlers": {
+    "POST /api/v1/agents/me/status": "agent",
     "GET /api/v1/managed-agents": "administrator",
     "GET /api/v1/pairing-tokens": "administrator",
     "POST /api/v1/pairing-tokens": "administrator",

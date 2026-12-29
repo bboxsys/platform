@@ -16,6 +16,10 @@ import (
 // has no HTTPS base: it can be reached over NATS only.
 var ErrNotOverHTTPS = errors.New("agent: the service is reached over NATS only, and the agent is connected over https")
 
+// ErrOffline is Env.Client's answer while the product runs from the
+// section's copy: the hub is out of reach.
+var ErrOffline = errors.New("agent: the hub is out of reach; the product runs from the section's copy")
+
 // MaxReportBytes is the largest product status Env.Report records.
 const MaxReportBytes = 16 << 10
 
@@ -28,8 +32,10 @@ type Env struct {
 	PublicKey  string          // its public key
 	Config     json.RawMessage // the product section; nil when none
 	Version    string          // its version (hex SHA-256 of Config; "" when none)
-	Transport  string          // "nats", "websocket" or "https"
-	NATS       *nats.Conn      // nil over https
+	Generation int64           // the admin's count of its changes; 0 when none or from an admin before v0.65.0
+	Offline    bool            // the product runs from the section's copy, without the hub (Options.RunOffline alone)
+	Transport  string          // "nats", "websocket" or "https"; "" offline
+	NATS       *nats.Conn      // nil over https and offline
 	SecretsDir string          // where the granted secrets are kept
 	ConfigDir  string          // the agent's configuration directory: a member's folder for a member
 	Member     bool            // the agent is a member of the run, not the directory's own
@@ -40,6 +46,8 @@ type Env struct {
 	// bundle.
 	httpsClient func() (*http.Client, error)
 	report      func(json.RawMessage)
+	sections    chan Section
+	applied     func(version string, generation int64)
 }
 
 // Token is the identity's current JWT: a renewal is seen at once.
@@ -50,14 +58,34 @@ func (e *Env) Token() string {
 	return e.token()
 }
 
+// Sections delivers a changed section to a product with Options.Live while
+// its Run goes on: the latest alone when several came before it was read,
+// and one with a nil Config when the agent has none any more. The first
+// section is the Env's own. The channel is never closed, and it never
+// delivers without Options.Live or offline.
+func (e *Env) Sections() <-chan Section { return e.sections }
+
+// Applied says which section the product runs now, by the version and
+// generation it was given: the agent reports it to the admin. A product
+// that never calls it is taken to run the section its Run was called with.
+func (e *Env) Applied(version string, generation int64) {
+	if e.applied != nil {
+		e.applied(version, generation)
+	}
+}
+
 // Client returns an HTTP client for a service's API and the base its
 // request URLs start with. Over NATS it is natsapi to service (base
 // "nats://{service}"); over HTTPS it is httpsBase with the agent's CA
-// bundle, or nil and ErrNotOverHTTPS when httpsBase is "". Every request
+// bundle, or nil and ErrNotOverHTTPS when httpsBase is "". Offline it is
+// nil and ErrOffline. Every request
 // it sends carries the agent's current JWT as bearer and its account in
 // natsapi.HeaderAccountID. The client sets no timeout of its own: bound
 // each request with its context.
 func (e *Env) Client(service, httpsBase string) (*http.Client, string, error) {
+	if e.Offline {
+		return nil, "", ErrOffline
+	}
 	if e.NATS != nil {
 		if !natsapi.ValidService(service) {
 			return nil, "", errors.New("agent: " + service + " is not a service name")
@@ -87,7 +115,8 @@ func (e *Env) authorize(rt http.RoundTripper) http.RoundTripper {
 }
 
 // Report records the product's own status under "product" in the status
-// file: `status` prints it and `status --json` returns it. v must marshal
+// file, and the agent sends it to the admin with its own: `status` prints
+// it and `status --json` returns it. v must marshal
 // to a JSON object of at most MaxReportBytes; anything else is logged and
 // dropped. It never holds a secret.
 func (e *Env) Report(v any) {
