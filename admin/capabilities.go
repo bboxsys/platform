@@ -3,7 +3,6 @@ package admin
 import (
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 
 	"github.com/bboxsys/platform/admin/client"
@@ -127,10 +126,17 @@ func (s *Store) serviceByPublicKey(accountID, publicKey string) (*user.Service, 
 // HasCapability reports whether a service identity holds a capability: the
 // host named it for that key in that account, and the key is a service's on
 // record now. An agent, a user and an identity not on record never hold one.
-// An error wraps client.ErrIdentitiesUnavailable.
+// An error wraps client.ErrIdentitiesUnavailable. It is also the answer for
+// an identity the host named at an earlier start, until it has named a set
+// at this one: what it holds is not known yet, and a refusal would tell a
+// process that it has lost its place. Every other identity holds nothing,
+// whether or not a set is ever named.
 func (s *Store) HasCapability(accountID, publicKey, capability string) (bool, error) {
 	set := s.processes.Load()
 	if set == nil {
+		if publicKey != "" && s.namedBefore != nil && s.namedBefore(publicKey) {
+			return false, fmt.Errorf("%w: the service processes are not named yet", client.ErrIdentitiesUnavailable)
+		}
 		return false, nil
 	}
 	p, ok := set.byKey[identityKey{accountID, publicKey}]
@@ -142,12 +148,4 @@ func (s *Store) HasCapability(accountID, publicKey, capability string) (bool, er
 		return false, fmt.Errorf("%w: the service could not be read", client.ErrIdentitiesUnavailable)
 	}
 	return svc != nil && svc.Name == p.Service, nil
-}
-
-// errNotBuilt is what a function of this step answers until it is there.
-var errNotBuilt = errors.New("admin: not built yet")
-
-// answerNotBuilt answers 501 for a route whose handler is not there yet.
-func answerNotBuilt(w http.ResponseWriter) {
-	writeErrorJSON(w, http.StatusNotImplemented, "not built yet")
 }

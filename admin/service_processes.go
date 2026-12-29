@@ -226,9 +226,11 @@ func (p *serviceProcesses) ask(name string, product json.RawMessage) json.RawMes
 // ready, at every start. An error names the process and what is wrong
 // with it; the set before stands.
 //
-// Until the first call the routes of the processes answer 503 and refuse
-// nobody: a process that asks while the host starts is not told that it is
-// none of the product's.
+// Until the first call after a start the routes of the processes answer 503
+// and refuse nobody, and so does a route that asks for a capability to an
+// identity named at an earlier start: a process that asks while the host
+// starts is not told that it is none of the product's. A host that names
+// processes no more says so with an empty list.
 func (adminServer *AdminServer) SetServiceProcesses(list []ServiceProcess) error {
 	p := &adminServer.processes
 	p.setting.Lock()
@@ -254,10 +256,40 @@ func (adminServer *AdminServer) SetServiceProcesses(list []ServiceProcess) error
 		}
 		names = append(names, named)
 	}
+	// Before they are given anything: from here on their credentials files
+	// are super administrators' alone, at the next start too.
+	if err := adminServer.recordNamed(names); err != nil {
+		return err
+	}
 	if err := adminServer.st.setProcessIdentities(identities); err != nil {
 		return err
 	}
 	p.replace(names)
+	return nil
+}
+
+// recordNamed keeps the public keys of each process's identities beside when
+// it joined. It writes only what changed.
+func (adminServer *AdminServer) recordNamed(names []namedProcess) error {
+	account := adminServer.AdminAccountID()
+	for _, n := range names {
+		var rec joinedProcess
+		if err := adminServer.st.GetScoped(account, serviceProcessPrefix, n.name, &rec); err != nil && !notOnRecord(err) {
+			return fmt.Errorf("service process %q: what is stored of it could not be read", n.name)
+		}
+		known := len(rec.PublicKeys)
+		for _, key := range n.keys {
+			if !slices.Contains(rec.PublicKeys, key.publicKey) {
+				rec.PublicKeys = append(rec.PublicKeys, key.publicKey)
+			}
+		}
+		if len(rec.PublicKeys) == known {
+			continue
+		}
+		if err := adminServer.st.PutScoped(account, serviceProcessPrefix, n.name, rec); err != nil {
+			return fmt.Errorf("service process %q: its identities could not be stored", n.name)
+		}
+	}
 	return nil
 }
 
@@ -393,9 +425,10 @@ func (adminServer *AdminServer) SetServiceReports(fn func(process string, produc
 	}
 }
 
-// joinedProcess is what the store keeps of a process: when it last paired
-// or signed in, from where, and the public keys it was handed. Never a
-// credential.
+// joinedProcess is what the store keeps of a process: the public keys of the
+// identities the host has named in it, at any start, and when it last paired
+// or signed in and from where. Never a credential, and nothing of what an
+// identity may do.
 type joinedProcess struct {
 	JoinedAt   time.Time `json:"joined_at"`
 	Hostname   string    `json:"hostname,omitempty"`
@@ -405,18 +438,34 @@ type joinedProcess struct {
 // processJoined records a pairing or a sign-in. One that could not be
 // written changes nothing for the process.
 func (adminServer *AdminServer) processJoined(c *client.ServiceConfiguration, hostname string) {
-	rec := joinedProcess{JoinedAt: time.Now().UTC(), Hostname: hostname}
+	// Not beside a set that is being named, which adds to the same record.
+	adminServer.processes.setting.Lock()
+	defer adminServer.processes.setting.Unlock()
+	var rec joinedProcess
+	err := adminServer.st.GetScoped(adminServer.AdminAccountID(), serviceProcessPrefix, c.Process, &rec)
+	if err != nil && !notOnRecord(err) {
+		adminServer.Logger.ErrorE().Err(err).Str("process", c.Process).Msg("service process: the time it joined was not stored")
+		return
+	}
+	rec.JoinedAt, rec.Hostname = time.Now().UTC(), hostname
 	for _, s := range c.Services {
-		rec.PublicKeys = append(rec.PublicKeys, s.PublicKey)
+		if !slices.Contains(rec.PublicKeys, s.PublicKey) {
+			rec.PublicKeys = append(rec.PublicKeys, s.PublicKey)
+		}
 	}
 	if err := adminServer.st.PutScoped(adminServer.AdminAccountID(), serviceProcessPrefix, c.Process, rec); err != nil {
 		adminServer.Logger.ErrorE().Err(err).Str("process", c.Process).Msg("service process: the time it joined was not stored")
 	}
 }
 
-// joinedBefore reports whether a process was handed the identity: what is
-// known of whose it is before the host has named its processes.
-func (adminServer *AdminServer) joinedBefore(publicKey string) bool {
+// namedBefore reports whether the host named the identity in a process, at
+// this start or an earlier one: what is known of whose it is before the host
+// has named its processes. Without an admin account no process was ever
+// named.
+func (adminServer *AdminServer) namedBefore(publicKey string) bool {
+	if adminServer.AdminAccountID() == "" {
+		return false
+	}
 	var recs []joinedProcess
 	if err := adminServer.st.ListScoped(adminServer.AdminAccountID(), serviceProcessPrefix, &recs); err != nil {
 		return true // it cannot be told: no refusal
@@ -475,7 +524,7 @@ func (adminServer *AdminServer) PostMyServiceStatus(w http.ResponseWriter, r *ht
 		writeErrorJSON(w, http.StatusForbidden, errServiceProcessNeeded)
 		return
 	}
-	if !adminServer.processes.ready() && adminServer.joinedBefore(c.PublicKey) {
+	if !adminServer.processes.ready() && adminServer.namedBefore(c.PublicKey) {
 		answerNotNow(w, errProcessesNotNow)
 		return
 	}

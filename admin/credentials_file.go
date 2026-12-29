@@ -41,8 +41,10 @@ func (adminServer *AdminServer) MyCredentials(w http.ResponseWriter, r *http.Req
 // ServiceCredentialsFile serves POST /api/v1/services/{id}/credentials: a
 // service's file, for an administrator of its account. {id} is the
 // service's id, looked up in the caller's account or, for a super
-// administrator, the one ?account_id= names. An identity the host named in a
-// service process answers 403 to anybody but a super administrator.
+// administrator, the one ?account_id= names. An identity the host names in a
+// service process, or named in one at any start before, answers 403 to
+// anybody but a super administrator: who holds the seed holds what the host
+// gives the identity, now or at its next start.
 func (adminServer *AdminServer) ServiceCredentialsFile(w http.ResponseWriter, r *http.Request) {
 	c := adminServer.callerOf(r)
 	id := mux.Vars(r)["id"]
@@ -57,7 +59,7 @@ func (adminServer *AdminServer) ServiceCredentialsFile(w http.ResponseWriter, r 
 		writeErrorJSON(w, http.StatusNotFound, "service not found")
 		return
 	}
-	if _, ok := adminServer.st.processIdentity(account, svc.PublicKey); ok && !c.Super {
+	if _, named := adminServer.st.processIdentity(account, svc.PublicKey); !c.Super && (named || adminServer.namedBefore(svc.PublicKey)) {
 		adminServer.logCredentials(c, id, "refused: a service process's identity")
 		writeErrorJSON(w, http.StatusForbidden, "a super administrator is required for the credentials of a service process")
 		return

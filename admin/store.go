@@ -35,6 +35,10 @@ type Store struct {
 	// may do (capabilities.go). In memory alone: nothing of it is ever
 	// written.
 	processes atomic.Pointer[processSet]
+	// namedBefore reports whether the host named an identity at an earlier
+	// start (AdminServer.namedBefore), set once before the store is shared;
+	// nil for a store of its own.
+	namedBefore func(publicKey string) bool
 }
 
 type AdminStoreOptions struct {

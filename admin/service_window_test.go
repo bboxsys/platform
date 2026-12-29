@@ -1,0 +1,102 @@
+package admin
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// asAfterAStart leaves the admin server as a start does before the host has
+// named its processes: what is on record stays.
+func (f *processFixture) asAfterAStart() {
+	f.as.processes.mu.Lock()
+	f.as.processes.known, f.as.processes.list = false, nil
+	f.as.processes.mu.Unlock()
+	f.as.Store().processes.Store(nil)
+}
+
+// TestBetweenAStartAndTheSetNobodyGainsOrLosesARight: until the host has
+// named its processes after a start, a service it named before is told to
+// ask again where its capability is asked for, and its credentials file is
+// not given to its account's administrator, who would hold the capability
+// from then on. Everybody else is answered as at any other time.
+func TestBetweenAStartAndTheSetNobodyGainsOrLosesARight(t *testing.T) {
+	f := newProcessFixture(t)
+	library := f.pair(t, "library").Services[0]
+	bearer := func(service string) string {
+		t.Helper()
+		svc, err := f.as.Store().GetServiceByID(f.adminAccount, f.adminAccount+":"+service)
+		require.NoError(t, err)
+		return mintBearer(t, f.as, f.adminAccount, &svc.UserBase)
+	}
+	gate, core := bearer("gate"), bearer("core") // named, and neither ever paired
+	_, stranger := f.service(t, f.adminAccount, "stranger")
+	upstream := "/api/v1/ai/upstream-keys/none"
+	file := func(service string) string { return "/api/v1/services/" + f.tenant + ":" + service + "/credentials" }
+
+	type ask struct {
+		name, bearer, account, method, path string
+		body                                any
+		before, between                     int
+	}
+	_, _ = f.service(t, f.tenant, "plain")
+	for _, a := range []ask{
+		{"a holder that has paired", library.JWT, f.tenant, "POST", "/api/v1/identities/resolve", map[string]any{"account_id": f.tenant}, 200, 503},
+		{"and in the list it reads", library.JWT, f.tenant, "GET", "/api/v1/managed-agents", nil, 200, 503},
+		{"a holder that has not", gate, f.adminAccount, "GET", upstream, nil, 404, 503},
+		{"a service in no process", stranger, f.adminAccount, "GET", upstream, nil, 403, 403},
+		{"a service in no process, of the list", stranger, f.adminAccount, "GET", "/api/v1/managed-agents", nil, 403, 403},
+		{"a super administrator", f.super.bearer, f.adminAccount, "GET", upstream, nil, 403, 403},
+		{"an administrator, of the list", f.tenantAdmin.bearer, f.tenant, "GET", "/api/v1/managed-agents", nil, 200, 200},
+		{"an administrator, of the file", f.tenantAdmin.bearer, f.tenant, "POST", file("library"), nil, 403, 403},
+		{"an administrator, of another file", f.tenantAdmin.bearer, f.tenant, "POST", file("plain"), nil, 200, 200},
+		{"a super administrator, of the file", f.super.bearer, f.adminAccount, "POST", file("library") + "?account_id=" + f.tenant, nil, 200, 200},
+	} {
+		require.NoError(t, f.as.SetServiceProcesses(f.set))
+		got := f.send(t, a.bearer, a.account, a.method, a.path, a.body)
+		assert.Equal(t, a.before, got.Code, "%s: %s", a.name, got.Body)
+		f.asAfterAStart()
+		got = f.send(t, a.bearer, a.account, a.method, a.path, a.body)
+		assert.Equal(t, a.between, got.Code, "%s, before the set: %s", a.name, got.Body)
+		if a.between == http.StatusServiceUnavailable {
+			assert.Equal(t, "5", got.Header().Get("Retry-After"), a.name)
+		}
+		if a.between != http.StatusOK {
+			assert.NotContains(t, got.Body.String(), library.Seed, a.name)
+		}
+	}
+	held, err := f.as.Store().HasCapability(f.adminAccount, mustSubject(t, core), CapabilityGatewayRead)
+	assert.ErrorIs(t, err, ErrIdentitiesUnavailable, "the host's own identity")
+	assert.False(t, held)
+
+	// A host that names an empty set has said so: nothing is waited for. The
+	// file stays as it was, since a later set may name the service again.
+	require.NoError(t, f.as.SetServiceProcesses(nil))
+	assert.Equal(t, http.StatusForbidden, f.do(t, gate, f.adminAccount, "GET", upstream, nil).status)
+	assert.Equal(t, http.StatusForbidden, f.do(t, f.tenantAdmin.bearer, f.tenant, "POST", file("library"), nil).status)
+}
+
+// send is do with the headers of the answer.
+func (f *vaultFixture) send(t *testing.T, bearer, account, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	require.NoError(t, err)
+	r := httptest.NewRequest(method, path, bytes.NewReader(raw))
+	r.Header.Set("X-Blackbox-AccountID", account)
+	if bearer != "" {
+		r.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	rr := httptest.NewRecorder()
+	f.as.Srv.Handler.ServeHTTP(rr, r)
+	return rr
+}
+
+func mustSubject(t *testing.T, token string) string {
+	t.Helper()
+	return userClaims(t, token).Subject
+}

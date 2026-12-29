@@ -495,6 +495,7 @@ func NewAdminServer(options *server.ServerOptions) (*AdminServer, error) {
 		oauthConfig:               nil,
 		invitationDefaultTTLHours: 72,
 	}
+	st.namedBefore = adminServer.namedBefore
 
 	// Branding lets each host application (any product) present the
 	// shared admin console under its own name and mark. Defaults to Black Box
