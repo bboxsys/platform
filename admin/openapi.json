@@ -3978,7 +3978,7 @@
       },
       "ResolveRequest": {
         "type": "object",
-        "description": "One question: account_id with public_keys, api_key alone, or account_id with services. At most 100 keys or names.",
+        "description": "One question: account_id with public_keys, account_id with services, account_id alone for the account, or api_key alone. At most 100 keys or names.",
         "properties": {
           "account_id": {
             "type": "string"
@@ -11995,7 +11995,7 @@
           "Agents"
         ],
         "summary": "List managed agents",
-        "description": "Account administrators: their account's; super admins: every account's. Without limit or offset the complete collection is returned; with either, one page (Page). A service that holds the capability agents.manage gets every account's, whole: limit and offset are a 400.",
+        "description": "Account administrators: their account's; super admins: every account's. Without limit or offset the complete collection is returned; with either, one page (Page). A service that holds the capability agents.manage gets every account's, whole: limit, offset and account_id are a 400.",
         "security": [
           {
             "bearerAuth": []
@@ -12067,6 +12067,16 @@
               }
             }
           },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Unauthorized",
             "content": {
@@ -12079,16 +12089,6 @@
           },
           "403": {
             "description": "Forbidden: an account administrator, or a service that holds agents.manage, is required",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Bad request",
             "content": {
               "application/json": {
                 "schema": {
@@ -14713,7 +14713,7 @@
           "Auth"
         ],
         "summary": "A service's NATS credentials file",
-        "description": "An administrator of the service's account. {id} is the service's id, looked up in the caller's account or, for a super administrator, the one account_id names. Each call mints a new JWT; nothing keeps the file. The file of an identity in a service process is for super administrators alone: another administrator gets 403.",
+        "description": "An administrator of the service's account. {id} is the service's id, looked up in the caller's account or, for a super administrator, the one account_id names. Each call mints a new JWT; nothing keeps the file. The file of an identity that is, or once was, in a service process is for super administrators alone: another administrator gets 403.",
         "security": [
           {
             "bearerAuth": []
@@ -16626,6 +16626,12 @@
               }
             }
           },
+          "403": {
+            "description": "Asked over NATS: a process's credentials are answered over HTTPS alone"
+          },
+          "500": {
+            "description": "The token could not be read, or the configuration not issued"
+          },
           "503": {
             "description": "The host has not named its processes yet. Ask again after Retry-After",
             "content": {
@@ -16690,6 +16696,12 @@
               }
             }
           },
+          "403": {
+            "description": "Asked over NATS: a process's credentials are answered over HTTPS alone"
+          },
+          "500": {
+            "description": "The configuration could not be issued"
+          },
           "503": {
             "description": "The sign-in cannot be judged now. Ask again after Retry-After",
             "content": {
@@ -16738,6 +16750,9 @@
               }
             }
           },
+          "400": {
+            "description": "Bad request"
+          },
           "401": {
             "description": "Unauthorized",
             "content": {
@@ -16747,6 +16762,12 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "Asked over NATS: a process's credentials are answered over HTTPS alone"
+          },
+          "500": {
+            "description": "The token or the certificate could not be issued"
           },
           "503": {
             "description": "The host has not named its processes yet. Ask again after Retry-After",
@@ -16840,6 +16861,9 @@
               }
             }
           },
+          "500": {
+            "description": "The report could not be answered"
+          },
           "503": {
             "description": "The host has not named its processes yet. Ask again after Retry-After",
             "content": {
@@ -16923,7 +16947,7 @@
             }
           },
           "429": {
-            "description": "Too many unknown API keys. Ask again after Retry-After",
+            "description": "Too many unknown API keys asked by this caller. Ask again after Retry-After",
             "content": {
               "application/json": {
                 "schema": {
@@ -16931,6 +16955,9 @@
                 }
               }
             }
+          },
+          "500": {
+            "description": "The identities could not be read"
           },
           "503": {
             "description": "It cannot be told now who calls. Ask again after Retry-After",
@@ -17200,7 +17227,7 @@
             }
           },
           "403": {
-            "description": "Forbidden: the capability gateway.keys is required",
+            "description": "Forbidden: the capability gateway.keys is required, and HTTPS: over NATS nobody is answered",
             "content": {
               "application/json": {
                 "schema": {
@@ -17230,7 +17257,7 @@
             }
           },
           "503": {
-            "description": "It cannot be told now who calls. Ask again after Retry-After",
+            "description": "It cannot be told now who calls, or the vault cannot answer now. Ask again after Retry-After",
             "content": {
               "application/json": {
                 "schema": {
@@ -17302,7 +17329,7 @@
             }
           },
           "403": {
-            "description": "Forbidden: the capability gateway.keys is required",
+            "description": "Forbidden: the capability gateway.keys is required, and HTTPS: over NATS nobody is answered",
             "content": {
               "application/json": {
                 "schema": {
@@ -17322,7 +17349,7 @@
             }
           },
           "503": {
-            "description": "It cannot be told now who calls. Ask again after Retry-After",
+            "description": "It cannot be told now who calls, or the vault cannot answer now. Ask again after Retry-After",
             "content": {
               "application/json": {
                 "schema": {
@@ -17367,7 +17394,7 @@
             "description": "Stored, now or before"
           },
           "400": {
-            "description": "A record refused for what it is: not worth a second try",
+            "description": "A record refused for what it is, another's subject included: not worth a second try",
             "content": {
               "application/json": {
                 "schema": {
@@ -17387,7 +17414,7 @@
             }
           },
           "403": {
-            "description": "Not an agent or a service, or another's subject",
+            "description": "Not an agent or a service",
             "content": {
               "application/json": {
                 "schema": {
@@ -17397,7 +17424,7 @@
             }
           },
           "409": {
-            "description": "The record cannot be taken now: worth another try later",
+            "description": "Cannot be taken now: dated ahead, or another sender reports as the instance. Send it again",
             "content": {
               "application/json": {
                 "schema": {
@@ -17415,6 +17442,9 @@
                 }
               }
             }
+          },
+          "500": {
+            "description": "The record could not be stored. Send it again after Retry-After"
           },
           "503": {
             "description": "The usage store is not there. Ask again after Retry-After",
@@ -17488,6 +17518,9 @@
                 }
               }
             }
+          },
+          "500": {
+            "description": "The step-up could not be read"
           }
         }
       },
@@ -17578,6 +17611,9 @@
                 }
               }
             }
+          },
+          "500": {
+            "description": "The step-up could not be read"
           }
         }
       }
