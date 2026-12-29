@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import InspectorSheet, { type Fact } from '@/components/InspectorSheet.vue'
-import { fmtCost } from '@/lib/spend'
+import { NOTIONAL_TITLE, fmtCost, notionalMicros, spentMicros } from '@/lib/spend'
 import { useIdentityNames } from '@/lib/identityNames'
 import { ON_BEHALF_NONE, foldUsage, onBehalfText } from '@/lib/usageGroups'
 
@@ -114,6 +114,7 @@ const instanceColumns: Column<AIInstanceSummary>[] = [
   { key: 'output', title: SINCE_STARTED, label: 'Output', sortable: true, class: 'text-right tabular-nums', value: i => i.totals.usage.output_tokens },
   { key: 'cache_read', title: SINCE_STARTED, label: 'Cache read', sortable: true, class: 'text-right tabular-nums', value: i => i.totals.usage.cache_read_tokens },
   { key: 'cost', title: SINCE_STARTED, label: 'Cost', sortable: true, class: 'text-right tabular-nums', value: i => i.totals.usage.cost_micros ?? 0 },
+  { key: 'notional', title: NOTIONAL_TITLE, label: 'Notional', sortable: true, class: 'text-right tabular-nums', value: i => i.totals.notional_micros ?? 0 },
   { key: 'errors', title: SINCE_STARTED, label: 'Errors', sortable: true, class: 'text-right tabular-nums', value: i => i.totals.errors },
   { key: 'last_seen', label: 'Last seen', sortable: true, value: i => i.last_seen },
   { key: 'started_at', label: 'Started', sortable: true, value: i => i.started_at },
@@ -218,7 +219,8 @@ const runColumns: Column<AIUsageRecord>[] = [
   { key: 'input', label: 'Input', class: 'text-right tabular-nums', value: r => r.usage.input_tokens },
   { key: 'output', label: 'Output', class: 'text-right tabular-nums', value: r => r.usage.output_tokens },
   { key: 'cache_read', label: 'Cache read', class: 'text-right tabular-nums', value: r => r.usage.cache_read_tokens },
-  { key: 'cost', label: 'Cost', class: 'text-right tabular-nums', value: r => r.usage.cost_micros ?? 0 },
+  { key: 'cost', label: 'Cost', class: 'text-right tabular-nums', value: r => spentMicros(r) ?? 0 },
+  { key: 'notional', label: 'Notional', title: NOTIONAL_TITLE, class: 'text-right tabular-nums', value: r => notionalMicros(r) ?? 0 },
   { key: 'duration', label: 'Duration', class: 'text-right tabular-nums' },
   { key: 'result', label: 'Result' },
 ]
@@ -243,6 +245,7 @@ function groupColumns(label: string): Column<AIUsageGroup>[] {
     { key: 'input', label: 'Input', sortable: true, class: 'text-right tabular-nums', value: g => g.totals.usage.input_tokens },
     { key: 'output', label: 'Output', sortable: true, class: 'text-right tabular-nums', value: g => g.totals.usage.output_tokens },
     { key: 'cost', label: 'Cost', sortable: true, class: 'text-right tabular-nums', value: g => g.totals.usage.cost_micros ?? 0 },
+    { key: 'notional', label: 'Notional', title: NOTIONAL_TITLE, sortable: true, class: 'text-right tabular-nums', value: g => g.totals.notional_micros ?? 0 },
     { key: 'errors', label: 'Errors', sortable: true, class: 'text-right tabular-nums', value: g => g.totals.errors },
   ]
 }
@@ -273,6 +276,7 @@ const modelColumns: Column<AIUsageGroup>[] = [
   { key: 'cache_read', label: 'Cache read', sortable: true, class: 'text-right tabular-nums', value: g => g.totals.usage.cache_read_tokens },
   { key: 'cache_write', label: 'Cache write', sortable: true, class: 'text-right tabular-nums', value: g => g.totals.usage.cache_write_tokens },
   { key: 'cost', label: 'Cost', sortable: true, class: 'text-right tabular-nums', value: g => g.totals.usage.cost_micros ?? 0 },
+  { key: 'notional', label: 'Notional', title: NOTIONAL_TITLE, sortable: true, class: 'text-right tabular-nums', value: g => g.totals.notional_micros ?? 0 },
   { key: 'errors', label: 'Errors', sortable: true, class: 'text-right tabular-nums', value: g => g.totals.errors },
 ]
 
@@ -372,7 +376,7 @@ usePolling(() => { instances.run() }, 30_000, false)
       <MetricTile label="Input tokens" :value="fmtInt(totals.usage.input_tokens)" :icon="ArrowUpFromLineIcon" />
       <MetricTile label="Output tokens" :value="fmtInt(totals.usage.output_tokens)" :icon="ArrowDownToLineIcon" />
       <MetricTile label="Cache read tokens" :value="fmtInt(totals.usage.cache_read_tokens)" :icon="DatabaseIcon" rail="highlight" />
-      <MetricTile label="Cost" :value="fmtCost(totals.usage.cost_micros)" :icon="CircleDollarSignIcon" />
+      <MetricTile label="Cost" :value="fmtCost(totals.usage.cost_micros)" :icon="CircleDollarSignIcon" :caption="totals.notional_micros ? `and ${fmtCost(totals.notional_micros)} notional, not spent` : undefined" />
       <MetricTile label="Errors" :value="fmtInt(totals.errors)" :icon="AlertTriangleIcon" :rail="totals.errors ? 'bad' : 'default'" />
     </div>
     <p v-if="grouped.error.value" class="text-sm text-destructive">{{ grouped.error.value }}</p>
@@ -417,6 +421,7 @@ usePolling(() => { instances.run() }, 30_000, false)
       <template #cell-output="{ row }">{{ fmtInt(row.totals.usage.output_tokens) }}</template>
       <template #cell-cache_read="{ row }">{{ fmtInt(row.totals.usage.cache_read_tokens) }}</template>
       <template #cell-cost="{ row }">{{ fmtCost(row.totals.usage.cost_micros) }}</template>
+      <template #cell-notional="{ row }">{{ fmtCost(row.totals.notional_micros) }}</template>
       <template #cell-errors="{ row }">
         <span :class="row.totals.errors ? 'text-destructive' : ''">{{ fmtInt(row.totals.errors) }}</span>
       </template>
@@ -478,7 +483,8 @@ usePolling(() => { instances.run() }, 30_000, false)
         <template #cell-input="{ row }">{{ fmtInt(row.usage.input_tokens) }}</template>
         <template #cell-output="{ row }">{{ fmtInt(row.usage.output_tokens) }}</template>
         <template #cell-cache_read="{ row }">{{ fmtInt(row.usage.cache_read_tokens) }}</template>
-        <template #cell-cost="{ row }">{{ fmtCost(row.usage.cost_micros) }}</template>
+        <template #cell-cost="{ row }">{{ fmtCost(spentMicros(row)) }}</template>
+        <template #cell-notional="{ row }">{{ fmtCost(notionalMicros(row)) }}</template>
         <template #cell-identity="{ row }">
           <span class="text-muted-foreground" :class="names.lookup(row.user_id) ? '' : 'font-mono'" :title="row.user_id">{{ names.label(row.user_id) }}</span>
         </template>
@@ -509,6 +515,7 @@ usePolling(() => { instances.run() }, 30_000, false)
       <template #cell-input="{ row }">{{ fmtInt(row.totals.usage.input_tokens) }}</template>
       <template #cell-output="{ row }">{{ fmtInt(row.totals.usage.output_tokens) }}</template>
       <template #cell-cost="{ row }">{{ fmtCost(row.totals.usage.cost_micros) }}</template>
+      <template #cell-notional="{ row }">{{ fmtCost(row.totals.notional_micros) }}</template>
       <template #cell-errors="{ row }">
         <span :class="row.totals.errors ? 'text-destructive' : ''">{{ fmtInt(row.totals.errors) }}</span>
       </template>
@@ -529,6 +536,7 @@ usePolling(() => { instances.run() }, 30_000, false)
       <template #cell-input="{ row }">{{ fmtInt(row.totals.usage.input_tokens) }}</template>
       <template #cell-output="{ row }">{{ fmtInt(row.totals.usage.output_tokens) }}</template>
       <template #cell-cost="{ row }">{{ fmtCost(row.totals.usage.cost_micros) }}</template>
+      <template #cell-notional="{ row }">{{ fmtCost(row.totals.notional_micros) }}</template>
       <template #cell-errors="{ row }">
         <span :class="row.totals.errors ? 'text-destructive' : ''">{{ fmtInt(row.totals.errors) }}</span>
       </template>
@@ -554,6 +562,7 @@ usePolling(() => { instances.run() }, 30_000, false)
       <template #cell-input="{ row }">{{ fmtInt(row.totals.usage.input_tokens) }}</template>
       <template #cell-output="{ row }">{{ fmtInt(row.totals.usage.output_tokens) }}</template>
       <template #cell-cost="{ row }">{{ fmtCost(row.totals.usage.cost_micros) }}</template>
+      <template #cell-notional="{ row }">{{ fmtCost(row.totals.notional_micros) }}</template>
       <template #cell-errors="{ row }">
         <span :class="row.totals.errors ? 'text-destructive' : ''">{{ fmtInt(row.totals.errors) }}</span>
       </template>
@@ -613,6 +622,7 @@ usePolling(() => { instances.run() }, 30_000, false)
       <template #cell-cache_read="{ row }">{{ fmtInt(row.totals.usage.cache_read_tokens) }}</template>
       <template #cell-cache_write="{ row }">{{ fmtInt(row.totals.usage.cache_write_tokens) }}</template>
       <template #cell-cost="{ row }">{{ fmtCost(row.totals.usage.cost_micros) }}</template>
+      <template #cell-notional="{ row }">{{ fmtCost(row.totals.notional_micros) }}</template>
       <template #cell-errors="{ row }">
         <span :class="row.totals.errors ? 'text-destructive' : ''">{{ fmtInt(row.totals.errors) }}</span>
       </template>

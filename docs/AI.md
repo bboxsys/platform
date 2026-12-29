@@ -36,6 +36,7 @@ the same `ai.Service` on its own router.
 - [20. One turn for a host](#20-one-turn-for-a-host)
 - [21. Budgets (ai/budget)](#21-budgets-aibudget)
   ([an allowance for a group](#an-allowance-for-a-group))
+- [22. One bounded run for a program (ai/agentkit)](#22-one-bounded-run-for-a-program-aiagentkit)
 
 ## 1. Shape
 
@@ -50,6 +51,8 @@ ai/rag         chromem-go index: collections per account, chunking, search tool,
                the embedding client
 ai/budget      what an account, a user and each member of a group may spend: limits, a ledger,
                the run limiter and meter
+ai/agentkit    one bounded model run for a program: an in-memory file set and its tools,
+               structured output, evidence checking, a gateway's provider
 ai/rank        reciprocal-rank fusion and the reranker client
 ai/memory      model-managed notes (memory tool) and recall memory on rag
 ai/mcp         MCP server over ai.Tool (streamable HTTP) and MCP client to remote servers
@@ -1081,7 +1084,8 @@ Every instance reports what it spends; nothing has to be turned on.
   is shown offline.
 - **Collector.** The admin server's per-account collectors subscribe to
   `sys.ai.>` and write into `ai_usage.db` (`AIUsageStore`, 90-day
-  retention). A JWT with a publish allow list may publish only its own
+  retention, or what the host gives `InitAIUsageStore`; see Retention
+  below). A JWT with a publish allow list may publish only its own
   key's subjects (`user.OwnPublishSubjects`). They keep a message only
   when:
   - its subject is `sys.ai.{usage|heartbeat}.{instance}.{publicKey}` and
@@ -1121,6 +1125,20 @@ Every instance reports what it spends; nothing has to be turned on.
   once an hour: the totals add up and the index is never dropped. While
   such a record is held, a run count with a filter walks the records.
   At open, the store deletes instance rows dated more than a minute ahead.
+- **Retention.** The admin's may be another at each start: a record keeps
+  the life it was written with, and those stored from then on have the new
+  one. The store holds the retentions it was opened with
+  (`auv:retention`), so the summary reads from its index the hours of
+  which no record can have expired and walks the records of the others: it
+  equals a walk after a change, either way. For as long as the shorter of
+  two retentions after a change, a summary that reaches back before the
+  change may walk more records than it did. The index's bounds are the
+  same for any retention: one identity whose calls name whom they were
+  made for keeps about 15,000 combinations of an hour, a model and a user
+  before the users are counted as `(other)`, so a long retention with many
+  of them reaches that. A host that imports records uses `AddRecord`,
+  which says whether each was new; one older than the retention is kept
+  the retention from then.
 - **Model gateway.** The gateway (`ai/gateway`) is an instance too
   (`gateway`, service `gateway_server`): one record per call it relays,
   with `user_id` the caller's identity (`{accountID}:{email}` for a user,
@@ -1167,10 +1185,19 @@ Every instance reports what it spends; nothing has to be turned on.
   assistant's run with a call that failed after its answer had begun and
   whose cost was estimated.
   Older records read as 0 and false.
+- **Notional cost.** A tool on a subscription may report what its tokens
+  would have cost at list price. Such a record sets `RunRecord.Notional`
+  (`notional`): nobody paid it. The totals keep its cost in
+  `NotionalMicros` (`notional_micros`) and never in `usage.cost_micros`,
+  in the heartbeats, the instances and every group of the summary; its
+  tokens count as any. The budgets and the gateway's month counters charge
+  nothing for it. The flag is the publisher's word, as the cost is. Never
+  add the two costs.
 - **Page.** Super admins read it on AI > Usage (`/ai/usage`): tiles for
   the last 30 days (cost among them), instances (online state, totals),
   runs, models, identities, gateway aliases, and the account and the user
-  a gateway call was made on behalf of, each with a cost column,
+  a gateway call was made on behalf of, each with a cost column and one of
+  the notional cost beside it,
   backed by `GET /api/v1/ai/usage/{instances,runs,summary,sessions}`;
   `summary` groups by one field or a comma-separated list of up to 8:
   `instance`, `model`, `account` (the account a record arrived from over
@@ -2048,3 +2075,51 @@ optional interface or error:
 | `*ai.TurnError` | wraps the error of a call that failed after its answer had begun, with the usage read so far, so that usage is counted and a cost it does not say is estimated. A plain error costs nothing |
 | `ai.AssistantTexter` | builds the sentence that ends a run as an assistant message in the provider's own format. Without it the loop turns the role of a `UserMessage` |
 | `ai.GatewayCosted` | beside `ai.GatewayRouted`: the cost stays on the run's record (section 11) |
+
+## 22. One bounded run for a program (ai/agentkit)
+
+`ai/instance` hosts an assistant people talk to. `ai/agentkit` is for a
+program that asks a model one question about data the program has
+collected, with nobody there to approve a tool: a triage of an alert, a
+summary for a report.
+
+```go
+provider, err := agentkit.GatewayProvider(agentkit.GatewayOptions{URL, Alias, Token, Client}) // a messages alias of a model gateway; any ai.Provider does
+files := agentkit.NewFiles(0, 0)            // 128 KiB a file, 768 KiB in all
+err = files.Add("alert.json", alertJSON)    // ErrFileTooLarge, ErrSetFull, ErrBadFileName, ErrDuplicate
+runner := &agentkit.Runner{Provider: provider, Logger: l} // no Logger, no line
+res, err := runner.Run(ctx, agentkit.Spec{
+    Name: "triage", System: system, Prompt: "Start from alert.json.",
+    Tools:    files.Tools(),               // list_files, read_file, grep
+    Submit:   &agentkit.Submit{Schema: schema, Check: check},
+    MaxTurns: 20, Timeout: 5 * time.Minute, // the defaults are 20 and 10 min
+})
+// res.Submitted is the answer, valid against schema; res.Usage what it cost
+files.Holds("alert.json", quoted)           // is the excerpt there, white space aside?
+```
+
+- **What a run can reach** is `Spec.Tools` and the submit tool, and
+  nothing else. The file tools read a map in memory: no name a model
+  writes reaches a file system. Every tool offered runs without a
+  question, so offer none that acts.
+- **Structured output.** The model answers by calling `submit` with an
+  input that matches `Schema` and passes `Check`; a valid call ends the
+  run without another turn. An invalid one is answered with what is wrong,
+  and a second ends the run (`StopSubmitInvalid`). A model that answers in
+  text is asked once to submit.
+- **Evidence.** Have the schema ask for the file and the excerpt a claim
+  rests on, and check each with `Files.Holds`.
+- **Failure.** `Run`'s error is a fixed description and quotes neither the
+  model nor the API; `Result` is filled as far as the run got. Fall back
+  to what was collected.
+- **Logs.** `agent run starting` and `agent run finished` with counts,
+  the stop reason and the duration; never a prompt, a file, a tool's
+  input or output, or the model's text.
+- **What the model wrote** may carry what a stranger put into the data.
+  Pass it through `textsafe` before it goes into markdown or a message
+  ([DEVELOPER.md](DEVELOPER.md#19-text-from-outside-textsafe)).
+
+`ai/agentkit/agentkittest` is a scripted provider for tests: canned
+turns, tool calls included, and a record of what each turn was given. The
+package needs `ai`, `logger` and `jsonschema-go` alone, and the
+Anthropic provider for `GatewayProvider`.

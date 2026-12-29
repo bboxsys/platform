@@ -28,6 +28,7 @@ Contents:
 16. [Vector search (ai/vector)](#16-vector-search-aivector)
 17. [Gotchas](#17-gotchas)
 18. [Model gateway (ai/gateway)](#18-model-gateway-aigateway)
+19. [Text from outside (textsafe)](#19-text-from-outside-textsafe)
 
 ---
 
@@ -2013,7 +2014,13 @@ a deadline. A kind with `Approval` waits in `awaiting_approval` until
 `Expire` when that process is gone); a `Redact` kind's payload is cleared
 when the job ends; `Wait` follows a record until a condition holds. The
 record never holds an error's text: a failure keeps an HTTP-like `Code`
-(`jobs.Fail`). Brian's contract is its `docs/a1-contract.md`.
+(`jobs.Fail`). A kind with `AtMostOnce` never starts a run twice, for
+work whose effect must not happen twice: its handler's error is not
+retried, and a run whose worker went away ends `failed` with the
+`Outcome` `interrupted` (`jobs.OutcomeInterrupted`), found by the next
+delivery, by deliveries that ran out or by the sweep a minute past the
+deadline. Whether it took effect is not known, and a person has to look.
+A job still queued was not started, and runs. Brian's contract is its `docs/a1-contract.md`.
 
 ```go
 svc, _ := jobs.New(ctx, nc, jobs.Config{Logger: l})
@@ -2040,6 +2047,10 @@ serverAuth and clientAuth), `Intermediate.NewClientCertificate(cn, sans)`
 `NewSelfSignedCertificatePair`, PEM/DER parse/write helpers,
 `CertInfoFromFile` (+`Status()` valid/expiring/expired, `DaysRemaining`),
 OS trust store `InstallCA`/`UninstallCA` (darwin/linux).
+
+`WithExtraCA(base, caFile)` is the transport of a client of a service
+behind a private authority: the system's roots and one PEM file, read
+once. Its errors name neither the path nor a setting.
 
 `pki/servicecerts` is the certificates of a process that hosts platform
 services. The pair in `[security]` is what its servers present. The NATS
@@ -2512,6 +2523,9 @@ usage.UsageSubject(instance)               // legacy sys.ai.usage.{instance}: re
 usage.NewRecorder(usage.RecorderOptions{Instance, Service, Host, Version, Store, Publisher, Local,
     Retention, HeartbeatInterval, Provider, Model, Logger}) (*Recorder, error)  // implements ai.UsageSink
 (*Recorder).Start(); Close(); Records(ctx, since, limit); Totals(); Write(puts, done); Flush()   // totals per UTC hour of the records: in memory as RecordRun adds them, and in the store as ai_usage_hour:{hour} (usage.HourPrefix), which the writer updates in each record's transaction and which expire Retention after their hour; Start gets the retention window's hour keys one by one and reads no record; a store without ai_usage_totals_version (usage.TotalsVersionKey, written before v0.41.0) has its records counted into them once, with one line "usage: the stored records counted into the hour totals, once"; the writer writes the key again in each commit of records, so a record of a later version than the key's was stored by an older version since (a downgrade and back): NewRecorder counts those before the writer runs ("usage: records stored by an earlier version counted into the hour totals"); the writer commits through store.Update, so the store's num_keys counts its keys; a heartbeat reads no record; RecordRun does not wait on the store: a writer commits the records, several a commit, and Records answers once those recorded before it are stored; Write hands a host's own keys (usage.Put) to the same writer, puts read under its commit lock and done called with the outcome; Flush waits for what was queued before it
+usage.Totals{Runs, Turns, ToolCalls, Errors, Usage, NotionalMicros}   // the cost of a record marked ai.RunRecord.Notional (list price, reported on a subscription) is in NotionalMicros and never in Usage.CostMicros; never add the two
+InitAIUsageStore(location, retention); NewAIUsageStore(location, retention, logger)   // zero is 90 days; it may differ from the last open's: a record keeps the life it was written with (auv:retention holds the retentions a store was opened with)
+AIUsageStore: PutRecord(r); AddRecord(r) (added, err)   // by ID: one already stored changes nothing, and AddRecord says so
 AIUsageStore: Runs(q) (records, total); RunsPage(q) (records, more); CountRuns(q); Summary(since, "field[,field...]") (up to 8 of instance, model, account, day, identity, alias, operation, provider, sender, on_behalf_account, on_behalf_user; ParseAIUsageGroups); Sessions(q); Instances() (rows only)
 // The store keeps the run counts and the summary's hourly totals in memory and on disk, written in each record's transaction (auh:{hour}:{digest}, auc:{expiry hour}:{digest}, aux:{instance digest}:{ULID}, the version key auv:index, rewritten with each transaction so its version marks the newest counted record). The open reads them back (`ai usage store: index filled`, keys and runs) and counts the records stored after that version without an aux key. A store written before v0.41.0 is counted once at its first open (`ai usage store: records counted into the persisted index`, records and counts). RunsPage filtered by an instance reads that instance's keys. An open allocates by the hours and combinations the indexes hold, not by the records. The store's memory tables are 16 MiB; one opened after a process that did not close it has Badger's 64 MiB until the next open, since the log left behind may not fit in less.
 
@@ -3761,6 +3775,28 @@ key's identity.
   secret or its hash. A path segment that is not a key id is answered
   `deleted: false` and not logged by the gateway.
 
+### A route of the host's (v0.67.0)
+
+The process that hosts the gateway may serve a route of its own on the
+gateway's port, for the callers the gateway knows: an exporter that has a
+gateway key and nothing else, for one.
+
+```go
+gw.HandleCaller(http.MethodPost, "/export/v1/things", func(w http.ResponseWriter, r *http.Request, c gateway.Caller) { ... })
+gw.Start()
+```
+
+The caller is one the gateway authenticates (a gateway key, an API key, a
+platform token) that has a grant; without one it is 403, and a viewer (by
+a gateway key of its own too) and a read-only API key are refused every
+method that is no read. The handler gets the caller (`Account`,
+`Identity`, `Kind`). Which aliases the grant names does not matter. The
+handler bounds the body itself; the gateway charges nothing and records
+nothing for the call. A path the gateway serves itself, one registered
+twice and one registered after `Start` are a panic. The gateway's
+OpenAPI document does not hold the route: the host documents it. Over
+NATS only paths under `/api/` are carried.
+
 ### Budgets
 
 A budget caps what one identity may spend through the gateway per UTC day
@@ -3839,3 +3875,25 @@ monthly_usd = "50"
   the route calls it.
 - `gateway.db` is opened with `SyncWrites`: a commit returns once it is
   on disk.
+
+## 19. Text from outside (textsafe)
+
+`textsafe` (v0.67.0) makes text a program did not write itself safe to
+place in markdown and short messages: values from other systems (a name,
+a reason, a log line) and prose a model wrote after reading them.
+
+| Function | For |
+|---|---|
+| `OneLine(s, limit)` | a title, a summary: one line |
+| `Prose(s, limit)` | a paragraph or a list item: one line, angle brackets as entities, no link |
+| `Paragraphs(s, limit)` | prose of several paragraphs, each as `Prose` |
+| `Cell(s, limit)` | a table cell: `Prose` with its pipes escaped |
+| `Code(s, limit)` | inline code: one line, no backtick |
+| `Block(s, limit)` | a fenced block: lines kept, no fence |
+| `StripControl(s)` | control characters (C0 and C1, but tab, newline and carriage return), and the bidirectional and zero-width characters, taken out |
+| `Truncate(s, limit)` | at most `limit` characters, a cut marked `...` |
+
+All but the last two strip first. A limit counts characters before markup
+is escaped. It escapes for markdown, not for HTML attributes, a shell or a
+query. No dependency; `ai/agentkit` ([AI.md](AI.md#22-one-bounded-run-for-a-program-aiagentkit))
+is what usually needs it.

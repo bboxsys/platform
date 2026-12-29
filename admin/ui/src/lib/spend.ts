@@ -8,6 +8,18 @@ export function fmtCost(micros?: number): string {
   return fmtDollars(micros / 1e6)
 }
 
+// A notional cost is what a subscription's tokens would have cost at list
+// price: it has a column of its own and is never added to money spent.
+export const NOTIONAL_TITLE = 'What the tokens of a subscription would have cost at list price; never money spent'
+
+// The two costs of one run: a notional record's is no money spent.
+export function spentMicros(r: { usage: { cost_micros?: number }; notional?: boolean }): number | undefined {
+  return r.notional ? undefined : r.usage.cost_micros
+}
+export function notionalMicros(r: { usage: { cost_micros?: number }; notional?: boolean }): number | undefined {
+  return r.notional ? r.usage.cost_micros : undefined
+}
+
 // Spend against a budget is a measured amount: zero is zero.
 export function fmtSpend(micros: number): string {
   return micros ? fmtDollars(micros / 1e6) : '$0.00'

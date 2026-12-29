@@ -16,8 +16,8 @@ import (
 // BearerViewer). The handler gets the caller. Call it before Start. The
 // host documents the route.
 //
-// A grant is what the model routes ask for: an account administrator's
-// token has one without a stored grant. Which aliases the grant names does
+// A grant is what the model routes ask for: an account administrator has
+// one without a stored grant, by token or gateway key. Which aliases the grant names does
 // not matter here. A viewer is refused a write with a gateway key of its
 // own too. The handler reads the request as it came: the gateway bounds
 // neither its body nor its parameters, charges nothing and records no

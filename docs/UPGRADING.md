@@ -1,7 +1,7 @@
 # Upgrading the platform
 
 This guide is for a product built on platform v0.22.x or later that moves
-to a newer release, up to v0.66.0. Read the section of every release after
+to a newer release, up to v0.67.0. Read the section of every release after
 the one the product is built on, the oldest first. One built on v0.22.x,
 with store v0.3.0 and `@bboxsys/ui` 0.22, reads
 [Before you start](#before-you-start) and [v0.39.0](#v0390) first, then
@@ -19,6 +19,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.67.0](#v0670)
 - [v0.66.0](#v0660)
 - [v0.65.0](#v0650)
 - [v0.64.0](#v0640)
@@ -45,6 +46,38 @@ Contents:
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
 
+## v0.67.0
+
+Additive. Nothing to change in the product.
+
+- **Notional cost.** `ai.RunRecord.Notional` and
+  `usage.Totals.NotionalMicros` (`notional_micros` in `GET
+  /api/v1/ai/usage/summary` and `/instances`): a cost at list price that
+  nobody paid is kept apart from `usage.cost_micros`. A product that sums
+  `cost_micros` over the records themselves (`/runs`) leaves out those
+  with `notional`. The kit's `addUsageTotals` and `sumUsageGroups` sum
+  both, apart. An earlier version on the same store does not know the
+  flag and counts such a cost as spent, so do not go back once a store
+  holds notional records.
+- **The usage store's retention may change.** `InitAIUsageStore` and
+  `NewAIUsageStore` take another retention than the last time: a record
+  keeps the life it was written with. The first open writes the key
+  `auv:retention`; a store that has none, from an earlier version, gives
+  its retention by the expiry of what it holds. An earlier version
+  ignores the key: go back only with the retention unchanged.
+- **`(*AIUsageStore).AddRecord`** is `PutRecord` that says whether the
+  record was new.
+- **`jobs.Kind.AtMostOnce`**, with the outcome `jobs.OutcomeInterrupted`.
+  A view of jobs shows a `failed` job by its `outcome`: `interrupted` is
+  one whose effect is not known.
+- **`gateway.Server.HandleCaller`** serves a route of the host's on the
+  gateway's port ([DEVELOPER.md](DEVELOPER.md#a-route-of-the-hosts-v0670)).
+- **New packages**: `ai/agentkit`, one bounded model run for a program
+  ([AI.md](AI.md#22-one-bounded-run-for-a-program-aiagentkit)), and
+  `textsafe` ([DEVELOPER.md](DEVELOPER.md#19-text-from-outside-textsafe)).
+  `pki.WithExtraCA` trusts one more certificate authority.
+  `github.com/google/jsonschema-go`, which the MCP SDK brought before, is
+  a direct dependency.
 ## v0.66.0
 
 The admin and the agents can be upgraded in either order. Nothing to change

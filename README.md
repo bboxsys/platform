@@ -24,7 +24,7 @@ go get github.com/bboxsys/platform
 | **Service base** | `server`, `config`, `logger`, `supervisor` | HTTPS server with TLS, Let's Encrypt and CORS; configuration loading; structured logging; process composition |
 | **Messaging** | `messenger`, `controller`, `natsapi` | NATS client, an embedded NATS server, and the HTTP API bridged over NATS with the same routes and permissions |
 | **Jobs** | `job`, `worker`, `queue` | Background jobs over NATS: dispatch, queue-group workers, and a relay service with history |
-| **AI assistant** | `ai/...` | Agent loop and HTTP service, Anthropic and OpenAI-compatible providers, tools from a service's OpenAPI document, retrieval, memory, MCP, budgets per account and user |
+| **AI assistant** | `ai/...` | Agent loop and HTTP service, Anthropic and OpenAI-compatible providers, tools from a service's OpenAPI document, retrieval, memory, MCP, budgets per account and user, one bounded run for a program (`ai/agentkit`) |
 | **Docs** | `docsite` | Serve a product's documentation site behind sign-in and make it searchable by the assistant |
 | **Hosts** | `agent`, `host`, `pki` | A headless agent for hosts and pods that pairs or signs in with the admin, keeps its credentials current and its granted secrets on disk, plus the X.509 CA that issues its certificates |
 | **Web** | `admin/ui`, `ui` | The admin console (Vue), and [`@bboxsys/ui`](ui/README.md), the UI kit product consoles share |

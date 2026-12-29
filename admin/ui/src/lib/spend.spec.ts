@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activeBudget, budgetState, budgetText, limitMicros, limitShare } from './spend'
+import { activeBudget, budgetState, budgetText, limitMicros, limitShare, notionalMicros, spentMicros } from './spend'
 
 describe('zero is no limit', () => {
   it('reads an amount as micros, and empty or zero as none', () => {
@@ -23,5 +23,13 @@ describe('zero is no limit', () => {
     expect(budgetText({ daily_usd: '0', monthly_usd: '20' })).toBe('$20 a month')
     expect(budgetText({ daily_usd: '0' })).toBe('no limit')
     expect(budgetText()).toBe('no limit')
+  })
+})
+
+describe('a run has one cost', () => {
+  it('spent, or notional', () => {
+    const usage = { cost_micros: 70 }
+    expect([spentMicros({ usage }), notionalMicros({ usage })]).toEqual([70, undefined])
+    expect([spentMicros({ usage, notional: true }), notionalMicros({ usage, notional: true })]).toEqual([undefined, 70])
   })
 })

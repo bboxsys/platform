@@ -27,8 +27,9 @@ export function emptyUsageTotals(): AIUsageTotals {
   return { runs: 0, turns: 0, tool_calls: 0, errors: 0, usage: emptyUsage() }
 }
 
-// addUsageTotals adds t into sum. Thinking tokens are summed only when a
-// row carries them, so totals of records that have none stay without.
+// addUsageTotals adds t into sum. Thinking tokens and the notional cost are
+// summed only when a row carries them, so totals of records that have none
+// stay without. The notional cost is no money spent: it is summed apart.
 export function addUsageTotals(sum: AIUsageTotals, t: AIUsageTotals): AIUsageTotals {
   sum.runs += t.runs
   sum.turns += t.turns
@@ -41,6 +42,7 @@ export function addUsageTotals(sum: AIUsageTotals, t: AIUsageTotals): AIUsageTot
   u.cache_write_tokens += t.usage.cache_write_tokens
   u.cost_micros = (u.cost_micros ?? 0) + (t.usage.cost_micros ?? 0)
   if (t.usage.thinking_tokens !== undefined) u.thinking_tokens = (u.thinking_tokens ?? 0) + t.usage.thinking_tokens
+  if (t.notional_micros !== undefined) sum.notional_micros = (sum.notional_micros ?? 0) + t.notional_micros
   return sum
 }
 

@@ -347,7 +347,10 @@ wiring a new service or changing any exported surface.
   the KV bucket `JOBS`, runs on the work-queue stream `JOBS`, approvals as
   `awaiting_approval`; `job/`, `worker/` and `queue/` are deprecated by it.
   A record and a log line never hold a payload, a result, a summary or an
-  error's text.
+  error's text. A kind with `AtMostOnce` never has its handler called
+  twice for a job (`TestAStartedRunIsNeverStartedAgain`): whatever finds
+  its record running ends it `interrupted`, and nothing puts it back to
+  `queued`.
 - `workqueue/` is the durable form on a JetStream work-queue stream:
   `New` (idempotent stream setup), `Publish` with a message id that
   JetStream deduplicates, `Consume` (ack, backoff, `Permanent`, max
@@ -368,6 +371,18 @@ wiring a new service or changing any exported surface.
   endpoint is the server root (`ai.OllamaBaseURL`), an `openai_compat`
   endpoint the `/v1` base URL. `ai/instance` registers all three by
   default.
+- `ai/agentkit` is one bounded model run for a program with nobody to ask
+  (`docs/AI.md` section 22): no tool but those of the `Spec`, no file
+  system, no environment, no product's name. `Run`'s error and lines
+  never quote the model, the API or a tool. `textsafe` is where text from
+  outside is cleaned; a new hiding character goes into its `isHidden`.
+- A notional cost (`RunRecord.Notional`) is never added to money spent, in
+  no sum, budget, counter or column: totals keep it in `NotionalMicros`.
+  A new reader of `Usage.CostMicros` from records checks the flag.
+- The admin's usage store may open with another retention each time
+  (`admin/ai_usage_retention.go`). Whether an hour is read from the index
+  is asked of `usageEpochs.exactFrom`, how long its totals stay on disk of
+  `hourEnd`, and of nothing that reads the current retention alone.
 - AI history is append-only: `Message.Content` is the provider's native
   JSON and is never edited (models bind reasoning to it). Context pressure
   is the provider's server-side compaction, not trimming; a session is

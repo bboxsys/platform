@@ -86,4 +86,16 @@ describe('addUsageTotals', () => {
     expect(t.usage.thinking_tokens).toBe(3600)
     expect(t.runs).toBe(3)
   })
+
+  it('sums the notional cost apart from the money spent', () => {
+    const notional = group({ model: 'm1' }, 1)
+    notional.totals.usage.cost_micros = undefined
+    notional.totals.notional_micros = 70
+    const groups = [group({ model: 'm1' }, 2), notional, notional]
+    const whole = sumUsageGroups(groups)
+    expect(whole.usage.cost_micros).toBe(2000)
+    expect(whole.notional_micros).toBe(140)
+    expect(foldUsageGroups(groups, 'model')[0].totals).toEqual(whole)
+    expect(sumUsageGroups([group({}, 1)]).notional_micros).toBeUndefined()
+  })
 })

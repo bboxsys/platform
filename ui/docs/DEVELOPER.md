@@ -586,6 +586,9 @@ field or up to 8, each once). `foldUsageGroups(groups, field)` turns a
 read grouped by several fields into the rows of one field, sorted as the
 admin sorts them. `sumUsageGroups(groups)` is the whole.
 `addUsageTotals`, `emptyUsageTotals` and `emptyUsage` are the parts.
+`notional_micros` of the totals, the list price of a subscription's
+tokens, is summed apart from `usage.cost_micros`: show it in a column of
+its own and never add the two.
 
 `IdentityName` (with `IdentityKind`) is one entry of `GET
 /api/v1/identity-names`: what a stored identity (a user's store id or a

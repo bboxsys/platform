@@ -983,6 +983,9 @@ export interface AIUsageRecord {
   // Set when the counts are the gateway's estimate (a stream the caller
   // left) rather than the upstream's own.
   estimated?: boolean
+  // Set when usage.cost_micros is what the tokens would have cost at list
+  // price, reported by a tool on a subscription: never money spent.
+  notional?: boolean
 }
 
 // Cumulative counters (usage.Totals).
@@ -992,6 +995,10 @@ export interface AIUsageTotals {
   tool_calls: number
   errors: number
   usage: AIUsage
+  // The cost of the notional records, in millionths of a US dollar; never
+  // part of usage.cost_micros, and never to be added to it. Absent when
+  // there is none.
+  notional_micros?: number
 }
 
 // What an instance reports every heartbeat interval (usage.Heartbeat).
