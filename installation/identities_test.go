@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -524,6 +526,61 @@ func TestMadeUpAPIKeysPushNobodyOutOfTheCache(t *testing.T) {
 	_, ok, err := f.ResolveAPIKey("bbk_nobodys")
 	require.NoError(t, err)
 	assert.False(t, ok)
+}
+
+// However many made-up keys come at once, the admin server is asked for a few
+// at a time, and nobody else waits for them: not who is known by a token, and
+// a valid key among them has its turn.
+func TestMadeUpAPIKeysAreAskedAFewAtATime(t *testing.T) {
+	f := newIdentitiesFixture(t)
+	const valid = "bbk_somebodys"
+	release := make(chan struct{})
+	let := sync.OnceFunc(func() { close(release) })
+	var out, most atomic.Int64
+	admin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if bytes.Contains(body, []byte("bbk_")) {
+			n := out.Add(1)
+			defer out.Add(-1)
+			for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+			}
+			<-release
+		}
+		f.admin.ServeHTTP(w, r)
+	}))
+	defer admin.Close()
+	defer let()
+	f.admin.set(func() {
+		k := f.admin.ids[f.key]
+		k.KeyID = "k1"
+		f.admin.keys[valid] = k
+	})
+	ids, err := NewIdentities(IdentitiesOptions{AdminURL: admin.URL, Client: admin.Client(), Account: "A", Token: func() (string, error) { return "own-token", nil }})
+	require.NoError(t, err)
+	var wg sync.WaitGroup
+	var refused atomic.Int64
+	for n := range 10 * askingAPIKeys {
+		wg.Go(func() {
+			if _, ok, err := ids.ResolveAPIKey(fmt.Sprintf("bbk_madeup%d", n)); ok || err != nil {
+				refused.Add(1)
+			}
+		})
+	}
+	require.Eventually(t, func() bool { return out.Load() >= askingAPIKeys }, 5*time.Second, time.Millisecond)
+	found := make(chan bool, 1)
+	go func() {
+		_, ok, err := ids.ResolveAPIKey(valid)
+		found <- ok && err == nil
+	}()
+	u, err := ids.GetUserByPublicKey("ACCT", f.key)
+	require.NoError(t, err)
+	assert.Equal(t, f.key, u.PublicKey, "a token's identity is told meanwhile")
+	let()
+	wg.Wait()
+	assert.True(t, <-found, "the valid key")
+	assert.Zero(t, refused.Load(), "each made-up key is nobody's, and none unanswered")
+	assert.EqualValues(t, askingAPIKeys, most.Load(), "questions out at once")
 }
 
 func TestASilentAdminServerIsOneLineAndOneWhenItIsBack(t *testing.T) {

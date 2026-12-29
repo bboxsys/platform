@@ -145,7 +145,8 @@ good at that service alone (INSTALLATION.md, section 15). In this order:
   takes a 429 of an earlier admin server for "ask again", so the admin server
   and the services may be raised in either order as far as this goes.
 - `Identities` lets the answers about API keys nobody has go first when its
-  cache is full, so that they take the place of no identity.
+  cache is full, so that they take the place of no identity. It asks for at
+  most 32 API keys at once; more wait for a moment.
 - The line `identities: too many unknown API keys asked` (`refused`) is gone.
   A caller that asked for 300 or more in a minute has `identities: many unknown
   API keys asked` (warn: `caller`, `unknown`).

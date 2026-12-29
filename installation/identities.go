@@ -37,6 +37,11 @@ const (
 	identityEntries = 10000
 	// identityBatch is the most keys or names of one request.
 	identityBatch = 100
+	// askingAPIKeys is how many questions of an API key are out at once; the
+	// others wait their turn. Anybody can send as many made-up keys as it
+	// likes, and each is a request to the admin server: they share a few
+	// connections, and no question of a token waits for them.
+	askingAPIKeys = 32
 
 	// maxAPIKeyLength bounds a credential that is sent as an API key.
 	maxAPIKeyLength = 128
@@ -64,6 +69,8 @@ type Identities struct {
 	entries map[cacheKey]*list.Element // of *cacheEntry
 	used    *list.List                 // the last used first
 	flights map[cacheKey]*flight
+	// keySlots holds a token for each question of an API key that is out.
+	keySlots chan struct{}
 	// failedAt is when the last request that failed ended.
 	failedAt time.Time
 	// available is false once a request was not answered, until one is.
@@ -141,6 +148,7 @@ func NewIdentities(o IdentitiesOptions) (*Identities, error) {
 		entries:   map[cacheKey]*list.Element{},
 		used:      list.New(),
 		flights:   map[cacheKey]*flight{},
+		keySlots:  make(chan struct{}, askingAPIKeys),
 		available: true,
 	}, nil
 }
@@ -176,7 +184,7 @@ func (i *Identities) ResolveAPIKey(secret string) (client.APIKey, bool, error) {
 	sum := sha256.Sum256([]byte(secret))
 	key := cacheKey{of: ofAPIKey, key: string(sum[:])}
 	got, err := i.get([]cacheKey{key}, func([]cacheKey) (map[cacheKey]cacheEntry, error) {
-		a, err := i.ask(client.ResolveRequest{APIKey: secret})
+		a, err := i.askAPIKey(secret)
 		if err != nil || len(a.Identities) == 0 {
 			return nil, err
 		}
@@ -506,6 +514,21 @@ func (i *Identities) ask(q client.ResolveRequest) (client.ResolveAnswer, error) 
 	}
 	i.answered()
 	return out, nil
+}
+
+// askAPIKey is ask for an API key, once it is this question's turn. One whose
+// turn comes while nothing is sent is not sent either: those that wait would
+// each wait for an admin server that does not answer.
+func (i *Identities) askAPIKey(secret string) (client.ResolveAnswer, error) {
+	i.keySlots <- struct{}{}
+	defer func() { <-i.keySlots }()
+	i.mu.Lock()
+	held := i.holdsOff(i.now())
+	i.mu.Unlock()
+	if held {
+		return client.ResolveAnswer{}, errHeldOff
+	}
+	return i.ask(client.ResolveRequest{APIKey: secret})
 }
 
 // unusable is the failure of an answer that does not fit its question: it is

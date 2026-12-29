@@ -432,7 +432,9 @@ four questions, the last for the account itself:
   bits, so none is found by asking. A caller that asked for 300 of them in a
   minute has a line of its own (`identities: many unknown API keys asked`:
   `caller`, `unknown`). `Identities` keeps "nobody" for two seconds, and
-  drops those answers first when its cache is full.
+  drops those answers first when its cache is full. It has 32 questions of
+  API keys out at once, and the others wait their turn; a question of a token
+  waits for none of them.
 - Never in the answer: a seed, a token, claims, a password, an activity,
   a preference, a list of what the caller did not name.
 - A service checks a JWT's signature itself, against the account that
@@ -978,6 +980,7 @@ own, such as an agent built on an earlier release.
 | It is the caller's own, ends with the token it came from, and is exchanged for no other | `TestATokenForOneServiceIsTheCallersOwn`, `TestARevocationEndsTheTokensForServices` |
 | A service takes those made for it alone, whatever wrapper a route has | `TestATokenIsTakenAtItsOwnServiceAlone`, `TestTheGatewayTakesTheTokensMadeForItAlone` |
 | A person's whole token is refused only where the host says so, and with no 401 | `TestAUsersWholeTokenIsRefusedOnlyWhereBoundOnesAreRequired` |
+| Made-up API keys keep neither a valid one nor a token waiting for good | `TestMadeUpAPIKeysKeepNoValidOneOut`, `TestMadeUpAPIKeysAreAskedAFewAtATime` |
 | A process sends on nothing but what it asked for | `TestAnAnswerThatIsNoTokenForTheServiceIsNone`, `TestTheProxySendsAServiceApartATokenForIt` |
 | The gateway's usage records count under their callers, everyone else's under the sender | `TestTheGatewaysRecordsCountUnderTheirCallers` |
 | No user and no agent is made in an account the host keeps for its services, and it is not deleted | `TestAHostAccountIsTheHostsServicesAlone` |
