@@ -11,13 +11,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// capable is an identity store that knows capabilities, by public key.
-type capable struct {
+// grantHolders is an identity store that knows capabilities, by public key.
+type grantHolders struct {
 	*identities
 	held map[string]string
 }
 
-func (c *capable) HasCapability(accountID, publicKey, capability string) (bool, error) {
+func (c *grantHolders) HasCapability(accountID, publicKey, capability string) (bool, error) {
 	u, err := c.GetUserByPublicKey(accountID, publicKey)
 	if err != nil {
 		return false, err
@@ -25,11 +25,11 @@ func (c *capable) HasCapability(accountID, publicKey, capability string) (bool, 
 	return u.PublicKey == publicKey && c.held[publicKey] == capability, nil
 }
 
-// newCapableFixture is a gateway with a service that holds agents.manage
+// newManagedGrantsFixture is a gateway with a service that holds agents.manage
 // and one that holds another capability.
-func newCapableFixture(t *testing.T) (f *fixture, holder, other identity) {
+func newManagedGrantsFixture(t *testing.T) (f *fixture, holder, other identity) {
 	t.Helper()
-	ids := &capable{held: map[string]string{}}
+	ids := &grantHolders{held: map[string]string{}}
 	f = newFixture(t, func(o *Options) {
 		ids.identities = o.IdentityStore.(*identities)
 		o.IdentityStore = ids
@@ -41,7 +41,7 @@ func newCapableFixture(t *testing.T) (f *fixture, holder, other identity) {
 }
 
 func TestOnlyAHolderOfAgentsManageWritesManagedGrants(t *testing.T) {
-	f, holder, other := newCapableFixture(t)
+	f, holder, other := newManagedGrantsFixture(t)
 	require.NoError(t, f.gw.PutManagedGrant(Grant{Identity: "UTHERE", Aliases: []string{"embed"}, ManagedBy: "test"}))
 	in := ManagedGrantInput{Aliases: []string{"*"}, ManagedBy: "stranger"}
 	for name, c := range map[string]identity{
@@ -142,7 +142,7 @@ func TestAManagedGrantIsWrittenAlikeInTheProcessAndOverTheNetwork(t *testing.T) 
 	}
 	t.Run("in the process", func(t *testing.T) { f := newFixture(t); test(t, f, f.gw) })
 	t.Run("over the network", func(t *testing.T) {
-		f, holder, _ := newCapableFixture(t)
+		f, holder, _ := newManagedGrantsFixture(t)
 		web := httptest.NewTLSServer(f.gw.Srv.Handler)
 		defer web.Close()
 		test(t, f, NewRemoteGrants(RemoteOptions{BaseURL: web.URL, Client: web.Client(), Account: holder.account, Token: func() (string, error) { return holder.token, nil }}))
@@ -150,7 +150,7 @@ func TestAManagedGrantIsWrittenAlikeInTheProcessAndOverTheNetwork(t *testing.T) 
 }
 
 func TestTheAnswerOfAManagedGrantIsTheGrant(t *testing.T) {
-	f, holder, _ := newCapableFixture(t)
+	f, holder, _ := newManagedGrantsFixture(t)
 	r := f.do(t, holder, "PUT", "/api/v1/gateway/managed-grants/UAGENT", map[string]any{"aliases": []string{}, "budget": nil, "managed_by": "test"}, true)
 	require.Equal(t, http.StatusOK, r.status, r.body)
 	var g GrantInfo

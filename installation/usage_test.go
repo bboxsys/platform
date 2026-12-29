@@ -16,20 +16,24 @@ import (
 
 var _ usage.Publisher = (*Usage)(nil)
 
-type lines struct {
+type usageLines struct {
 	mu  sync.Mutex
 	all []string
 }
 
-func (l *lines) PublishRaw(_ string, data []byte) error {
+func (l *usageLines) PublishRaw(_ string, data []byte) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.all = append(l.all, string(data))
 	return nil
 }
-func (l *lines) IsConnected() bool { return true }
-func (l *lines) PublicKey() string { return "UTEST" }
-func (l *lines) String() string    { l.mu.Lock(); defer l.mu.Unlock(); return strings.Join(l.all, "\n") }
+func (l *usageLines) IsConnected() bool { return true }
+func (l *usageLines) PublicKey() string { return "UTEST" }
+func (l *usageLines) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Join(l.all, "\n")
+}
 
 // usageTest is a Usage on a clock, over a service whose answer is set.
 type usageTest struct {
@@ -38,7 +42,7 @@ type usageTest struct {
 	answer http.HandlerFunc
 	bodies []string
 	clock  time.Time
-	logs   *lines
+	logs   *usageLines
 }
 
 func (u *usageTest) set(h http.HandlerFunc) { u.mu.Lock(); defer u.mu.Unlock(); u.answer = h }
@@ -46,7 +50,7 @@ func (u *usageTest) sent() int              { u.mu.Lock(); defer u.mu.Unlock(); 
 
 func newUsageTest(t *testing.T) *usageTest {
 	t.Helper()
-	u := &usageTest{answer: says(204, ""), clock: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), logs: &lines{}}
+	u := &usageTest{answer: says(204, ""), clock: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), logs: &usageLines{}}
 	u.Usage = NewUsage(answering(t, func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		u.mu.Lock()
