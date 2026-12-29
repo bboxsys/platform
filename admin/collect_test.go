@@ -319,6 +319,10 @@ func TestCollectReportsDrops(t *testing.T) {
 		}
 		return len(lines) == 2
 	}, 2*time.Second, 10*time.Millisecond)
+	// The logger publishes each line on a goroutine of its own, in no order.
+	if lines[0]["account"] != "ACCT" {
+		lines[0], lines[1] = lines[1], lines[0]
+	}
 	assert.Equal(t, "ACCT", lines[0]["account"])
 	assert.Equal(t, key, lines[0]["sender"])
 	assert.Equal(t, "log", lines[0]["kind"])

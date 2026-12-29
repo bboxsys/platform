@@ -271,7 +271,18 @@ func TestAPairedProcessJoinsOnceTheAdminServerHasAnswered(t *testing.T) {
 	assert.Equal(t, []string{"identities.resolve"}, c.Services[0].Capabilities)
 	assert.Equal(t, "a certificate", c.Certificate)
 	assert.Equal(t, 6, f.asked(renewPath))
-	for _, why := range []string{waitNotPaired, waitNotNow, waitNoAnswer, waitRefused} {
+	// The logger publishes each line on a goroutine of its own, in no order:
+	// every one of them is waited for before any is counted.
+	whys := []string{waitNotPaired, waitNotNow, waitNoAnswer, waitRefused}
+	require.Eventually(t, func() bool {
+		for _, why := range whys {
+			if said.count(`"why":"`+why+`"`) == 0 {
+				return false
+			}
+		}
+		return said.count(`"message":"installation: joined"`) > 0
+	}, 5*time.Second, time.Millisecond)
+	for _, why := range whys {
 		assert.Equal(t, 1, said.count(`"why":"`+why+`"`), "%s is said once", why)
 	}
 	assert.Equal(t, 1, said.count(`"message":"installation: joined"`))
