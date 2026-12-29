@@ -33,7 +33,8 @@ the admin server or its store.
 | [12](#12-what-the-admin-server-shows) | What the console shows |
 | [13](#13-calls-between-processes) | The rules of every call between two processes |
 | [14](#14-connections-to-a-controller-in-another-process) | NATS connections when the controller is in another process |
-| [15](#15-rules-and-their-tests) | The rules and the tests that hold them |
+| [15](#15-bearers-for-one-service) | Bearers for one service |
+| [16](#16-rules-and-their-tests) | The rules and the tests that hold them |
 
 ## 1. Capabilities
 
@@ -798,7 +799,8 @@ func (adminServer *AdminServer) OpenStepUp(accountID, userID, code string) (clie
 
 Both take the user's own sign-in (`BearerSession`): no API key, no
 service, no agent, and no field that names a user. A service that asks
-for a person forwards that person's bearer. What is open is in memory, by
+for a person forwards that person's bearer; one that was made for the
+service ([section 15](#15-bearers-for-one-service)) is taken here too. What is open is in memory, by
 user: a restart shuts it, and so does a revocation of the user's
 sessions. The code is in no log line and is kept nowhere; failures count
 towards the lockout of `VerifyTOTP`.
@@ -884,7 +886,65 @@ the client's `Close`, `Collectors.Close` or the admin server's `Close`, the
 gateway's `Close`. `server.NewServer` and `gateway.NewServer` close the one
 they opened when they answer an error.
 
-## 15. Rules and their tests
+## 15. Bearers for one service
+
+A sign-in's token, and the token of an agent and of a service, is good at
+every service that trusts its account, the admin server among them. In one
+process that is one place. Where services are processes apart, each would
+hold tokens that are good at all the others. So a client can exchange its
+token for one that is good at a single service, and send that service
+nothing else.
+
+```go
+// package admin: the host, once, before the admin server listens
+adminServer.SetTokenAudiences([]string{"library_service", "model_gateway"})
+
+// package client: each service, under its own name
+admin.AuthConfig{Audience: "library_service", RequireBound: false, Unbound: nil, ...}
+```
+
+| Route | Body and answer |
+|---|---|
+| `POST /api/v1/service-tokens` | `{"audience"}`. 200 `{"token", "audience", "expires_in"}` with `Cache-Control: no-store`. 400 for a service the host did not name, 403 for an API key, 401 for a token made for a service, 404 until the host names any |
+
+- **What it is.** The caller's own token (`user.MintBoundToken`): the same
+  identity, the roles on record, the `aud` claim, no right on NATS. It
+  lasts ten minutes and never longer than the token it was exchanged for,
+  and ends with the identity's sessions. It is exchanged for no other.
+- **Who may ask.** Any identity with its own token: a person, an agent, a
+  service. An API key may not.
+- **Where it is taken.** `Auth` takes a token with an audience only when
+  that is its own `Audience`. The admin server has none, and refuses every
+  one but at the caller's step-up. `AlsoFor` lets a route take the tokens
+  of other services: for one a service asks on behalf of the person whose
+  request it has, that answers that person's own state and opens nothing.
+  `user.ValidateUserToken` refuses such a token, so code that checks tokens
+  itself takes none by accident; `ValidateBoundToken` takes one and leaves
+  the audience to the caller.
+- **The gateway** calls itself `gateway.EndpointKind`
+  (`Options.RequireBoundTokens`, `UnboundToken`).
+- **Which service wants one.** `ServiceEndpoint.Audience`, in the map of
+  `/serviceendpoints/` and in the answer of a sign-in. Set it for a service
+  that is a process apart. The kit's session store does the rest (`authFor`),
+  and the console's pages that the admin server proxies are sent on with
+  one. A client that does not know the field sends what it always sent.
+- **What a process sends on.** `client.TokenBinder` exchanges a bearer:
+  `*admin.AdminServer` in the host's process, `installation.NewBinder` in
+  another, which asks the route with the bearer it replaces and keeps the
+  answer in memory for half of its life. Use it for a service's own token
+  as well: one that holds a capability is worth more than most people's.
+
+`RequireBound` refuses a user's token that is good everywhere, with a 403
+that says what to do (`BoundRequiredBody`) and never a 401. Turn it on once
+every client sends bound ones; `Unbound` is told of each that does not. It
+finds clients that were forgotten. It is no protection by itself: a process
+that somebody else controls reads what it is sent, whatever it answers.
+
+What stays good everywhere: an API key, which names no service; a gateway
+key at the gateway; and the token of a client that does not exchange its
+own, such as an agent built on an earlier release.
+
+## 16. Rules and their tests
 
 | Rule | Test |
 |---|---|
@@ -904,4 +964,9 @@ they opened when they answer an error.
 | A gateway and a service in processes of their own do their work, and a silent admin server refuses nobody | `TestAGatewayInAProcessOfItsOwn` |
 | The credentials file of an identity in a process is a super administrator's | `TestAProcessIdentitysFileIsASuperAdministrators` |
 | A call between two processes keeps section 13 | the tests of `installation/client_test.go` |
+| A token made for one service is refused by every route of the admin server but the caller's step-up | `TestATokenForOneServiceIsRefusedByTheAdminServer` |
+| It is the caller's own, ends with the token it came from, and is exchanged for no other | `TestATokenForOneServiceIsTheCallersOwn`, `TestARevocationEndsTheTokensForServices` |
+| A service takes those made for it alone, whatever wrapper a route has | `TestATokenIsTakenAtItsOwnServiceAlone`, `TestTheGatewayTakesTheTokensMadeForItAlone` |
+| A person's whole token is refused only where the host says so, and with no 401 | `TestAUsersWholeTokenIsRefusedOnlyWhereBoundOnesAreRequired` |
+| A process sends on nothing but what it asked for | `TestAnAnswerThatIsNoTokenForTheServiceIsNone`, `TestTheProxySendsAServiceApartATokenForIt` |
 | A process beside the admin server does not link it | `TestTheClientLinksNoAdminServer` |
