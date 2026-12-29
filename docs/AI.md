@@ -1080,6 +1080,9 @@ Every instance reports what it spends; nothing has to be turned on.
   that the record is stored (`usage.AnsweringPublisher`,
   `installation.Usage`), a record is in the outbox from the commit that
   stores it until that answer.
+  An instance that ran apart from its collector and now runs in its
+  process (`Local`, no `Publisher`) gives `Local` what its store's outbox
+  still holds at `Start`, and again on each heartbeat after a failure.
 - **Heartbeat.** Every 60 s (`HeartbeatInterval`) and once on start and
   close, a `usage.Heartbeat` with the version, default provider and model,
   start time, interval, and running totals over the retained records (kept per UTC hour as records are made, in memory and in the instance's store under `ai_usage_hour:`; the heartbeat reads no record, and Start reads the hour totals, counting the records of a store from before v0.41.0 once, and those an older version stored after a downgrade at the next start) goes
@@ -1235,7 +1238,8 @@ Every instance reports what it spends; nothing has to be turned on.
   counted (`AIUsageStore.Sessions`).
 
 Without NATS everything still works and stays local: the instance keeps
-its records, and its outbox drains once it runs with a publisher.
+its records, and its outbox drains once it runs with a publisher, or
+beside its collector (`Local` alone).
 
 ## 12. The HTTP API
 
