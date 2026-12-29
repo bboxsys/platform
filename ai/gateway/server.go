@@ -137,6 +137,13 @@ type Options struct {
 	// timeout either way. An upstream over NATS never uses it: its calls
 	// go through natsapi on the server's messenger connection.
 	HTTPClient *http.Client
+	// ReconnectForever keeps the gateway's own NATS connection trying for as
+	// long as the gateway is open
+	// (server.ServerOptions.MessengerReconnectForever, which it sets), for a
+	// controller in another process. Without it the connection closes for
+	// good after ten minutes without the controller, and with it the NATS
+	// API and every upstream over NATS. Close ends the tries.
+	ReconnectForever bool
 	// NATSTransport, when set, wraps the transport of every upstream
 	// reached over NATS: it is given the gateway's natsapi transport and
 	// answers the one the upstream's calls go through. A host signs its
@@ -202,7 +209,7 @@ type Server struct {
 // server and its routes, and imports the credential files into the vault.
 // A missing key or an unreadable credential file does not fail it: the
 // upstream answers 503 until a key is there.
-func NewServer(o Options) (*Server, error) {
+func NewServer(o Options) (_ *Server, failed error) {
 	if o.Server == nil {
 		return nil, errors.New("gateway: server options are required")
 	}
@@ -231,10 +238,19 @@ func NewServer(o Options) (*Server, error) {
 	if isNil(o.Keys) {
 		o.Keys = nil
 	}
+	if o.ReconnectForever {
+		o.Server.MessengerReconnectForever = true
+	}
 	base, err := server.NewServer(o.Server)
 	if err != nil {
 		return nil, err
 	}
+	// A gateway that is not made leaves no connection behind.
+	defer func() {
+		if mc := base.MessengerClient; failed != nil && mc != nil && mc.Client != nil {
+			mc.Close()
+		}
+	}()
 	st, err := store.NewStore(&store.Options{
 		Location:    o.StorePath,
 		Application: o.Server.Application,

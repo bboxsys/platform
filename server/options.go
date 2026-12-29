@@ -66,9 +66,15 @@ type ServerOptions struct {
 	// uses that inbox; otherwise nats.go's _INBOX. An account connection of
 	// FollowAccounts has an identity of its own: it uses the inbox its own
 	// JWT names, and this prefix when it names none.
-	MessengerInboxPrefix string   `json:"messenger_inbox_prefix"`
-	TrustedAccounts      []string `json:"trusted_accounts"`
-	BasicAuth            bool     `json:"basic_auth"`
+	MessengerInboxPrefix string `json:"messenger_inbox_prefix"`
+	// MessengerReconnectForever keeps the messenger connection, and each
+	// account connection of FollowAccounts, trying for as long as it is open
+	// (messenger.ClientOptions.ReconnectForever), for a controller in another
+	// process. Without it a connection closes for good after ten minutes
+	// without the controller. Nothing but its close ends the tries.
+	MessengerReconnectForever bool     `json:"messenger_reconnect_forever"`
+	TrustedAccounts           []string `json:"trusted_accounts"`
+	BasicAuth                 bool     `json:"basic_auth"`
 	// NATSAPI serves the HTTP API over NATS as well (package natsapi):
 	// the same routes, verbs, payloads, and auth wrappers, reachable by
 	// any caller inside the messenger account with only the controller URL

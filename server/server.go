@@ -82,7 +82,7 @@ type Server struct {
 	natsMu  sync.Mutex
 }
 
-func NewServer(options *ServerOptions) (*Server, error) {
+func NewServer(options *ServerOptions) (_ *Server, failed error) {
 	l := logger.NewLogger(options.Application, options.Component)
 	server := Server{
 		ServerOptions:   options,
@@ -107,10 +107,18 @@ func NewServer(options *ServerOptions) (*Server, error) {
 			JWT:           options.MessengerJWT,
 			Seed:          options.MessengerSeed,
 			InboxPrefix:   options.MessengerInboxPrefix,
+
+			ReconnectForever: options.MessengerReconnectForever,
 		})
 		if err != nil {
 			return &server, err
 		}
+		// A server that is not made leaves no connection behind.
+		defer func() {
+			if failed != nil {
+				server.MessengerClient.Close()
+			}
+		}()
 	}
 
 	var tlsConfig *tls.Config

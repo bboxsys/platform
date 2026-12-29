@@ -144,6 +144,8 @@ func (server *Server) defaultAccountConnector() AccountConnector {
 			JWT:           jwt,
 			Seed:          seed,
 			InboxPrefix:   prefix,
+
+			ReconnectForever: o.MessengerReconnectForever,
 		})
 		if err != nil {
 			return nil, nil, err

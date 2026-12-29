@@ -70,6 +70,8 @@ func (adminServer *AdminServer) StartClaimsPush(opts CollectorOptions) error {
 			CA:            opts.CA,
 			JWT:           sc.JWT,
 			Seed:          sc.Seed,
+
+			ReconnectForever: opts.ReconnectForever,
 		})
 		if err != nil {
 			session.Close()

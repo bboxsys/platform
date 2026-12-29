@@ -36,6 +36,13 @@ type CollectorOptions struct {
 	PrivateKey  []byte
 	Certificate []byte
 	CA          []byte
+	// ReconnectForever keeps each connection trying for as long as it is
+	// open (messenger.ClientOptions.ReconnectForever), for a controller in
+	// another process, whose absence says nothing of this one. Without it a
+	// connection closes for good after ten minutes without the controller.
+	// Nothing but the close of what opened it ends the tries: Collectors.Close,
+	// RemoveAccount, and the admin server's Close.
+	ReconnectForever bool
 }
 
 // Collectors pull every service's log and metrics events into the admin
@@ -138,6 +145,8 @@ func (col *Collectors) AddAccount(accountID, accountName string) {
 		CA:            col.opts.CA,
 		JWT:           sc.JWT,
 		Seed:          sc.Seed,
+
+		ReconnectForever: col.opts.ReconnectForever,
 	})
 	if err != nil {
 		session.Close()
