@@ -157,7 +157,8 @@ func nextRenewal(r client.ServiceRenewResponse, now time.Time) time.Time {
 
 func (s *Session) loop() {
 	defer close(s.done)
-	next := firstRenewal(s.creds)
+	// Those it was opened on: RenewCertificate may be changing the others.
+	next := firstRenewal(s.o.Credentials)
 	failing := false
 	for {
 		for {
