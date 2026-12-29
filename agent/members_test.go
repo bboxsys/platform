@@ -166,6 +166,12 @@ func TestMembersFolderMadeLater(t *testing.T) {
 	if err := os.MkdirAll(alpha, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	f.writeConfig(filepath.Join(alpha, "blackbox-agent.json"))
+	// Whole at once, as pair writes it: a scan that met half a file would
+	// start the member again after memberRestart alone.
+	conf := filepath.Join(alpha, "blackbox-agent.json")
+	f.writeConfig(conf + ".new")
+	if err := os.Rename(conf+".new", conf); err != nil {
+		t.Fatal(err)
+	}
 	eventually(t, "the member", func() bool { return readStatusFile(t, alpha).Transport == user.TransportNATS })
 }
