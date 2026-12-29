@@ -230,7 +230,7 @@ func TestTheAgentAndTheAdminAgreeOnTheSection(t *testing.T) {
 			}
 			// The admin's encoder escapes these on the way; the version is of
 			// the bytes it stored.
-			first := h.apply(t, c.kind, `{"prompt":"a < b && c > d","n":1}`)
+			first := h.apply(t, c.kind, "{\"prompt\":\"a < b && c > d\u2028\",\"n\":1}")
 			if first.ConfigGeneration != 1 || first.Report != nil || !first.FirstReportAt.IsZero() {
 				t.Fatalf("before the agent: generation %d, reported %v", first.ConfigGeneration, first.Report != nil)
 			}
@@ -255,7 +255,7 @@ func TestTheAgentAndTheAdminAgreeOnTheSection(t *testing.T) {
 						Prompt string `json:"prompt"`
 						N      int    `json:"n"`
 					}
-					if err := json.Unmarshal(sec.Config, &in); err != nil || in.Prompt != "a < b && c > d" {
+					if err := json.Unmarshal(sec.Config, &in); err != nil || in.Prompt != "a < b && c > d\u2028" {
 						t.Errorf("the product was given another prompt: %v", err)
 					}
 					env.Applied(sec.Version, sec.Generation)
@@ -304,7 +304,7 @@ func TestTheAgentAndTheAdminAgreeOnTheSection(t *testing.T) {
 			}
 			began := reported(first, `{"n":1}`)
 
-			second := h.apply(t, c.kind, `{"prompt":"a < b && c > d","n":2}`)
+			second := h.apply(t, c.kind, "{\"prompt\":\"a < b && c > d\u2028\",\"n\":2}")
 			if second.ConfigGeneration != 2 || second.ConfigVersion == first.ConfigVersion {
 				t.Fatalf("the change is generation %d", second.ConfigGeneration)
 			}

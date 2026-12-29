@@ -332,7 +332,8 @@ platform never reads the section.
   replaced by every apply. Empty or `null` is no section; anything but
   one object is refused with an error that names no value. It is stored
   compacted (`json.Compact`; keys keep their order) with `<`, `>`, `&`,
-  U+2028 and U+2029 as escapes (`json.HTMLEscape`), so whitespace alone
+  U+2028 and U+2029 as escapes (as `json.Marshal` writes a
+  `json.RawMessage`), so whitespace alone
   is no change. `ManagedAgentState` carries it back, with
   `ConfigVersion` (`admin.ConfigVersion`), the lowercase hex SHA-256 of
   the stored bytes ("" when none).
@@ -596,9 +597,10 @@ product sets `RunOffline`.
   removes one kept before, `--section-max-age DURATION` is how old it may
   be used (`Options.SectionMaxAge`, 24 h). A member keeps its copy in its
   own folder, wherever the flag puts the directory's.
-- `config` is the bytes `version` is the hash of: those the admin answered,
-  or the same with `<`, `>` and `&` unescaped when the hash is of those. A
-  section whose hash cannot be reproduced is not kept.
+- `config` is the bytes `version` is the hash of. The admin answers the
+  stored section byte for byte, and the agent writes what came byte for
+  byte: neither goes through a JSON encoder, whose escapes differ between Go
+  versions. A section that is not what its version is of is not kept.
 - `public_key` is the agent the section is of. A copy that names another
   than the configuration's, or none, is removed when the agent runs, with
   one line, and never used or shown by `status`.
@@ -623,7 +625,8 @@ its version is its hash. A copy that is there and not used is one line.
   run: `Run` is cancelled and waited for, then called with the section
   read. A link alone ends neither: a proxy's 503 for a hub that is down is
   a link, and so is a NATS server whose admin does not answer yet. The read
-  is tried again every 30 s beside the offline run.
+  is tried again every 30 s beside the offline run, and at once after a
+  renewal.
 - When the copy passes its age `Run` is cancelled, with one line, until the
   section is read, whatever the link does. The age is read from the wall
   clock at least once a minute.

@@ -193,8 +193,8 @@ func (adminServer *AdminServer) ApplyManagedAgent(m ManagedAgent) (ManagedAgentS
 }
 
 // normalizeManagedConfig answers the section as it is stored: nil for
-// none (empty or null), else the object compacted, with <, >, &, U+2028 and
-// U+2029 as escapes. The store's encoder writes them so: an apply compared
+// none (empty or null), else the object as the store's encoder writes it:
+// compacted, with <, >, &, U+2028 and U+2029 as escapes. An apply compared
 // with other bytes than those stored would see a change each time. Anything
 // but an object, or one larger than MaxManagedConfigBytes compacted, is an
 // error that names no value.
@@ -217,9 +217,11 @@ func normalizeManagedConfig(raw json.RawMessage) (json.RawMessage, error) {
 	if b.Len() > MaxManagedConfigBytes {
 		return nil, fmt.Errorf("managed agent: config is larger than %d KiB", MaxManagedConfigBytes>>10)
 	}
-	var stored bytes.Buffer
-	json.HTMLEscape(&stored, b.Bytes())
-	return json.RawMessage(stored.Bytes()), nil
+	stored, err := json.Marshal(json.RawMessage(b.Bytes()))
+	if err != nil {
+		return nil, errors.New("managed agent: config is not valid JSON")
+	}
+	return stored, nil
 }
 
 // ConfigVersion is the version of a stored product section: the lowercase
@@ -489,6 +491,18 @@ func (adminServer *AdminServer) GetMyConfig(w http.ResponseWriter, r *http.Reque
 			}
 		}
 	}
+	// The section goes out byte for byte as it is stored: the version is the
+	// hash of those bytes, and the agent checks it. An encoder could write
+	// them otherwise.
+	rest, err := json.Marshal(struct {
+		Version    string `json:"version"`
+		Generation int64  `json:"generation"`
+	}{ans.Version, ans.Generation})
+	if err != nil {
+		writeErrorJSON(w, http.StatusInternalServerError, "the section could not be read")
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSONBody(w, http.StatusOK, ans)
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(slices.Concat([]byte(`{"config":`), ans.Config, []byte(","), rest[1:], []byte("\n")))
 }

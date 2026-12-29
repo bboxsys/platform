@@ -73,58 +73,32 @@ func sectionHash(config []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// hashedBytes answers the bytes of config whose hash is version: the
-// admin hashes the section as it is stored, compacted, and its JSON encoder
-// may write <, >, &, U+2028 and U+2029 of a string as escapes on the way.
-func hashedBytes(config json.RawMessage, version string) (json.RawMessage, bool) {
+// encode is the copy's file. Config goes in byte for byte: it is what
+// Version is the hash of, and an encoder may write a string's characters
+// otherwise (which ones it escapes differs between Go versions). Reading a
+// json.RawMessage gives the bytes back as they are.
+func (c *sectionCopy) encode() ([]byte, error) {
+	publicKey, err := json.Marshal(c.PublicKey)
+	if err != nil {
+		return nil, err
+	}
+	rest, err := json.Marshal(struct {
+		Version    string    `json:"version"`
+		Generation int64     `json:"generation"`
+		ReadAt     time.Time `json:"read_at"`
+	}{c.Version, c.Generation, c.ReadAt})
+	if err != nil {
+		return nil, err
+	}
 	var b bytes.Buffer
-	if json.Compact(&b, config) != nil {
-		return nil, false
-	}
-	if sectionHash(b.Bytes()) == version {
-		return b.Bytes(), true
-	}
-	if raw := unescapeHTML(b.Bytes()); sectionHash(raw) == version {
-		return raw, true
-	}
-	return nil, false
-}
-
-// unescapeHTML undoes what json.HTMLEscape does.
-func unescapeHTML(data []byte) []byte {
-	out := make([]byte, 0, len(data))
-	for i := 0; i < len(data); {
-		if data[i] != '\\' || i+1 >= len(data) {
-			out = append(out, data[i])
-			i++
-			continue
-		}
-		if data[i+1] == 'u' && i+6 <= len(data) {
-			var raw string
-			switch string(data[i+2 : i+6]) {
-			case "003c":
-				raw = "<"
-			case "003e":
-				raw = ">"
-			case "0026":
-				raw = "&"
-			case "2028":
-				raw = "\u2028"
-			case "2029":
-				raw = "\u2029"
-			}
-			if raw != "" {
-				out = append(out, raw...)
-				i += 6
-				continue
-			}
-		}
-		// Any other escape is kept whole, so that the second backslash of
-		// an escaped one starts none.
-		out = append(out, data[i], data[i+1])
-		i += 2
-	}
-	return out
+	b.WriteString(`{"public_key":`)
+	b.Write(publicKey)
+	b.WriteString(`,"config":`)
+	b.Write(c.Config)
+	b.WriteByte(',')
+	b.Write(rest[1:]) // without its opening brace
+	b.WriteByte('\n')
+	return b.Bytes(), nil
 }
 
 // left is how much longer the copy may be used, zero or less for one past
@@ -154,7 +128,9 @@ func (a *app) keepSection(sec Section, publicKey string, at time.Time) {
 		a.unlinkCopy()
 		return
 	}
-	config, ok := hashedBytes(sec.Config, sec.Version)
+	// The admin sends the bytes the version is of; sec.Config is those bytes
+	// as they came.
+	ok := sectionHash(sec.Config) == sec.Version
 	if !ok || publicKey == "" {
 		// It would never be used, and the one before it is not wanted.
 		if ok {
@@ -165,13 +141,9 @@ func (a *app) keepSection(sec Section, publicKey string, at time.Time) {
 		a.unlinkCopy()
 		return
 	}
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	// The bytes are kept as they are, or the hash would not hold.
-	enc.SetEscapeHTML(false)
-	err := enc.Encode(sectionCopy{PublicKey: publicKey, Config: config, Version: sec.Version, Generation: sec.Generation, ReadAt: at.UTC()})
+	data, err := (&sectionCopy{PublicKey: publicKey, Config: sec.Config, Version: sec.Version, Generation: sec.Generation, ReadAt: at.UTC()}).encode()
 	if err == nil {
-		err = writeFileAtomic(a.sectionFile, b.Bytes())
+		err = writeFileAtomic(a.sectionFile, data)
 	}
 	if err != nil {
 		a.warnCopy(err)

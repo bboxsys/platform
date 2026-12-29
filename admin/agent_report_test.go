@@ -113,7 +113,12 @@ func TestASectionWithCharactersTheEncoderEscapesIsOneChange(t *testing.T) {
 	section := `{"p":"a < b && c > d","q":"\\u003c","r":"` + "\u2028" + `"}`
 	st, bearer := managedRunner(t, f, section)
 	var ans AgentConfigResponse
-	f.do(t, bearer, f.tenant, "GET", "/api/v1/agents/me/config", nil).decode(t, &ans)
+	r := f.do(t, bearer, f.tenant, "GET", "/api/v1/agents/me/config", nil)
+	r.decode(t, &ans)
+	stored, err := f.as.Store().GetAgentByName(f.tenant, "runner")
+	require.NoError(t, err)
+	assert.Equal(t, `{"config":`+string(stored.ManagedConfig)+`,"version":"`+ConfigVersion(stored.ManagedConfig)+`","generation":1}`+"\n", string(r.body),
+		"the stored bytes go out untouched")
 	assert.Equal(t, st.ConfigVersion, ans.Version)
 	assert.Equal(t, ConfigVersion(ans.Config), ans.Version, "the version is of the bytes the agent gets")
 	assert.JSONEq(t, section, string(ans.Config))

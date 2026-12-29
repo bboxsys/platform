@@ -438,6 +438,11 @@ func (a *app) serve(ctx context.Context, s *session, l *link, off *offline, chan
 				if err := l.mc.Reconnect(); err != nil {
 					a.l.WarnE().Err(err).Msg("reconnect with the renewed JWT failed")
 				}
+			} else if prod != nil {
+				// A reconnect reads the section again. Over HTTPS there is
+				// none, and a read refused with the JWT before would wait
+				// for its retry.
+				prod.notify()
 			}
 			a.writeStatus(s, l)
 			if _, at := s.expiry(); !at.IsZero() {

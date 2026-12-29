@@ -194,27 +194,32 @@ func TestTheSectionsCopyIsWrittenReplacedAndRemoved(t *testing.T) {
 	}
 }
 
-// The admin hashes a section as it is stored; its encoder escapes <, > and
-// & on the way. The copy holds the bytes the hash is of.
+// The copy holds the bytes that came, whatever a JSON encoder would make of
+// them: which characters one escapes is not the same in every Go version.
 func TestTheCopyHoldsTheBytesTheVersionIsOf(t *testing.T) {
-	stored := []byte(`{"p":"a < b && c > d","q":"\\u003c \" \u00e9","r":"` + "\u2028" + `"}`)
-	wire, err := json.Marshal(json.RawMessage(stored))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(wire) == string(stored) {
-		t.Fatal("the encoder escaped nothing")
-	}
-	dir := t.TempDir()
 	_, a := newCommand(Options{Name: "test-agent", RunOffline: true, Run: func(context.Context, *Env) error { return nil }})
-	a.sectionFile = filepath.Join(dir, SectionFileName)
-	a.keepSection(Section{Config: wire, Version: sectionHash(stored), Generation: 3}, "KEY", time.Now())
-	c, err := a.usableCopy("KEY")
-	if err != nil || string(c.Config) != string(stored) || c.Generation != 3 {
-		t.Fatalf("copy %+v %v", c, err)
+	a.sectionFile = filepath.Join(t.TempDir(), SectionFileName)
+	for name, section := range map[string]string{
+		"as the admin stores one": `{"p":"a \u003c b \u0026\u0026 c \u003e d","q":"\\u003c \" \u00e9","r":"\u2028"}`,
+		"nothing escaped":         `{"p":"a < b && c > d","q":"é \/","r":"` + "\u2028\u2029" + `"}`,
+		"spaces and numbers":      `{ "n" : 1.0e2,` + "\n" + ` "big": 12345678901234567890, "n": 2 }`,
+		"no UTF-8":                "{\"p\":\"\xff\"}",
+	} {
+		// As it comes off the wire.
+		var ans struct {
+			Config json.RawMessage `json:"config"`
+		}
+		if err := json.NewDecoder(strings.NewReader(`{"config":` + section + `,"version":""}`)).Decode(&ans); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		a.keepSection(Section{Config: ans.Config, Version: sectionHash([]byte(section)), Generation: 3}, "KEY", time.Now())
+		c, err := a.usableCopy("KEY")
+		if err != nil || string(c.Config) != section || c.Generation != 3 || c.PublicKey != "KEY" || time.Since(c.ReadAt) > time.Minute {
+			t.Fatalf("%s: copy %+v %v", name, c, err)
+		}
 	}
 	// Bytes the version is not of are not kept, nor what was kept before.
-	a.keepSection(Section{Config: wire, Version: sectionHash([]byte("other"))}, "KEY", time.Now())
+	a.keepSection(Section{Config: json.RawMessage(`{}`), Version: sectionHash([]byte("other"))}, "KEY", time.Now())
 	if _, err := os.Stat(a.sectionFile); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a copy that does not hold was kept: %v", err)
 	}
@@ -854,6 +859,30 @@ func TestASignInThatCannotBeJudgedYetRefusesNothing(t *testing.T) {
 	p.setSignInCode(0)
 	p.failConfigReads(0)
 	eventually(t, "Run called on the link", func() bool { return rec.calls() == 2 })
+}
+
+// Over HTTPS nothing reconnects after a renewal: a read that was refused with
+// the JWT before is made again with the new one, not a retry later.
+func TestARenewalReadsTheSectionThatTheExpiredJWTCouldNot(t *testing.T) {
+	n := newNATSAgent(t, false)
+	n.transports = []user.Transport{{Kind: user.TransportHTTPS, URL: n.httpsURL()}}
+	n.lifetime = -time.Minute
+	n.writeConfig(filepath.Join(n.dir, "blackbox-agent.json"))
+	n.lifetime = time.Hour
+	n.setConfig(map[string]any{"n": 1})
+	n.setRenewCode(http.StatusServiceUnavailable)
+	rec := newProductRecorder(blockUntilDone)
+	n.start(t, rec, func(a *app) {
+		a.runRetry = time.Hour
+		a.pollEvery = time.Hour
+	})
+	eventually(t, "a read refused", func() bool { return len(n.callsTo(configPath)) == 1 })
+	time.Sleep(200 * time.Millisecond)
+	if rec.calls() != 0 {
+		t.Fatal("Run was called with an expired JWT")
+	}
+	n.setRenewCode(0)
+	eventually(t, "Run called", func() bool { return rec.calls() == 1 })
 }
 
 func TestTheAdminURLIsAURL(t *testing.T) {
