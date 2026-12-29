@@ -119,17 +119,21 @@ export function createSessionStore(opts: SessionStoreOptions) {
       return adminBase ? adminBase() : endpoint('login_service')
     }
 
+    // confirmed says that the map is this page's: read, or answered with a
+    // sign-in, since it was loaded. One saved with the session may be from
+    // before a service moved into a process of its own.
+    let confirmed = false
+
     async function readEndpoints() {
       try {
         endpoints.value = await request<Record<string, ServiceEndpoint>>(`${adminBase?.() ?? ''}/serviceendpoints/`)
-        bootstrapped.value = true
+        bootstrapped.value = confirmed = true
       } catch {
         // keep the endpoints saved with the session, if any
       }
     }
 
-    // The first read of the map on this page, which authFor waits for: the
-    // map saved with the session may be from before a service was moved.
+    // The first read of the map on this page, which authFor waits for.
     let firstRead: Promise<void> | undefined
 
     async function bootstrapEndpoints() {
@@ -137,6 +141,66 @@ export function createSessionStore(opts: SessionStoreOptions) {
       const read = readEndpoints()
       firstRead ??= read
       await read
+    }
+
+    // readAgain reads the map again after a read that failed, twice at most
+    // and once for all who wait. The next request to a service tries again.
+    let again: Promise<void> | undefined
+    function readAgain(): Promise<void> {
+      again ??= (async () => {
+        for (const wait of [250, 1000]) {
+          await new Promise(done => setTimeout(done, wait))
+          if (!confirmed) await readEndpoints()
+          if (confirmed) return
+        }
+      })().finally(() => { again = undefined })
+      return again
+    }
+
+    // confirm waits for the map of this page, unless what is known without
+    // it is enough once the first read has failed.
+    async function confirm(enough: () => boolean) {
+      if (confirmed) return
+      await (firstRead ?? bootstrapEndpoints())
+      if (!confirmed && !enough()) await readAgain()
+    }
+
+    const httpBase = (url: string) => url.replace(/^ws/, 'http').replace(/\/+$/, '')
+    const under = (url: string, base: string) => url === base || url.startsWith(`${base}/`)
+
+    // The base of the server that made the session's token; '' when the page
+    // is that server's own.
+    const issuer = () => httpBase(session.value?.loginService || adminBase?.() || '')
+
+    // ofThePage reports whether an address is of the origin this page came
+    // from, whose script holds the session as it is.
+    function ofThePage(url: string): boolean {
+      try {
+        return new URL(httpBase(url), window.location.href).origin === window.location.origin
+      } catch {
+        return false
+      }
+    }
+
+    // settled reports whether it is known what to send the service of a kind:
+    // a token made for it, or the session's own to an address that is the
+    // admin server's process: by the map of this page, or without one since
+    // the token was made there or the page came from there.
+    function settled(kind: string): boolean {
+      const ep = endpoints.value[kind]
+      return !!ep && (!!ep.audience || confirmed || ofThePage(ep.url) || httpBase(ep.url) === issuer())
+    }
+
+    // ours is that for an address that is none of the map's.
+    function ours(url: string): boolean {
+      const made = issuer()
+      return ofThePage(url) || (!!made && under(httpBase(url), made))
+    }
+
+    function unsettled(what: string): Error {
+      return new Error(confirmed
+        ? `The list of services has no ${what}.`
+        : 'The list of services could not be read. Try again in a moment.')
     }
 
     // The tokens made for a service apart, by audience, of the session's
@@ -182,14 +246,17 @@ export function createSessionStore(opts: SessionStoreOptions) {
     // kind: the session's own, or for a service that is a process apart (an
     // endpoint with an audience) a token made for it, which no other service
     // and not the admin server take. Every request to a service goes through
-    // it; auth is for the admin server alone.
+    // it; auth is for the admin server alone. The session's own goes to no
+    // address that a map read on this page does not give (settled): it
+    // rejects while the map cannot be read, and for a kind that is not in it.
     async function authFor(kind: string): Promise<RequestAuth> {
       if (!session.value?.token) return auth.value
-      if (!bootstrapped.value) await (firstRead ?? bootstrapEndpoints())
+      await confirm(() => settled(kind))
       return credentials(kind)
     }
 
     async function credentials(kind: string): Promise<RequestAuth> {
+      if (!settled(kind)) throw unsettled(kind)
       const audience = endpoints.value[kind]?.audience
       if (!audience) return { ...auth.value, renew: () => other(kind) }
       return { token: await boundToken(audience), accountId: accountId.value, bound: true, renew: () => other(kind) }
@@ -207,14 +274,34 @@ export function createSessionStore(opts: SessionStoreOptions) {
       return next.bound || audience ? next : null
     }
 
-    // authForURL is authFor for a caller that has a service's address.
+    // kindAt is the kind of the service an address is of: the one with the
+    // longest base above it, and of two with one base the one with an
+    // audience.
+    function kindAt(url: string): string | undefined {
+      let at: { kind: string; base: string; audience: boolean } | undefined
+      for (const [kind, ep] of Object.entries(endpoints.value)) {
+        const base = httpBase(ep.url)
+        if (!base || !under(httpBase(url), base)) continue
+        const audience = !!ep.audience
+        if (!at || base.length > at.base.length || (base === at.base && audience && !at.audience)) at = { kind, base, audience }
+      }
+      return at?.kind
+    }
+
+    // authForURL is authFor for a caller that has a service's address. An
+    // address that is none of the map's gets the session's own only where it
+    // is ours, or where no service is apart: then a host lists it itself.
     async function authForURL(url: string): Promise<RequestAuth> {
-      if (session.value?.token && !bootstrapped.value) await (firstRead ?? bootstrapEndpoints())
-      const at = Object.entries(endpoints.value).find(([, ep]) => {
-        const base = ep.url.replace(/^ws/, 'http').replace(/\/+$/, '')
-        return !!ep.audience && (url === base || url.startsWith(`${base}/`))
-      })
-      return at ? authFor(at[0]) : auth.value
+      if (!session.value?.token) return auth.value
+      const known = () => {
+        const kind = kindAt(url)
+        return kind ? settled(kind) : ours(url)
+      }
+      await confirm(known)
+      const kind = kindAt(url)
+      if (kind) return credentials(kind)
+      if (ours(url) || (confirmed && !Object.values(endpoints.value).some(ep => ep.audience))) return auth.value
+      throw unsettled('service at this address')
     }
 
     async function login(email: string, password: string) {
@@ -231,7 +318,10 @@ export function createSessionStore(opts: SessionStoreOptions) {
     // invitation acceptance) as the current session.
     function adopt(res: LoginResponse, loginService: string = loginBase()) {
       const eps = res.service_endpoints ?? {}
-      if (Object.keys(eps).length) endpoints.value = eps
+      if (Object.keys(eps).length) {
+        endpoints.value = eps
+        confirmed = true
+      }
       session.value = {
         user: withoutSecrets(res.user),
         token: res.token,

@@ -149,7 +149,9 @@ describe('authFor', () => {
     const s = signedIn()
     expect((await s.authForURL(`${library}/api/v1/x`)).token).toBe('library-1')
     expect((await s.authForURL(library)).token).toBe('library-1')
-    expect((await s.authForURL(`${library}.example.org/x`)).token).toBe('whole')
+    // An address of nobody's is sent nothing where a service is apart: it
+    // may be one that moved. It was sent the session's own.
+    await expect(s.authForURL(`${library}.example.org/x`)).rejects.toThrow(/no service at this address/)
     expect((await s.authForURL(`${admin}/api/v1/x`)).token).toBe('whole')
   })
 
@@ -159,5 +161,96 @@ describe('authFor', () => {
     libraryAnswer = () => answer({ result: 'error', message: 'read only' }, 403)
     await expect(request(`${library}/x`, { method: 'POST', auth: await s.authFor('library_service') })).rejects.toMatchObject({ status: 403 })
     expect(s.isViewer).toBe(true)
+  })
+})
+
+// The map saved with the session may be from before a service moved into a
+// process of its own, so an address of it is confirmed by a read of the map
+// on this page before the session's own token goes there.
+describe('while the endpoint map cannot be read', () => {
+  const reads = () => calls.filter(c => c.url.endsWith('/serviceendpoints/')).length
+  let mapAway: boolean
+  beforeEach(() => {
+    mapAway = true
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
+      if (mapAway && url.endsWith('/serviceendpoints/')) {
+        calls.push({ url, bearer: '' })
+        throw new TypeError('Failed to fetch')
+      }
+      return serve(url, init)
+    }))
+  })
+  const settle = <T>(p: Promise<T>) => {
+    const out = p.then(value => ({ value, error: undefined }), (error: Error) => ({ value: undefined, error }))
+    return vi.advanceTimersByTimeAsync(5000).then(() => out)
+  }
+
+  it('sends the session\'s own token to no service, by its kind or its address', async () => {
+    const s = signedIn(map())
+    await s.bootstrapEndpoints()
+    for (const ask of [() => s.authFor('library_service'), () => s.authFor('gate_service'), () => s.authForURL(`${library}/x`), () => s.authForURL('https://elsewhere.example.com/x')]) {
+      const { error } = await settle(ask())
+      expect(error?.message).toMatch(/list of services/)
+    }
+    expect(signedOut).not.toHaveBeenCalled()
+    expect(s.isAuthenticated).toBe(true)
+  })
+
+  it('reads the map again, once for all who wait, and goes on with what it says', async () => {
+    const s = signedIn(map())
+    await s.bootstrapEndpoints()
+    expect(reads()).toBe(1)
+    const asked = Promise.all([s.authFor('library_service'), s.authFor('gate_service'), s.authForURL(`${library}/x`)])
+    await vi.advanceTimersByTimeAsync(300)
+    expect(reads()).toBe(2)
+    mapAway = false
+    const { value } = await settle(asked)
+    expect(reads()).toBe(3)
+    expect(value?.map(a => a.token)).toEqual(['library-1', 'whole', 'library-1'])
+    // Known now: nothing is read again.
+    await s.authFor('gate_service')
+    expect(reads()).toBe(3)
+  })
+
+  it('still sends a service that was apart a token made for it, and the server the session came from its own', async () => {
+    const s = signedIn(map('library'))
+    await s.bootstrapEndpoints()
+    expect((await s.authFor('library_service')).token).toBe('library-1')
+    expect((await s.authForURL(`${library}/x`)).token).toBe('library-1')
+    expect((await s.authFor('admin_service')).token).toBe('whole')
+    expect((await s.authForURL(`${admin}/api/v1/x`)).token).toBe('whole')
+    expect(reads()).toBe(1)
+  })
+
+  it('sends nothing to a service under the address of the server the session came from', async () => {
+    const s = signedIn({ ...map(), library_service: { kind: 'library_service', url: `${admin}/library`, health: {} } })
+    await s.bootstrapEndpoints()
+    const { error } = await settle(s.authForURL(`${admin}/library/x`))
+    expect(error?.message).toMatch(/list of services/)
+    expect((await s.authForURL(`${admin}/api/v1/x`)).token).toBe('whole')
+  })
+
+  it('still sends the origin of the page the session\'s own', async () => {
+    const own = { ...map(), page_service: { kind: 'page_service', url: window.location.origin, health: {} } }
+    const s = signedIn(own)
+    await s.bootstrapEndpoints()
+    expect((await s.authFor('page_service')).token).toBe('whole')
+    expect((await s.authForURL('/api/v1/x')).token).toBe('whole')
+  })
+
+  it('takes the map of a sign-in on this page for a read of it', async () => {
+    const s = signedIn(map())
+    await s.bootstrapEndpoints()
+    s.adopt({ user: { id: 'a:me@example.com', account_id: 'acct', roles: [] }, token: 'whole', service_endpoints: map('library') } as never, admin)
+    expect((await s.authFor('library_service')).token).toBe('library-1')
+    expect((await s.authFor('gate_service')).token).toBe('whole')
+    expect(reads()).toBe(1)
+  })
+
+  it('sends nothing to a service the map does not have', async () => {
+    mapAway = false
+    const s = signedIn(map())
+    const { error } = await settle(s.authFor('attic_service'))
+    expect(error?.message).toMatch(/attic_service/)
   })
 })

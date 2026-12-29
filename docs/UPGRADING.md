@@ -204,6 +204,13 @@ good at that service alone (INSTALLATION.md, section 15). In this order:
 - The kit's `ApiExplorer` gives `authHeaders` the address a request goes to,
   and takes a promise. A function without a parameter goes on as it was.
 - `ServiceEndpoint` has `audience`, left out when it is empty.
+- The kit's `authFor` and `authForURL` reject while the page has not been able
+  to read the endpoint map, but for the server the session came from, the
+  page's own origin and a service that is sent a token made for it: show it as
+  any failure of a request. The map saved with the session may be from before a
+  service moved. They reject for a kind the map does not have, too. Ask for the
+  credentials before you read `endpoint(kind)`. `ServiceApiExplorer` asks
+  `authForURL` for every address, so a fake session in a test needs it.
 
 ### Going back from v0.69.0
 

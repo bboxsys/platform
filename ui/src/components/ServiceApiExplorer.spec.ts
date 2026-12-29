@@ -11,7 +11,7 @@ function endpoint(url: string): ServiceEndpoint {
 }
 
 function fakeSession(endpoints: Record<string, ServiceEndpoint>, auth: { token?: string; accountId?: string }) {
-  return { endpoints, auth, bootstrapEndpoints: vi.fn() }
+  return { endpoints, auth, bootstrapEndpoints: vi.fn(), authForURL: vi.fn(async (_url: string) => auth) }
 }
 
 function mountExplorer(session: ReturnType<typeof fakeSession>, props: Record<string, unknown> = {}) {
@@ -51,13 +51,17 @@ describe('ServiceApiExplorer', () => {
     expect(services.map(s => s.name)).toEqual(['admin', 'knowledge_service'])
   })
 
-  it('hands the explorer the session bearer and account, and nothing without a token', () => {
-    const withToken = mountExplorer(fakeSession(endpoints, { token: 'made-up-jwt', accountId: 'ACCT' }))
-    const headers = withToken.findComponent(ApiExplorer).props('authHeaders') as () => Record<string, string>
-    expect(headers()).toEqual({ Authorization: 'Bearer made-up-jwt', 'X-Blackbox-AccountID': 'ACCT' })
+  it('hands the explorer the bearer the session has for the address, with the account, and nothing without a token', async () => {
+    type Headers = (url: string) => Promise<Record<string, string>>
+    const session = fakeSession(endpoints, { token: 'made-up-jwt', accountId: 'ACCT' })
+    const headers = mountExplorer(session).findComponent(ApiExplorer).props('authHeaders') as Headers
+    expect(await headers('https://kg.example.com')).toEqual({ Authorization: 'Bearer made-up-jwt', 'X-Blackbox-AccountID': 'ACCT' })
+    expect(session.authForURL).toHaveBeenCalledWith('https://kg.example.com')
+    session.authForURL.mockRejectedValueOnce(new Error('not now'))
+    await expect(headers('https://kg.example.com')).rejects.toThrow('not now')
 
     const without = mountExplorer(fakeSession(endpoints, { accountId: 'ACCT' }))
-    expect((without.findComponent(ApiExplorer).props('authHeaders') as () => Record<string, string>)()).toEqual({})
+    expect(await (without.findComponent(ApiExplorer).props('authHeaders') as Headers)('https://kg.example.com')).toEqual({})
   })
 
   it('gives the explorer the session rule, following the session, or the host\'s own', () => {

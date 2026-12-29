@@ -445,8 +445,13 @@ only`) makes the session a viewer's at once.
 endpoint kind, and every request to a service goes through it:
 
 ```ts
-await request(`${session.endpoint('library_service')}/api/v1/books`, { auth: await session.authFor('library_service') })
+const auth = await session.authFor('library_service')
+await request(`${session.endpoint('library_service')}/api/v1/books`, { auth })
 ```
+
+Ask for the credentials first and for the address after: the first call of a
+page reads the endpoint map, and the service may have another address in it
+than in the one saved with the session.
 
 They are the session's own (`auth`), unless the endpoint map gives the
 service an `audience`: then it is a process apart, and is sent a token made
@@ -456,6 +461,17 @@ to such a token ends no session: `request` asks for another once and sends
 the request again, and only the admin server's own 401 signs out. The first
 call waits for the endpoint map of this page load. `authForURL(url)` is the
 same for a caller that has an address.
+
+The session's own token goes to a service only when a map of this page load
+(read, or answered with a sign-in) gives its address without an `audience`.
+While the map cannot be read, both read it again, twice within about a second,
+and then reject with an `Error` a view can show; the next call tries again.
+Three things go on meanwhile: the server the token was made by, the page's own
+origin, and a service that has an `audience` in the map saved with the
+session, which is sent a token made for it. A kind the map does not have
+rejects too, and so does an address of nobody's where any service has an
+`audience`; where none has, such an address (a service an app lists itself in
+`ServiceApiExplorer`) is sent the session's own.
 
 Actions: `endpoint(kind)` (URL or ''), `loginBase()`, `bootstrapEndpoints()`
 (once per page load), `login(email, password)`, `adopt(loginResponse)` (for

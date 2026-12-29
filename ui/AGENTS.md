@@ -54,6 +54,10 @@ lib functions, consumer contract). Read it before changing exports.
   moving a dev proxy does not change where it signs in. `devEndpoints()`
   (BBOX_DEV_ENDPOINTS) rewrites that map for the dev server only -- keep
   dev-only overrides there, never in runtime code.
+- The session's own token goes to a service only by a map of this page load
+  (`settled` in `createSessionStore.ts`, `serviceTokens.spec.ts`): never send
+  it on the word of the map saved with the session, and give every new way to
+  reach a service `authFor` or `authForURL`.
 - `createSessionStore` is the one session store. Apps wrap it with their
   own `storageKey`; only the admin console passes `adminBase` (same-origin
   API), every other SPA discovers `login_service` from `/serviceendpoints/`.

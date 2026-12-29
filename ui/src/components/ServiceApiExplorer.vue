@@ -60,11 +60,11 @@ function headersOf({ token, accountId }: RequestAuth): Record<string, string> {
   return h
 }
 
-// A service that is a process apart is sent a token made for it; without
-// one in the map the session's own is good everywhere.
-function authHeaders(url: string): Record<string, string> | Promise<Record<string, string>> {
-  if (!Object.values(props.session.endpoints).some(ep => ep.audience)) return headersOf(props.session.auth)
-  return props.session.authForURL(url).then(headersOf)
+// What an address is sent is the session store's to say: a token made for a
+// service that is a process apart, and the session's own to no address that
+// the map read on this page does not give.
+async function authHeaders(url: string): Promise<Record<string, string>> {
+  return headersOf(await props.session.authForURL(url))
 }
 </script>
 

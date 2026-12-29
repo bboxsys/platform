@@ -963,9 +963,11 @@ admin.AuthConfig{Audience: "library_service", RequireBound: false, Unbound: nil,
   (`Options.RequireBoundTokens`, `UnboundToken`).
 - **Which service wants one.** `ServiceEndpoint.Audience`, in the map of
   `/serviceendpoints/` and in the answer of a sign-in. Set it for a service
-  that is a process apart. The kit's session store does the rest (`authFor`),
-  and the console's pages that the admin server proxies are sent on with
-  one. A client that does not know the field sends what it always sent.
+  that is a process apart. The kit's session store does the rest (`authFor`;
+  while a page cannot read the endpoint map, it sends the session's own token
+  to none of the services), and the console's pages that the admin server
+  proxies are sent on with one. A client that does not know the field sends
+  what it always sent.
 - **What a process sends on.** `client.TokenBinder` exchanges a bearer:
   `*admin.AdminServer` in the host's process, `installation.NewBinder` in
   another, which asks the route with the bearer it replaces and keeps the
@@ -1014,6 +1016,7 @@ service: give the endpoint of neither an `Audience`.
 | A person's whole token is refused only where the host says so, and with no 401 | `TestAUsersWholeTokenIsRefusedOnlyWhereBoundOnesAreRequired` |
 | Made-up API keys keep neither a valid one nor a token waiting for good | `TestMadeUpAPIKeysKeepNoValidOneOut`, `TestMadeUpAPIKeysAreAskedAFewAtATime` |
 | A process sends on nothing but what it asked for | `TestAnAnswerThatIsNoTokenForTheServiceIsNone`, `TestTheProxySendsAServiceApartATokenForIt` |
+| A console sends a person's whole token to no address that the endpoint map read on that page does not give as the core's | `ui/src/session/serviceTokens.spec.ts` |
 | The gateway's usage records count under their callers, everyone else's under the sender | `TestTheGatewaysRecordsCountUnderTheirCallers` |
 | The gateway's instance name, and one the host reserves, is its holder's alone, over the route and over NATS | `TestAnInstanceTheHostGaveIsItsHoldersAlone`, `TestTheGatewaysNameIsNobodysUntilTheHostHasNamedItsProcesses` |
 | A session is listed under whom the summary counts it | `TestTheSessionsAreCountedUnderWhomTheSummaryCountsThem` |
