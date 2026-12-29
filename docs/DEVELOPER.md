@@ -1988,6 +1988,12 @@ r.Stop()
   duplicate window or limits changed, and returns `ErrIncompatibleStream`
   for a stream of that name with other retention or storage. A full stream
   refuses new messages (`DiscardNew`) rather than dropping old work.
+- With `Config.Existing` `New` opens the stream another process makes and
+  changes nothing: `ErrStreamNotReady` while it is not there or lacks a
+  subject. `PublishSubjects(cfg)` is what such a client publishes to
+  JetStream and all it needs; it has no create, update or delete of a
+  stream and no `DIRECT.GET`, and its comment says why, and what a list
+  cannot hold.
 - `Publish` needs a message id (`ErrNoMsgID`) and sends it as
   `Nats-Msg-Id`; JetStream drops a repeat within the duplicate window and
   `Publish` reports it as `duplicate`, not as an error. Make the id name the
@@ -2050,6 +2056,14 @@ retried, and a run whose worker went away ends `failed` with the
 delivery, by deliveries that ran out or by the sweep a minute past the
 deadline. Whether it took effect is not known, and a person has to look.
 A job still queued was not started, and runs. Brian's contract is its `docs/a1-contract.md`.
+
+`New` makes the stream and the bucket and brings them to this version's
+configuration. Where the service runs in a process that may not
+(`Config.Existing`, on `jobs.PublishSubjects(domain)`), the host makes them
+with `jobs.Ensure` at every start, and `New` answers
+`workqueue.ErrStreamNotReady` until it has. The records are read with
+`STREAM.MSG.GET` and listed with the subjects of `STREAM.INFO`
+(`jobs/bucket.go`), never with `DIRECT.GET` or a consumer on the bucket.
 
 ```go
 svc, _ := jobs.New(ctx, nc, jobs.Config{Logger: l})

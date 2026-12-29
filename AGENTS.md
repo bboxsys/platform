@@ -379,7 +379,10 @@ wiring a new service or changing any exported surface.
   error's text. A kind with `AtMostOnce` never has its handler called
   twice for a job (`TestAStartedRunIsNeverStartedAgain`): whatever finds
   its record running ends it `interrupted`, and nothing puts it back to
-  `queued`.
+  `queued`. `Ensure` makes the stream and the bucket for a service that
+  opens them with `Existing`. The bucket is read through `jobs/bucket.go`
+  alone, and nothing it asks may need a right `PublishSubjects` lacks
+  (`TestAServiceRunsOnStreamsAnotherMakes`).
 - `workqueue/` is the durable form on a JetStream work-queue stream:
   `New` (idempotent stream setup), `Publish` with a message id that
   JetStream deduplicates, `Consume` (ack, backoff, `Permanent`, max
@@ -390,6 +393,12 @@ wiring a new service or changing any exported surface.
   account can fail that way). Failure is detected in the consumer, never from the advisory. It
   knows subjects, ids and bytes only; handlers must be idempotent. Tests
   use an embedded JetStream server on a `t.TempDir()` store.
+  `Config.Existing` opens a stream another process makes, with no create and
+  no update. `PublishSubjects` is the whole of what such a client publishes:
+  never add a call that makes, changes or deletes a stream, `DIRECT.GET`, or
+  a consumer call without the stream's name
+  (`TestAClientOnPublishSubjectsChangesNoStream` in `jobs`), since the server
+  holds no stream's configuration to the lists of who writes it.
 - `ai/` is the assistant (loop, `Service`, providers, tools, rag, memory,
   MCP); `docs/AI.md` is the reference. `ai/...` imports `admin/client`,
   never root `admin`; root `admin` hosts it via `StartAI`, a product via

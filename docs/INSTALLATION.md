@@ -241,6 +241,18 @@ ask for replies there (`messenger.ClientOptions.InboxPrefix` with
 that are given with an empty publish list publish the identity's own log and
 usage subjects and nothing else: an empty list is no default.
 
+**JetStream.** The server holds no stream's configuration to the lists of
+the client that writes it: whoever may create or update one stream of an
+account can have it capture any subject there. So give no service process
+`$JS.API.STREAM.CREATE`, `UPDATE`, `RESTORE`, `SNAPSHOT`, `DELETE` or
+`PURGE`, `$JS.API.DIRECT.GET`, or a wildcard that takes one in. The host
+makes the streams (`jobs.Ensure`, `workqueue.New`) and the service opens them
+(`Existing` in `jobs.Config` and `workqueue.Config`) on
+`jobs.PublishSubjects` or `workqueue.PublishSubjects`. A client of a work
+queue can still have an answer sent to any subject of its account, an empty
+one to the JetStream API included, which deletes or purges a stream: streams
+that a service must not be able to delete belong in an account it is not in.
+
 The store keeps the public keys a set has named, beside when their process
 joined, and nothing of what they may do.
 

@@ -1,7 +1,7 @@
 # Upgrading the platform
 
 This guide is for a product built on platform v0.22.x or later that moves
-to a newer release, up to v0.68.0. Read the section of every release after
+to a newer release, up to v0.68.1. Read the section of every release after
 the one the product is built on, the oldest first. One built on v0.22.x,
 with store v0.3.0 and `@bboxsys/ui` 0.22, reads
 [Before you start](#before-you-start) and [v0.39.0](#v0390) first, then
@@ -19,6 +19,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.68.1](#v0681)
 - [v0.68.0](#v0680)
 - [v0.67.0](#v0670)
 - [v0.66.0](#v0660)
@@ -46,6 +47,55 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.68.1
+
+Additive. A product that opens its jobs service and its work queues as it
+did changes nothing: the same streams, subjects and limits, made and updated
+at the same moments.
+
+### Streams that another process makes
+
+A product that runs a service apart, on NATS lists of its own
+([INSTALLATION.md](INSTALLATION.md), section 2), gives that service no right
+to make or change a stream. The server holds no stream's configuration to
+the lists of the client that writes it. So:
+
+1. The process that hosts the NATS server makes the streams, at every start
+   and before the others need them: `jobs.Ensure(ctx, nc, jobs.Config{Domain,
+   MaxAge})` for the jobs service, `workqueue.New` with the queue's
+   configuration for a work queue (it starts nothing; drop the `Queue`).
+   Both are safe to repeat, and bring a stream of an earlier version to this
+   one's configuration. Try again when one fails.
+2. The service apart sets `Existing: true` in its `jobs.Config` or
+   `workqueue.Config`. `New` then sends no create and no update. While a
+   stream or the bucket is not there, or lacks a subject, it answers
+   `workqueue.ErrStreamNotReady`: try again.
+3. Its publish list has `jobs.PublishSubjects(domain)` or
+   `workqueue.PublishSubjects(cfg)`, and no other subject of the JetStream
+   API. Take out `$JS.API.STREAM.*.{stream}`, `$JS.API.CONSUMER.*.{stream}`
+   and `$JS.API.DIRECT.GET.{stream}.>` where a list has them.
+
+A stream whose configuration changes in a later release is changed by the
+host, so upgrade the host first, as ever.
+
+What the lists do not hold is written at `workqueue.PublishSubjects`: a
+client of a work queue can have an answer sent to any subject of its account,
+and with an empty one delete or purge a stream there. A service that must
+not be able to needs an account of its own.
+
+### Small changes
+
+- The jobs service reads a record with `$JS.API.STREAM.MSG.GET.KV_JOBS` and
+  lists them with `$JS.API.STREAM.INFO.KV_JOBS`. It asks for neither
+  `$JS.API.DIRECT.GET.KV_JOBS.>` nor a consumer on the bucket any more. An
+  identity whose publish list names the old subjects one by one needs the
+  first two.
+
+### Going back from v0.68.1
+
+Nothing is stored differently. A product that set `Existing` gives its lists
+back what v0.68.0's `jobs.New` and `workqueue.New` ask for.
 
 ## v0.68.0
 
