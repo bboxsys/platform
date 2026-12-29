@@ -89,8 +89,10 @@ stream in a process of its own puts the stream there:
    so records keep their revisions and ages, and consumers what was delivered.
    Do not make the stream in the new account before that.
 
-Choose a name nobody gives an account: one that is there already becomes the
-host's, with the users and agents in it.
+Choose a name nobody gives an account. One that is there already and has a user
+or an agent is refused (`ErrHostAccountTaken`): say so and leave what needs
+the account off, until that account is deleted or the name is another. An
+account of the name that is made later changes nothing.
 
 ### Bearers for one service
 

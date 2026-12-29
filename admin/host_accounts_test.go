@@ -44,6 +44,17 @@ func TestAHostAccountIsTheHostsServicesAlone(t *testing.T) {
 	assert.ErrorIs(t, err, ErrHostAccount)
 	_, err = f.as.AgentConfiguration(&user.AgentConfigurationOptions{AccountID: id, HostID: "h"})
 	assert.ErrorIs(t, err, ErrHostAccount)
+	r = f.as_(f.super, f.adminAccount, "POST", "/api/v1/pairing-tokens?account_id="+id, map[string]any{"agent": "listener"}, t)
+	assert.Equal(t, http.StatusBadRequest, r.status, string(r.body))
+	_, err = f.as.pairedAgent(id, "listener", "h", "h")
+	assert.ErrorIs(t, err, ErrHostAccount, "with a token from before")
+	r = f.as_(f.super, f.adminAccount, "POST", "/api/v1/invitations", map[string]any{"account_id": id, "email": "a@example.com"}, t)
+	assert.Equal(t, http.StatusBadRequest, r.status, string(r.body))
+	_, err = f.as.st.NewOAuthUser(&user.OAuthUserConfig{AccountID: id, Email: "a@example.com", Roles: []string{user.RoleUser}, OAuthProvider: "idp", OAuthSubject: "a"})
+	assert.ErrorIs(t, err, ErrHostAccount, "by the sign-in of a provider")
+	users, err := f.as.st.GetUsers(id)
+	require.NoError(t, err)
+	assert.Empty(t, *users)
 	agents, err := f.as.st.GetAgents(id)
 	require.NoError(t, err)
 	assert.Empty(t, *agents)
@@ -59,4 +70,49 @@ func TestAHostAccountIsTheHostsServicesAlone(t *testing.T) {
 	// Every other account takes agents and users as before.
 	_, err = f.as.ApplyManagedAgent(ManagedAgent{AccountID: f.other, Name: "listener", ManagedBy: "test", Kind: AgentKindHost})
 	assert.NoError(t, err)
+}
+
+// Names of accounts are not unique. The host's stays the one it was, whatever
+// accounts of its name are made later, and one that people or agents are in
+// does not become the host's.
+func TestAHostAccountIsNobodyElsesOfItsName(t *testing.T) {
+	as := newTestAdminServer(t, t.TempDir()+"/admin.db")
+	defer as.Close()
+	made := func(name string) string {
+		t.Helper()
+		a, err := as.st.NewAccount(user.AccountConfig{Name: name, OperatorID: as.OperatorID()})
+		require.NoError(t, err)
+		return a.ID
+	}
+	id, err := as.EnsureHostAccount("records", "")
+	require.NoError(t, err)
+	// The ids are random and their order is the store's: one of many comes
+	// before the host's.
+	for range 8 {
+		made("records")
+	}
+	again, err := as.EnsureHostAccount("records", "")
+	require.NoError(t, err)
+	assert.Equal(t, id, again)
+
+	_, err = as.st.NewUser(&user.UserConfig{AccountID: made("taken by a user"), Email: "a@example.com", Password: "made-up-password", Roles: []string{user.RoleUser}})
+	require.NoError(t, err)
+	_, err = as.st.NewAgent(&user.UserConfig{AccountID: made("taken by an agent"), HostID: "h", Name: "listener"})
+	require.NoError(t, err)
+	for _, name := range []string{"taken by a user", "taken by an agent"} {
+		_, err = as.EnsureHostAccount(name, "")
+		assert.ErrorIs(t, err, ErrHostAccountTaken, name)
+		a, err := as.st.GetAccountByName(name)
+		require.NoError(t, err)
+		assert.False(t, as.st.isHostAccount(a.ID), name)
+	}
+
+	// One with the host's services alone becomes the host's as it is.
+	_, err = as.ServiceCredentials("of services", "worker")
+	require.NoError(t, err)
+	a, err := as.st.GetAccountByName("of services")
+	require.NoError(t, err)
+	kept, err := as.EnsureHostAccount("of services", "")
+	require.NoError(t, err)
+	assert.Equal(t, a.ID, kept)
 }

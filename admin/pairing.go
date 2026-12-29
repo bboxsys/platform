@@ -175,6 +175,10 @@ func (adminServer *AdminServer) CreatePairingToken(w http.ResponseWriter, r *htt
 		writeErrorJSON(w, http.StatusBadRequest, "agent must be a DNS label")
 		return
 	}
+	if adminServer.st.isHostAccount(account) {
+		writeErrorJSON(w, http.StatusBadRequest, "this account takes no agent")
+		return
+	}
 	ttl := in.TTLMinutes
 	if ttl == 0 {
 		ttl = defaultPairingTTL
@@ -345,6 +349,9 @@ func (adminServer *AdminServer) pairedAgent(accountID, name, hostname, hostID st
 			return nil, errors.New("a kubernetes agent does not pair")
 		}
 	case errors.Is(err, errAgentNotFound):
+		if adminServer.st.isHostAccount(accountID) {
+			return nil, ErrHostAccount
+		}
 		kp, err := adminServer.st.GetAccountKeyPair(accountID)
 		if err != nil {
 			return nil, err

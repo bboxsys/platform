@@ -266,10 +266,16 @@ func (adminServer *AdminServer) EnsureHostAccount(name, description string) (acc
 The host calls it at every start, once the admin server is ready and before
 it names the processes. From the first call on the account is the host's, at
 a start before the next call too: `POST /api/v1/users`,
-`POST /api/v1/agents` and `PUT /api/v1/managed-agents/{account}/{name}` answer
-400 for it, `DELETE /api/v1/accounts/{id}` 409, and the methods that make a
-user or an agent `ErrHostAccount`. An account that has the name already
-becomes the host's with what is in it.
+`POST /api/v1/invitations`, `POST /api/v1/agents`,
+`POST /api/v1/pairing-tokens` and
+`PUT /api/v1/managed-agents/{account}/{name}` answer 400 for it,
+`DELETE /api/v1/accounts/{id}` 409, and the methods that make a user or an
+agent `ErrHostAccount`. Names of accounts are not unique: the host's stays the
+one it was, whoever makes another of its name. An account that had the name
+before the first call becomes the host's with the services in it, but one with
+a user or an agent does not: the answer is `ErrHostAccountTaken`, and the host
+goes on without that account. A super administrator can still make a service
+in it.
 
 The store keeps the public keys a set has named, beside when their process
 joined, and nothing of what they may do.
@@ -975,4 +981,5 @@ own, such as an agent built on an earlier release.
 | A process sends on nothing but what it asked for | `TestAnAnswerThatIsNoTokenForTheServiceIsNone`, `TestTheProxySendsAServiceApartATokenForIt` |
 | The gateway's usage records count under their callers, everyone else's under the sender | `TestTheGatewaysRecordsCountUnderTheirCallers` |
 | No user and no agent is made in an account the host keeps for its services, and it is not deleted | `TestAHostAccountIsTheHostsServicesAlone` |
+| An account of the same name that somebody else has does not become the host's | `TestAHostAccountIsNobodyElsesOfItsName` |
 | A process beside the admin server does not link it | `TestTheClientLinksNoAdminServer` |

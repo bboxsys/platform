@@ -4427,6 +4427,10 @@ func (adminServer *AdminServer) CreateInvitation(w http.ResponseWriter, r *http.
 			return
 		}
 	}
+	if adminServer.st.isHostAccount(targetAccountID) {
+		writeErrorJSON(w, http.StatusBadRequest, "this account takes no user")
+		return
+	}
 
 	inv, err := user.NewInvitation(&config, targetAccountID, userID)
 	if err != nil {

@@ -59,7 +59,9 @@ wiring a new service or changing any exported surface.
 - An account the host keeps (`EnsureHostAccount`, `admin/host_accounts.go`)
   takes no user and no agent and is not deleted: a new way to make either, or
   to delete an account, asks `isHostAccount` first
-  (`TestAHostAccountIsTheHostsServicesAlone`).
+  (`TestAHostAccountIsTheHostsServicesAlone`). Names are not unique: it is
+  found by its record, never by its name alone
+  (`TestAHostAccountIsNobodyElsesOfItsName`).
 - A usage record counts under the account and the key it came from, whatever
   it says of itself. The one exception is the holder of `gateway.keys` at
   `POST /api/v1/ai/usage/records`, whose records count under the callers they

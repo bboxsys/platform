@@ -1029,6 +1029,9 @@ func (s *Store) DeleteAccountAPIToken(accountID, name string) error {
 
 // NewOAuthUser creates a new OAuth user without password
 func (s *Store) NewOAuthUser(config *user.OAuthUserConfig) (*user.User, error) {
+	if s.isHostAccount(config.AccountID) {
+		return &user.User{}, ErrHostAccount
+	}
 	signingKeyPair, err := s.GetAccountKeyPair(config.AccountID)
 	if err != nil {
 		return &user.User{}, err
