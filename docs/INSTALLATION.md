@@ -838,6 +838,7 @@ they opened when they answer an error.
 | No answer holds the authority's key or the key that seals the store | `TestNoAnswerCarriesTheAuthoritysKeyOrTheSealKey` |
 | Each read of a provider's key is audited, or is not answered | `TestEveryRequestForAnUpstreamsKeyIsAudited`, `TestAKeyWhoseReadCannotBeRecordedIsNotAnswered` |
 | A caller nobody knows is refused by a gateway in another process too | `TestAGatewayApartRefusesWhomNobodyKnows` |
+| A gateway and a service in processes of their own do their work, and a silent admin server refuses nobody | `TestAGatewayInAProcessOfItsOwn` |
 | The credentials file of an identity in a process is a super administrator's | `TestAProcessIdentitysFileIsASuperAdministrators` |
 | A call between two processes keeps section 13 | the tests of `installation/client_test.go` |
 | A process beside the admin server does not link it | `TestTheClientLinksNoAdminServer` |
