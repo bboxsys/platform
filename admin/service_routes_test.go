@@ -163,6 +163,23 @@ func (refuseEverySignIn) VerifyServiceSignIn(context.Context, string, string) (s
 
 type tableCaller struct{ bearer, account string }
 
+// TestNoServiceRouteIsATool: what a process does for itself, and every route
+// that answers a credential or takes a capability, is offered to no
+// assistant. What an administrator reads of them is, without a token in it,
+// and so is taking a pairing token back, as an agent's.
+func TestNoServiceRouteIsATool(t *testing.T) {
+	include, err := aiToolFilter(openapiSpec)
+	require.NoError(t, err)
+	tools := map[string]bool{
+		"GET /api/v1/services/processes": true, "GET /api/v1/managed-agents": true, "GET /api/v1/services/pairing-tokens": true,
+		"DELETE /api/v1/services/pairing-tokens/0123456789abcdef": include("DELETE", "/api/v1/pairing-tokens/0123456789abcdef"),
+	}
+	for _, rt := range append(slices.Clone(openServiceRoutes), serviceRoutes("ATENANT")...) {
+		operation := rt.method + " " + rt.path
+		assert.Equal(t, tools[operation], include(rt.method, rt.path), operation)
+	}
+}
+
 // everyCaller makes one of each kind of caller and answers their bearers and
 // the seeds that no answer may hold. named names the processes.
 func (f *vaultFixture) everyCaller(t *testing.T, named bool) (map[string]tableCaller, []string) {
