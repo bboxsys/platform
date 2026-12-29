@@ -261,8 +261,8 @@ old one expires.
 
 - `pair TOKEN [--ca-file F]`: pairs and writes the configuration (0600).
   Every step that waits for something outside the process is bounded, all
-  of them together under 30 s: this host's full name from the resolver
-  (3 s), its id (2 s), the certificate authorities (3 s), and the request
+  of them together under 30 s: this host's full name (2 s for the resolver,
+  3 s in all), its id (2 s), the certificate authorities (3 s), and the request
   (20 s: the look-up of the admin server's name, the connection, the TLS
   handshake, the answer). A step that takes more than 2 s says on standard
   error what it waits for, and one that runs out ends the command with an

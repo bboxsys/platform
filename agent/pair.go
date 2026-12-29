@@ -84,7 +84,7 @@ func (a *app) pair(ctx context.Context, out io.Writer, say func(string), token s
 	}
 	w := a.pairing
 	hostname, err := bounded(ctx, w.hostname, w.sayAfter, say, fixedStep("asking the resolver for this host's full name"), w.getHostname)
-	if isStepTimeout(err) {
+	if isStepTimeout(err) || errors.Is(err, host.ErrHostnameTimeout) {
 		// The name is for people to read and for the certificate: the one the
 		// host has of itself does, and needs no resolver.
 		say(err.Error() + "; using the name the host has of itself")

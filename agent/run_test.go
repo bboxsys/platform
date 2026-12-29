@@ -103,8 +103,12 @@ func TestPairWithoutAnAnswerForTheHostsName(t *testing.T) {
 		t.Fatalf("a lookup that fails: %v", res.err)
 	}
 	lookupHostname = func() (string, error) { return "", host.ErrHostnameTimeout }
-	if res := execAgent(t, context.Background(), nil, "--config-dir", t.TempDir(), "--ca-file", pki.caFile, "pair", token); res.err != nil {
+	res := execAgent(t, context.Background(), nil, "--config-dir", t.TempDir(), "--ca-file", pki.caFile, "pair", token)
+	if res.err != nil {
 		t.Fatalf("pair: %v", res.err)
+	}
+	if !strings.Contains(res.errOut.String(), "using the name the host has of itself") {
+		t.Errorf("the command does not say so: %q", res.errOut.String())
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()

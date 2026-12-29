@@ -253,7 +253,7 @@ func newCommand(opts Options) (*cobra.Command, *app) {
 	a.pairing = pairWaits{
 		hostname: pairHostnameWait, hostID: pairHostIDWait, trust: pairTrustWait, request: pairRequestWait,
 		sayAfter:    pairSayAfter,
-		getHostname: a.hostname,
+		getHostname: func() (string, error) { return lookupHostname() },
 		getHostID:   host.GetHostID,
 		client:      func() (*http.Client, error) { return a.httpClient(nil, "") },
 	}

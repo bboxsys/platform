@@ -16,8 +16,9 @@ import (
 // bounded, says after a moment what it waits for, and ends with an error that
 // names it. The bounds add up to less than 30 s.
 const (
-	// pairHostnameWait bounds the look-up of the host's full name, which
-	// asks the system's resolver and has no limit of its own.
+	// pairHostnameWait bounds the look-up of the host's full name. The
+	// look-up gives the resolver up by itself, after two seconds
+	// (host.ErrHostnameTimeout); this one is for what else can hold it.
 	pairHostnameWait = 3 * time.Second
 	// pairHostIDWait bounds reading the host's id.
 	pairHostIDWait = 2 * time.Second
