@@ -219,7 +219,11 @@ var ErrNotManaged = errors.New("gateway: the identity's grant is not managed")
 // identity is not replaced (ErrNotManaged). A grant equal to the stored one
 // (aliases, budget and ManagedBy) is not written again: its UpdatedAt stays
 // the time of its last change.
-func (s *Server) PutManagedGrant(g Grant) error {
+func (s *Server) PutManagedGrant(g Grant) error { return s.putManagedGrant(g, "") }
+
+// putManagedGrant is PutManagedGrant for the service with the public key by,
+// "" for the host's own call.
+func (s *Server) putManagedGrant(g Grant, by string) error {
 	if !validIdentity(g.Identity) {
 		return errors.New("gateway: managed grant: the identity is not valid")
 	}
@@ -252,7 +256,11 @@ func (s *Server) PutManagedGrant(g Grant) error {
 	if err := s.putGrant(g); err != nil {
 		return err
 	}
-	s.Logger.InfoE().Str("identity", g.Identity).Strs("aliases", aliases).Str("managedBy", g.ManagedBy).Msg("gateway: managed grant set")
+	line := s.Logger.InfoE().Str("identity", g.Identity).Strs("aliases", aliases).Bool("budget", budget != nil).Str("managedBy", g.ManagedBy)
+	if by != "" {
+		line = line.Str("by", by)
+	}
+	line.Msg("gateway: managed grant set")
 	return nil
 }
 
@@ -268,6 +276,12 @@ func sameBudget(a, b *Budget) bool {
 // grant is not an error; one whose grant an administrator set is
 // ErrNotManaged and keeps it.
 func (s *Server) DeleteManagedGrant(identity string) error {
+	return s.deleteManagedGrant(identity, "")
+}
+
+// deleteManagedGrant is DeleteManagedGrant for the service with the public
+// key by, "" for the host's own call.
+func (s *Server) deleteManagedGrant(identity, by string) error {
 	g, err := s.getGrant(identity)
 	if errors.Is(err, errGrantNotFound) {
 		return nil
@@ -281,7 +295,11 @@ func (s *Server) DeleteManagedGrant(identity string) error {
 	if _, err := s.deleteGrant(identity); err != nil {
 		return err
 	}
-	s.Logger.InfoE().Str("identity", identity).Str("managedBy", g.ManagedBy).Msg("gateway: managed grant deleted")
+	line := s.Logger.InfoE().Str("identity", identity).Str("managedBy", g.ManagedBy)
+	if by != "" {
+		line = line.Str("by", by)
+	}
+	line.Msg("gateway: managed grant deleted")
 	return nil
 }
 

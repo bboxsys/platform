@@ -3,7 +3,10 @@ package gateway
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	admin "github.com/bboxsys/platform/admin/client"
 	"github.com/bboxsys/platform/installation"
@@ -163,5 +166,13 @@ func TestTheAnswerOfAManagedGrantIsTheGrant(t *testing.T) {
 		var gone GrantDeleted
 		r.decode(t, &gone)
 		assert.Equal(t, GrantDeleted{Identity: "UAGENT", Deleted: deleted}, gone)
+	}
+	// managed_by is the caller's own word: the log says who it was.
+	for _, message := range []string{"gateway: managed grant set", "gateway: managed grant deleted"} {
+		require.Eventually(t, func() bool {
+			return slices.ContainsFunc(strings.Split(f.logs.all(), "\n"), func(line string) bool {
+				return strings.Contains(line, message) && strings.Contains(line, `"by":"`+holder.key+`"`)
+			})
+		}, 5*time.Second, 5*time.Millisecond, message)
 	}
 }

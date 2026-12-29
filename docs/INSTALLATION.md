@@ -48,9 +48,31 @@ agent has grants, a service process has capabilities.
 | `gateway.keys` | `GET` and `PUT /api/v1/ai/upstream-keys/{name}` |
 | `gateway.read` | The gateway's `GET /api/v1/gateway/upstreams`, `/aliases` and `/spend`, whole |
 
-Give each identity the ones its work needs and no more. `agents.manage` is
-the widest: who applies a managed agent decides its NATS permissions and
-which secrets of its account it reads. `gateway.keys` reads providers' keys.
+Give each identity the ones its work needs and no more.
+
+**`agents.manage` is as wide as the host itself.** Give it only to a process
+that is trusted as the host is, and keep it from one that faces the outside.
+Its holder makes and changes managed agents in every account, the admin
+account included, and decides which secrets each reads and what each hears
+on NATS. No answer hands it an agent's credentials, but where agents sign in
+from Kubernetes it needs none: it can name the subject it signs in as itself
+as an agent's `sign_in`, and has that agent's credentials, and every secret
+it named for it, at the next sign-in. An agent whose subscribe list takes in
+an account hears its messages, the bearers that requests over NATS carry
+among them, those of administrators too. A verifier that never answers an
+agent for a subject that is a service process's own closes the shortest of
+these ways. Where every agent pairs, its credentials take a pairing token,
+which an administrator makes; what a paired agent may read is the holder's to
+decide all the same. On the gateway it gives any identity without a grant of
+an administrator's any alias under any budget, itself included. It writes no
+unmanaged agent, no person, no service, and no agent of the system's or the
+nodes' account.
+
+**`gateway.keys` is every provider's key**, in clear, and the right to
+replace each. Whoever has read one can use it with the provider, past every
+grant, budget and usage record of the gateway, until it is changed there:
+taking the capability away takes back no key that was read. It reads no
+secret, no model credential of an assistant and nothing else of the vault.
 
 A product may name its own (`^[a-z][a-z0-9]*(\.[a-z][a-z0-9_]*)+$`, at
 most 64 characters) and check them in its services.
@@ -630,7 +652,9 @@ func (a *Agents) ManagedAgentStatesWithoutSections() ([]client.ManagedAgentState
 func NewRemoteGrants(o RemoteOptions) *RemoteGrants // PutManagedGrant, DeleteManagedGrant
 ```
 
-with the signatures of `AdminServer` and `gateway.Server`. An answer
+with the signatures of `AdminServer` and `gateway.Server`. The log line of
+each write has the caller's public key (`by`) beside `managedBy`, which is the
+caller's own word. An answer
 that is not 200 is an error: the sentinel of the status
 (`client.ErrAgentNameTaken`, `client.ErrAgentNotManaged`,
 `gateway.ErrNotManaged`), an `*installation.StatusError` for what the other

@@ -45,7 +45,7 @@ func (s *Server) handlePutManagedGrant(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errInvalid, why)
 		return
 	}
-	err := s.PutManagedGrant(Grant{Identity: identity, Aliases: in.Aliases, Budget: in.Budget, ManagedBy: in.ManagedBy})
+	err := s.putManagedGrant(Grant{Identity: identity, Aliases: in.Aliases, Budget: in.Budget, ManagedBy: in.ManagedBy}, admin.UserIDFromContext(r.Context()))
 	if s.managedGrantFailed(w, err, "gateway: storing a managed grant") {
 		return
 	}
@@ -103,7 +103,7 @@ func (s *Server) handleDeleteManagedGrant(w http.ResponseWriter, r *http.Request
 		err = nil
 	}
 	if err == nil {
-		err = s.DeleteManagedGrant(identity)
+		err = s.deleteManagedGrant(identity, admin.UserIDFromContext(r.Context()))
 	}
 	if s.managedGrantFailed(w, err, "gateway: deleting a managed grant") {
 		return

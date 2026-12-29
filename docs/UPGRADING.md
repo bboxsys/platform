@@ -111,9 +111,10 @@ service that holds every one is still no administrator.
 | `gateway.keys` | `GET` and `PUT /api/v1/ai/upstream-keys/{name}` | |
 | `gateway.read` | | the gateway's `GET /api/v1/gateway/upstreams`, `/aliases` and `/spend` |
 
-`agents.manage` and `gateway.keys` are wide: the first decides which secrets
-an agent reads, the second reads the providers' keys. Give each to the one
-service that needs it.
+`agents.manage` and `gateway.keys` are wide: who holds the first can come to
+read every account's secrets, the second reads the providers' keys. Give each
+to the one service that needs it, trusted as the host is; what each means is in
+[INSTALLATION.md](INSTALLATION.md#1-capabilities).
 
 The other new routes: `/api/v1/services/processes`,
 `/api/v1/services/pairing-tokens` (super administrators),
