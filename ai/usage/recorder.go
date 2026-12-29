@@ -226,17 +226,23 @@ func NewRecorder(o RecorderOptions) (*Recorder, error) {
 		writesDone:       make(chan struct{}),
 	}
 	r.written = sync.NewCond(&r.mu)
-	marked, since, err := totalsVersionOf(o.Store)
+	// The key and the records are read in one read of the store: a record
+	// another Recorder on it commits meanwhile, with the key, is of a later
+	// version than the key read here, and is counted already.
+	txn := o.Store.DB.NewTransaction(false)
+	marked, since, err := totalsVersionOf(txn)
 	if err != nil {
+		txn.Discard()
 		return nil, fmt.Errorf("usage: read the totals version: %w", err)
 	}
 	r.marked = marked
 	if marked {
 		// Before the writer runs, which writes the key again.
-		if err := r.countLater(since); err != nil {
+		if err := r.countLater(txn, since); err != nil {
 			r.logErr(err, "usage: count the records of an earlier version")
 		}
 	}
+	txn.Discard()
 	if l, ok := o.Local.(interface{ ReserveInstance(name string) }); ok {
 		l.ReserveInstance(o.Instance)
 	}
@@ -245,21 +251,17 @@ func NewRecorder(o RecorderOptions) (*Recorder, error) {
 	return r, nil
 }
 
-// totalsVersionOf reports whether s holds TotalsVersionKey, and the version
-// of the store that wrote it last.
-func totalsVersionOf(s *store.Store) (marked bool, version uint64, err error) {
-	err = s.DB.View(func(txn *badger.Txn) error {
-		item, err := txn.Get([]byte(TotalsVersionKey))
-		if errors.Is(err, badger.ErrKeyNotFound) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		marked, version = true, item.Version()
-		return nil
-	})
-	return marked, version, err
+// totalsVersionOf reports whether the store read by txn holds
+// TotalsVersionKey, and the version of the store that wrote it last.
+func totalsVersionOf(txn *badger.Txn) (marked bool, version uint64, err error) {
+	item, err := txn.Get([]byte(TotalsVersionKey))
+	if errors.Is(err, badger.ErrKeyNotFound) {
+		return false, 0, nil
+	}
+	if err != nil {
+		return false, 0, err
+	}
+	return true, item.Version(), nil
 }
 
 // Options returns the options with their defaults applied.
@@ -851,15 +853,13 @@ func (r *Recorder) countRecords() error {
 	return nil
 }
 
-// countLater counts the records of a version after since, the version of
-// TotalsVersionKey, into the hour totals. Each commit of records writes
+// countLater counts the records in txn of a version after since, the version
+// of TotalsVersionKey in txn, into the hour totals. Each commit of records writes
 // the key again while the store is marked, so those were stored by a
 // version before v0.41.0 since the last commit or count (a downgrade and
 // back), and none is in an hour's totals. NewRecorder calls it before the
 // writer runs: the writer's first commit moves the key past them.
-func (r *Recorder) countLater(since uint64) error {
-	txn := r.opts.Store.DB.NewTransaction(false)
-	defer txn.Discard()
+func (r *Recorder) countLater(txn *badger.Txn, since uint64) error {
 	records, diff := scanRecords(txn, since)
 	if records == 0 {
 		return nil

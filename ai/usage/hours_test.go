@@ -275,6 +275,47 @@ func TestUsageRecordsOfADowngradeAreCountedWithoutAStart(t *testing.T) {
 	}
 }
 
+// TestARecorderMadeBesideAnotherCountsNothingTwice: a Recorder made on a
+// store another one writes to takes none of its records for those of an
+// earlier version, whenever they are committed.
+func TestARecorderMadeBesideAnotherCountsNothingTwice(t *testing.T) {
+	s := newStore(t)
+	open := func(name string) *Recorder {
+		t.Helper()
+		r, err := NewRecorder(RecorderOptions{Instance: name, Store: s, Local: &fakeLocal{}, HeartbeatInterval: time.Hour})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	busy := open("busy")
+	busy.Start()
+	stop, done := make(chan struct{}), make(chan int)
+	go func() {
+		n := 0
+		for {
+			select {
+			case <-stop:
+				done <- n
+				return
+			default:
+				busy.RecordRun(context.Background(), run(1, ""))
+				busy.Flush() // a commit each
+				n++
+			}
+		}
+	}()
+	for range 300 {
+		open("beside").Close()
+	}
+	close(stop)
+	want := <-done
+	busy.Close()
+	if got := storedHours(t, s).Runs; got != int64(want) {
+		t.Errorf("stored hour totals = %d runs, want %d", got, want)
+	}
+}
+
 // TestRecorderWritesCountInTheStoresKeys: the writer commits through the
 // store, so the store's key estimate counts the records and hour totals
 // while Badger holds them in memory tables (0080).
