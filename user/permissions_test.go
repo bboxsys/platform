@@ -536,3 +536,50 @@ func TestServiceFilePermissions(t *testing.T) {
 		t.Fatalf("the service's own permissions were changed: %v", p.SubscribeAllow)
 	}
 }
+
+// The version of an access is of the roles and the subjects alone: a renewed
+// JWT of the same rights has the same one, and a subject more, in another
+// list or a role more another.
+func TestAccessVersion(t *testing.T) {
+	kp, _ := nkeys.CreateAccount()
+	a, err := NewAgent(&UserConfig{AccountID: "A", HostID: "h", Roles: []string{RoleUser}}, kp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	perms := &NATSPermissions{PublishAllow: []string{"api.x.>", "api.y.>"}, SubscribeAllow: []string{"jobs.>"}, SubscribeDeny: []string{"jobs.secret"}}
+	version := func(p *NATSPermissions, lifetime time.Duration) string {
+		t.Helper()
+		token, err := a.IssueToken(kp, p, time.Now().Add(lifetime))
+		if err != nil {
+			t.Fatal(err)
+		}
+		claims, err := jwt.DecodeUserClaims(token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return AccessVersion(claims)
+	}
+	want := a.AccessVersion(perms)
+	if len(want) != 64 || version(perms, time.Hour) != want || version(perms, 2*time.Hour) != want {
+		t.Fatalf("version %q of the JWT to issue, %q of the one issued", want, version(perms, time.Hour))
+	}
+	if got := a.AccessVersion(&NATSPermissions{PublishAllow: []string{"api.y.>", "api.x.>", "api.y.>"}, SubscribeAllow: []string{"jobs.>"}, SubscribeDeny: []string{"jobs.secret"}}); got != want {
+		t.Error("the order of the subjects counts")
+	}
+	seen := map[string]string{"": "no claims", want: "the first"}
+	other := func(name, v string) {
+		t.Helper()
+		if was, ok := seen[v]; ok {
+			t.Errorf("%s has the version of %s", name, was)
+		}
+		seen[v] = name
+	}
+	other("one subject less", a.AccessVersion(&NATSPermissions{PublishAllow: []string{"api.x.>"}, SubscribeAllow: []string{"jobs.>"}, SubscribeDeny: []string{"jobs.secret"}}))
+	other("a subject in another list", a.AccessVersion(&NATSPermissions{PublishAllow: []string{"api.x.>", "api.y.>"}, SubscribeAllow: []string{"jobs.>", "jobs.secret"}}))
+	other("no permissions", a.AccessVersion(nil))
+	a.Roles = append(a.Roles, RoleAdministrator)
+	other("a role more", a.AccessVersion(perms))
+	if AccessVersion(nil) != "" {
+		t.Error("no claims have a version")
+	}
+}

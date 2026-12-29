@@ -2471,6 +2471,10 @@
             "type": "integer",
             "format": "int64",
             "description": "How many times the managed agent's section changed, its removal included; 0 for any other identity and for a section stored before v0.65.0 that has not changed"
+          },
+          "access_version": {
+            "type": "string",
+            "description": "Lowercase hex SHA-256 of the roles and NATS permissions a JWT issued to the agent now carries; absent for a user and a service"
           }
         }
       },
@@ -10962,7 +10966,7 @@
           "Agents"
         ],
         "summary": "The caller's product section",
-        "description": "Any identity on record: a managed agent's product section, its version and its generation; null, an empty version and 0 for any other identity. An agent reads it after each connection, on agents.config.{public key}, and every five minutes over HTTPS.",
+        "description": "Any identity on record: a managed agent's product section, its version and its generation; null, an empty version and 0 for any other identity. An agent, managed or not, also gets access_version and renews its JWT when it holds one of another version. An agent reads it after each connection, on agents.config.{public key}, and every five minutes over HTTPS.",
         "security": [
           {
             "bearerAuth": []

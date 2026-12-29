@@ -49,7 +49,8 @@ type ManagedAgent struct {
 	// the default allow lists. Every JWT issued to the agent carries them
 	// with the session's subjects added (user.AgentSessionPermissionsFor).
 	// A change takes effect at the agent's next renewal, which an agent
-	// connected over NATS makes at once, on the config notice.
+	// connected over NATS makes at once, on the config notice, and any other
+	// at its next read of the section (AgentConfigResponse.AccessVersion).
 	Permissions *user.NATSPermissions `json:"permissions,omitempty"`
 }
 
@@ -469,12 +470,18 @@ type AgentConfigResponse struct {
 	// that never had a section, and for a section stored before v0.65.0
 	// until it changes.
 	Generation int64 `json:"generation"`
+	// AccessVersion is the version of the roles and NATS permissions the
+	// JWT issued to the agent now would carry (user.AccessVersion). An agent
+	// whose JWT is of another one renews it: that is how an agent that was
+	// away when they changed learns of it. It is absent for a user and a
+	// service, which do not renew here.
+	AccessVersion string `json:"access_version,omitempty"`
 }
 
 // GetMyConfig serves GET /api/v1/agents/me/config: the caller's product
-// section, its version and its generation. Only a managed agent has one; any
-// other identity on record gets {"config": null, "version": "",
-// "generation": 0}.
+// section, its version and its generation, and for an agent the version of
+// its access. Only a managed agent has a section; any other identity on
+// record gets {"config": null, "version": "", "generation": 0}.
 func (adminServer *AdminServer) GetMyConfig(w http.ResponseWriter, r *http.Request) {
 	c := adminServer.callerOf(r)
 	if !c.onRecord() {
@@ -484,6 +491,7 @@ func (adminServer *AdminServer) GetMyConfig(w http.ResponseWriter, r *http.Reque
 	ans := AgentConfigResponse{Config: json.RawMessage("null")}
 	if c.agent != nil {
 		adminServer.st.touchAgent(c.Account, c.PublicKey)
+		ans.AccessVersion = agentAccessVersion(c.agent)
 		if c.agent.ManagedBy != "" {
 			ans.Generation = c.agent.ManagedConfigGeneration
 			if len(c.agent.ManagedConfig) > 0 {
@@ -495,9 +503,10 @@ func (adminServer *AdminServer) GetMyConfig(w http.ResponseWriter, r *http.Reque
 	// hash of those bytes, and the agent checks it. An encoder could write
 	// them otherwise.
 	rest, err := json.Marshal(struct {
-		Version    string `json:"version"`
-		Generation int64  `json:"generation"`
-	}{ans.Version, ans.Generation})
+		Version       string `json:"version"`
+		Generation    int64  `json:"generation"`
+		AccessVersion string `json:"access_version,omitempty"`
+	}{ans.Version, ans.Generation, ans.AccessVersion})
 	if err != nil {
 		writeErrorJSON(w, http.StatusInternalServerError, "the section could not be read")
 		return

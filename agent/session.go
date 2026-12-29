@@ -52,6 +52,9 @@ type session struct {
 	written []byte
 	// bearerWritten is set while the bearer file holds the current JWT.
 	bearerWritten bool
+	// accessMissed is the access version a renewal was made for and did not
+	// bring, "" for none (access.go).
+	accessMissed string
 }
 
 // errSignInRefused is the admin's 401 to a sign-in.

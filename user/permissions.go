@@ -1,6 +1,10 @@
 package user
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bboxsys/platform/natsapi"
@@ -58,6 +62,36 @@ func PermissionsFromClaims(claims *jwt.UserClaims) *NATSPermissions {
 		return nil
 	}
 	return p
+}
+
+// AccessVersion is the version of what a user JWT lets its holder do: the
+// lowercase hex SHA-256 of its roles and its NATS permissions, in any order.
+// The issue time, the expiry and everything else are no part of it, so a
+// renewal that changes no right keeps it. The admin answers an agent the
+// version of the JWT it would issue now, and the agent compares it with its
+// own JWT's: both compute it here, and a change of the form makes each agent
+// of the other release renew once more. "" is no claims.
+func AccessVersion(claims *jwt.UserClaims) string {
+	if claims == nil {
+		return ""
+	}
+	h := sha256.New()
+	for _, list := range [][]string{
+		claims.Tags,
+		claims.Permissions.Pub.Allow, claims.Permissions.Pub.Deny,
+		claims.Permissions.Sub.Allow, claims.Permissions.Sub.Deny,
+	} {
+		list = slices.Clone(list)
+		slices.Sort(list)
+		list = slices.Compact(list)
+		// Counts and lengths keep one list's end apart from the next one's
+		// beginning. No JSON: its escapes differ between Go versions.
+		fmt.Fprintf(h, "%d\n", len(list))
+		for _, s := range list {
+			fmt.Fprintf(h, "%d:%s\n", len(s), s)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // APIMethods are the HTTP methods a service answers over NATS, in the

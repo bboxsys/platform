@@ -158,6 +158,13 @@ type fakeAdmin struct {
 	configFailures int
 	// generation is the section's, counted by setConfig.
 	generation int64
+	// publish is the publish allow list of the JWTs it issues, nil for
+	// none. saysAccess is an admin that answers the version of that access
+	// with the section, false one from before; otherAccess is answered in
+	// the place of it.
+	publish     []string
+	saysAccess  bool
+	otherAccess string
 	// proxy is what a proxy in front of the admin answers for it over
 	// HTTPS while the admin is down; 0 is an admin that is up.
 	proxy int
@@ -200,6 +207,20 @@ func (f *fakeAdmin) setSignInCode(code int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.signInCode = code
+}
+
+// setPublish replaces the publish allow list of the JWTs it issues from now
+// on, without a notice.
+func (f *fakeAdmin) setPublish(subjects ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.publish = subjects
+}
+
+func (f *fakeAdmin) renewed() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.renewals
 }
 
 func (f *fakeAdmin) failConfigReads(n int) {
@@ -328,6 +349,7 @@ func (f *fakeAdmin) mintLocked(lifetime time.Duration) string {
 	c := jwt.NewUserClaims(f.publicKey)
 	c.Name = "reader"
 	c.Expires = time.Now().Add(lifetime).Unix()
+	c.Permissions.Pub.Allow = f.publish
 	tok, err := c.Encode(f.accountKP)
 	if err != nil {
 		f.t.Fatal(err)
@@ -507,12 +529,20 @@ func (f *fakeAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "not now"})
 			return
 		}
-		if f.config == nil {
-			writeJSON(w, http.StatusOK, map[string]any{"config": nil, "version": ""})
-			return
+		ans := map[string]any{"config": nil, "version": ""}
+		if f.config != nil {
+			sum := sha256.Sum256(f.config)
+			ans = map[string]any{"config": f.config, "version": hex.EncodeToString(sum[:]), "generation": f.generation}
 		}
-		sum := sha256.Sum256(f.config)
-		writeJSON(w, http.StatusOK, map[string]any{"config": f.config, "version": hex.EncodeToString(sum[:]), "generation": f.generation})
+		if f.saysAccess {
+			c := jwt.NewUserClaims(f.publicKey)
+			c.Permissions.Pub.Allow = f.publish
+			ans["access_version"] = user.AccessVersion(c)
+			if f.otherAccess != "" {
+				ans["access_version"] = f.otherAccess
+			}
+		}
+		writeJSON(w, http.StatusOK, ans)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/agents/me/status" && f.statusCode != 0:
 		if !authorized() {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})

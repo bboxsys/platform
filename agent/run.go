@@ -301,15 +301,19 @@ func (a *app) serve(ctx context.Context, s *session, l *link, off *offline, chan
 		wg.Wait()
 	}
 
+	// asks are the renewals a read of the section asks for (takeAccess).
+	asks := make(chan accessAsk)
+	accessAgain := make(chan struct{}, 1)
 	var rep *reporter
 	if l != nil {
 		rep = newReporter(a, l)
 		a.setReporter(rep)
 		background(func() { rep.loop(sctx) })
 		if a.opts.Run != nil {
-			prod = a.startProduct(sctx, s, l, off)
+			prod = a.startProduct(sctx, s, l, off, asks)
 		} else {
 			rep.pokeApplied()
+			background(func() { a.followAccess(sctx, s, l, asks, accessAgain) })
 		}
 	}
 
@@ -337,6 +341,10 @@ func (a *app) serve(ctx context.Context, s *session, l *link, off *offline, chan
 			nc.SetReconnectHandler(func(*nats.Conn) {
 				if prod != nil {
 					prod.notify()
+				}
+				select {
+				case accessAgain <- struct{}{}:
+				default:
 				}
 				rep.pokeReconnected()
 				background(syncNow)
@@ -392,11 +400,22 @@ func (a *app) serve(ctx context.Context, s *session, l *link, off *offline, chan
 		retryFirst = t.C
 	}
 
+	// asked are the asks the next renewal answers. One whose JWT is there
+	// already, renewed on the notice of the same change, needs none.
+	var asked []accessAsk
 	for {
 		select {
 		case <-ctx.Done():
 			teardown()
 			return outcomeStop, nil, 0
+		case ask := <-asks:
+			if !s.accessDue(ask.want) {
+				close(ask.done)
+				continue
+			}
+			a.l.Info("this agent's access changed; renewing its JWT")
+			asked = append(asked, ask)
+			resetRenew(0)
 		case <-lost:
 			// nats.go closes the connection after its reconnects failed;
 			// HTTPS after failed polls. Either way the next transport is
@@ -424,9 +443,15 @@ func (a *app) serve(ctx context.Context, s *session, l *link, off *offline, chan
 					a.refused(s, off)
 				}
 				resetRenew(a.renewRetry)
+				asked = answerAsks(asked)
 				continue
 			}
 			a.l.Info("JWT renewed")
+			for _, ask := range asked {
+				if s.accessTried(ask.want) {
+					a.l.Warn("the renewed JWT is not of the access the admin named; not renewing for it again")
+				}
+			}
 			if r.identity {
 				teardown()
 				return outcomeReconnect, nil, 0
@@ -444,6 +469,7 @@ func (a *app) serve(ctx context.Context, s *session, l *link, off *offline, chan
 				// for its retry.
 				prod.notify()
 			}
+			asked = answerAsks(asked)
 			a.writeStatus(s, l)
 			if _, at := s.expiry(); !at.IsZero() {
 				resetRenew(time.Until(at))

@@ -114,8 +114,15 @@ func TestManagedAgentConfig(t *testing.T) {
 	assert.Nil(t, st4.Config)
 	assert.Empty(t, st4.ConfigVersion)
 	notice(st.PublicKey)
+	// The version of the access goes with it (TestAgentAccessVersion).
+	accessOf := func(name string) string {
+		t.Helper()
+		a, err := f.as.Store().GetAgentByName(f.tenant, name)
+		require.NoError(t, err)
+		return agentAccessVersion(a)
+	}
 	r = f.do(t, bearer, f.tenant, "GET", "/api/v1/agents/me/config", nil)
-	assert.JSONEq(t, `{"config":null,"version":"","generation":3}`, string(r.body))
+	assert.JSONEq(t, `{"config":null,"version":"","generation":3,"access_version":"`+accessOf("runner")+`"}`, string(r.body))
 	_, err = apply("")
 	require.NoError(t, err)
 	noNotice("none to none")
@@ -136,10 +143,10 @@ func TestManagedAgentConfig(t *testing.T) {
 	noNotice("refused sections")
 
 	// Any other identity gets none; no bearer is refused.
-	_, plainBearer := f.agentToken(t, f.tenant, "plain")
+	plain, plainBearer := f.agentToken(t, f.tenant, "plain")
 	r = f.do(t, plainBearer, f.tenant, "GET", "/api/v1/agents/me/config", nil)
 	require.Equal(t, http.StatusOK, r.status)
-	assert.JSONEq(t, `{"config":null,"version":"","generation":0}`, string(r.body))
+	assert.JSONEq(t, `{"config":null,"version":"","generation":0,"access_version":"`+agentAccessVersion(plain)+`"}`, string(r.body))
 	r = f.as_(f.tenantAdmin, f.tenant, "GET", "/api/v1/agents/me/config", nil, t)
 	require.Equal(t, http.StatusOK, r.status)
 	assert.JSONEq(t, `{"config":null,"version":"","generation":0}`, string(r.body))
@@ -159,7 +166,72 @@ func TestManagedAgentConfig(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
-	assert.JSONEq(t, `{"config":{"over":"nats"},"version":"`+hexSHA256(`{"over":"nats"}`)+`","generation":4}`, string(body))
+	assert.JSONEq(t, `{"config":{"over":"nats"},"version":"`+hexSHA256(`{"over":"nats"}`)+`","generation":4,"access_version":"`+accessOf("runner")+`"}`, string(body))
+}
+
+func claimsOf(t *testing.T, token string) *jwt.UserClaims {
+	t.Helper()
+	claims, err := jwt.DecodeUserClaims(token)
+	require.NoError(t, err)
+	return claims
+}
+
+// TestAgentAccessVersion: with its section an agent reads the version of the
+// access a JWT issued to it now carries. It is its own JWT's until its
+// permissions or its roles change, and again once it has renewed.
+func TestAgentAccessVersion(t *testing.T) {
+	f := newVaultFixture(t)
+	m := ManagedAgent{AccountID: f.tenant, Name: "pod", ManagedBy: "BrianAgent brian/pod", Kind: AgentKindKubernetes,
+		Permissions: &user.NATSPermissions{PublishAllow: []string{"api.brian.>"}, SubscribeAllow: []string{"jobs.>"}}}
+	f.as.SetSignInVerifier(fakeVerifier{account: f.tenant, name: "pod"})
+	signIn := func() string {
+		t.Helper()
+		r := f.do(t, "", "", "POST", "/api/v1/agents/signin", map[string]any{"kind": "kubernetes", "credential": "good-credential"})
+		require.Equal(t, http.StatusOK, r.status, string(r.body))
+		var ac user.AgentConfiguration
+		r.decode(t, &ac)
+		return ac.JWT
+	}
+	answered := func(token string) string {
+		t.Helper()
+		r := f.do(t, token, f.tenant, "GET", "/api/v1/agents/me/config", nil)
+		require.Equal(t, http.StatusOK, r.status, string(r.body))
+		var ans AgentConfigResponse
+		r.decode(t, &ans)
+		return ans.AccessVersion
+	}
+
+	_, err := f.as.ApplyManagedAgent(m)
+	require.NoError(t, err)
+	token := signIn()
+	require.NotEmpty(t, answered(token))
+	assert.Equal(t, user.AccessVersion(claimsOf(t, token)), answered(token))
+
+	for name, change := range map[string]func(){
+		"a publish subject": func() {
+			m.Permissions = &user.NATSPermissions{PublishAllow: []string{"api.brian.>", "api.command_server.>"}, SubscribeAllow: []string{"jobs.>"}}
+		},
+		"a subscribe subject": func() {
+			m.Permissions = &user.NATSPermissions{PublishAllow: []string{"api.brian.>"}, SubscribeAllow: []string{"hooks.>"}}
+		},
+		"no permissions": func() { m.Permissions = nil },
+		"a role":         func() { m.Roles = []string{user.RoleUser} },
+	} {
+		before := answered(token)
+		change()
+		_, err := f.as.ApplyManagedAgent(m)
+		require.NoError(t, err)
+		assert.NotEqual(t, before, answered(token), name)
+		token = signIn()
+		assert.Equal(t, user.AccessVersion(claimsOf(t, token)), answered(token), name)
+	}
+
+	// The section is no part of it.
+	before := answered(token)
+	m.Config = json.RawMessage(`{"tasks":[]}`)
+	_, err = f.as.ApplyManagedAgent(m)
+	require.NoError(t, err)
+	assert.Equal(t, before, answered(token))
 }
 
 func TestManagedAgentPermissions(t *testing.T) {

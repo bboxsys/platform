@@ -344,7 +344,8 @@ platform never reads the section.
   natsapi like `agents/me/secrets`): `{"config": {...} | null,
   "version": "..."}` (`admin.AgentConfigResponse`). Only a managed agent
   has one; any other identity on record gets `{"config": null,
-  "version": ""}`. An identity not on record is 401.
+  "version": ""}`. An identity not on record is 401. An agent's answer
+  also has `access_version` ("An agent that was away", below).
 - When an apply changes the section of an agent that exists, the admin
   publishes an empty message on `agents.config.{publicKey}`
   (`user.AgentConfigSubject`) in the agent's account, on the account's
@@ -506,11 +507,38 @@ its replies under `user.AgentInboxPrefix(key)` on every NATS connection
 cannot use NATS once its JWT is restricted. Deny lists are kept. An apply that changes them
 (or the roles) publishes the agent's config notice, and an agent on NATS
 renews its JWT on that notice (v0.34.1), so the change reaches it in
-seconds; an agent over HTTPS gets it at its next renewal. The admin does
+seconds; an agent that did not hear it, over HTTPS or away, finds the
+change at its next read of the section. The admin does
 not end a connection. An agent whose record has no subscribe allow list
 hears its own subjects alone; an administrator who means every subject
 writes `>` in the list.
 `user.AgentSessionPermissions(p)` is the same without a key.
+
+**An agent that was away.** The notice reaches a connected agent alone.
+`GET /api/v1/agents/me/config` therefore answers every agent, managed or
+not, `"access_version"` (`AgentConfigResponse.AccessVersion`): the version
+of the access a JWT issued to it now would carry. It is
+`user.AccessVersion`, the lowercase hex SHA-256 of the JWT's roles and its
+four subject lists, in any order; the expiry is no part of it. It is absent
+for a user and a service. The agent computes the version of its own JWT and,
+when they differ, renews at once (a pod signs in again) and moves its NATS
+connection to the new JWT.
+
+- It compares at every read of the section: after each connection, on a
+  notice, on every NATS reconnect, every five minutes over HTTPS. An agent
+  without a product reads it for this after each connection and reconnect.
+- The renewal comes before the product hears of the section: `Run` is not
+  called, and a changed section not handed over, until the renewal was tried,
+  for 10 s at most. So an agent that starts after its permissions changed
+  has them when its product begins, and no call of the product is under way
+  at the reconnect. One that fails is tried again every 30 s, and the product
+  runs meanwhile with the access the agent has.
+- A version that a renewal did not bring is one warning and is not asked for
+  again until the admin answers another: an agent never renews in a loop,
+  whatever an admin of another release counts in.
+- An admin that answers no `access_version` changes nothing: the agent
+  renews on the notice and at three quarters of the lifetime, as before. An
+  agent that does not know the field ignores it.
 
 ### The section's generation and the agent's report (v0.65.0)
 

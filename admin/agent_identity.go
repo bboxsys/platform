@@ -332,6 +332,12 @@ func (adminServer *AdminServer) issueAgentJWT(accountID string, agent *user.Agen
 	return token, expires, err
 }
 
+// agentAccessVersion is the version of the access (user.AccessVersion) of the
+// JWT issueAgentJWT would sign for the agent now.
+func agentAccessVersion(agent *user.Agent) string {
+	return agent.AccessVersion(user.AgentSessionPermissionsFor(agent.Permissions, agent.PublicKey))
+}
+
 // agentTransports lists the ways to the control plane for an agent of the
 // kind, in the order it tries them, and the admin URL (the https one).
 func agentTransports(endpoints map[string]ServiceEndpoint, kind string) ([]user.Transport, string) {

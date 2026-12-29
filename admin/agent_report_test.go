@@ -117,7 +117,7 @@ func TestASectionWithCharactersTheEncoderEscapesIsOneChange(t *testing.T) {
 	r.decode(t, &ans)
 	stored, err := f.as.Store().GetAgentByName(f.tenant, "runner")
 	require.NoError(t, err)
-	assert.Equal(t, `{"config":`+string(stored.ManagedConfig)+`,"version":"`+ConfigVersion(stored.ManagedConfig)+`","generation":1}`+"\n", string(r.body),
+	assert.Equal(t, `{"config":`+string(stored.ManagedConfig)+`,"version":"`+ConfigVersion(stored.ManagedConfig)+`","generation":1,"access_version":"`+agentAccessVersion(stored)+`"}`+"\n", string(r.body),
 		"the stored bytes go out untouched")
 	assert.Equal(t, st.ConfigVersion, ans.Version)
 	assert.Equal(t, ConfigVersion(ans.Config), ans.Version, "the version is of the bytes the agent gets")

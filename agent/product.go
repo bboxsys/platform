@@ -40,6 +40,8 @@ type product struct {
 	// off is the offline run, or the wait for one, that the first good read
 	// ends.
 	off *offline
+	// asks has the JWT renewed for a changed access (takeAccess).
+	asks chan<- accessAsk
 	// poke asks for the section to be read again.
 	poke chan struct{}
 	done chan struct{}
@@ -47,8 +49,8 @@ type product struct {
 
 // startProduct starts the product's loop on l; ctx ends it. off goes on
 // until the loop has read the section.
-func (a *app) startProduct(ctx context.Context, s *session, l *link, off *offline) *product {
-	p := &product{a: a, s: s, l: l, off: off, poke: make(chan struct{}, 1), done: make(chan struct{})}
+func (a *app) startProduct(ctx context.Context, s *session, l *link, off *offline, asks chan<- accessAsk) *product {
+	p := &product{a: a, s: s, l: l, off: off, asks: asks, poke: make(chan struct{}, 1), done: make(chan struct{})}
 	go p.loop(ctx)
 	return p
 }
@@ -161,7 +163,7 @@ func (p *product) loop(ctx context.Context) {
 		// answered another is not used, one named by the key after it might
 		// hold the section of the agent this was.
 		publicKey := p.s.publicKey()
-		got, err := p.read(ctx)
+		got, access, err := p.l.readSection(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -177,6 +179,13 @@ func (p *product) loop(ctx context.Context) {
 		}
 		reread.clear()
 		readAt = time.Now()
+		// Before the product hears of the section: what a changed section
+		// needs is in the JWT by then, and a product that is not running yet
+		// has no call that the reconnect after a renewal could end.
+		a.takeAccess(ctx, p.s, p.asks, access)
+		if ctx.Err() != nil {
+			return
+		}
 		a.keepSection(got, publicKey, readAt)
 		changed, regenerated := got.Version != sec.Version, got.Generation != sec.Generation
 		wasKnown := known
@@ -285,38 +294,41 @@ func callRun(ctx context.Context, run func(context.Context, *Env) error, env *En
 	return run(ctx, env)
 }
 
-// read asks the admin for the product section. An admin that does not
-// know the route (404) has none for the agent.
-func (p *product) read(ctx context.Context) (Section, error) {
+// readSection asks the admin for the product section, and for the version of
+// the access it would issue now ("" from an admin that does not say). An
+// admin that does not know the route (404) has no section for the agent.
+func (l *link) readSection(ctx context.Context) (Section, string, error) {
 	rctx, cancel := context.WithTimeout(ctx, configReadTimeout)
 	defer cancel()
-	resp, err := p.l.Do(rctx, http.MethodGet, configPath, nil)
+	resp, err := l.Do(rctx, http.MethodGet, configPath, nil)
 	if err != nil {
-		return Section{}, err
+		return Section{}, "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
 		io.Copy(io.Discard, resp.Body)
-		return Section{}, nil
+		return Section{}, "", nil
 	}
 	if resp.StatusCode != http.StatusOK {
 		io.Copy(io.Discard, resp.Body)
-		return Section{}, &callError{fmt.Errorf("%s answered %d", configPath, resp.StatusCode), resp.StatusCode}
+		return Section{}, "", &callError{fmt.Errorf("%s answered %d", configPath, resp.StatusCode), resp.StatusCode}
 	}
 	var ans struct {
 		Config  json.RawMessage `json:"config"`
 		Version string          `json:"version"`
 		// Generation is omitted by an admin from before v0.65.0.
 		Generation int64 `json:"generation"`
+		// AccessVersion is omitted by an admin that does not say.
+		AccessVersion string `json:"access_version"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&ans); err != nil {
-		return Section{}, fmt.Errorf("%s: %w", configPath, err)
+		return Section{}, "", fmt.Errorf("%s: %w", configPath, err)
 	}
 	cfg := bytes.TrimSpace(ans.Config)
 	if len(cfg) == 0 || bytes.Equal(cfg, []byte("null")) {
-		return Section{}, nil
+		return Section{}, ans.AccessVersion, nil
 	}
-	return Section{Config: cfg, Version: ans.Version, Generation: ans.Generation}, nil
+	return Section{Config: cfg, Version: ans.Version, Generation: ans.Generation}, ans.AccessVersion, nil
 }
 
 // env is the Env of one call of Run with sec: over l, or from the copy

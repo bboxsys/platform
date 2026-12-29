@@ -962,7 +962,8 @@ change to it on an existing agent publishes an empty message on
 as rotation notices are, and the agent reads it at
 `GET /api/v1/agents/me/config`. `Permissions` become the agent's own
 (a change reissues its claims) and reach its JWTs at the next
-pairing, sign-in or renewal. AGENT_PAIRING_AND_SECRETS.md, "Products on
+pairing, sign-in or renewal, which an agent makes at once: on the notice, or,
+when it was away, on the `access_version` it reads with its section. AGENT_PAIRING_AND_SECRETS.md, "Products on
 the agent", has the rules. The gateway
 grant of a managed agent is the host's: `gateway.Server.PutManagedGrant`
 and `DeleteManagedGrant` (section 18). The console's and the API's writes
@@ -1021,7 +1022,7 @@ for hosts, else (and always for kubernetes) `controller_service` and
 | `POST /api/v1/agents/signin` | no bearer | `{kind: "kubernetes", credential}` through the verifier; 503 when it answers `ErrSignInUnavailable`; else 401 `sign-in refused` |
 | `POST /api/v1/agents/renew` | the agent's bearer, or a seed proof | `{jwt, jwt_expires_at}`; the account header is required |
 | `GET /api/v1/managed-agents` | account administrators; super admins all accounts, or the one of `?account_id=` | `ManagedAgentState` list (with `config`, `config_version`, `config_generation`, `permissions`, `report`, `first_report_at`) |
-| `GET /api/v1/agents/me/config` | the agent's bearer (any identity on record) | `{config, version, generation}`; a managed agent's section, else `{"config": null, "version": "", "generation": 0}` |
+| `GET /api/v1/agents/me/config` | the agent's bearer (any identity on record) | `{config, version, generation, access_version}`; a managed agent's section, else `{"config": null, "version": "", "generation": 0}`; `access_version` for an agent alone: the version of the access its next JWT carries (`user.AccessVersion`) |
 | `POST /api/v1/agents/me/status` | the agent's bearer (agents alone) | the agent's report of the section it runs, at most 32 KiB; 204. Kept in memory, listed as `report` |
 
 A token is `bbp1.` + base64url(`{"u","a","s"}`); the store keeps the

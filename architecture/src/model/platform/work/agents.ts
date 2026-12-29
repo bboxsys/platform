@@ -100,7 +100,7 @@ export const agentsModule: Module = {
         send('controller', 'agent', 'notice', 'Each agent may hear its own subject alone.'),
         call('agent', 'admin', 'POST agents/renew', 'A notice makes the agent renew at once, so changed permissions reach its JWT. A pod signs in again instead.'),
         call('agent', 'admin', 'GET agents/me/config', 'Bounded to 5 seconds. Over HTTPS, where no notice arrives, it is read every 5 minutes.'),
-        reply('admin', 'agent', 'section, version, generation', 'The version is the hash of the section, the generation the count of its changes.'),
+        reply('admin', 'agent', 'section, version, generation, access version', 'The version is the hash of the section, the generation the count of its changes. The access version is of the roles and permissions the agent\'s next JWT carries: an agent that was away when they changed renews when it is not its own JWT\'s, before its product hears of the section.'),
         send('agent', 'wk-agent-run', 'cancel, then wait', 'A new version ends the running work and waits for it. A product with Options.Live is handed the section on Env.Sections instead, and goes on.'),
         call('agent', 'wk-agent-run', 'Run(ctx, env)', 'Called again with the new section.'),
       ],

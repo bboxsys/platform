@@ -173,15 +173,28 @@ func (userBase *UserBase) IssueToken(signingKeyPair nkeys.KeyPair, permissions *
 	if userBase.PublicKey == "" {
 		return "", errors.New("user: cannot issue a token without a public key")
 	}
+	claims := userBase.claimsFor(permissions)
+	if !expires.IsZero() {
+		claims.Expires = expires.Unix()
+	}
+	return claims.Encode(signingKeyPair)
+}
+
+// claimsFor are the claims IssueToken signs: the identity's current Roles
+// and the given permissions.
+func (userBase *UserBase) claimsFor(permissions *NATSPermissions) *jwt.UserClaims {
 	claims := jwt.NewUserClaims(userBase.PublicKey)
 	for _, role := range userBase.Roles {
 		claims.Tags.Add(role)
 	}
 	permissions.apply(claims)
-	if !expires.IsZero() {
-		claims.Expires = expires.Unix()
-	}
-	return claims.Encode(signingKeyPair)
+	return claims
+}
+
+// AccessVersion is AccessVersion of the JWT IssueToken would sign now with
+// the given permissions.
+func (userBase *UserBase) AccessVersion(permissions *NATSPermissions) string {
+	return AccessVersion(userBase.claimsFor(permissions))
 }
 
 // MintToken signs a new token for the identity's nkey, as Reissue writes
