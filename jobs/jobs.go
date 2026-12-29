@@ -137,9 +137,10 @@ type Kind struct {
 	// 1; a delivery that finds the record running ends it failed, with the
 	// outcome OutcomeInterrupted: whether the run took effect is not known.
 	// So does the sweep past the deadline. A handler's error ends the job
-	// failed, as any kind's last attempt does. A job still queued was not
-	// started, and runs. For work that must not happen twice, such as a
-	// message sent to a person. It holds as far as the record does: a NATS
+	// failed, as any kind's last attempt does, and one that ends without an
+	// error succeeded, a cancel that came too late or not. A job still
+	// queued was not started, and runs. For work that must not happen
+	// twice, such as a message sent to a person. It holds as far as the record does: a NATS
 	// server syncs its streams to disk every two minutes unless told
 	// otherwise (sync_interval), and one whose machine loses power may
 	// forget that a run was started.

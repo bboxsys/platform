@@ -302,3 +302,28 @@ func TestTheSweepOfAProcessWithoutTheKindSaysInterrupted(t *testing.T) {
 	}
 	wantInterrupted(t, done)
 }
+
+// A cancel that comes too late does not hide that the run took effect.
+func TestACancelThatComesTooLateDoesNotHideTheEffect(t *testing.T) {
+	s := newService(t, nil)
+	register(t, s, Kind{Name: "test.send", AtMostOnce: true})
+	started := make(chan struct{}, 9)
+	workKind(t, s, "test.send", func(ctx context.Context, j *Job) (json.RawMessage, error) {
+		started <- struct{}{}
+		<-ctx.Done()
+		var p struct{ Say string }
+		_ = j.Decode(&p)
+		if p.Say == "sent" {
+			return json.RawMessage(`{"sent":true}`), nil
+		}
+		return nil, ctx.Err()
+	})
+	for say, want := range map[string]State{"sent": StateSucceeded, "stopped": StateCancelled} {
+		rec := submit(t, s, "test.send", say)
+		<-started
+		if _, err := s.Cancel(ctx(t), rec.ID, "u"); err != nil {
+			t.Fatal(err)
+		}
+		waitState(t, s, rec.ID, want)
+	}
+}

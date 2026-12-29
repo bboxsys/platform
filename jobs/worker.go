@@ -243,7 +243,9 @@ func (s *Service) run(ctx context.Context, k Kind, attempts int, cfg WorkerConfi
 	code := 0
 	retry, stopped := false, false
 	switch {
-	case errors.Is(context.Cause(runCtx), errCancelled):
+	case errors.Is(context.Cause(runCtx), errCancelled) && !(k.AtMostOnce && herr == nil):
+		// A run of an AtMostOnce kind that ended well before it heard the
+		// cancel took effect, and its job says so.
 		final = StateCancelled
 	case herr == nil:
 		final = StateSucceeded
