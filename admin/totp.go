@@ -261,6 +261,12 @@ func (adminServer *AdminServer) TOTPEnrolled(accountID, userID string) (bool, er
 // ErrTOTPNotEnrolled, ErrTOTPInvalid (also for a step already used) or
 // ErrTOTPRateLimited. Failures count toward the lockout.
 func (adminServer *AdminServer) VerifyTOTP(accountID, userID, code string) error {
+	return adminServer.verifyTOTP(accountID, userID, code, "verify")
+}
+
+// verifyTOTP is VerifyTOTP for a step the log line names: one count of
+// failures and one lockout, whoever asks.
+func (adminServer *AdminServer) verifyTOTP(accountID, userID, code, step string) error {
 	adminServer.totp.mu.Lock()
 	defer adminServer.totp.mu.Unlock()
 	rec, err := adminServer.st.getTOTP(accountID, userID)
@@ -268,11 +274,11 @@ func (adminServer *AdminServer) VerifyTOTP(accountID, userID, code string) error
 		return err
 	}
 	if !rec.enrolled() {
-		adminServer.logTOTP(accountID, userID, "verify", "not_enrolled")
+		adminServer.logTOTP(accountID, userID, step, "not_enrolled")
 		return ErrTOTPNotEnrolled
 	}
 	err = adminServer.checkTOTPCode(accountID, rec, rec.Secret, code, rec.LastStep)
-	adminServer.logTOTP(accountID, userID, "verify", totpOutcome(err))
+	adminServer.logTOTP(accountID, userID, step, totpOutcome(err))
 	return err
 }
 
