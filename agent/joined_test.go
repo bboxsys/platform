@@ -282,7 +282,10 @@ func TestTheAgentAndTheAdminAgreeOnTheSection(t *testing.T) {
 			reported := func(want admin.ManagedAgentState, product string) admin.ManagedAgentState {
 				t.Helper()
 				var st admin.ManagedAgentState
-				eventually(t, "report of generation "+fmt.Sprint(want.ConfigGeneration), func() bool {
+				// A report whose answer went with the connection, at the
+				// reconnect after a renewal, is waited for as long as a
+				// report may take before the next one is sent.
+				eventuallyWithin(t, statusTimeout+10*time.Second, "report of generation "+fmt.Sprint(want.ConfigGeneration), func() bool {
 					st = h.state(t)
 					return st.Report != nil && st.Report.Version == want.ConfigVersion &&
 						st.Report.Generation == want.ConfigGeneration && string(st.Report.Product) == product
