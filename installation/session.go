@@ -98,12 +98,16 @@ func (s *Session) Attach(mc *messenger.Client) {
 	if mc == nil {
 		return
 	}
+	// Under the lock, so that a renewal that comes now does not have its JWT
+	// replaced by the one before it.
 	s.mu.Lock()
 	s.clients = append(s.clients, mc)
-	current := s.creds.JWT
+	moved := mc.JWT() != s.creds.JWT
+	if moved {
+		mc.SetJWT(s.creds.JWT)
+	}
 	s.mu.Unlock()
-	if mc.JWT() != current {
-		mc.SetJWT(current)
+	if moved {
 		_ = mc.Reconnect()
 	}
 }
