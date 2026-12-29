@@ -241,9 +241,20 @@ export interface InvitationAcceptRequest {
 export interface ServiceEndpoint {
   kind: string
   url: string
+  // Set for a service that is a process apart: it is sent tokens made for it
+  // (POST service-tokens) and no others. See authFor of the session store.
+  audience?: string
   health: Record<string, never>
   proxy_host?: string
   proxy_port?: number
+}
+
+// The answer of POST /api/v1/service-tokens.
+export interface ServiceToken {
+  token: string
+  audience: string
+  // Seconds.
+  expires_in: number
 }
 
 export interface LoginResponse {

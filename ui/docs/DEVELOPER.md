@@ -441,6 +441,22 @@ server. The theme saved on the record is applied only when it changed
 there, never over one picked on the page since. Between two refreshes, a write refused as a viewer's (403 `read
 only`) makes the session a viewer's at once.
 
+`authFor(kind)` answers the credentials for a request to the service of an
+endpoint kind, and every request to a service goes through it:
+
+```ts
+await request(`${session.endpoint('library_service')}/api/v1/books`, { auth: await session.authFor('library_service') })
+```
+
+They are the session's own (`auth`), unless the endpoint map gives the
+service an `audience`: then it is a process apart, and is sent a token made
+for it alone (`POST service-tokens`, platform v0.69.0), kept in memory and
+made again at half of its life. `auth` itself is for the admin server. A 401
+to such a token ends no session: `request` asks for another once and sends
+the request again, and only the admin server's own 401 signs out. The first
+call waits for the endpoint map of this page load. `authForURL(url)` is the
+same for a caller that has an address.
+
 Actions: `endpoint(kind)` (URL or ''), `loginBase()`, `bootstrapEndpoints()`
 (once per page load), `login(email, password)`, `adopt(loginResponse)` (for
 OAuth callbacks and invitation acceptance), `logout()`, `patchUser(patch)`,
@@ -860,7 +876,11 @@ for a server the operator controls.
 ```ts
 const outstanding: Ref<number>
 class HttpError extends Error { status: number; body: string; headers?: Headers; get json(): unknown; get retryAfter(): number | undefined }
-interface RequestAuth { token?: string; accountId?: string; basic?: { email: string; password: string } }
+interface RequestAuth {
+  token?: string; accountId?: string; basic?: { email: string; password: string }
+  bound?: boolean                              // token is good at the one service it is sent to
+  renew?: () => Promise<RequestAuth | null>    // others, after the service refused these; asked once
+}
 interface RequestOptions extends RequestInit {
   auth?: RequestAuth
   json?: unknown
@@ -880,7 +900,8 @@ async function requestText(url: string, opts?: RequestOptions): Promise<TextResp
   only; an empty string is sent as `k=`.
 - Non-2xx throws `HttpError(status, bodyText, message, headers)`; empty
   body resolves to `undefined as T`. Only a bearer 401 calls the
-  unauthorized handler; a 429 or 403 never does.
+  unauthorized handler, and not one to a token made for a service
+  (`bound`); a 429 or 403 never does.
 - `requestText` is `request` for an answer that is not JSON, such as a
   credentials file. `attachmentFilename(contentDisposition, fallback)` and
   `saveText(text, filename)` (`src/lib/download.ts`) save it under the name
@@ -1352,10 +1373,10 @@ interface ApiService {
 }
 ```
 
-Props: `services: ApiService[]`, `authHeaders?: () => Record<string, string>`,
+Props: `services: ApiService[]`, `authHeaders?: (url: string) => Record<string, string> | Promise<Record<string, string>>`,
 `readOnly?: boolean`, `mayRun?: OperationRule`.
 Pass `authHeaders` as a FUNCTION so each request re-reads the current
-token. The wrapper must give it bounded height (`h-full min-h-0`) -- it
+token; it is given the address the request goes to, for `authForURL`. The wrapper must give it bounded height (`h-full min-h-0`) -- it
 scrolls internally. A typical mount
 derives `services` from the session endpoint map and returns
 `Authorization: Bearer` + `X-Blackbox-AccountID` from `authHeaders`;

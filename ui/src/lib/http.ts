@@ -52,6 +52,29 @@ export interface RequestAuth {
   token?: string
   accountId?: string
   basic?: { email: string; password: string }
+  // token was made for the one service it is sent to (authFor of the session
+  // store). A 401 to it says nothing of the session, and ends none.
+  bound?: boolean
+  // Other credentials for the same service, after it refused these; null
+  // when there are none. Asked once for a request.
+  renew?: () => Promise<RequestAuth | null>
+}
+
+// BOUND_REQUIRED is the message of the 403 of a service that takes a user's
+// token only when it was made for it.
+const BOUND_REQUIRED = 'a token made for this service is required'
+
+// wantsOther reports whether the service refused the token for what it is
+// and not for whose it is: nothing ran, and the request may go again.
+function wantsOther(status: number, body: string, auth: RequestAuth): boolean {
+  if (status === 401) return !!auth.bound
+  if (status !== 403 || auth.bound) return false
+  try {
+    const j = JSON.parse(body) as { message?: unknown } | null
+    return typeof j?.message === 'string' && j.message.startsWith(BOUND_REQUIRED)
+  } catch {
+    return false
+  }
 }
 
 // A handler apps register to react to an expired/invalid session. It fires when
@@ -113,22 +136,36 @@ export function withQuery(url: string, query?: RequestOptions['query']): string 
 // text. A status outside 2xx is an HttpError carrying the body and the
 // headers.
 async function send(url: string, opts: RequestOptions): Promise<{ res: Response; text: string }> {
-  const { auth, json, query, headers: extraHeaders, ...init } = opts
-  const headers = buildHeaders(auth, json !== undefined)
-  if (extraHeaders) new Headers(extraHeaders).forEach((v, k) => headers.set(k, v))
-  outstanding.value++
-  try {
+  const { json, query, headers: extraHeaders, ...init } = opts
+  let auth = init.auth
+  delete init.auth
+  const once = async (): Promise<{ res: Response; text: string }> => {
+    const headers = buildHeaders(auth, json !== undefined)
+    if (extraHeaders) new Headers(extraHeaders).forEach((v, k) => headers.set(k, v))
     const res = await fetch(withQuery(url, query), {
       ...init,
       headers,
       body: json !== undefined ? JSON.stringify(json) : init.body,
     })
-    const text = await res.text()
+    return { res, text: await res.text() }
+  }
+  outstanding.value++
+  try {
+    let { res, text } = await once()
+    if (!res.ok && auth?.renew && wantsOther(res.status, text, auth)) {
+      const other = await auth.renew()
+      if (other) {
+        auth = other
+        ;({ res, text } = await once())
+      }
+    }
     if (!res.ok) {
       // Only a bearer-authenticated 401 signals an expired session; a basic-auth
       // login 401 is a failed sign-in and must not trigger a logout/redirect.
       // A 429 or a 403 (a sign-in limit, a locked account) never does.
-      if (res.status === 401 && auth?.token) onUnauthorized?.()
+      // Nor does one to a token made for the service: the session is the admin
+      // server's to end.
+      if (res.status === 401 && auth?.token && !auth.bound) onUnauthorized?.()
       reportReadOnlyRefusal(res.status, text, auth?.token)
       throw new HttpError(res.status, text, undefined, res.headers)
     }

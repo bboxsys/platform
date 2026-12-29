@@ -1,9 +1,9 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { useDark } from '@vueuse/core'
-import { request, type RequestAuth } from '../lib/http'
+import { HttpError, request, type RequestAuth } from '../lib/http'
 import { onReadOnlyRefusal } from '../lib/readOnlyRefusal'
-import type { LoginResponse, RevokeSessionsResponse, ServiceEndpoint, User } from '../types/admin'
+import type { LoginResponse, RevokeSessionsResponse, ServiceEndpoint, ServiceToken, User } from '../types/admin'
 
 export interface StoredSession {
   user: User
@@ -119,14 +119,102 @@ export function createSessionStore(opts: SessionStoreOptions) {
       return adminBase ? adminBase() : endpoint('login_service')
     }
 
-    async function bootstrapEndpoints() {
-      if (bootstrapped.value) return
+    async function readEndpoints() {
       try {
         endpoints.value = await request<Record<string, ServiceEndpoint>>(`${adminBase?.() ?? ''}/serviceendpoints/`)
         bootstrapped.value = true
       } catch {
         // keep the endpoints saved with the session, if any
       }
+    }
+
+    // The first read of the map on this page, which authFor waits for: the
+    // map saved with the session may be from before a service was moved.
+    let firstRead: Promise<void> | undefined
+
+    async function bootstrapEndpoints() {
+      if (bootstrapped.value) return
+      const read = readEndpoints()
+      firstRead ??= read
+      await read
+    }
+
+    // The tokens made for a service apart, by audience, of the session's
+    // token they were made with. In memory alone.
+    interface Bound { of: string; token: string; fresh: number; last: number }
+    const bound = new Map<string, Bound>()
+    const making = new Map<string, Promise<string>>()
+
+    // boundToken answers a token for the audience, made with the session's
+    // own at the admin server when there is none, or half of its life is
+    // over. While the admin server does not answer, the one in hand is used
+    // until shortly before its end.
+    function boundToken(audience: string): Promise<string> {
+      const own = session.value?.token ?? ''
+      const have = bound.get(audience)
+      const now = Date.now()
+      if (have?.of === own && now < have.fresh) return Promise.resolve(have.token)
+      const key = `${audience} ${own}`
+      const already = making.get(key)
+      if (already) return already
+      const made = (async () => {
+        try {
+          const res = await request<ServiceToken>(`${sessionBase()}/api/v1/service-tokens`, {
+            method: 'POST', auth: auth.value, json: { audience },
+          })
+          const life = res.expires_in * 1000
+          bound.set(audience, { of: own, token: res.token, fresh: now + life / 2, last: now + life - Math.min(30_000, life / 2) })
+          return res.token
+        } catch (e) {
+          const refused = e instanceof HttpError && e.status >= 400 && e.status < 500 && e.status !== 429
+          if (!refused && have?.of === own && Date.now() < have.last) return have.token
+          bound.delete(audience)
+          throw e
+        } finally {
+          making.delete(key)
+        }
+      })()
+      making.set(key, made)
+      return made
+    }
+
+    // authFor answers the credentials to send the service of an endpoint
+    // kind: the session's own, or for a service that is a process apart (an
+    // endpoint with an audience) a token made for it, which no other service
+    // and not the admin server take. Every request to a service goes through
+    // it; auth is for the admin server alone.
+    async function authFor(kind: string): Promise<RequestAuth> {
+      if (!session.value?.token) return auth.value
+      if (!bootstrapped.value) await (firstRead ?? bootstrapEndpoints())
+      return credentials(kind)
+    }
+
+    async function credentials(kind: string): Promise<RequestAuth> {
+      const audience = endpoints.value[kind]?.audience
+      if (!audience) return { ...auth.value, renew: () => other(kind) }
+      return { token: await boundToken(audience), accountId: accountId.value, bound: true, renew: () => other(kind) }
+    }
+
+    // other answers what to send instead of what the service refused: the
+    // map is read again, since the service may have moved, and a token is
+    // made anew. Null when that is the session's own token still.
+    async function other(kind: string): Promise<RequestAuth | null> {
+      const audience = endpoints.value[kind]?.audience
+      if (audience) bound.delete(audience)
+      await readEndpoints()
+      if (!session.value?.token) return null
+      const next = await credentials(kind)
+      return next.bound || audience ? next : null
+    }
+
+    // authForURL is authFor for a caller that has a service's address.
+    async function authForURL(url: string): Promise<RequestAuth> {
+      if (session.value?.token && !bootstrapped.value) await (firstRead ?? bootstrapEndpoints())
+      const at = Object.entries(endpoints.value).find(([, ep]) => {
+        const base = ep.url.replace(/^ws/, 'http').replace(/\/+$/, '')
+        return !!ep.audience && (url === base || url.startsWith(`${base}/`))
+      })
+      return at ? authFor(at[0]) : auth.value
     }
 
     async function login(email: string, password: string) {
@@ -225,7 +313,9 @@ export function createSessionStore(opts: SessionStoreOptions) {
     // that write go at once. Only the refusal of this session's own token
     // counts.
     onScopeDispose(onReadOnlyRefusal(token => {
-      if (!session.value || token !== session.value.token || (isViewer.value && !isSuperAdmin.value)) return
+      const own = session.value?.token
+      const mine = token === own || [...bound.values()].some(b => b.of === own && b.token === token)
+      if (!session.value || !mine || (isViewer.value && !isSuperAdmin.value)) return
       session.value = { ...session.value, isSuperAdmin: false, user: { ...session.value.user, roles: ['viewer'] } }
     }))
 
@@ -241,7 +331,7 @@ export function createSessionStore(opts: SessionStoreOptions) {
 
     return {
       session, endpoints, user, accountId, isSuperAdmin, isTenantAdmin, canAdminister, isViewer, canWrite, isAuthenticated, auth,
-      endpoint, loginBase, bootstrapEndpoints, login, adopt, logout, signOutEverywhere, changePassword, patchUser, refreshUser, applyTheme,
+      endpoint, authFor, authForURL, loginBase, bootstrapEndpoints, login, adopt, logout, signOutEverywhere, changePassword, patchUser, refreshUser, applyTheme,
     }
   })
 }

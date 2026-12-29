@@ -27,7 +27,9 @@ export interface ApiService {
 const props = defineProps<{
   services: ApiService[]
   // Auth headers added to every "try it" request (Authorization, X-Blackbox-AccountID).
-  authHeaders?: () => Record<string, string>
+  // url is where the request goes: a service that is a process apart is sent
+  // a token made for it (authForURL of the session store).
+  authHeaders?: (url: string) => Record<string, string> | Promise<Record<string, string>>
   // Run reads only: GET and HEAD, unless the document marks the operation
   // x-ai-read-only: false. Other operations are shown and not sent.
   readOnly?: boolean
@@ -65,7 +67,7 @@ async function loadSpec() {
   const svc = service.value
   if (!svc) return
   try {
-    const res = await fetch(svc.specUrl, { headers: props.authHeaders?.() ?? {} })
+    const res = await fetch(svc.specUrl, { headers: (await props.authHeaders?.(svc.specUrl)) ?? {} })
     if (!res.ok) throw new Error(`${res.status} fetching ${svc.specUrl}`)
     const json = (await res.json()) as OpenAPISpec
     if (g !== specGen) return
@@ -160,7 +162,7 @@ async function run() {
   try {
     let path = sel.path
     const query = new URLSearchParams()
-    const headers: Record<string, string> = { ...(props.authHeaders?.() ?? {}) }
+    const headers: Record<string, string> = { ...((await props.authHeaders?.(callBase.value)) ?? {}) }
     for (const p of selectedParams.value) {
       const v = paramValues.value[`${p.in}:${p.name}`]
       if (v === undefined || v === '') {

@@ -2,6 +2,7 @@
 import { computed, onMounted } from 'vue'
 import ApiExplorer, { type ApiService } from './api-explorer/ApiExplorer.vue'
 import { sessionOperationRule, type OperationRule } from './api-explorer/openapi'
+import type { RequestAuth } from '../lib/http'
 import type { SessionStore } from '../session/createSessionStore'
 
 // ServiceApiExplorer lists every service in the session's endpoint map that
@@ -50,14 +51,20 @@ const services = computed<ApiService[]>(() => {
   return [...props.include, ...out]
 })
 
-function authHeaders(): Record<string, string> {
+function headersOf({ token, accountId }: RequestAuth): Record<string, string> {
   const h: Record<string, string> = {}
-  const { token, accountId } = props.session.auth
   if (token) {
     h.Authorization = `Bearer ${token}`
     if (accountId) h['X-Blackbox-AccountID'] = accountId
   }
   return h
+}
+
+// A service that is a process apart is sent a token made for it; without
+// one in the map the session's own is good everywhere.
+function authHeaders(url: string): Record<string, string> | Promise<Record<string, string>> {
+  if (!Object.values(props.session.endpoints).some(ep => ep.audience)) return headersOf(props.session.auth)
+  return props.session.authForURL(url).then(headersOf)
 }
 </script>
 
