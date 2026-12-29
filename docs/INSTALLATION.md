@@ -954,7 +954,13 @@ that somebody else controls reads what it is sent, whatever it answers.
 
 What stays good everywhere: an API key, which names no service; a gateway
 key at the gateway; and the token of a client that does not exchange its
-own, such as an agent built on an earlier release.
+own, such as an agent built on an earlier release. So does the token of a
+person who talks to another process's assistant through the admin server
+(`AssistantGateway`, [AI.md](AI.md), section 17): it goes over NATS as it
+came, so the `Auth` of that `natshost` leaves `RequireBound` off.
+
+The job queue relay (package `queue`) and `docsite` take no token made for a
+service: give the endpoint of neither an `Audience`.
 
 ## 16. Rules and their tests
 

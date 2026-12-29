@@ -108,7 +108,8 @@ good at that service alone (INSTALLATION.md, section 15). In this order:
    admin server alone from then on.
 4. Set `Audience` in the endpoint of each service that is a process apart.
    Consoles of this release then ask for a token for it; an older one goes
-   on with the session's own.
+   on with the session's own. The job queue relay (package `queue`) and
+   `docsite` take no such token: leave theirs empty.
 5. What one process sends another goes through a `client.TokenBinder`: the
    host's `*admin.AdminServer`, `installation.NewBinder` elsewhere.
 6. Once `AuthConfig.Unbound` tells of nobody, set `RequireBound`.
