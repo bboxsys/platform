@@ -58,6 +58,9 @@ func NewUsage(o ClientOptions, publicKey string) *Usage {
 // PublicKey is the key the records are sent as.
 func (u *Usage) PublicKey() string { return u.publicKey }
 
+// Answers makes Usage a usage.AnsweringPublisher.
+func (u *Usage) Answers() bool { return true }
+
 // PublishRaw sends one record, or a heartbeat, with the subject a recorder
 // publishes it on. nil says that the admin server has stored it.
 func (u *Usage) PublishRaw(subject string, data []byte) error {

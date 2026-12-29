@@ -198,6 +198,19 @@ type Publisher interface {
 	PublishRaw(subject string, data []byte) error
 }
 
+// AnsweringPublisher is a Publisher whose nil says that the collector has
+// stored the record, and not that it was sent. A Recorder then keeps each
+// record in its outbox from the commit that stores it until that answer.
+type AnsweringPublisher interface {
+	Publisher
+	Answers() bool
+}
+
+func answering(p Publisher) bool {
+	a, ok := p.(AnsweringPublisher)
+	return ok && a.Answers()
+}
+
 // publisherKey is the public key p publishes as, or "".
 func publisherKey(p Publisher) string {
 	if k, ok := p.(interface{ PublicKey() string }); ok {

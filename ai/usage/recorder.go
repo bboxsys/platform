@@ -100,6 +100,11 @@ type Recorder struct {
 	// usageSubject and heartbeatSubject are where the Publisher sends.
 	usageSubject     string
 	heartbeatSubject string
+	// answered is set for an AnsweringPublisher: each record is put in the
+	// outbox in the transaction that stores it, and leaves it once its
+	// publish was answered, so that an end of the process at any moment
+	// leaves what was not.
+	answered bool
 
 	// mu guards the buckets, the record ids and the writes in flight.
 	mu sync.Mutex
@@ -215,6 +220,7 @@ func NewRecorder(o RecorderOptions) (*Recorder, error) {
 		opts:             o,
 		usageSubject:     UsageSubjectFor(o.Instance, key),
 		heartbeatSubject: HeartbeatSubjectFor(o.Instance, key),
+		answered:         answering(o.Publisher),
 		pub:              make(chan Record, publishQueue),
 		pubDone:          make(chan struct{}),
 		stop:             make(chan struct{}),
@@ -478,6 +484,11 @@ func (r *Recorder) commit(batch []queuedRecord, idx []int, values [][]byte, puts
 				if err := tx.PutWithTTL(RecordPrefix+batch[i].rec.ID, values[i], r.opts.Retention); err != nil {
 					return err
 				}
+				if r.answered {
+					if err := tx.PutWithTTL(OutboxPrefix+batch[i].rec.ID, values[i], r.opts.Retention); err != nil {
+						return err
+					}
+				}
 			}
 			if err := addHours(tx, hours, r.opts.Retention); err != nil {
 				return err
@@ -563,6 +574,12 @@ func (r *Recorder) publishLoop() {
 		if err := r.publishRecord(rec); err != nil {
 			r.logDebug(err, "usage: publish record; kept in the outbox")
 			r.toOutbox(rec)
+		} else if r.answered {
+			// One answered before its record was stored stays: it is sent
+			// once more, and the collector knows it by its id.
+			if err := r.opts.Store.DeleteOneByKey(OutboxPrefix + rec.ID); err != nil {
+				r.logErr(err, "usage: delete outbox record")
+			}
 		}
 	}
 }

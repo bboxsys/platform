@@ -262,3 +262,30 @@ func TestARecorderOverTheRouteLosesNothingAtARestart(t *testing.T) {
 	raw, _ := json.Marshal(f.records(t)[0])
 	assert.NotContains(t, string(raw), f.keys.bearer)
 }
+
+// A process that ends without a close, between a record's commit and its
+// answer, leaves the record in the outbox.
+func TestARecordWithoutAnAnswerIsInTheOutboxFromItsCommit(t *testing.T) {
+	f := newUsageFixture(t)
+	hold := make(chan struct{})
+	front := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-hold; f.as.Srv.Handler.ServeHTTP(w, r) }))
+	defer front.Close()
+	o := f.options(f.keys)
+	o.BaseURL, o.Client = front.URL, front.Client()
+	st := newRecorderStore(t)
+	rec := recorderOver(t, st, o, f.keys.key)
+	for range 5 {
+		rec.RecordRun(context.Background(), ai.RunRecord{AccountID: "acct", Model: "m"})
+	}
+	rec.Flush()
+	waiting := func() int {
+		var recs []usage.Record
+		require.NoError(t, st.Get(usage.OutboxPrefix, &recs))
+		return len(recs)
+	}
+	assert.Equal(t, 5, waiting(), "nothing was answered yet")
+	assert.Empty(t, f.records(t))
+	close(hold)
+	require.Eventually(t, func() bool { return waiting() == 0 && len(f.records(t)) == 5 }, 10*time.Second, 10*time.Millisecond)
+	require.NoError(t, rec.Close())
+}
