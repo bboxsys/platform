@@ -193,10 +193,11 @@ func (o JoinOptions) signIn(ctx context.Context) (*client.ServiceConfiguration, 
 // failure of a call (an address that is none) ends the join: no later try
 // changes it.
 func whyOf(err error) error {
+	var unanswered *UnansweredError
 	switch {
 	case errors.Is(err, ErrRefused):
 		return &waiting{waitRefused, err}
-	case strings.HasSuffix(err.Error(), fmt.Sprintf("status %d", http.StatusServiceUnavailable)):
+	case errors.As(err, &unanswered) && unanswered.Status == http.StatusServiceUnavailable:
 		return &waiting{waitNotNow, err}
 	case errors.Is(err, ErrUnavailable):
 		return &waiting{waitNoAnswer, err}

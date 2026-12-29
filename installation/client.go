@@ -30,9 +30,6 @@ const (
 // with Retry-After.
 var ErrUnavailable = errors.New("the service does not answer now")
 
-// errNotBuilt is what a function of this step answers until it is there.
-var errNotBuilt = errors.New("installation: not built yet")
-
 // ClientOptions are where another service is and who asks it.
 type ClientOptions struct {
 	// BaseURL is https://host[:port] of the service.
@@ -78,6 +75,21 @@ type Answer struct {
 	Header http.Header
 	Body   []byte
 }
+
+// UnansweredError is a 5xx of the other service. It wraps ErrUnavailable:
+// whatever the status, nothing was said. The status is for who waits, and for
+// a log line: a 503 is a service that is there and asks to be asked again.
+type UnansweredError struct {
+	// Route is the method and the path as Call wrote it.
+	Route  string
+	Status int
+}
+
+func (e *UnansweredError) Error() string {
+	return fmt.Sprintf("%s: %s: status %d", e.Route, ErrUnavailable, e.Status)
+}
+
+func (e *UnansweredError) Unwrap() error { return ErrUnavailable }
 
 // Decode reads the answer's JSON into v. One that does not decode is no
 // answer: the error wraps ErrUnavailable and quotes nothing of it.
@@ -136,9 +148,9 @@ func (c Call) target(baseURL string) (string, error) {
 
 // Send makes one call. It answers an Answer for every status below 500, a
 // 404 and a 409 as much as a 200, but for a 401 or a 403 to the process's
-// own token, which is a *RefusedError. Every other failure wraps
-// ErrUnavailable, and the end of ctx besides. No error quotes a URL, a
-// query, a body or a token.
+// own token, which is a *RefusedError. A 5xx is an *UnansweredError. Every
+// other failure wraps ErrUnavailable, and the end of ctx besides. No error
+// quotes a URL, a query, a body or a token.
 func Send(ctx context.Context, o ClientOptions, c Call) (Answer, error) {
 	route := c.Method + " " + c.Path
 	target, err := c.target(o.BaseURL)
@@ -208,7 +220,10 @@ func Send(ctx context.Context, o ClientOptions, c Call) (Answer, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= http.StatusInternalServerError {
-		return silent(fmt.Sprintf("status %d", resp.StatusCode))
+		if parent.Err() != nil {
+			return silent("")
+		}
+		return Answer{}, &UnansweredError{Route: route, Status: resp.StatusCode}
 	}
 	if own && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
 		return Answer{}, &RefusedError{Route: route, Status: resp.StatusCode}
