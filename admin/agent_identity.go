@@ -32,20 +32,9 @@ const (
 )
 
 var (
-	// ErrAgentNameTaken is returned when another agent of the account has
-	// the name.
-	ErrAgentNameTaken = errors.New("admin: the agent name is taken in the account")
 	// ErrAgentNameInvalid is returned for a name that is not a DNS label.
 	ErrAgentNameInvalid = errors.New("admin: an agent name is a DNS label")
-	// ErrAgentNotManaged is returned by DeleteManagedAgent for an agent the
-	// console or a pairing created.
-	ErrAgentNotManaged = errors.New("admin: the agent is not managed")
-	// ErrSignInUnavailable is what a SignInVerifier returns, wrapped or not,
-	// when it cannot tell yet whose the credential is: it is not ready, or
-	// what it asks does not answer. The sign-in is a 503 then and not a
-	// refusal, which an agent takes for the loss of its identity.
-	ErrSignInUnavailable = errors.New("admin: the sign-in cannot be judged now")
-	errAgentNotFound     = errors.New("admin: no such agent")
+	errAgentNotFound    = errors.New("admin: no such agent")
 )
 
 var dnsLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)

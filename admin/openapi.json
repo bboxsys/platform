@@ -444,6 +444,17 @@
           },
           "name": {
             "type": "string"
+          },
+          "process": {
+            "type": "string",
+            "description": "The service process it belongs to; absent for one in none."
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What the host gave the identity, such as gateway.read. Kept in memory from the host's configuration; no route sets it. Absent when it holds none."
           }
         },
         "description": "As the routes answer it: no seed and no stored token. Only the credentials routes, agent pairing, sign-in and renewal, node pairing and the service credentials answer those."
@@ -2249,6 +2260,10 @@
           "last_seen": {
             "type": "string",
             "format": "date-time"
+          },
+          "sign_in": {
+            "type": "string",
+            "description": "The subject a kubernetes agent signs in as, as the host's verifier names it."
           }
         }
       },
@@ -3634,6 +3649,613 @@
             "type": "string",
             "format": "date-time",
             "description": "When the current UTC month ends."
+          }
+        }
+      },
+      "ServiceProcess": {
+        "type": "object",
+        "required": [
+          "process",
+          "kind",
+          "services"
+        ],
+        "properties": {
+          "process": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "host pairs, kubernetes signs in; empty for the identities of the hosting process itself.",
+            "enum": [
+              "host",
+              "kubernetes",
+              ""
+            ]
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "service",
+                "account_id",
+                "public_key"
+              ],
+              "properties": {
+                "service": {
+                  "type": "string"
+                },
+                "account_id": {
+                  "type": "string"
+                },
+                "public_key": {
+                  "type": "string"
+                },
+                "capabilities": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "What the host gave the identity, such as gateway.read. Kept in memory from the host's configuration; no route sets it."
+                }
+              }
+            }
+          },
+          "joined_at": {
+            "type": "string",
+            "description": "The last pairing or sign-in.",
+            "format": "date-time"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string",
+            "description": "The version of its last report."
+          },
+          "reported_at": {
+            "type": "string",
+            "description": "Its last report since the admin server started.",
+            "format": "date-time"
+          }
+        }
+      },
+      "ServicePairingTokenInput": {
+        "type": "object",
+        "required": [
+          "process"
+        ],
+        "properties": {
+          "process": {
+            "type": "string",
+            "description": "A process of kind host."
+          },
+          "ttl_minutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1440,
+            "default": 60
+          }
+        }
+      },
+      "ServicePairingToken": {
+        "type": "object",
+        "required": [
+          "id",
+          "process",
+          "expires_at",
+          "created_by",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "process": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string",
+            "description": "In the answer that creates it alone."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ServicePairRequest": {
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string"
+          },
+          "hostname": {
+            "type": "string"
+          }
+        }
+      },
+      "ServiceSignInRequest": {
+        "type": "object",
+        "required": [
+          "kind",
+          "credential"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "kubernetes"
+            ]
+          },
+          "credential": {
+            "type": "string",
+            "description": "A ServiceAccount token."
+          }
+        }
+      },
+      "ServiceCredentials": {
+        "type": "object",
+        "required": [
+          "service",
+          "account_id",
+          "public_key",
+          "seed",
+          "jwt",
+          "jwt_expires_at"
+        ],
+        "properties": {
+          "service": {
+            "type": "string"
+          },
+          "account_id": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          },
+          "seed": {
+            "type": "string"
+          },
+          "jwt": {
+            "type": "string"
+          },
+          "jwt_expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What the host gave the identity, such as gateway.read. Kept in memory from the host's configuration; no route sets it."
+          }
+        }
+      },
+      "ServiceConfiguration": {
+        "type": "object",
+        "required": [
+          "process",
+          "admin_url",
+          "admin_account",
+          "services"
+        ],
+        "properties": {
+          "process": {
+            "type": "string"
+          },
+          "admin_url": {
+            "type": "string"
+          },
+          "controller_url": {
+            "type": "string"
+          },
+          "admin_account": {
+            "type": "string"
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ServiceCredentials"
+            }
+          },
+          "certificate": {
+            "type": "string",
+            "description": "PEM. Absent when the admin server has no intermediate authority."
+          },
+          "private_key": {
+            "type": "string",
+            "description": "PEM."
+          },
+          "ca": {
+            "type": "string",
+            "description": "PEM: the chain that signs the certificate."
+          },
+          "certificate_expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ServiceRenewRequest": {
+        "type": "object",
+        "required": [
+          "public_key",
+          "at",
+          "signature"
+        ],
+        "properties": {
+          "public_key": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "description": "RFC 3339, within five minutes; each proof is used once."
+          },
+          "signature": {
+            "type": "string",
+            "description": "The nkey signature of renew:{public_key}:{at}, base64url."
+          },
+          "certificate": {
+            "type": "boolean",
+            "description": "Ask for a new client certificate too."
+          }
+        }
+      },
+      "ServiceRenewResponse": {
+        "type": "object",
+        "required": [
+          "jwt",
+          "jwt_expires_at"
+        ],
+        "properties": {
+          "jwt": {
+            "type": "string"
+          },
+          "jwt_expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What the host gave the identity, such as gateway.read. Kept in memory from the host's configuration; no route sets it."
+          },
+          "certificate": {
+            "type": "string",
+            "description": "PEM. There when one was asked for and the admin server has the authority."
+          },
+          "private_key": {
+            "type": "string",
+            "description": "PEM."
+          },
+          "certificate_expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ServiceReport": {
+        "type": "object",
+        "required": [
+          "version"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "description": "The version of the process."
+          },
+          "product": {
+            "type": "object",
+            "description": "The product's own report, handed to the host.",
+            "additionalProperties": true
+          }
+        }
+      },
+      "ServiceReportAnswer": {
+        "type": "object",
+        "required": [
+          "product"
+        ],
+        "properties": {
+          "product": {
+            "description": "What the host answers: an object, or null."
+          }
+        }
+      },
+      "ResolveRequest": {
+        "type": "object",
+        "description": "One question: account_id with public_keys, api_key alone, or account_id with services. At most 100 keys or names.",
+        "properties": {
+          "account_id": {
+            "type": "string"
+          },
+          "public_keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "api_key": {
+            "type": "string",
+            "description": "An API key, alone: never in a path, a query or a log line."
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of service identities of the account."
+          }
+        }
+      },
+      "ResolvedIdentity": {
+        "type": "object",
+        "required": [
+          "account_id",
+          "public_key",
+          "kind",
+          "id",
+          "roles",
+          "tokens_valid_after",
+          "capabilities"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "user",
+              "agent",
+              "service"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "first_name": {
+            "type": "string"
+          },
+          "last_name": {
+            "type": "string"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tokens_valid_after": {
+            "type": "integer",
+            "description": "Unix seconds: a token issued before is refused."
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "key_id": {
+            "type": "string",
+            "description": "The API key's id, for that question alone."
+          },
+          "read_only": {
+            "type": "boolean",
+            "description": "The API key's, for that question alone."
+          }
+        }
+      },
+      "ResolveAnswer": {
+        "type": "object",
+        "required": [
+          "account",
+          "identities"
+        ],
+        "properties": {
+          "account": {
+            "description": "{id, name}, or null for an account that does not exist."
+          },
+          "identities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResolvedIdentity"
+            },
+            "description": "What is on record. What is left out is nobody."
+          }
+        }
+      },
+      "ManagedAgentInput": {
+        "type": "object",
+        "required": [
+          "managed_by",
+          "kind"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "description": "When sent, the path's."
+          },
+          "name": {
+            "type": "string",
+            "description": "When sent, the path's."
+          },
+          "managed_by": {
+            "type": "string",
+            "description": "What defines the agent."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "kubernetes",
+              "host"
+            ]
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "secrets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of the secrets of its account it may read."
+          },
+          "config": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "The product section, at most 64 KiB."
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/NATSPermissions"
+          },
+          "sign_in": {
+            "type": "string",
+            "description": "The subject a kubernetes agent signs in as. Two managed agents never have the same."
+          }
+        }
+      },
+      "NameDeleted": {
+        "type": "object",
+        "required": [
+          "name",
+          "deleted"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "deleted": {
+            "type": "boolean",
+            "description": "False when there was none."
+          }
+        }
+      },
+      "UpstreamKey": {
+        "type": "object",
+        "required": [
+          "name",
+          "key"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string",
+            "description": "For a key that was minted.",
+            "format": "date-time"
+          }
+        }
+      },
+      "UpstreamKeyInput": {
+        "type": "object",
+        "required": [
+          "key"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          }
+        }
+      },
+      "UsageRecordInput": {
+        "type": "object",
+        "required": [
+          "subject",
+          "data"
+        ],
+        "properties": {
+          "subject": {
+            "type": "string",
+            "description": "sys.ai.usage.{instance}.{public key}, the last token the caller's own key."
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "The usage record."
+          }
+        }
+      },
+      "StepUpState": {
+        "type": "object",
+        "required": [
+          "required",
+          "enrolled"
+        ],
+        "properties": {
+          "required": {
+            "type": "boolean",
+            "description": "False: nothing asks for a code."
+          },
+          "enrolled": {
+            "type": "boolean"
+          },
+          "until": {
+            "type": "string",
+            "description": "Absent while it is shut.",
+            "format": "date-time"
+          }
+        }
+      },
+      "StepUpInput": {
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The code of the authenticator."
+          }
+        }
+      },
+      "StepUpRefusal": {
+        "type": "object",
+        "required": [
+          "error",
+          "reason"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "not_enrolled",
+              "invalid",
+              "rate_limited"
+            ]
           }
         }
       }
@@ -15631,6 +16253,1241 @@
           },
           "404": {
             "description": "The host gave no version."
+          }
+        }
+      }
+    },
+    "/api/v1/services/processes": {
+      "get": {
+        "operationId": "listServiceProcesses",
+        "tags": [
+          "Services"
+        ],
+        "summary": "List the service processes",
+        "description": "Super administrators. The processes the host named, each with its service identities, what they may do, when it joined and when it last reported.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ServiceProcess"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: a super administrator (a user of the admin account) is required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/pairing-tokens": {
+      "get": {
+        "operationId": "listServicePairingTokens",
+        "tags": [
+          "Services"
+        ],
+        "summary": "List the service pairing tokens",
+        "description": "Super administrators. The tokens neither used nor expired, without token.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ServicePairingToken"
+                      }
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Page"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "items": {
+                              "type": "array",
+                              "items": {
+                                "$ref": "#/components/schemas/ServicePairingToken"
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: a super administrator (a user of the admin account) is required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createServicePairingToken",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Create a service pairing token",
+        "description": "Super administrators. token is shown in this answer only.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServicePairingTokenInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServicePairingToken"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: a super administrator (a user of the admin account) is required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such process",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A process of kind kubernetes signs in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/pairing-tokens/{id}": {
+      "delete": {
+        "operationId": "deleteServicePairingToken",
+        "tags": [
+          "Services"
+        ],
+        "summary": "Delete a service pairing token",
+        "description": "Super administrators.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Deleted"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: a super administrator (a user of the admin account) is required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/pair": {
+      "post": {
+        "operationId": "pairService",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Pair a service process with its pairing token",
+        "description": "No bearer. The token is spent by the first answer; a wrong, spent or expired one is 401 {\"error\": \"pairing token not valid\"}, the same for all.",
+        "security": [],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServicePairRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceConfiguration"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/signin": {
+      "post": {
+        "operationId": "signInService",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Sign a service process in",
+        "description": "No bearer. The host's verifier names the process the credential belongs to; 401 {\"error\": \"sign-in refused\"} for every refusal.",
+        "security": [],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceSignInRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceConfiguration"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in cannot be judged now. Ask again after Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/renew": {
+      "post": {
+        "operationId": "renewService",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Renew a service's JWT",
+        "description": "No bearer: the body is the proof. It renews the identity whose key signed and no other. X-Blackbox-AccountID is required. Every refusal is 401 {\"error\": \"renewal refused\"}.",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceRenewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceRenewResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/me/status": {
+      "post": {
+        "operationId": "reportMyServiceProcess",
+        "tags": [
+          "Services"
+        ],
+        "summary": "The calling process's report",
+        "description": "The identities of a service process alone. The process is the one the caller belongs to; the body cannot name another. A body is at most 64 KiB.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceReport"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceReportAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an identity of a service process",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Larger than 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/identities/resolve": {
+      "post": {
+        "operationId": "resolveIdentities",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Whose a public key, an API key or a service name is",
+        "description": "Capability identities.resolve: a service identity the host gave it to. Everybody else is refused, a super administrator, an agent and an API key included. For a service that checks bearers without the admin server's store: it checks a token's signature itself and asks by the public key. No answer holds a seed, a token or claims. A body is at most 32 KiB.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK, whatever was found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolveAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: the capability identities.resolve is required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "It cannot be told now who calls. Ask again after Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/managed-agents/{account}/{name}": {
+      "put": {
+        "operationId": "putManagedAgent",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Create or change a managed agent",
+        "description": "Capability agents.manage: a service identity the host gave it to. Everybody else is refused, a super administrator, an agent and an API key included. A body is at most 128 KiB. No answer holds the agent's seed or JWT.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "account",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The account's id."
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedAgentInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedAgentState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: the capability agents.manage is required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "An agent that is not managed has the name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "It cannot be told now who calls. Ask again after Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteManagedAgent",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Delete a managed agent",
+        "description": "Capability agents.manage: a service identity the host gave it to. Everybody else is refused, a super administrator, an agent and an API key included.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "account",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The account's id."
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameDeleted"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: the capability agents.manage is required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The agent is not managed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "It cannot be told now who calls. Ask again after Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ai/upstream-keys/{name}": {
+      "get": {
+        "operationId": "getUpstreamKey",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "The key of a model gateway's upstream",
+        "description": "Capability gateway.keys: a service identity the host gave it to. Everybody else is refused, a super administrator, an agent and an API key included. It reads the credentials of resource type ai_upstream of the admin account and nothing else of the vault. Each read is in the vault's audit.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-ai-read-only": false,
+        "responses": {
+          "200": {
+            "description": "OK, with Cache-Control: no-store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamKey"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: the capability gateway.keys is required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not an upstream key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "It cannot be told now who calls. Ask again after Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "putUpstreamKey",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Import the key of a model gateway's upstream",
+        "description": "Capability gateway.keys: a service identity the host gave it to. Everybody else is refused, a super administrator, an agent and an API key included. It creates the credential, or replaces its value when it differs. Each import is in the vault's audit.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-ai-read-only": false,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpstreamKeyInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Stored"
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: the capability gateway.keys is required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not an upstream key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "It cannot be told now who calls. Ask again after Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ai/usage/records": {
+      "post": {
+        "operationId": "postAIUsageRecord",
+        "tags": [
+          "AI"
+        ],
+        "summary": "Store a usage record of the caller",
+        "description": "Agents and services: what a recorder publishes on NATS, answered once it is stored. A record's id is stored once. The last token of the subject must be the caller's own key.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UsageRecordInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Stored, now or before"
+          },
+          "400": {
+            "description": "A record refused for what it is: not worth a second try",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an agent or a service, or another's subject",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Over the rate. Ask again after Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/users/me/step-up": {
+      "get": {
+        "operationId": "getMyStepUp",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Whether the caller's second factor is open",
+        "description": "The user's own sign-in alone: no API key, no agent and no service. 404 until the host turns it on.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "x-ai-read-only": false,
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpState"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A sign-in is required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not turned on",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "openMyStepUp",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Open the caller's second factor with a code",
+        "description": "The user's own sign-in alone: no API key, no agent and no service. 404 until the host turns it on. The code is neither logged nor kept, and a wrong one counts towards the lockout.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StepUpInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: not_enrolled or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not turned on",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Refused: rate_limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
           }
         }
       }

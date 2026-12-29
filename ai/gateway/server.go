@@ -71,6 +71,9 @@ var (
 	// ErrKeyType is wrapped by KeyVault errors for a credential of another
 	// resource type.
 	ErrKeyType = errors.New("gateway: the credential is not an ai_upstream credential")
+	// ErrKeysUnavailable is wrapped by KeyVault errors when the vault does
+	// not answer now: nothing is known of the key, and the call is a 503.
+	ErrKeysUnavailable = errors.New("gateway: the upstreams' keys cannot be read now")
 )
 
 // IdentityStore tells users from agents and services and knows the
@@ -407,11 +410,12 @@ func (s *Server) addRoutes() {
 		handle(http.MethodPost, prefix+"/messages", s.handleMessages)
 		handle(http.MethodPost, prefix+"/messages/count_tokens", s.handleCountTokens)
 	}
-	handle(http.MethodGet, adminBase+"/upstreams", s.requireAdmin(s.handleUpstreams))
-	handle(http.MethodGet, adminBase+"/aliases", s.requireAdmin(s.handleAliases))
+	handle(http.MethodGet, adminBase+"/upstreams", s.requireAdminOr(admin.CapabilityGatewayRead, s.handleUpstreams))
+	handle(http.MethodGet, adminBase+"/aliases", s.requireAdminOr(admin.CapabilityGatewayRead, s.handleAliases))
 	handle(http.MethodGet, adminBase+"/grants", s.requireAdmin(s.handleGrants))
 	handle(http.MethodPut, adminBase+"/grants/{identity}", s.requireAdmin(s.handlePutGrant))
 	handle(http.MethodDelete, adminBase+"/grants/{identity}", s.requireAdmin(s.handleDeleteGrant))
+	s.addManagedRoutes(handle)
 	s.addKeyRoutes(handle)
 	s.addBudgetRoutes(handle)
 	s.addOverrideRoutes(handle)

@@ -29,7 +29,12 @@ type AuthConfig struct {
 	// Keys, when set, lets a bearer be an API key (KeyLookup). A Store or
 	// Identities that is also a KeyLookup serves as Keys when this is nil.
 	// Keys are taken only together with Identities.
-	Keys            KeyLookup
+	Keys KeyLookup
+	// Capabilities says which service identities hold a capability
+	// (CapabilityLookup), for RequireCapability and HasCapability. A Store or
+	// Identities that is also one serves when this is nil. Without any,
+	// nobody holds a capability.
+	Capabilities    CapabilityLookup
 	Logger          *logger.Logger
 	TrustedAccounts []string
 }
@@ -52,6 +57,7 @@ type Auth struct {
 	st              IdentityStore
 	identities      IdentityLookup
 	keys            KeyLookup
+	capabilities    CapabilityLookup
 	l               *logger.Logger
 	trustedAccounts []string
 	mu              sync.RWMutex
@@ -98,6 +104,14 @@ func NewAuth(authConfig AuthConfig) *Auth {
 			auth.keys = keys
 		}
 	}
+	auth.capabilities = authConfig.Capabilities
+	if auth.capabilities == nil {
+		if held, ok := authConfig.Store.(CapabilityLookup); ok {
+			auth.capabilities = held
+		} else if held, ok := authConfig.Identities.(CapabilityLookup); ok {
+			auth.capabilities = held
+		}
+	}
 	auth.trustedAccounts = authConfig.TrustedAccounts
 	auth.l = authConfig.Logger
 	return auth
@@ -137,6 +151,9 @@ func (auth *Auth) SetStore(st IdentityStore) {
 		auth.identities = st
 		if keys, ok := st.(KeyLookup); ok {
 			auth.keys = keys
+		}
+		if held, ok := st.(CapabilityLookup); ok {
+			auth.capabilities = held
 		}
 	}
 }

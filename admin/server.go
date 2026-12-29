@@ -115,6 +115,13 @@ type AdminServer struct {
 	// telegram is nil until EnableTelegram.
 	telegram atomic.Pointer[telegramState]
 	totp     totpState
+	// The processes beside this one (docs/INSTALLATION.md): what each part
+	// keeps in memory. The set itself is the store's (capabilities.go).
+	resolves  identityResolves
+	stepUp    stepUpBook
+	processes serviceProcesses
+	upstreams upstreamKeys
+	usageHTTP usageIntake
 }
 
 func (adminServer *AdminServer) Ready() bool {
@@ -148,6 +155,8 @@ func (adminServer *AdminServer) Close() {
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("error closing admin server")
 	}
+	adminServer.resolves.close()
+	adminServer.processes.close()
 	err = adminServer.st.Close()
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("error closing admin store")
@@ -853,6 +862,31 @@ func (adminServer *AdminServer) AddHandlers() {
 	adminServer.Router.HandleFunc("/api/v1/pairing-tokens", adminServer.auth.Bearer(adminServer.CreatePairingToken)).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/pairing-tokens/{id}", adminServer.auth.Bearer(adminServer.DeletePairingToken)).Methods("DELETE")
 	adminServer.Router.HandleFunc("/api/v1/managed-agents", adminServer.auth.Bearer(adminServer.GetManagedAgents)).Methods("GET")
+
+	/////////////////////////////////////////////////////////////////////////////////////////
+	// The processes beside this one (docs/INSTALLATION.md). A capability is
+	// what the host gave a service identity (SetServiceProcesses), and
+	// RequireCapability lets nobody else through, a super administrator
+	// included. Pair, sign-in and renew carry no bearer.
+	/////////////////////////////////////////////////////////////////////////////////////////
+	adminServer.Router.HandleFunc("/api/v1/services/processes", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetServiceProcesses)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/services/pairing-tokens", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.GetServicePairingTokens)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/services/pairing-tokens", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.CreateServicePairingToken)).Methods("POST")
+	adminServer.Router.HandleFunc("/api/v1/services/pairing-tokens/{id}", adminServer.auth.RequireSuperAdmin(adminAccountID, adminServer.DeleteServicePairingToken)).Methods("DELETE")
+	adminServer.Router.HandleFunc("/api/v1/services/pair", adminServer.PairService).Methods("POST")
+	adminServer.Router.HandleFunc("/api/v1/services/signin", adminServer.SignInService).Methods("POST")
+	adminServer.Router.HandleFunc("/api/v1/services/renew", adminServer.RenewService).Methods("POST")
+	adminServer.Router.HandleFunc("/api/v1/services/me/status", adminServer.auth.Bearer(adminServer.PostMyServiceStatus)).Methods("POST")
+	adminServer.Router.HandleFunc("/api/v1/identities/resolve", adminServer.auth.RequireCapability(CapabilityIdentitiesResolve, adminServer.ResolveIdentities)).Methods("POST")
+	adminServer.Router.HandleFunc("/api/v1/managed-agents/{account}/{name}", adminServer.auth.RequireCapability(CapabilityAgentsManage, adminServer.PutManagedAgent)).Methods("PUT")
+	adminServer.Router.HandleFunc("/api/v1/managed-agents/{account}/{name}", adminServer.auth.RequireCapability(CapabilityAgentsManage, adminServer.RemoveManagedAgent)).Methods("DELETE")
+	adminServer.Router.HandleFunc("/api/v1/ai/upstream-keys/{name}", adminServer.auth.RequireCapability(CapabilityGatewayKeys, adminServer.GetUpstreamKey)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/ai/upstream-keys/{name}", adminServer.auth.RequireCapability(CapabilityGatewayKeys, adminServer.PutUpstreamKey)).Methods("PUT")
+	// Any agent's or service's own record; the handler refuses a user.
+	adminServer.Router.HandleFunc("/api/v1/ai/usage/records", adminServer.auth.Bearer(adminServer.PostAIUsageRecord)).Methods("POST")
+	// The caller's own second factor, a sign-in's token alone.
+	adminServer.Router.HandleFunc("/api/v1/users/me/step-up", adminServer.auth.BearerSession(adminServer.GetMyStepUp)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/users/me/step-up", adminServer.auth.BearerSession(adminServer.OpenMyStepUp)).Methods("POST")
 
 	/////////////////////////////////////////////////////////////////////////////////////////
 	// Nodes (nodes.go, docs/NODES.md): super administrators; pair carries

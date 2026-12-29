@@ -401,6 +401,7 @@ func (adminServer *AdminServer) revokeUserSessions(accountID string, u *user.Use
 		return 0, err
 	}
 	u.TokensValidAfter = max(u.TokensValidAfter, now)
+	adminServer.stepUp.shut(accountID, u.ID)
 	if err := adminServer.revokeIdentity(accountID, u.PublicKey, time.Unix(now-1, 0)); err != nil {
 		adminServer.Logger.ErrorE().Err(err).Str("accountID", accountID).Str("userID", u.ID).Msg("revoke sessions: writing the revocation into the account failed")
 	}
