@@ -1114,7 +1114,11 @@ Every instance reports what it spends; nothing has to be turned on.
   the row's is dropped, so a row's account and sender change together.
   The identity summary counts a record that arrived over NATS under
   `{source_account}/{sender}/{user_id}`: the identity it names is its
-  publisher's word. The admin's own instance writes in process through `Local`.
+  publisher's word. A record that came over `POST ai/usage/records` from the
+  holder of `gateway.keys`, the gateway of the installation, has a `sender`
+  and no `source_account`: that gateway found the caller by the admin server,
+  so the record counts under the account and the identity it names, as one of
+  a gateway in the admin's process does. The admin's own instance writes in process through `Local`.
   A Local that implements `usage.QueuedLocal` (`QueueRecord`), as
   `AIUsageStore` does, is handed each record without RecordRun waiting
   for its write. The store keeps the queue in order, writes each batch in

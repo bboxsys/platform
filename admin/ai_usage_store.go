@@ -1457,8 +1457,9 @@ func ParseAIUsageGroups(group string) ([]string, error) {
 var aiUsageGroupValue = map[string]func(usage.Record) string{
 	AIUsageGroupInstance: func(r usage.Record) string { return aiInstanceID(r.Instance, r.Host) },
 	AIUsageGroupModel:    func(r usage.Record) string { return r.Model },
-	// A record that arrived over NATS counts under the account it came
-	// from, whatever account it names.
+	// A record that arrived from another process counts under the account it
+	// came from, whatever account it names, but for one of the
+	// installation's gateway, which has no source account (collectFrom).
 	AIUsageGroupAccount: func(r usage.Record) string {
 		if r.SourceAccount != "" {
 			return r.SourceAccount
@@ -1466,11 +1467,11 @@ var aiUsageGroupValue = map[string]func(usage.Record) string{
 		return r.AccountID
 	},
 	AIUsageGroupDay: func(r usage.Record) string { return r.At.UTC().Format("2006-01-02") },
-	// The identity a record that arrived over NATS names is its
-	// publisher's word: it is counted apart, under the account and the
-	// key it came from ({source_account}/{sender}/{user_id}).
+	// The identity such a record names is its publisher's word: it is
+	// counted apart, under the account and the key it came from
+	// ({source_account}/{sender}/{user_id}).
 	AIUsageGroupIdentity: func(r usage.Record) string {
-		if r.Sender != "" {
+		if r.Sender != "" && r.SourceAccount != "" {
 			return r.SourceAccount + "/" + r.Sender + "/" + r.UserID
 		}
 		return r.UserID
@@ -1553,7 +1554,7 @@ const maxCollectedUsageBytes = 8192
 //
 // What it drops it counts for the drop report and answers as an error.
 func (s *AIUsageStore) handleAIUsageMessage(accountID, subject string, data []byte) error {
-	kind, sender, reason, err := s.collect(accountID, subject, data)
+	kind, sender, reason, err := s.collect(accountID, subject, data, false)
 	if reason != "" {
 		return s.gate.drop(accountID, sender, kind, reason)
 	}
@@ -1561,18 +1562,22 @@ func (s *AIUsageStore) handleAIUsageMessage(accountID, subject string, data []by
 }
 
 // collectFrom is collect for a message whose sender is known, which came
-// with its own bearer: the subject must name its key.
-func (s *AIUsageStore) collectFrom(accountID, publicKey, subject string, data []byte) (kind, sender, reason string, err error) {
+// with its own bearer: the subject must name its key. vouched is a sender
+// that knows its callers: the model gateway of the installation, which found
+// each of them by the admin server (CapabilityGatewayKeys). Its records count
+// under the account and the identity they name, as those of a gateway in the
+// admin server's process do; the sender is kept.
+func (s *AIUsageStore) collectFrom(accountID, publicKey, subject string, data []byte, vouched bool) (kind, sender, reason string, err error) {
 	if publicKey == "" || !strings.HasSuffix(subject, "."+publicKey) {
 		return collectKindUsage, publicKey, dropSubject, nil
 	}
-	return s.collect(accountID, subject, data)
+	return s.collect(accountID, subject, data, vouched)
 }
 
 // collect stores one message as handleAIUsageMessage describes. reason is
 // why it was not taken, "" when it was, or was before; err is a store that
 // failed. It counts nothing.
-func (s *AIUsageStore) collect(accountID, subject string, data []byte) (kind, sender, reason string, err error) {
+func (s *AIUsageStore) collect(accountID, subject string, data []byte, vouched bool) (kind, sender, reason string, err error) {
 	kind = collectKindUsage
 	instance, sender, ok := parseCollectSubject(subject, usage.SubjectPrefix+".usage")
 	if !ok {
@@ -1640,6 +1645,9 @@ func (s *AIUsageStore) collect(accountID, subject string, data []byte) (kind, se
 		return kind, sender, dropDecode, nil
 	}
 	r.SourceAccount = accountID
+	if vouched && r.AccountID != "" {
+		r.SourceAccount = ""
+	}
 	r.Sender = sender
 	if err := s.PutRecord(r); err != nil {
 		if errors.Is(err, errAIRecordSender) {

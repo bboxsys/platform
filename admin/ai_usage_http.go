@@ -20,7 +20,9 @@ const usageRetryAfter = "1"
 // sender gives either way (AIUsageStore.gate). 204 says that the record is
 // stored, now or before. 400 is for a record refused for what it is, 429
 // for one over the rate, and 409 for one that may be taken later: it is
-// dated ahead, or another sender reports as its instance.
+// dated ahead, or another sender reports as its instance. The records of the
+// one holder of gateway.keys, the installation's gateway, count under the
+// account and the identity they name; anyone else's under the sender's own.
 func (adminServer *AdminServer) PostAIUsageRecord(w http.ResponseWriter, r *http.Request) {
 	c := adminServer.callerOf(r)
 	if (c.Kind != IdentityKindAgent && c.Kind != IdentityKindService) || c.KeyID != "" {
@@ -37,7 +39,13 @@ func (adminServer *AdminServer) PostAIUsageRecord(w http.ResponseWriter, r *http
 	if !decodeJSONBody(w, r, maxUsageRecordBody, &in) {
 		return
 	}
-	kind, sender, reason, err := us.collectFrom(c.Account, c.PublicKey, in.Subject, in.Data)
+	vouched, err := adminServer.st.HasCapability(c.Account, c.PublicKey, CapabilityGatewayKeys)
+	if err != nil {
+		w.Header().Set("Retry-After", client.UnavailableRetryAfter)
+		writeErrorJSON(w, http.StatusServiceUnavailable, "whose the record is cannot be told now")
+		return
+	}
+	kind, sender, reason, err := us.collectFrom(c.Account, c.PublicKey, in.Subject, in.Data, vouched)
 	refuse := func(status int, msg string) {
 		writeJSONBody(w, status, map[string]string{"error": msg, "reason": reason})
 	}

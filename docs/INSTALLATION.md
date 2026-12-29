@@ -757,7 +757,10 @@ second try, another's subject included; over the rate is 429 with
 `Retry-After`; one that cannot be taken now is 409 (dated ahead of the admin
 server's clock, another sender still online as the instance, or an instance
 name the host's process has), or 503 without a usage store, and is sent
-again.
+again. A record counts under the sender's own account, whatever account it
+names. Those of the holder of `gateway.keys` count under the account and the
+identity they name, as in one process: the gateway found each caller by the
+admin server.
 
 ```go
 // package installation
@@ -969,4 +972,6 @@ own, such as an agent built on an earlier release.
 | A service takes those made for it alone, whatever wrapper a route has | `TestATokenIsTakenAtItsOwnServiceAlone`, `TestTheGatewayTakesTheTokensMadeForItAlone` |
 | A person's whole token is refused only where the host says so, and with no 401 | `TestAUsersWholeTokenIsRefusedOnlyWhereBoundOnesAreRequired` |
 | A process sends on nothing but what it asked for | `TestAnAnswerThatIsNoTokenForTheServiceIsNone`, `TestTheProxySendsAServiceApartATokenForIt` |
+| The gateway's usage records count under their callers, everyone else's under the sender | `TestTheGatewaysRecordsCountUnderTheirCallers` |
+| No user and no agent is made in an account the host keeps for its services, and it is not deleted | `TestAHostAccountIsTheHostsServicesAlone` |
 | A process beside the admin server does not link it | `TestTheClientLinksNoAdminServer` |

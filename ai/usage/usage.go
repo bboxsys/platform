@@ -80,7 +80,8 @@ type Record struct {
 	ai.RunRecord
 	At time.Time `json:"at"`
 	// SourceAccount is the NATS account the record arrived from, set by the
-	// collector, not by the instance.
+	// collector, not by the instance; "" for a record of the installation's
+	// gateway, which counts under the account it names.
 	SourceAccount string `json:"source_account,omitempty"`
 	// Sender is the public key the record's subject names, set by the
 	// collector; "" for a record that came in process (or, before v0.40.0,

@@ -69,7 +69,7 @@ func TestAUsageRecordIsTakenFromItsOwnSenderAlone(t *testing.T) {
 	recs := f.records(t)
 	require.Len(t, recs, 2)
 	for _, r := range recs {
-		want := []string{f.keys.key, f.adminAccount}
+		want := []string{f.keys.key, ""} // the gateway: its caller's account counts
 		if r.Instance == "worker" {
 			want = []string{agent.PublicKey, f.tenant}
 		}
@@ -164,7 +164,7 @@ func TestARecordThatIsNotTakenSaysWhetherToSendItAgain(t *testing.T) {
 	// Over the rate.
 	limited := 0
 	for range 1200 {
-		_, _, why, err := us.collectFrom(f.keys.account, f.keys.key, subject, usageJSON(t, record(clock.now())))
+		_, _, why, err := us.collectFrom(f.keys.account, f.keys.key, subject, usageJSON(t, record(clock.now())), false)
 		require.NoError(t, err)
 		if why == dropRate {
 			limited++
@@ -288,4 +288,58 @@ func TestARecordWithoutAnAnswerIsInTheOutboxFromItsCommit(t *testing.T) {
 	close(hold)
 	require.Eventually(t, func() bool { return waiting() == 0 && len(f.records(t)) == 5 }, 10*time.Second, 10*time.Millisecond)
 	require.NoError(t, rec.Close())
+}
+
+// The gateway of the installation, which holds gateway.keys, sends the
+// records of callers of any account: each counts under its caller's account
+// and identity, as those of a gateway in the admin server's process do. What
+// any other sender says of an account counts for nothing: a service that holds
+// another capability or none, and an agent.
+func TestTheGatewaysRecordsCountUnderTheirCallers(t *testing.T) {
+	f := newUsageFixture(t)
+	now := time.Now().UTC()
+	beside, err := NewAIUsageStore(t.TempDir(), 0, nil)
+	require.NoError(t, err)
+	defer beside.Close()
+	fields := strings.Join([]string{AIUsageGroupInstance, AIUsageGroupAccount, AIUsageGroupIdentity}, ",")
+	for _, account := range []string{f.adminAccount, f.tenant} {
+		rec := aiTestRecord(now, "gateway", "h1", account, "m", 5, "")
+		rec.UserID = account + ":caller@example.com"
+		require.NoError(t, beside.PutRecord(rec))
+		r := f.postRecord(t, f.keys.bearer, f.keys.account, usage.UsageSubjectFor("gateway", f.keys.key), rec)
+		require.Equal(t, http.StatusNoContent, r.status, string(r.body))
+	}
+	want, err := beside.Summary(now.Add(-time.Hour), fields)
+	require.NoError(t, err)
+	got, err := f.as.aiUsageStore.Summary(now.Add(-time.Hour), fields)
+	require.NoError(t, err)
+	require.Len(t, want, 2)
+	assert.Equal(t, want, got)
+
+	agent, agentBearer := f.agentToken(t, f.tenant, "worker")
+	for _, s := range []struct{ instance, bearer, account, key string }{
+		{"plain", f.plain.bearer, f.plain.account, f.plain.key},
+		{"agents", f.agents.bearer, f.agents.account, f.agents.key},
+		{"worker", agentBearer, f.tenant, agent.PublicKey},
+	} {
+		named := f.tenant
+		if s.account == f.tenant {
+			named = f.adminAccount
+		}
+		rec := aiTestRecord(now, s.instance, "h1", named, "m", 5, "")
+		rec.UserID = named + ":caller@example.com"
+		r := f.postRecord(t, s.bearer, s.account, usage.UsageSubjectFor(s.instance, s.key), rec)
+		require.Equal(t, http.StatusNoContent, r.status, string(r.body))
+		groups, err := f.as.aiUsageStore.Summary(now.Add(-time.Hour), fields)
+		require.NoError(t, err)
+		found := false
+		for _, g := range groups {
+			if g.Values[AIUsageGroupInstance] == s.instance+"@h1" {
+				found = true
+				assert.Equal(t, s.account, g.Values[AIUsageGroupAccount], s.instance)
+				assert.Equal(t, s.account+"/"+s.key+"/"+rec.UserID, g.Values[AIUsageGroupIdentity], s.instance)
+			}
+		}
+		assert.True(t, found, s.instance)
+	}
 }
