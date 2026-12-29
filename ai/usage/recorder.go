@@ -39,7 +39,7 @@ const (
 	// writes it again in each commit that stores records, so its version
 	// is that of the newest record counted: a record of a later version
 	// was stored by a version before v0.41.0 (a downgrade and back), and
-	// Start counts it.
+	// NewRecorder counts it before the writer runs.
 	TotalsVersionKey = "ai_usage_totals_version"
 	totalsVersion    = "1"
 	// OutboxFlushLimit bounds the outbox records published per heartbeat.
@@ -107,7 +107,8 @@ type Recorder struct {
 	// the update of inFlight that follows it, so that Start sees, under
 	// both locks, exactly which records its read of the hour totals holds.
 	commitMu sync.Mutex
-	// marked is set, under commitMu, once the store holds TotalsVersionKey:
+	// marked is set, under commitMu once the writer runs, when the store
+	// holds TotalsVersionKey and every record is in its hour's totals:
 	// from then on each commit of records writes the key again.
 	marked bool
 	// written is signalled, under mu, each time the writer has committed
@@ -175,8 +176,10 @@ type Put struct {
 	Delete bool
 }
 
-// NewRecorder validates o, applies the defaults, and starts the goroutine
-// that publishes records.
+// NewRecorder validates o, applies the defaults, and starts the goroutines
+// that store and publish records. Before them it counts the records a
+// version before v0.41.0 stored since this one last did (a downgrade and
+// back; TotalsVersionKey), if there are any.
 func NewRecorder(o RecorderOptions) (*Recorder, error) {
 	if !instancePattern.MatchString(o.Instance) {
 		return nil, fmt.Errorf("usage: instance %q must match [A-Za-z0-9_-]+", o.Instance)
@@ -223,22 +226,40 @@ func NewRecorder(o RecorderOptions) (*Recorder, error) {
 		writesDone:       make(chan struct{}),
 	}
 	r.written = sync.NewCond(&r.mu)
-	var marked bool
-	err := o.Store.View(func(tx *store.Tx) error {
-		var err error
-		marked, err = tx.Has(TotalsVersionKey)
-		return err
-	})
+	marked, since, err := totalsVersionOf(o.Store)
 	if err != nil {
 		return nil, fmt.Errorf("usage: read the totals version: %w", err)
 	}
 	r.marked = marked
+	if marked {
+		// Before the writer runs, which writes the key again.
+		if err := r.countLater(since); err != nil {
+			r.logErr(err, "usage: count the records of an earlier version")
+		}
+	}
 	if l, ok := o.Local.(interface{ ReserveInstance(name string) }); ok {
 		l.ReserveInstance(o.Instance)
 	}
 	go r.publishLoop()
 	go r.writeLoop()
 	return r, nil
+}
+
+// totalsVersionOf reports whether s holds TotalsVersionKey, and the version
+// of the store that wrote it last.
+func totalsVersionOf(s *store.Store) (marked bool, version uint64, err error) {
+	err = s.DB.View(func(txn *badger.Txn) error {
+		item, err := txn.Get([]byte(TotalsVersionKey))
+		if errors.Is(err, badger.ErrKeyNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		marked, version = true, item.Version()
+		return nil
+	})
+	return marked, version, err
 }
 
 // Options returns the options with their defaults applied.
@@ -794,30 +815,66 @@ func readHours(txn *badger.Txn) (map[int64]*Totals, error) {
 	return hours, nil
 }
 
-// countRecords makes the hour totals of the store whole. Without
-// TotalsVersionKey (a store written before v0.41.0) it scans the records in
-// a read of the store and adds to each hour what its records hold beyond
-// its stored totals (those of the records this version wrote, which are
-// counted already). With the key, it reads only the records of a version
-// after the key's: each commit of records writes the key again while the
-// store is marked, so those were stored by a version before v0.41.0 since
-// the last count (a downgrade and back), and none is in an hour's totals.
-// Either way it writes what it found and the key in one transaction under
+// countRecords counts the records of a store without TotalsVersionKey (one
+// written before v0.41.0) into its hour totals: it scans the records in a
+// read of the store, adds to each hour what its records hold beyond its
+// stored totals (those of the records this version wrote, which are
+// counted already), and writes that and the key in one transaction under
 // commitMu. The writer goes on meanwhile; RecordRun never waits on the
-// scan.
+// scan. With the key it does nothing: countLater made the totals whole
+// when the Recorder was made.
 func (r *Recorder) countRecords() error {
+	r.commitMu.Lock()
+	marked := r.marked
+	r.commitMu.Unlock()
+	if marked {
+		return nil
+	}
 	txn := r.opts.Store.DB.NewTransaction(false)
 	defer txn.Discard()
-	var since uint64
-	marked := false
-	switch item, err := txn.Get([]byte(TotalsVersionKey)); {
-	case err == nil:
-		since, marked = item.Version(), true
-	case !errors.Is(err, badger.ErrKeyNotFound):
+	records, diff := scanRecords(txn, 0)
+	stored, err := readHours(txn)
+	if err != nil {
 		return err
 	}
-	diff := map[int64]*Totals{}
-	records := 0
+	for h, t := range stored {
+		addToBucket(diff, time.Unix(h*3600, 0), func(d *Totals) { d.unmerge(*t) })
+	}
+
+	r.commitMu.Lock()
+	defer r.commitMu.Unlock()
+	if err := r.addCounted(diff); err != nil {
+		return err
+	}
+	r.marked = true
+	r.logCounted("usage: the stored records counted into the hour totals, once", records, len(diff))
+	return nil
+}
+
+// countLater counts the records of a version after since, the version of
+// TotalsVersionKey, into the hour totals. Each commit of records writes
+// the key again while the store is marked, so those were stored by a
+// version before v0.41.0 since the last commit or count (a downgrade and
+// back), and none is in an hour's totals. NewRecorder calls it before the
+// writer runs: the writer's first commit moves the key past them.
+func (r *Recorder) countLater(since uint64) error {
+	txn := r.opts.Store.DB.NewTransaction(false)
+	defer txn.Discard()
+	records, diff := scanRecords(txn, since)
+	if records == 0 {
+		return nil
+	}
+	if err := r.addCounted(diff); err != nil {
+		return err
+	}
+	r.logCounted("usage: records stored by an earlier version counted into the hour totals", records, len(diff))
+	return nil
+}
+
+// scanRecords totals the records in txn of a version after since (0: every
+// record) per hour, and answers how many it read.
+func scanRecords(txn *badger.Txn, since uint64) (int, map[int64]*Totals) {
+	records, hours := 0, map[int64]*Totals{}
 	opts := badger.DefaultIteratorOptions
 	opts.Prefix = []byte(RecordPrefix)
 	// Each value is read once, in place: no copies made ahead.
@@ -826,6 +883,7 @@ func (r *Recorder) countRecords() error {
 	// later versions are read.
 	opts.SinceTs = since
 	it := txn.NewIterator(opts)
+	defer it.Close()
 	for it.Rewind(); it.Valid(); it.Next() {
 		var c recordCounts
 		if err := it.Item().Value(func(v []byte) error { return json.Unmarshal(v, &c) }); err != nil {
@@ -833,29 +891,20 @@ func (r *Recorder) countRecords() error {
 		}
 		records++
 		rec := Record{At: c.At, RunRecord: ai.RunRecord{Turns: c.Turns, ToolCalls: c.ToolCalls, Error: c.Error, Usage: c.Usage}}
-		addToBucket(diff, c.At, func(t *Totals) { t.Add(rec) })
+		addToBucket(hours, c.At, func(t *Totals) { t.Add(rec) })
 	}
-	it.Close()
-	if marked && records == 0 {
-		return nil
-	}
-	if !marked {
-		stored, err := readHours(txn)
-		if err != nil {
-			return err
-		}
-		for h, t := range stored {
-			addToBucket(diff, time.Unix(h*3600, 0), func(d *Totals) { d.unmerge(*t) })
-		}
-	}
+	return records, hours
+}
+
+// addCounted adds what a count found to the stored hour totals and writes
+// TotalsVersionKey, in one transaction. It drops the hours of diff that add
+// nothing.
+func (r *Recorder) addCounted(diff map[int64]*Totals) error {
 	for h, t := range diff {
 		if *t == (Totals{}) {
 			delete(diff, h)
 		}
 	}
-
-	r.commitMu.Lock()
-	defer r.commitMu.Unlock()
 	var err error
 	for range 3 {
 		err = r.opts.Store.Update(func(tx *store.Tx) error {
@@ -868,18 +917,13 @@ func (r *Recorder) countRecords() error {
 			break
 		}
 	}
-	if err != nil {
-		return err
-	}
-	r.marked = true
+	return err
+}
+
+func (r *Recorder) logCounted(msg string, records, hours int) {
 	if r.opts.Logger != nil {
-		msg := "usage: the stored records counted into the hour totals, once"
-		if marked {
-			msg = "usage: records stored by an earlier version counted into the hour totals"
-		}
-		r.opts.Logger.InfoE().Str("instance", r.opts.Instance).Int("records", records).Int("hours", len(diff)).Msg(msg)
+		r.opts.Logger.InfoE().Str("instance", r.opts.Instance).Int("records", records).Int("hours", hours).Msg(msg)
 	}
-	return nil
 }
 
 // flushOutbox publishes up to OutboxFlushLimit outbox records, oldest

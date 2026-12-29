@@ -212,6 +212,9 @@ func TestUsageRecordsOfADowngradeAreCountedWhereverTheySort(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		r.RecordRun(context.Background(), one) // before Start
 	}
+	// Committed before Start as well: the key the writer writes with them
+	// is then newer than every record of the downgrade.
+	r.Flush()
 	r.Start()
 	for i := 0; i < 7; i++ {
 		r.RecordRun(context.Background(), one)
@@ -230,6 +233,45 @@ func TestUsageRecordsOfADowngradeAreCountedWhereverTheySort(t *testing.T) {
 	r.Start()
 	if got := r.Totals().Runs; got != want {
 		t.Errorf("at the next start runs = %d, want %d: counted once", got, want)
+	}
+}
+
+// TestUsageRecordsOfADowngradeAreCountedWithoutAStart: a Recorder that
+// records and is closed without a Start leaves nothing uncounted for the
+// next one: the records of the downgrade are counted, once.
+func TestUsageRecordsOfADowngradeAreCountedWithoutAStart(t *testing.T) {
+	s := newStore(t)
+	now := time.Now().UTC()
+	open := func() *Recorder {
+		t.Helper()
+		r, err := NewRecorder(RecorderOptions{Instance: "svc", Store: s, Local: &fakeLocal{}, HeartbeatInterval: time.Hour})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	r := open()
+	r.Start()
+	r.RecordRun(context.Background(), run(1, ""))
+	r.Close()
+
+	putOldRecords(t, s, 75, now.Add(-time.Hour))
+
+	r = open()
+	r.RecordRun(context.Background(), run(1, ""))
+	r.Close() // never started
+	const want = 1 + 75 + 1
+	if got := storedHours(t, s).Runs; got != want {
+		t.Errorf("stored hour totals = %d runs, want %d", got, want)
+	}
+
+	for range 2 {
+		r = open()
+		r.Start()
+		if got := r.Totals().Runs; got != want {
+			t.Errorf("at the next start runs = %d, want %d: counted once", got, want)
+		}
+		r.Close()
 	}
 }
 
