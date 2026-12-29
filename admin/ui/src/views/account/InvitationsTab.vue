@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { CopyIcon, MoreHorizontalIcon, PlusIcon, XIcon } from '@lucide/vue'
 import { invitationsApi } from '@/api/admin'
+import { inviteLink } from '@/lib/invitation'
 import { useAsync } from '@bboxsys/ui'
 import { adminBase } from '@/stores/session'
 import type { Invitation } from '@bboxsys/ui'
@@ -45,8 +46,7 @@ async function doRevoke() {
 }
 
 function acceptLink(i: Invitation): string {
-  const origin = adminBase() || window.location.origin
-  return `${origin}/invite/accept?token=${encodeURIComponent(i.token)}`
+  return inviteLink(adminBase() || window.location.origin, i.token)
 }
 
 async function copyLink(i: Invitation) {

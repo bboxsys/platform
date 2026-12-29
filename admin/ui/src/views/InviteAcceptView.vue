@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { invitationsApi, oauthApi } from '@/api/admin'
+import { heldInviteToken, inviteTokenIn, withoutInviteToken } from '@/lib/invitation'
 import { beginSignIn, errorMessage, newSignInNonce, signInReturnTo, ssoLabel } from '@bboxsys/ui'
 import { useSessionStore } from '@/stores/session'
 import type { PublicInvitation } from '@bboxsys/ui'
@@ -18,7 +19,7 @@ const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
 
-const token = computed(() => (typeof route.query.token === 'string' ? route.query.token : ''))
+const token = ref('')
 const invitation = ref<PublicInvitation | null>(null)
 const error = ref('')
 const busy = ref(false)
@@ -29,7 +30,22 @@ const oidcSlug = ref('')
 const oidcButton = ref('')
 const form = ref({ firstname: '', lastname: '', password: '', confirm: '' })
 
-onMounted(async () => {
+// The token leaves the address bar before anything else is asked. It stays in
+// the history entry's state, which a reload and the way back from an identity
+// provider keep. A second link opened in this tab changes the address alone
+// and is another invitation.
+watch(() => [route.hash, route.query.token], async () => {
+  const linked = inviteTokenIn(route)
+  if (!linked && token.value) return // the replace below
+  token.value = linked || heldInviteToken()
+  if (linked) await router.replace(withoutInviteToken(route, linked))
+  await load()
+}, { immediate: true })
+
+async function load() {
+  invitation.value = null
+  error.value = ''
+  oidcSlug.value = ''
   if (!token.value) {
     error.value = 'This link is missing its invitation token.'
     return
@@ -54,7 +70,7 @@ onMounted(async () => {
       oidcSlug.value = ''
     }
   }
-})
+}
 
 async function accept() {
   if (form.value.password !== form.value.confirm) {

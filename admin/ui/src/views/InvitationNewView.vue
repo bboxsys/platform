@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { CopyIcon } from '@lucide/vue'
 import { invitationsApi } from '@/api/admin'
+import { inviteLink } from '@/lib/invitation'
 import { errorMessage } from '@bboxsys/ui'
 import { adminBase } from '@/stores/session'
 import { ROLES, type Invitation } from '@bboxsys/ui'
@@ -32,7 +33,7 @@ function toggleRole(role: string, on: boolean) {
 }
 
 const link = computed(() => created.value
-  ? `${adminBase() || window.location.origin}/invite/accept?token=${encodeURIComponent(created.value.token)}`
+  ? inviteLink(adminBase() || window.location.origin, created.value.token)
   : '')
 
 async function submit() {
