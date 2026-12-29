@@ -83,6 +83,10 @@ type Agent struct {
 	// ManagedConfig changes, its removal included: the first section is 1.
 	// One stored before the counter existed (v0.65.0) is 0 until it changes.
 	ManagedConfigGeneration int64 `json:"managed_config_generation,omitempty"`
+	// SignIn is the subject a managed agent of kind kubernetes signs
+	// in as (client.ManagedAgent.SignIn), unique among the managed agents.
+	// Empty for every other agent, and for one stored without it.
+	SignIn string `json:"sign_in,omitempty"`
 	// PairedAt is when the agent first received its configuration by
 	// pairing or sign-in.
 	PairedAt time.Time `json:"paired_at,omitzero"`

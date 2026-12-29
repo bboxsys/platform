@@ -52,18 +52,26 @@ type SignInVerifier interface {
 // changes, its generation goes up by one and an empty message on
 // agents.config.{publicKey} in its account tells the agent to read it
 // again. An apply that changes nothing writes,
-// logs and announces nothing, and still answers the state.
+// logs and announces nothing, and still answers the state. Two managed
+// agents never have the same SignIn: the second is refused.
 func (adminServer *AdminServer) ApplyManagedAgent(m ManagedAgent) (ManagedAgentState, error) {
+	return adminServer.applyManagedAgent(m, "")
+}
+
+// applyManagedAgent is ApplyManagedAgent for the service with the public key
+// by, "" for the host's own call. A refused value is a *managedAgentRefused,
+// an account that does not exist errNoAgentAccount.
+func (adminServer *AdminServer) applyManagedAgent(m ManagedAgent, by string) (ManagedAgentState, error) {
 	if err := validManagedAgent(m); err != nil {
-		return ManagedAgentState{}, err
+		return ManagedAgentState{}, &managedAgentRefused{err}
 	}
 	config, err := normalizeManagedConfig(m.Config)
 	if err != nil {
-		return ManagedAgentState{}, err
+		return ManagedAgentState{}, &managedAgentRefused{err}
 	}
 	perms := clonePermissions(m.Permissions)
-	if a, err := adminServer.st.GetAccountByID(m.AccountID); err != nil || a.ID == "" {
-		return ManagedAgentState{}, fmt.Errorf("managed agent %s: no such account", m.Name)
+	if err := adminServer.accountForAgent(m); err != nil {
+		return ManagedAgentState{}, err
 	}
 	secrets := slices.Clone(m.Secrets)
 	slices.Sort(secrets)
@@ -84,12 +92,18 @@ func (adminServer *AdminServer) ApplyManagedAgent(m ManagedAgent) (ManagedAgentS
 	case err == nil && agent.ManagedBy == "":
 		return ManagedAgentState{}, ErrAgentNameTaken
 	case err == nil:
+		if m.SignIn != "" && m.SignIn != agent.SignIn {
+			if err := adminServer.signInFree(m.AccountID, m.Name, m.SignIn); err != nil {
+				return ManagedAgentState{}, err
+			}
+		}
 		rolesChanged := !slices.Equal(agent.Roles, m.Roles)
 		permsChanged := !samePermissions(agent.Permissions, perms)
 		configChanged = !bytes.Equal(agent.ManagedConfig, config)
 		unchanged = !rolesChanged && !permsChanged && !configChanged &&
-			agent.ManagedBy == m.ManagedBy && agent.Kind == m.Kind && slices.Equal(agent.ManagedSecrets, secrets)
-		agent.ManagedBy, agent.Kind, agent.ManagedSecrets = m.ManagedBy, m.Kind, secrets
+			agent.ManagedBy == m.ManagedBy && agent.Kind == m.Kind && slices.Equal(agent.ManagedSecrets, secrets) &&
+			agent.SignIn == m.SignIn
+		agent.ManagedBy, agent.Kind, agent.ManagedSecrets, agent.SignIn = m.ManagedBy, m.Kind, secrets, m.SignIn
 		agent.ManagedConfig = config
 		if configChanged {
 			agent.ManagedConfigGeneration++
@@ -107,6 +121,11 @@ func (adminServer *AdminServer) ApplyManagedAgent(m ManagedAgent) (ManagedAgentS
 			}
 		}
 	case errors.Is(err, errAgentNotFound):
+		if m.SignIn != "" {
+			if err := adminServer.signInFree(m.AccountID, m.Name, m.SignIn); err != nil {
+				return ManagedAgentState{}, err
+			}
+		}
 		kp, err := adminServer.st.GetAccountKeyPair(m.AccountID)
 		if err != nil {
 			return ManagedAgentState{}, err
@@ -121,6 +140,7 @@ func (adminServer *AdminServer) ApplyManagedAgent(m ManagedAgent) (ManagedAgentS
 			return ManagedAgentState{}, err
 		}
 		agent.Name, agent.ManagedBy, agent.Kind, agent.ManagedSecrets = m.Name, m.ManagedBy, m.Kind, secrets
+		agent.SignIn = m.SignIn
 		agent.ManagedConfig = config
 		if config != nil {
 			agent.ManagedConfigGeneration = 1
@@ -143,8 +163,12 @@ func (adminServer *AdminServer) ApplyManagedAgent(m ManagedAgent) (ManagedAgentS
 	if configChanged || reissued {
 		adminServer.publishConfigNotice(m.AccountID, agent.PublicKey)
 	}
-	adminServer.Logger.InfoE().Str("accountID", m.AccountID).Str("agent", m.Name).Str("kind", m.Kind).Str("managedBy", m.ManagedBy).
-		Int("secrets", len(secrets)).Bool("config", config != nil).Bool("permissions", perms != nil).Msg("managed agent applied")
+	line := adminServer.Logger.InfoE().Str("accountID", m.AccountID).Str("agent", m.Name).Str("kind", m.Kind).Str("managedBy", m.ManagedBy).
+		Int("secrets", len(secrets)).Bool("config", config != nil).Bool("permissions", perms != nil)
+	if by != "" {
+		line = line.Str("by", by)
+	}
+	line.Msg("managed agent applied")
 	return adminServer.managedAgentState(m.AccountID, agent), nil
 }
 
@@ -225,6 +249,9 @@ func validManagedAgent(m ManagedAgent) error {
 	if err := validateRoles(m.Roles); err != nil {
 		return err
 	}
+	if err := validSignIn(m.Kind, m.SignIn); err != nil {
+		return err
+	}
 	for _, s := range m.Secrets {
 		if !ValidName(s) {
 			return fmt.Errorf("managed agent: secret %q is not a DNS label", s)
@@ -238,23 +265,34 @@ func validManagedAgent(m ManagedAgent) error {
 // an agent the console or a pairing created is ErrAgentNotManaged. Its
 // gateway grant is the host's to remove (gateway.Server.DeleteManagedGrant).
 func (adminServer *AdminServer) DeleteManagedAgent(accountID, name string) error {
+	_, err := adminServer.deleteManagedAgent(accountID, name, "")
+	return err
+}
+
+// deleteManagedAgent is DeleteManagedAgent for the service with the public
+// key by, "" for the host's own call; deleted is false when there was none.
+func (adminServer *AdminServer) deleteManagedAgent(accountID, name, by string) (deleted bool, err error) {
 	adminServer.st.agentNames.Lock()
 	defer adminServer.st.agentNames.Unlock()
 	agent, err := adminServer.st.GetAgentByName(accountID, name)
 	if errors.Is(err, errAgentNotFound) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if agent.ManagedBy == "" {
-		return ErrAgentNotManaged
+		return false, ErrAgentNotManaged
 	}
 	if err := adminServer.deleteAgentData(accountID, agent); err != nil {
-		return err
+		return false, err
 	}
-	adminServer.Logger.InfoE().Str("accountID", accountID).Str("agent", name).Str("managedBy", agent.ManagedBy).Msg("managed agent deleted")
-	return nil
+	line := adminServer.Logger.InfoE().Str("accountID", accountID).Str("agent", name).Str("managedBy", agent.ManagedBy)
+	if by != "" {
+		line = line.Str("by", by)
+	}
+	line.Msg("managed agent deleted")
+	return true, nil
 }
 
 // deleteAgentData deletes an agent's identity, its secret grants, its
@@ -320,6 +358,7 @@ func (adminServer *AdminServer) managedAgentState(accountID string, a *user.Agen
 			Secrets:     a.ManagedSecrets,
 			Config:      a.ManagedConfig,
 			Permissions: clonePermissions(a.Permissions),
+			SignIn:      a.SignIn,
 		},
 		PublicKey:        a.PublicKey,
 		ConfigVersion:    ConfigVersion(a.ManagedConfig),
@@ -353,15 +392,30 @@ func (adminServer *AdminServer) signInVerifier() SignInVerifier {
 
 // GetManagedAgents serves GET /api/v1/managed-agents: the managed agents
 // of the caller's account, of every account for a super administrator, or
-// of the one ?account_id= names.
+// of the one ?account_id= names. A holder of agents.manage gets every
+// account's, whole (listEveryManagedAgent). ?sections=false leaves the
+// sections out.
 func (adminServer *AdminServer) GetManagedAgents(w http.ResponseWriter, r *http.Request) {
+	holder, err := adminServer.auth.HasCapability(r, CapabilityAgentsManage)
+	if err != nil {
+		adminServer.Logger.ErrorE().Err(err).Msg("managed agents: the capabilities could not be read")
+		writeCapabilityUnavailable(w)
+		return
+	}
 	c := adminServer.callerOf(r)
-	if !c.manages(c.Account) {
+	if !holder && !c.manages(c.Account) {
 		writeErrorJSON(w, http.StatusForbidden, "an account administrator is required")
 		return
 	}
+	sections, ok := sectionsAsked(w, r)
+	if !ok {
+		return
+	}
+	if holder {
+		adminServer.listEveryManagedAgent(w, r, sections)
+		return
+	}
 	var states []ManagedAgentState
-	var err error
 	if account := r.URL.Query().Get("account_id"); c.Super && account != "" {
 		states, err = adminServer.managedAgentStatesOf(account)
 	} else if c.Super {
@@ -374,12 +428,10 @@ func (adminServer *AdminServer) GetManagedAgents(w http.ResponseWriter, r *http.
 		writeErrorJSON(w, http.StatusInternalServerError, "the managed agents could not be read")
 		return
 	}
-	writeList(w, r, states, func(a, b ManagedAgentState) bool {
-		if a.AccountID != b.AccountID {
-			return a.AccountID < b.AccountID
-		}
-		return a.Name < b.Name
-	})
+	if !sections {
+		withoutSections(states)
+	}
+	writeList(w, r, states, managedAgentOrder)
 }
 
 // refuseManagedAgent answers 409 for a managed agent and reports whether
