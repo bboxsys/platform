@@ -69,6 +69,10 @@ func callerFromContext(ctx context.Context) (Caller, bool) {
 // an email and is keyed by its store id) from an agent or a service (no
 // email, keyed by its public key). This is the rule Brian's knowledge
 // service follows; keep the two alike.
+//
+// An error that wraps admin.ErrIdentitiesUnavailable says that who calls
+// cannot be told now: the answer is writeCallerUnavailable's 503, never a
+// 401, and the caller is never taken for one without rights.
 func resolveCaller(ctx context.Context, ids IdentityStore) (Caller, error) {
 	if c, ok := callerFromContext(ctx); ok {
 		return c, nil
@@ -77,7 +81,10 @@ func resolveCaller(ctx context.Context, ids IdentityStore) (Caller, error) {
 	if account == "" || key == "" {
 		return Caller{Account: account, Identity: key, Kind: CallerUnknown}, errNoCaller
 	}
-	c, _ := identityCaller(ids, account, key)
+	c, _, err := readIdentity(ids, account, key)
+	if err != nil {
+		return c, err
+	}
 	// A platform API key acts as its identity with its grants, and like a
 	// gateway key never administers or manages keys.
 	if id := admin.APIKeyFromContext(ctx); id != "" {
@@ -92,17 +99,28 @@ func resolveCaller(ctx context.Context, ids IdentityStore) (Caller, error) {
 // does not know the key, or when there is no identity store; the caller is
 // then CallerUnknown, keyed by its public key and never an administrator.
 func identityCaller(ids IdentityStore, account, publicKey string) (c Caller, onRecord bool) {
+	c, onRecord, _ = readIdentity(ids, account, publicKey)
+	return c, onRecord
+}
+
+// readIdentity is identityCaller that says when the identity store cannot
+// tell now (admin.ErrIdentitiesUnavailable). Every other failure of the
+// store is an identity not on record, as before.
+func readIdentity(ids IdentityStore, account, publicKey string) (c Caller, onRecord bool, err error) {
 	c = Caller{Account: account, Identity: publicKey, Kind: CallerUnknown}
 	if ids == nil {
-		return c, false
+		return c, false, nil
 	}
 	u, err := ids.GetUserByPublicKey(account, publicKey)
+	if errors.Is(err, admin.ErrIdentitiesUnavailable) {
+		return c, false, err
+	}
 	if err != nil || u == nil || u.PublicKey != publicKey {
-		return c, false
+		return c, false, nil
 	}
 	if u.Email == "" {
 		c.Kind = CallerMachine
-		return c, true
+		return c, true, nil
 	}
 	c.Kind = CallerUser
 	c.Identity = u.ID
@@ -111,13 +129,17 @@ func identityCaller(ids IdentityStore, account, publicKey string) (c Caller, onR
 	}
 	c.Admin = user.HasRole(u.Roles, user.RoleAdministrator)
 	c.readOnly = user.ReadOnly(u.Roles)
-	return c, true
+	return c, true, nil
 }
 
 // callerFromRequest resolves the caller and answers 401 itself when the
-// request carries none.
+// request carries none, and 503 when it cannot be told now.
 func (s *Server) callerFromRequest(w http.ResponseWriter, r *http.Request) (Caller, bool) {
 	c, err := resolveCaller(r.Context(), s.opts.IdentityStore)
+	if errors.Is(err, admin.ErrIdentitiesUnavailable) {
+		writeCallerUnavailable(w)
+		return c, false
+	}
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, errAuthentication, "authentication is required")
 		return c, false
