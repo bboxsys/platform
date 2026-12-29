@@ -226,8 +226,8 @@ func publisherKey(p Publisher) string {
 //
 // A Local that also has a ReserveInstance(name string) method, as
 // AIUsageStore does, is told the Recorder's instance name when the
-// Recorder is made: the collector then drops what arrives over NATS under
-// that name.
+// Recorder is made: what arrives from another process under that name is then
+// not taken.
 type Local interface {
 	PutRecord(r Record) error
 	PutHeartbeat(h Heartbeat) error

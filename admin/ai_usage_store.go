@@ -161,10 +161,14 @@ type AIUsageStore struct {
 
 	// gate holds the collector's rate buckets and uncounted drops.
 	gate *collectGate
-	// reserved are the instances that report in process: the collector
-	// drops what arrives under their names over NATS.
+	// reserved are the instance names that are not anybody's: each with the
+	// capability whose holder alone reports under it from another process
+	// (ReserveInstanceFor), "" for one that reports in this process, under
+	// whose name nothing that arrives is taken (ReserveInstance).
 	reservedMu sync.RWMutex
-	reserved   map[string]bool
+	reserved   map[string]string
+	// holders tells who holds a capability; nil without an admin server.
+	holders capabilityHolders
 
 	// index is the run counts and the summary's hourly totals
 	// (ai_usage_index.go), under mu; a fill started at the open adds the
@@ -252,7 +256,7 @@ func openAIUsageStore(location string, retention time.Duration, l *logger.Logger
 		retention:  retention,
 		now:        now,
 		gate:       newCollectGate(usageCollectLimits),
-		reserved:   map[string]bool{},
+		reserved:   map[string]string{},
 		index:      newUsageIndex(),
 		indexLimit: indexLimit,
 	}
@@ -352,19 +356,65 @@ func (s *AIUsageStore) removeRowsAhead() (int, error) {
 	return len(keys), s.Store.DeleteKeys(keys)
 }
 
-// ReserveInstance names an instance that reports in process (usage.Local):
-// a record or heartbeat under its name that arrives over NATS is dropped.
-// A usage.Recorder with this store as its Local calls it.
-func (s *AIUsageStore) ReserveInstance(name string) {
-	s.reservedMu.Lock()
-	defer s.reservedMu.Unlock()
-	s.reserved[name] = true
+// capabilityHolders is what the store asks of the admin's Store.
+type capabilityHolders interface {
+	HasCapability(accountID, publicKey, capability string) (bool, error)
+	capabilityHeld(capability string) bool
 }
 
-func (s *AIUsageStore) isReserved(name string) bool {
+// ReserveInstance names an instance that reports in process (usage.Local):
+// a record or heartbeat under its name that arrives from another process, over
+// NATS or over the route, is not taken, whoever sent it. A usage.Recorder with
+// this store as its Local calls it.
+func (s *AIUsageStore) ReserveInstance(name string) { s.reserve(name, "") }
+
+// ReserveInstanceFor names an instance that reports from another process: a
+// record or heartbeat under its name is taken from the holder of capability
+// alone (SetServiceProcesses), over NATS and over the route alike, and from
+// the holder at once, whoever has its row. While nobody holds the capability
+// nothing is taken under the name. A name that reports in process stays that
+// process's.
+//
+// The model gateway's own name (gateway.UsageInstance) needs no call: it is
+// held for the holder of gateway.keys as soon as the host has named one.
+func (s *AIUsageStore) ReserveInstanceFor(name, capability string) {
+	if capability != "" {
+		s.reserve(name, capability)
+	}
+}
+
+func (s *AIUsageStore) reserve(name, capability string) {
+	s.reservedMu.Lock()
+	defer s.reservedMu.Unlock()
+	if holder, ok := s.reserved[name]; ok && holder == "" {
+		return
+	}
+	s.reserved[name] = capability
+}
+
+// mayReport reports whether a sender of another process may report as an
+// instance (taken), and whether the instance is its own by the host's word
+// (owner): it then takes the instance's row at once (anothers).
+func (s *AIUsageStore) mayReport(instance, accountID, sender string) (owner, taken bool) {
 	s.reservedMu.RLock()
-	defer s.reservedMu.RUnlock()
-	return s.reserved[name]
+	capability, reserved := s.reserved[instance]
+	s.reservedMu.RUnlock()
+	if !reserved && instance == gateway.UsageInstance && s.holders != nil && s.holders.capabilityHeld(CapabilityGatewayKeys) {
+		// Sessions reads this one instance, and the gateway of the
+		// installation is known. Where the host names none, the name is one
+		// as any other.
+		capability, reserved = CapabilityGatewayKeys, true
+	}
+	if !reserved {
+		return false, true
+	}
+	if capability == "" || s.holders == nil {
+		return false, false
+	}
+	// Who holds it cannot be told between a start and the host's word: then
+	// it is nobody yet, and a sender with an answer sends again.
+	holds, err := s.holders.HasCapability(accountID, sender, capability)
+	return holds && err == nil, holds && err == nil
 }
 
 // online reports whether an instance last seen then is online at now:
@@ -409,7 +459,7 @@ func (s *AIUsageStore) getInstance(id string) (aiInstanceRow, bool, error) {
 // ignored, so retries never count twice. The instance it came from is
 // created or updated in the same transaction.
 func (s *AIUsageStore) PutRecord(r usage.Record) error {
-	_, err := s.addRecord(r)
+	_, err := s.addRecord(r, false)
 	return err
 }
 
@@ -433,7 +483,7 @@ func (s *AIUsageStore) AddRecord(r usage.Record) (added bool, err error) {
 	if err != nil || id.String() != r.ID || !idAgrees(id, r.At) {
 		return false, errors.New("ai usage: an added record's id must be a ULID of its time")
 	}
-	return s.addRecord(r)
+	return s.addRecord(r, false)
 }
 
 // idAgrees reports whether a record's id is of its time: within
@@ -443,7 +493,9 @@ func idAgrees(id ulid.ULID, at time.Time) bool {
 	return d <= collectAhead && d >= -collectAhead
 }
 
-func (s *AIUsageStore) addRecord(r usage.Record) (added bool, err error) {
+// addRecord stores one record; owner is a sender whose instance it is by the
+// host's word (mayReport).
+func (s *AIUsageStore) addRecord(r usage.Record, owner bool) (added bool, err error) {
 	if r.ID == "" || r.Instance == "" {
 		return false, errors.New("ai usage: record needs id and instance")
 	}
@@ -452,7 +504,7 @@ func (s *AIUsageStore) addRecord(r usage.Record) (added bool, err error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	news, errs := s.addRecords([]usage.Record{r})
+	news, errs := s.addRecords([]usage.Record{r}, owner)
 	return news[0], errs[0]
 }
 
@@ -550,15 +602,15 @@ func (s *AIUsageStore) logQueued(r usage.Record, err error) {
 
 // storeRecords is addRecords without what was new.
 func (s *AIUsageStore) storeRecords(recs []usage.Record) []error {
-	_, errs := s.addRecords(recs)
+	_, errs := s.addRecords(recs, false)
 	return errs
 }
 
 // addRecords stores recs as PutRecord does, in as few transactions as
 // hold them, and answers of each whether it was new and why it was not
 // stored; the caller holds s.mu. A transaction that fails fails every
-// record in it.
-func (s *AIUsageStore) addRecords(recs []usage.Record) (news []bool, errs []error) {
+// record in it. owner is addRecord's, of all of them.
+func (s *AIUsageStore) addRecords(recs []usage.Record, owner bool) (news []bool, errs []error) {
 	news, errs = make([]bool, len(recs)), make([]error, len(recs))
 	for start := 0; start < len(recs); {
 		var stored []indexedRecord
@@ -569,7 +621,7 @@ func (s *AIUsageStore) addRecords(recs []usage.Record) (news []bool, errs []erro
 			stored, at, end = stored[:0], at[:0], start
 			x := s.newTxIndex(tx)
 			for end < len(recs) {
-				ix, ok, fits, err := s.putRecordTx(x, &recs[end], minute, len(stored) == 0)
+				ix, ok, fits, err := s.putRecordTx(x, &recs[end], minute, owner, len(stored) == 0)
 				if !fits {
 					break
 				}
@@ -606,7 +658,7 @@ func (s *AIUsageStore) addRecords(recs []usage.Record) (news []bool, errs []erro
 // in minute), unless r is already stored (ok false) or its row refuses its
 // sender (errAIRecordSender). Unless force, it writes nothing and answers
 // fits false when the writes would not fit in the transaction.
-func (s *AIUsageStore) putRecordTx(x *txIndex, r *usage.Record, minute int64, force bool) (ix indexedRecord, ok, fits bool, err error) {
+func (s *AIUsageStore) putRecordTx(x *txIndex, r *usage.Record, minute int64, owner, force bool) (ix indexedRecord, ok, fits bool, err error) {
 	tx := x.tx
 	key := aiUsageRecordPrefix + r.ID
 	found, err := tx.Has(key)
@@ -627,7 +679,7 @@ func (s *AIUsageStore) putRecordTx(x *txIndex, r *usage.Record, minute int64, fo
 	// While the row is online and has a sender, a record of another sender
 	// is refused, as a heartbeat is: it would name the row's account under
 	// another identity's key.
-	if exists && s.anothers(row, r.Sender) {
+	if exists && !owner && s.anothers(row, r.Sender) {
 		return ix, false, true, errAIRecordSender
 	}
 	if !exists {
@@ -644,8 +696,8 @@ func (s *AIUsageStore) putRecordTx(x *txIndex, r *usage.Record, minute int64, fo
 		row.SourceAccount = r.SourceAccount
 	}
 	// The row's sender and account change together: an online row with a
-	// sender takes no record of another sender (above), and one of this
-	// process names its own account or none.
+	// sender takes no record of another sender but the instance's owner
+	// (above), and one of this process names its own account or none.
 	row.Sender = r.Sender
 	if r.At.After(row.LastRunAt) {
 		row.LastRunAt = r.At
@@ -706,7 +758,8 @@ var (
 // of all that arrives) and is never refused: the instance has moved into the
 // process of the admin server, and the row goes with it at once. A refusal
 // would lose the record, since a Recorder beside its collector keeps no
-// outbox.
+// outbox. Nor is the one the host gave the instance's name to refused
+// (mayReport), whoever has the row: the callers ask that first.
 func (s *AIUsageStore) anothers(row aiInstanceRow, sender string) bool {
 	return sender != "" && row.Sender != "" && sender != row.Sender && online(row.AIInstanceSummary, s.now())
 }
@@ -716,7 +769,10 @@ func (s *AIUsageStore) anothers(row aiInstanceRow, sender string) bool {
 // While the row is online and has a sender, a heartbeat of another sender
 // is refused with errAIHeartbeatSender; one of this process, which has
 // none, takes the row over.
-func (s *AIUsageStore) PutHeartbeat(h usage.Heartbeat) error {
+func (s *AIUsageStore) PutHeartbeat(h usage.Heartbeat) error { return s.putHeartbeat(h, false) }
+
+// putHeartbeat is PutHeartbeat; owner is addRecord's.
+func (s *AIUsageStore) putHeartbeat(h usage.Heartbeat, owner bool) error {
 	if h.Instance == "" {
 		return errors.New("ai usage: heartbeat needs instance")
 	}
@@ -736,7 +792,7 @@ func (s *AIUsageStore) PutHeartbeat(h usage.Heartbeat) error {
 			FirstSeen:         h.At,
 		}
 	}
-	if s.anothers(row, h.Sender) {
+	if !owner && s.anothers(row, h.Sender) {
 		return errAIHeartbeatSender
 	}
 	row.Sender = h.Sender
@@ -1282,10 +1338,13 @@ func addGroup(groups map[string]*AIUsageGroup, fields, values []string, t usage.
 // Code's x-claude-code-session-id, or X-Gateway-Session).
 type AISessionSpend struct {
 	SessionID string `json:"session_id"`
-	// Identity is the caller (RunRecord.UserID). A session id is the
-	// client's, so sessions are kept apart by identity as well.
+	// Identity is the caller, as the summary by identity names it: the
+	// record's own word (RunRecord.UserID) for the gateway of the
+	// installation, under the account and the key it came from for any other
+	// sender. A session id is the client's, so sessions are kept apart by
+	// identity as well.
 	Identity string `json:"identity"`
-	// AccountID is the caller's account.
+	// AccountID is the caller's account, and another sender's own.
 	AccountID string `json:"account_id,omitempty"`
 	// Aliases are the gateway aliases the session called, sorted.
 	Aliases []string `json:"aliases"`
@@ -1313,8 +1372,9 @@ type AISessionQuery struct {
 // Sessions totals the model gateway's records that carry a session id by
 // identity and session, newest last call first, at most q.Limit of them.
 // Records of other instances and gateway calls without a session id are
-// not counted.
-
+// not counted. One that arrived from another sender than the gateway of the
+// installation is a session of that sender's, as in Summary, whatever caller
+// it names.
 func (s *AIUsageStore) Sessions(q AISessionQuery) ([]AISessionSpend, error) {
 	type key struct{ identity, session string }
 	type acc struct {
@@ -1330,7 +1390,10 @@ func (s *AIUsageStore) Sessions(q AISessionQuery) ([]AISessionSpend, error) {
 	// bytes exactly when the pattern is).
 	gatewayOnly, _ := json.Marshal(gateway.UsageInstance)
 	match := runFilter{append([]byte(`"instance":`), gatewayOnly...)}
-	if q.Identity != "" {
+	accountOf, identityOf := aiUsageGroupValue[AIUsageGroupAccount], aiUsageGroupValue[AIUsageGroupIdentity]
+	// The identity of a record of another sender is not in its bytes in one
+	// piece ({source_account}/{sender}/{user_id}).
+	if q.Identity != "" && !strings.Contains(q.Identity, "/") {
 		id, _ := json.Marshal(q.Identity)
 		match = append(match, append([]byte(`"user_id":`), id...))
 	}
@@ -1350,14 +1413,15 @@ func (s *AIUsageStore) Sessions(q AISessionQuery) ([]AISessionSpend, error) {
 		if r.Instance != gateway.UsageInstance || r.SessionID == "" || r.At.Before(q.Since) || (!q.Until.IsZero() && !r.At.Before(q.Until)) {
 			return false, nil
 		}
-		if q.Identity != "" && r.UserID != q.Identity {
+		identity := identityOf(r)
+		if q.Identity != "" && identity != q.Identity {
 			return false, nil
 		}
-		k := key{r.UserID, r.SessionID}
+		k := key{identity, r.SessionID}
 		a := sessions[k]
 		if a == nil {
 			a = &acc{
-				AISessionSpend: AISessionSpend{SessionID: r.SessionID, Identity: r.UserID, AccountID: r.AccountID, FirstSeen: r.At, LastSeen: r.At},
+				AISessionSpend: AISessionSpend{SessionID: r.SessionID, Identity: identity, AccountID: accountOf(r), FirstSeen: r.At, LastSeen: r.At},
 				aliases:        map[string]bool{},
 				agents:         map[string]bool{},
 			}
@@ -1545,7 +1609,9 @@ const maxCollectedUsageBytes = 8192
 //   - the message is at most 8,192 bytes and decodes;
 //   - per sender at most 50 messages a second (a burst of 1,000), per
 //     account 500;
-//   - an instance reserved by an in-process Recorder is not taken;
+//   - an instance reserved by an in-process Recorder is not taken, and one
+//     the host named a holder for, as the model gateway's, from that holder
+//     alone (mayReport);
 //   - a record's id is a ULID, and neither it nor its time is more than a
 //     minute ahead of the arrival, nor its time older than the retention;
 //     the id's time is within a minute of the record's time (decode);
@@ -1611,7 +1677,8 @@ func (s *AIUsageStore) collect(accountID, subject string, data []byte, vouched b
 	if (kind == collectKindUsage && r.Instance != instance) || (kind == collectKindHeartbeat && h.Instance != instance) {
 		return kind, sender, dropSubject, nil
 	}
-	if s.isReserved(instance) {
+	owner, taken := s.mayReport(instance, accountID, sender)
+	if !taken {
 		return kind, sender, dropReserved, nil
 	}
 	ahead := now.Add(collectAhead)
@@ -1621,7 +1688,7 @@ func (s *AIUsageStore) collect(accountID, subject string, data []byte, vouched b
 		}
 		h.SourceAccount = accountID
 		h.Sender = sender
-		if err := s.PutHeartbeat(h); err != nil {
+		if err := s.putHeartbeat(h, owner); err != nil {
 			if errors.Is(err, errAIHeartbeatSender) {
 				return kind, sender, dropSender, nil
 			}
@@ -1649,7 +1716,7 @@ func (s *AIUsageStore) collect(accountID, subject string, data []byte, vouched b
 		r.SourceAccount = ""
 	}
 	r.Sender = sender
-	if err := s.PutRecord(r); err != nil {
+	if _, err := s.addRecord(r, owner); err != nil {
 		if errors.Is(err, errAIRecordSender) {
 			return kind, sender, dropSender, nil
 		}

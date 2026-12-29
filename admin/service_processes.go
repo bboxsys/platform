@@ -473,6 +473,17 @@ func (adminServer *AdminServer) namedBefore(publicKey string) bool {
 	return slices.ContainsFunc(recs, func(j joinedProcess) bool { return slices.Contains(j.PublicKeys, publicKey) })
 }
 
+// namedAny reports whether the host named any process, at this start or an
+// earlier one.
+func (adminServer *AdminServer) namedAny() bool {
+	if adminServer.AdminAccountID() == "" {
+		return false
+	}
+	var recs []joinedProcess
+	err := adminServer.st.ListScoped(adminServer.AdminAccountID(), serviceProcessPrefix, &recs)
+	return err != nil || slices.ContainsFunc(recs, func(j joinedProcess) bool { return len(j.PublicKeys) > 0 })
+}
+
 // everNamed reports whether the host names the identity in a process, or has
 // at any start. It waits for a set that is being named: an identity made for
 // it is on record a moment before it is known whose it is.

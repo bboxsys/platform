@@ -150,15 +150,33 @@ func TestARecordThatIsNotTakenSaysWhetherToSendItAgain(t *testing.T) {
 	assert.Equal(t, 204, status)
 
 	// Another sender reports as the instance: once it is silent, this one is
-	// taken.
+	// taken. That is the rule for an instance name that is nobody's. It was the
+	// rule for the gateway's too, and this test said so of the installation's
+	// gateway: whoever reported under its name while it was silent held up its
+	// records for as long as it went on. The host names who the gateway is
+	// (gateway.keys), so its name is no longer a matter of who came first.
 	other := testSenderKey(t)
 	clock.add(5 * time.Minute)
-	require.NoError(t, us.handleAIUsageMessage("acct", usage.HeartbeatSubjectFor("gateway", other), usageJSON(t, usage.Heartbeat{Instance: "gateway", Host: "h1", At: clock.now(), IntervalSeconds: 60})))
-	waits := record(clock.now())
-	status, reason = send(waits)
+	beatOf := func(instance string) error {
+		return us.handleAIUsageMessage("acct", usage.HeartbeatSubjectFor(instance, other), usageJSON(t, usage.Heartbeat{Instance: instance, Host: "h1", At: clock.now(), IntervalSeconds: 60}))
+	}
+	require.NoError(t, beatOf("worker"))
+	waits := aiTestRecord(clock.now(), "worker", "h1", "acct", "m", 1, "")
+	asWorker := func() (int, string) {
+		r := f.postRecord(t, f.keys.bearer, f.keys.account, usage.UsageSubjectFor("worker", f.keys.key), waits)
+		var e struct{ Reason string }
+		if len(r.body) > 0 {
+			r.decode(t, &e)
+		}
+		return r.status, e.Reason
+	}
+	status, reason = asWorker()
 	assert.Equal(t, []any{409, dropSender}, []any{status, reason})
 	clock.add(4 * time.Minute)
-	status, _ = send(waits)
+	status, _ = asWorker()
+	assert.Equal(t, 204, status)
+	assert.Equal(t, dropReserved, dropReason(beatOf("gateway")), "the gateway has been silent for longer than that")
+	status, _ = send(record(clock.now()))
 	assert.Equal(t, 204, status)
 
 	// Over the rate.
@@ -341,5 +359,150 @@ func TestTheGatewaysRecordsCountUnderTheirCallers(t *testing.T) {
 			}
 		}
 		assert.True(t, found, s.instance)
+	}
+}
+
+// The model gateway of an installation is the holder of gateway.keys, and an
+// instance name the host gave to a capability is its holder's: nobody else
+// reports under either, over the route or over NATS, and the holder has the
+// instance's row at once, whoever reported under the name before it was given.
+func TestAnInstanceTheHostGaveIsItsHoldersAlone(t *testing.T) {
+	f := newUsageFixture(t)
+	us := f.as.aiUsageStore
+	agent, agentBearer := f.agentToken(t, f.tenant, "worker")
+	now := time.Now().UTC()
+	type way func(m machine, instance string, data any) string
+	overRoute := func(m machine, instance string, data any) string {
+		r := f.postRecord(t, m.bearer, m.account, usage.UsageSubjectFor(instance, m.key), data)
+		if _, beat := data.(usage.Heartbeat); beat {
+			r = f.postRecord(t, m.bearer, m.account, usage.HeartbeatSubjectFor(instance, m.key), data)
+		}
+		if r.status == http.StatusNoContent {
+			return ""
+		}
+		var e struct{ Reason string }
+		r.decode(t, &e)
+		assert.Equal(t, http.StatusConflict, r.status, "it is not lost: the host may name its sender yet")
+		return e.Reason
+	}
+	overNATS := func(m machine, instance string, data any) string {
+		subject := usage.UsageSubjectFor(instance, m.key)
+		if _, beat := data.(usage.Heartbeat); beat {
+			subject = usage.HeartbeatSubjectFor(instance, m.key)
+		}
+		if err := us.handleAIUsageMessage(m.account, subject, usageJSON(t, data)); err != nil {
+			return dropReason(err)
+		}
+		return ""
+	}
+	others := map[string]machine{
+		"an agent of another account":     {account: f.tenant, key: agent.PublicKey, bearer: agentBearer},
+		"a service of the same account":   f.plain,
+		"a holder of another capability":  f.agents,
+		"the same name, in another place": f.far,
+	}
+	record := func(instance, host string) usage.Record { return aiTestRecord(now, instance, host, "acct", "m", 1, "") }
+	beat := func(instance, host string) usage.Heartbeat {
+		return usage.Heartbeat{Instance: instance, Host: host, At: now, IntervalSeconds: 60}
+	}
+	sender := func(id string) string {
+		row, ok, err := us.getInstance(id)
+		require.NoError(t, err)
+		require.True(t, ok, id)
+		return row.Sender
+	}
+	for name, send := range map[string]way{"route": overRoute, "nats": overNATS} {
+		for _, instance := range []string{"gateway", "intake"} {
+			// Before the host has said whose the name is, it is one as any
+			// other: the first has it.
+			rec, hb := instance+"@"+name+"-r", instance+"@"+name+"-h"
+			us.reservedMu.Lock()
+			delete(us.reserved, "intake")
+			us.reservedMu.Unlock()
+			require.NoError(t, f.as.st.setProcessIdentities([]processIdentity{f.plain.named(CapabilityIdentitiesResolve)}))
+			for _, host := range []string{name + "-r", name + "-h"} {
+				require.Empty(t, send(f.plain, instance, beat(instance, host)))
+				require.Equal(t, dropSender, send(f.keys, instance, record(instance, host)), "%s %s", name, instance)
+			}
+
+			// Then it is the holder's, at once and alone.
+			require.NoError(t, f.as.st.setProcessIdentities([]processIdentity{
+				f.keys.named(CapabilityGatewayKeys), f.plain.named(CapabilityIdentitiesResolve), f.agents.named(CapabilityAgentsManage), f.far.named(CapabilityGatewayRead),
+			}))
+			us.ReserveInstanceFor("intake", CapabilityGatewayKeys)
+			for who, m := range others {
+				assert.Equal(t, dropReserved, send(m, instance, record(instance, name+"-r")), "%s, %s as %s", who, name, instance)
+				assert.Equal(t, dropReserved, send(m, instance, beat(instance, "elsewhere")), "%s, %s as %s", who, name, instance)
+			}
+			assert.Equal(t, f.plain.key, sender(rec))
+			assert.Empty(t, send(f.keys, instance, record(instance, name+"-r")), "%s %s", name, instance)
+			assert.Empty(t, send(f.keys, instance, beat(instance, name+"-h")), "%s %s", name, instance)
+			assert.Equal(t, f.keys.key, sender(rec))
+			assert.Equal(t, f.keys.key, sender(hb))
+		}
+	}
+
+	// A name that reports in this process is nobody else's, the holder's
+	// neither.
+	us.ReserveInstance("gateway")
+	us.ReserveInstanceFor("gateway", CapabilityGatewayKeys)
+	assert.Equal(t, dropReserved, overRoute(f.keys, "gateway", record("gateway", "h1")))
+	assert.Equal(t, dropReserved, overNATS(f.keys, "gateway", record("gateway", "h1")))
+}
+
+// Between a start of the admin server and the host's word nobody is told that
+// the gateway's name is theirs, and the gateway to come again.
+func TestTheGatewaysNameIsNobodysUntilTheHostHasNamedItsProcesses(t *testing.T) {
+	f := newUsageFixture(t)
+	require.NoError(t, f.as.SetServiceProcesses([]ServiceProcess{{Name: "gateway", Kind: AgentKindHost,
+		Services: []ProcessService{{AccountID: f.keys.account, Service: f.keys.name, Capabilities: []string{CapabilityGatewayKeys}}}}}))
+	f.as.st.processes.Store(nil) // as a start leaves it
+	rec := aiTestRecord(time.Now().UTC(), "gateway", "h1", "acct", "m", 1, "")
+	r := f.postRecord(t, f.keys.bearer, f.keys.account, usage.UsageSubjectFor("gateway", f.keys.key), rec)
+	assert.Equal(t, http.StatusServiceUnavailable, r.status)
+	r = f.postRecord(t, f.plain.bearer, f.plain.account, usage.UsageSubjectFor("gateway", f.plain.key), rec)
+	assert.Equal(t, http.StatusConflict, r.status)
+	assert.Equal(t, dropReserved, dropReason(f.as.aiUsageStore.handleAIUsageMessage(f.plain.account, usage.UsageSubjectFor("gateway", f.plain.key), usageJSON(t, rec))))
+	assert.Empty(t, f.records(t))
+}
+
+// The sessions of the gateway are listed under whom the summary by identity
+// counts them: the callers the installation's gateway names, and any other
+// sender's under that sender, whatever caller its records name.
+func TestTheSessionsAreCountedUnderWhomTheSummaryCountsThem(t *testing.T) {
+	f := newUsageFixture(t)
+	now := time.Now().UTC()
+	agent, agentBearer := f.agentToken(t, f.tenant, "worker")
+	caller := f.adminAccount + ":caller@example.com"
+	record := func(tokens int64) usage.Record {
+		r := aiTestRecord(now, "gateway", "h1", f.adminAccount, "m", tokens, "")
+		r.UserID, r.SessionID = caller, "session-1"
+		return r
+	}
+	// A product whose host names no gateway: the name is anybody's.
+	require.NoError(t, f.as.st.setProcessIdentities(nil))
+	r := f.postRecord(t, agentBearer, f.tenant, usage.UsageSubjectFor("gateway", agent.PublicKey), record(1000))
+	require.Equal(t, http.StatusNoContent, r.status, string(r.body))
+	require.NoError(t, f.as.st.setProcessIdentities([]processIdentity{f.keys.named(CapabilityGatewayKeys)}))
+	r = f.postRecord(t, f.keys.bearer, f.keys.account, usage.UsageSubjectFor("gateway", f.keys.key), record(5))
+	require.Equal(t, http.StatusNoContent, r.status, string(r.body))
+
+	us := f.as.aiUsageStore
+	sessions, err := us.Sessions(AISessionQuery{})
+	require.NoError(t, err)
+	got := map[string][]any{}
+	for _, s := range sessions {
+		got[s.Identity] = []any{s.AccountID, s.Calls, s.Usage.InputTokens}
+	}
+	others := f.tenant + "/" + agent.PublicKey + "/" + caller
+	assert.Equal(t, map[string][]any{caller: {f.adminAccount, int64(1), int64(5)}, others: {f.tenant, int64(1), int64(1000)}}, got)
+	groups, err := us.Summary(now.Add(-time.Hour), AIUsageGroupIdentity)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int64{caller: 1, others: 1}, runsByKey(groups))
+	for identity, tokens := range map[string]int64{caller: 5, others: 1000} {
+		sessions, err = us.Sessions(AISessionQuery{Identity: identity})
+		require.NoError(t, err)
+		require.Len(t, sessions, 1, identity)
+		assert.Equal(t, tokens, sessions[0].Usage.InputTokens)
 	}
 }

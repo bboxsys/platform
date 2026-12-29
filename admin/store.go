@@ -39,6 +39,9 @@ type Store struct {
 	// start (AdminServer.namedBefore), set once before the store is shared;
 	// nil for a store of its own.
 	namedBefore func(publicKey string) bool
+	// namedAny reports whether it named any (AdminServer.namedAny), set
+	// beside it.
+	namedAny func() bool
 }
 
 type AdminStoreOptions struct {

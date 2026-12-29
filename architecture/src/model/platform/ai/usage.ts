@@ -47,7 +47,7 @@ export const usageModule: Module = {
         send('controller', 'ai-collector', 'deliver', 'In the account the publisher belongs to.'),
         self('ai-collector', 'accept or drop', 'Its size, its rate, that it decodes, that it names the instance of its subject, and its times.', [fact('Too old', 'past the store\'s retention: dropped')]),
         call('ai-collector', 'ai-usage-store', 'PutRecord', 'Ignored when the id is there already.'),
-        reply('ai-usage-store', 'ai-collector', 'refused', 'While an instance is online under one sender, a record of another sender for it is refused.'),
+        reply('ai-usage-store', 'ai-collector', 'refused', 'While an instance is online under one sender, a record of another sender for it is refused, but for the one the host gave the name to.'),
       ],
       frames: [
         { tag: 'alt', title: 'publishing fails', from: 3, to: 3 },

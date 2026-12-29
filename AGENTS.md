@@ -66,7 +66,15 @@ wiring a new service or changing any exported surface.
   it says of itself. The one exception is the holder of `gateway.keys` at
   `POST /api/v1/ai/usage/records`, whose records count under the callers they
   name (`collectFrom`, `TestTheGatewaysRecordsCountUnderTheirCallers`); never
-  widen it to another capability or to what arrives over NATS.
+  widen it to another capability or to what arrives over NATS. `Sessions`
+  names a caller as the summary does
+  (`TestTheSessionsAreCountedUnderWhomTheSummaryCountsThem`).
+- The usage instance `gateway` is the holder's of `gateway.keys` once the host
+  has named one, and a name a host reserves (`ReserveInstanceFor`) its
+  holder's: `mayReport` is the one place that says who reports under a name,
+  for the route and for NATS alike
+  (`TestAnInstanceTheHostGaveIsItsHoldersAlone`). A new way for a record to
+  arrive goes through `collect`.
 - Every route of a service process has its line in `serviceRoutes` or
   `openServiceRoutes` (`admin/service_routes_test.go`), with the callers it
   lets in, at a host that named its processes and at one that never did. One

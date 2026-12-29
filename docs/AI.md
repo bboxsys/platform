@@ -1102,7 +1102,9 @@ Every instance reports what it spends; nothing has to be turned on.
     per account 500, checked before it is decoded;
   - its instance is not one an in-process Recorder reserved (a Recorder
     whose Local is the store calls `ReserveInstance`: `gateway`,
-    `admin_service`);
+    `admin_service`), nor one that is another identity's: `gateway` is the
+    holder's of `gateway.keys` once the host has named one, and a host gives
+    any other name to a capability with `ReserveInstanceFor`;
   - a record's id is a ULID, neither it nor `at` is more than a minute
     ahead, `at` is not older than the retention, and the id's time is
     within a minute of `at` (else `decode`: the reads find a record by its
@@ -1111,7 +1113,8 @@ Every instance reports what it spends; nothing has to be turned on.
 
   They stamp `source_account` and `sender` (the subject's key). While an
   instance row is online, a heartbeat or a record from another sender than
-  the row's is dropped, so a row's account and sender change together.
+  the row's is dropped, so a row's account and sender change together. The
+  one whose instance it is by the host's word takes the row at once.
   The identity summary counts a record that arrived over NATS under
   `{source_account}/{sender}/{user_id}`: the identity it names is its
   publisher's word. A record that came over `POST ai/usage/records` from the
@@ -1238,6 +1241,9 @@ Every instance reports what it spends; nothing has to be turned on.
   errors, usage: {input_tokens, output_tokens, cache_read_tokens,
   cache_write_tokens, cost_micros}, first_seen, last_seen}]`, with
   `aliases` sorted and `agents` the number of distinct agent ids.
+  `identity` and `account_id` are those of the summary: a record of another
+  sender than the installation's gateway, where the host names none, is that
+  sender's (`{source_account}/{sender}/{user_id}`), whatever caller it names.
   Assistant runs and gateway calls without a session id are not
   counted (`AIUsageStore.Sessions`).
 

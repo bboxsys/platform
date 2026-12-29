@@ -132,6 +132,19 @@ good at that service alone (INSTALLATION.md, section 15). In this order:
   another sender than the instance's`), and those records were lost. A report
   from another process is refused as before while the row is online under
   another key.
+- Once the host has named a holder of `gateway.keys`, that identity alone
+  reports as the instance `gateway`, over the route and over NATS, and takes
+  the row of its instance at once. Another agent or service that reports under
+  that name is answered 409 (`reserved`), or dropped over NATS: give its
+  instance a name of its own. Where the host names no such holder, nothing
+  changes.
+- `AIUsageStore.ReserveInstanceFor(name, capability)` does the same for a name
+  of the product's: a host that let the holder of a capability report under a
+  reserved name with a route of its own can use it in its place.
+- `GET ai/usage/sessions` names a session as the summary does: one that came
+  from another sender than the installation's gateway has the identity
+  `{source_account}/{sender}/{user_id}` and that sender's account. This also
+  goes for a gateway without `gateway.keys` that reports over NATS.
 - A `usage.Recorder` with a `Local` and no `Publisher` gives `Local` what
   waits in the outbox of its store, at `Start` and, after a failure, at each
   heartbeat: what an instance could not send while it ran apart. A `Local` of

@@ -497,7 +497,7 @@ func NewAdminServer(options *server.ServerOptions) (*AdminServer, error) {
 		oauthConfig:               nil,
 		invitationDefaultTTLHours: 72,
 	}
-	st.namedBefore = adminServer.namedBefore
+	st.namedBefore, st.namedAny = adminServer.namedBefore, adminServer.namedAny
 
 	// Branding lets each host application (any product) present the
 	// shared admin console under its own name and mark. Defaults to Black Box
@@ -1259,6 +1259,7 @@ func (adminServer *AdminServer) InitAIUsageStore(location string, retention time
 	if err != nil {
 		return err
 	}
+	us.holders = adminServer.st
 	adminServer.aiUsageStore = us
 	adminServer.aiUsageStopChan = make(chan struct{})
 	us.StartGC(adminServer.aiUsageStopChan)

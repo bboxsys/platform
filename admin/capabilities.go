@@ -106,6 +106,22 @@ func (s *Store) processIdentities() []processIdentity {
 	return out
 }
 
+// capabilityHeld reports whether an identity of the set holds the capability.
+// Before the host has named a set at this start it is true once it named any
+// at an earlier one: who holds what is not known yet, and may be somebody.
+func (s *Store) capabilityHeld(capability string) bool {
+	set := s.processes.Load()
+	if set == nil {
+		return s.namedAny != nil && s.namedAny()
+	}
+	for _, p := range set.byKey {
+		if slices.Contains(p.Capabilities, capability) {
+			return true
+		}
+	}
+	return false
+}
+
 // serviceByPublicKey finds a service on record by its key, nil when no
 // service of the account has it.
 func (s *Store) serviceByPublicKey(accountID, publicKey string) (*user.Service, error) {

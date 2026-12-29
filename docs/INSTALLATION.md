@@ -770,6 +770,22 @@ names. Those of the holder of `gateway.keys` count under the account and the
 identity they name, as in one process: the gateway found each caller by the
 admin server.
 
+An instance name is taken by whoever reports under it first, for as long as it
+is online. Two kinds are not:
+
+- **The gateway's** (`gateway.UsageInstance`). Once the host has named a holder
+  of `gateway.keys`, only that identity reports under it, over this route and
+  over NATS, and it has the row of its instance at once. Between a start and
+  the host's word nobody does. A gateway in the admin server's process has the
+  name to itself, and in a product whose host names no gateway it is a name as
+  any other.
+- **One the host reserves**: `AIUsageStore.ReserveInstanceFor(name,
+  capability)` for the holder of a capability, `ReserveInstance(name)` for the
+  host's own process. Call either before the admin server listens.
+
+Anybody else's record is answered 409 with the reason `reserved`, and dropped
+over NATS.
+
 ```go
 // package installation
 // NewUsage is a usage.Publisher over that route. An error keeps the
@@ -989,6 +1005,8 @@ service: give the endpoint of neither an `Audience`.
 | Made-up API keys keep neither a valid one nor a token waiting for good | `TestMadeUpAPIKeysKeepNoValidOneOut`, `TestMadeUpAPIKeysAreAskedAFewAtATime` |
 | A process sends on nothing but what it asked for | `TestAnAnswerThatIsNoTokenForTheServiceIsNone`, `TestTheProxySendsAServiceApartATokenForIt` |
 | The gateway's usage records count under their callers, everyone else's under the sender | `TestTheGatewaysRecordsCountUnderTheirCallers` |
+| The gateway's instance name, and one the host reserves, is its holder's alone, over the route and over NATS | `TestAnInstanceTheHostGaveIsItsHoldersAlone`, `TestTheGatewaysNameIsNobodysUntilTheHostHasNamedItsProcesses` |
+| A session is listed under whom the summary counts it | `TestTheSessionsAreCountedUnderWhomTheSummaryCountsThem` |
 | No user and no agent is made in an account the host keeps for its services, and it is not deleted | `TestAHostAccountIsTheHostsServicesAlone` |
 | An account of the same name that somebody else has does not become the host's | `TestAHostAccountIsNobodyElsesOfItsName` |
 | A process beside the admin server does not link it | `TestTheClientLinksNoAdminServer` |
