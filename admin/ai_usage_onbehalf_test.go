@@ -273,3 +273,93 @@ func TestParseAIUsageGroupsOnBehalf(t *testing.T) {
 	}
 	assert.Len(t, aiUsageGroupValue, len(aiUsageGroupFields))
 }
+
+// A gateway in a process of its own sends the records of all its callers
+// under one key. Each caller has a share of the index of its own for whom it
+// names, as at a gateway in the admin server's process, and what the gateway
+// itself writes takes no sender's share: a caller that names a new user in
+// every call moves its own claims past its share to other, and no field of
+// another caller, one that comes later included.
+func TestACallerOfAGatewayApartFillsItsOwnShareAlone(t *testing.T) {
+	const limit = 1 << 20
+	dir := t.TempDir() + "/ai_usage.db"
+	key := testSenderKey(t)
+	us, err := newAIUsageStore(dir, 0, nil, limit)
+	require.NoError(t, err)
+	waitForRunCounts(t, us)
+	hour := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+	us.now = func() time.Time { return hour.Add(time.Hour) }
+	put := func(r usage.Record) {
+		t.Helper()
+		// Past the rate, which bounds a sender's haste and not its variety.
+		us.gate = newCollectGate(usageCollectLimits)
+		_, _, reason, err := us.collectFrom("home", key, usage.UsageSubjectFor(gateway.UsageInstance, key), usageJSON(t, r), true)
+		require.NoError(t, err)
+		require.Empty(t, reason)
+	}
+	const n, callers = 2000, 5
+	for i := range n {
+		put(onBehalfRecord(hour.Add(time.Duration(i)*time.Second), "acct", fmt.Sprintf("made-up-%d", i)))
+	}
+	for i := range callers {
+		r := onBehalfRecord(hour.Add(50*time.Minute), "acct", "someone")
+		r.UserID, r.AccountID, r.Alias = fmt.Sprintf("caller-%d", i), fmt.Sprintf("tenant-%d", i), fmt.Sprintf("alias-%d", i)
+		put(r)
+		r = onBehalfRecord(hour.Add(51*time.Minute), "", "")
+		r.UserID, r.AccountID, r.Model = fmt.Sprintf("caller-%d", i), fmt.Sprintf("tenant-%d", i), fmt.Sprintf("model-%d", i)
+		put(r)
+	}
+	check := func(us *AIUsageStore) {
+		t.Helper()
+		_, size := indexHeld(us)
+		assert.LessOrEqual(t, size, int64(limit/usageSenderShares+limit/8), "one share, and the strings' own cost")
+		groups, err := us.Summary(hour, "identity,account,alias,model,sender")
+		require.NoError(t, err)
+		want := map[string]int64{"assistant|home|sonnet|m|" + key: n}
+		for i := range callers {
+			want[fmt.Sprintf("caller-%d|tenant-%d|alias-%d|m|%s", i, i, i, key)] = 1
+			want[fmt.Sprintf("caller-%d|tenant-%d|sonnet|model-%d|%s", i, i, i, key)] = 1
+		}
+		assert.Equal(t, want, runsByKey(groups), "no field but the claims is moved")
+		groups, err = us.Summary(hour, "identity,on_behalf_account,on_behalf_user")
+		require.NoError(t, err)
+		runs := runsByKey(groups)
+		assert.Positive(t, runs["assistant|"+usageOverflow+"|"+usageOverflow])
+		for i := range callers {
+			assert.EqualValues(t, 1, runs[fmt.Sprintf("caller-%d|acct|someone", i)])
+		}
+		for i := range callers {
+			count, err := us.CountRuns(AIRunQuery{AccountID: fmt.Sprintf("tenant-%d", i)})
+			require.NoError(t, err)
+			assert.Equal(t, 2, count)
+		}
+	}
+	check(us)
+	require.NoError(t, us.Close())
+	us, err = newAIUsageStore(dir, 0, nil, limit)
+	require.NoError(t, err)
+	defer us.Close()
+	waitForRunCounts(t, us)
+	check(us)
+}
+
+// An index with no room left counts whatever comes under other, whoever
+// sent it, and ends at that.
+func TestAFullIndexCountsAGatewaysRecordsUnderOther(t *testing.T) {
+	us, err := newAIUsageStore(t.TempDir()+"/ai_usage.db", 0, nil, 1)
+	require.NoError(t, err)
+	defer us.Close()
+	waitForRunCounts(t, us)
+	key, hour := testSenderKey(t), time.Now().UTC().Truncate(time.Hour).Add(-2*time.Hour)
+	// The first finds the index empty.
+	for i, named := range []string{"", "someone", ""} {
+		r := onBehalfRecord(hour.Add(time.Duration(i)*time.Minute), "", named)
+		r.UserID = fmt.Sprintf("caller-%d", i)
+		_, _, reason, err := us.collectFrom("home", key, usage.UsageSubjectFor(gateway.UsageInstance, key), usageJSON(t, r), true)
+		require.NoError(t, err)
+		require.Empty(t, reason)
+	}
+	groups, err := us.Summary(hour, "identity,sender,on_behalf_user")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int64{"caller-0|" + key + "|": 1, usageOverflow + "|" + usageOverflow + "|" + usageOverflow: 2}, runsByKey(groups))
+}

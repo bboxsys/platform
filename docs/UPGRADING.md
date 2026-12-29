@@ -141,6 +141,13 @@ good at that service alone (INSTALLATION.md, section 15). In this order:
 - `AIUsageStore.ReserveInstanceFor(name, capability)` does the same for a name
   of the product's: a host that let the holder of a capability report under a
   reserved name with a route of its own can use it in its place.
+- The hourly totals behind the summary bound a gateway apart as one in the
+  admin server's process: each caller has a share of its own for the accounts
+  and users it says its calls are made for (an eighth of the index, about 15,000
+  combinations of an hour, a model and a user). A caller past it is refused
+  nothing: `on_behalf_account` and `on_behalf_user` of its further calls count
+  as `(other)`, every other field stays exact, and so does everything of the
+  other callers. Before, all callers of such a gateway had one share together.
 - `GET ai/usage/sessions` names a session as the summary does: one that came
   from another sender than the installation's gateway has the identity
   `{source_account}/{sender}/{user_id}` and that sender's account. This also

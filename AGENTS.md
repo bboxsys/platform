@@ -69,6 +69,9 @@ wiring a new service or changing any exported surface.
   widen it to another capability or to what arrives over NATS. `Sessions`
   names a caller as the summary does
   (`TestTheSessionsAreCountedUnderWhomTheSummaryCountsThem`).
+- What a gateway's caller names (`on_behalf`) is paid from a share of that
+  caller's, wherever the gateway runs (`usageCombo.payer`,
+  `TestACallerOfAGatewayApartFillsItsOwnShareAlone`).
 - The usage instance `gateway` is the holder's of `gateway.keys` once the host
   has named one, and a name a host reserves (`ReserveInstanceFor`) its
   holder's: `mayReport` is the one place that says who reports under a name,

@@ -124,8 +124,8 @@ type persistedHour struct {
 
 // persistedCount is the stored form of the counts of one combination whose
 // records expire in one hour: [minute, records] pairs, the minute as the
-// ledger of runCounts has it. Sender is the sender that made the
-// combination, "" for the overflow.
+// ledger of runCounts has it. Sender is the sender whose share the
+// combination takes, "" for the overflow and where it takes none.
 type persistedCount struct {
 	Combo   [4]string  `json:"c"`
 	Sender  string     `json:"s,omitempty"`
@@ -256,9 +256,11 @@ const (
 func (x *txIndex) add(r *usage.Record, minute int64, recordTTL time.Duration, extraEntries int, extraBytes int64, force bool) (ix indexedRecord, fits bool, err error) {
 	s := x.s
 	full := s.index.counts.size()+s.index.hours.size()+x.cost >= s.indexLimit
-	share := int64(0)
-	if r.Sender != "" {
-		share = s.indexLimit / usageSenderShares
+	// The host's own records and its gateway's take no sender's share: the
+	// latter have a sender and no source account (collect).
+	sender, share := r.Sender, s.indexLimit/usageSenderShares
+	if r.Sender == "" || r.SourceAccount == "" {
+		sender, share = "", 0
 	}
 	ix = indexedRecord{r: r, minute: minute}
 	entries, size, cost := extraEntries, extraBytes, int64(0)
@@ -300,7 +302,6 @@ func (x *txIndex) add(r *usage.Record, minute int64, recordTTL time.Duration, ex
 
 	// The run count.
 	cs := countSlot{minute / 60, runCombo{r.Instance, r.Host, r.AccountID, r.Model}}
-	sender := r.Sender
 	var newCount *pendingCount
 	newRun := false
 	countTTL := time.Duration(0)

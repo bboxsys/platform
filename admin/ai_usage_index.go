@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/bboxsys/platform/ai/usage"
@@ -23,17 +24,20 @@ import (
 // a publisher chooses, so it is bounded: every write drops what has
 // expired; a sender's new combinations take at most a share of
 // usageIndexMaxBytes, as estimated (the host's own records, of no sender,
-// take none), and all of them together at most the whole. A record whose
+// and those of the installation's gateway take none), and all of them
+// together at most the whole. A record whose
 // combination would pass either bound is counted
 // under the combination usageOverflow, whose every value is that string:
 // the totals still add up, and the index is never dropped. A count with a
 // filter walks the records while one counted so is held.
 //
 // The account and the user a gateway call was made for are the key
-// holder's word, and the host's own gateway writes them into records of no
-// sender. So one identity's combinations that name either take at most a
-// share as well (payer), and past it only those two values are counted as
-// usageOverflow: what a key holder claims never moves another field.
+// holder's word, and the gateway writes them into records of no sender
+// beside the admin server, and into those of one sender, its own key, from a
+// process apart (collectFrom's vouched). So one identity's combinations that
+// name either take at most a share as well (payer), and past it only those
+// two values are counted as usageOverflow: what a key holder claims never
+// moves another field, nor what another caller of the gateway has.
 
 // usageIndexMaxBytes is the most memory the indexes may hold. A million
 // records of a gateway with 8 aliases and 5 identities over 30 days take
@@ -77,14 +81,32 @@ func (c usageCombo) bytes() int64 {
 	return n
 }
 
-// payer is whose share of the index the combination c takes: its
-// sender's; without one, the identity's that named whom the call was made
-// for; "" for the host's own values, which no share bounds.
-func (c usageCombo) payer() string {
-	claims := c.onBehalfAccount != "" || c.onBehalfUser != ""
+// trusted reports whether the records of c are the host's own, of no
+// sender, or its gateway's: those have a sender, and count under the caller
+// they name. Any other sender's count under it (aiUsageGroupValue's
+// identity), whatever they name.
+func (c usageCombo) trusted() bool {
+	return c.sender == "" || !strings.HasPrefix(c.identity, c.account+"/"+c.sender+"/")
+}
+
+// claims reports whether the records of c are trusted but for whom their
+// calls were made for, which is their caller's word.
+func (c usageCombo) claims() bool {
+	named := c.onBehalfAccount != "" || c.onBehalfUser != ""
 	folded := c.onBehalfAccount == usageOverflow && c.onBehalfUser == usageOverflow
-	if c.sender == "" && claims && !folded {
+	return named && !folded && c.trusted()
+}
+
+// payer is whose share of the index the combination c takes: its
+// sender's; of a trusted one, the identity's that named whom the call was
+// made for; "" for the host's own values and its gateway's, which no share
+// bounds.
+func (c usageCombo) payer() string {
+	switch {
+	case c.claims():
 		return "on behalf:" + c.identity
+	case c.trusted():
+		return ""
 	}
 	return c.sender
 }
@@ -93,7 +115,7 @@ func (c usageCombo) payer() string {
 // pass a bound: c without its claims when they are what is bounded, else
 // hourOverflow.
 func (c usageCombo) overBound() usageCombo {
-	if c.payer() != c.sender {
+	if c.claims() {
 		c.onBehalfAccount, c.onBehalfUser = usageOverflow, usageOverflow
 		return c
 	}
@@ -164,7 +186,7 @@ type usageHours struct {
 	// the strings intern holds. They size the index (size).
 	aggs, strBytes int64
 	// senderBytes is what each payer's combinations cost (usageCombo.payer,
-	// a sender but for the claims of a gateway's callers), as size
+	// a sender or a gateway's caller that names whom it calls for), as size
 	// estimates it, their strings counted whole.
 	senderBytes map[string]int64
 }

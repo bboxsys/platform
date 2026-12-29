@@ -1132,7 +1132,11 @@ Every instance reports what it spends; nothing has to be turned on.
   memory, filled by one walk at the open. Each write drops what has
   expired from them. They are bounded at about 64 MiB as estimated, and
   the combinations of one sender (a publisher's key) at an eighth of
-  that; the host's own records, of no sender, take no share. A record
+  that; the host's own records, of no sender, and those of the
+  installation's gateway, which has one, take no share. Of either, one
+  identity's calls that name whom they were made for take an eighth at
+  most: past it only those two values of its new combinations are
+  `(other)`, and nothing of another caller is moved. A record
   whose new combination would pass a bound is counted under a
   combination whose every value is `(other)`, with a warn line at most
   once an hour: the totals add up and the index is never dropped. While

@@ -797,6 +797,7 @@ const USAGE: Element[] = [
     facts: [
       fact('Memory', 'at most 64 MiB, as estimated'),
       fact('One sender\'s new combinations', 'at most an eighth of it'),
+      fact('Whom one gateway caller names', 'at most an eighth, for each caller'),
       fact('Over the bound', 'counted under (other)', true),
     ],
     notes: [
