@@ -43,7 +43,15 @@ wiring a new service or changing any exported surface.
   one. No agent, no user, no API key and no gateway key has one, whoever
   holds it. A new route that names one goes into `capabilityRoutes`
   (`admin/capabilities_test.go`); a new capability also into
-  `admin/ui/src/lib/capabilities.ts`.
+  `admin/ui/src/lib/capabilities.ts`. The store keeps which identities a set
+  has ever named (`AdminServer.namedBefore`), and nothing of what they may
+  do: until the host has named a set after a start, a capability asked of one
+  of them is a 503, and its credentials file is a super administrator's for
+  good.
+- Every route of a service process has its line in `serviceRoutes` or
+  `openServiceRoutes` (`admin/service_routes_test.go`), with the callers it
+  lets in, at a host that named its processes and at one that never did. One
+  that answers a process's credentials or a provider's key refuses NATS.
 - What cannot be told now is no refusal. A lookup of an identity, a key or a
   capability whose error wraps `client.ErrIdentitiesUnavailable` is a 503
   with `Retry-After`, never a 401 (a browser signs its user out on one) and
@@ -83,9 +91,10 @@ wiring a new service or changing any exported surface.
   (`admin/client/auth.go`), the scheme in any case; other code asks
   `client.BearerCredential`.
 - Every JWT that leaves the admin's process for a machine has both allow
-  lists: an agent's (`user.AgentSessionPermissionsFor`) and a service's
-  credentials file (`user.ServiceFilePermissions`). Never return nil
-  permissions from either, never keep a subject under `_INBOX` but the
+  lists: an agent's (`user.AgentSessionPermissionsFor`), a service's
+  credentials file (`user.ServiceFilePermissions`) and a service process's
+  (`user.ServiceProcessPermissions`: the host's lists alone; an empty publish
+  list is no default). Never return nil permissions from any, never keep a subject under `_INBOX` but the
   identity's own, and never add `$JS.API.>` or `>` to
   `MachinePublishSubjects`. The one exception is `GET
   /api/v1/servicecredentials/...`, super administrators alone: a service
