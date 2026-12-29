@@ -1,7 +1,7 @@
 # Upgrading the platform
 
 This guide is for a product built on platform v0.22.x or later that moves
-to a newer release, up to v0.68.1. Read the section of every release after
+to a newer release, up to v0.69.0. Read the section of every release after
 the one the product is built on, the oldest first. One built on v0.22.x,
 with store v0.3.0 and `@bboxsys/ui` 0.22, reads
 [Before you start](#before-you-start) and [v0.39.0](#v0390) first, then
@@ -19,6 +19,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.69.0](#v0690)
 - [v0.68.1](#v0681)
 - [v0.68.0](#v0680)
 - [v0.67.0](#v0670)
@@ -47,6 +48,126 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.69.0
+
+A product that runs its services in the process of the admin server, or
+that has none beside it, raises the version and changes nothing: no token
+names a service, `POST /api/v1/service-tokens` answers 404, and every other
+route answers every caller as v0.68.1 does. The rest of this section is for a
+product with service processes ([INSTALLATION.md](INSTALLATION.md)). It
+raises every process to this version, and:
+
+- to have a stream that no other service can delete, give it an account of
+  its own and move what is kept ([An account for a work
+  queue](#an-account-for-a-work-queue));
+- to have tokens that are good at one service alone, follow [Bearers for one
+  service](#bearers-for-one-service), with the kit of this release.
+
+Neither is needed for what worked before to go on working. What changes
+without your doing is under [Usage records](#usage-records) and [Small
+changes](#small-changes).
+
+### An account for a work queue
+
+`AdminServer.EnsureHostAccount(name, description)` makes an account the host
+keeps for its own services: no user and no agent is made in it, and it is not
+deleted (INSTALLATION.md, section 2). A product whose service works on a
+stream in a process of its own puts the stream there:
+
+1. At every start of the host, once the admin server is ready:
+   `EnsureHostAccount`, then name the process with one identity more, of that
+   account, whose publish list is the queue's `PublishSubjects` and nothing
+   else. Take those subjects out of the service's list in the account it
+   shares with others.
+2. The host makes the stream on a connection of that account; the service
+   opens a second connection as the new identity, for `jobs.New` or
+   `workqueue.New` with `Existing`.
+3. Move what an earlier version kept. The host can rename the directory
+   `{StoreDir}/jetstream/{account}/streams/{stream}` to the new account's
+   before it starts the controller: the files name the stream and no account,
+   so records keep their revisions and ages, and consumers what was delivered.
+   Do not make the stream in the new account before that.
+
+Choose a name nobody gives an account: one that is there already becomes the
+host's, with the users and agents in it.
+
+### Bearers for one service
+
+A product with service processes can have each service sent a token that is
+good at that service alone (INSTALLATION.md, section 15). In this order:
+
+1. Every service takes its name: `AuthConfig.Audience`. The gateway has its
+   own.
+2. The host names the services, before the admin server listens:
+   `SetTokenAudiences`.
+3. Raise the kit, and send every request to a service with
+   `await session.authFor(kind)` in place of `session.auth`, which is for the
+   admin server alone from then on.
+4. Set `Audience` in the endpoint of each service that is a process apart.
+   Consoles of this release then ask for a token for it; an older one goes
+   on with the session's own.
+5. What one process sends another goes through a `client.TokenBinder`: the
+   host's `*admin.AdminServer`, `installation.NewBinder` elsewhere.
+6. Once `AuthConfig.Unbound` tells of nobody, set `RequireBound`.
+
+### Usage records
+
+- The records a gateway in a process of its own sends (`POST
+  /api/v1/ai/usage/records` with the bearer that holds `gateway.keys`) count
+  in `GET ai/usage/summary` under the account and the identity they name, as
+  in one process. Before, all of them counted under the gateway's account,
+  and their identity began with its account and key. `sender` names the
+  gateway as before; `source_account` is empty. Records stored before keep
+  what they have, so a summary over both shows the two forms side by side.
+  Code that reads `identity` strips `{source_account}/{sender}/` only from a
+  record that has a source account. A record of any other sender counts as it
+  did.
+- The usage store takes the records and heartbeats of an instance in its own
+  process at once. Before, for up to three minutes after the instance's last
+  report from another process on the same host, it refused them (`record from
+  another sender than the instance's`), and those records were lost. A report
+  from another process is refused as before while the row is online under
+  another key.
+- A `usage.Recorder` with a `Local` and no `Publisher` gives `Local` what
+  waits in the outbox of its store, at `Start` and, after a failure, at each
+  heartbeat: what an instance could not send while it ran apart. A `Local` of
+  your own must take a record it has already, by its ID, as stored;
+  `AIUsageStore` does.
+
+### Small changes
+
+- `POST /api/v1/identities/resolve` answers every question of an API key,
+  however many of them nobody has: it has no 429 any more. A product that
+  calls the route itself and waits on one may drop that. `Identities` still
+  takes a 429 of an earlier admin server for "ask again", so the admin server
+  and the services may be raised in either order as far as this goes.
+- `Identities` lets the answers about API keys nobody has go first when its
+  cache is full, so that they take the place of no identity.
+- The line `identities: too many unknown API keys asked` (`refused`) is gone.
+  A caller that asked for 300 or more in a minute has `identities: many unknown
+  API keys asked` (warn: `caller`, `unknown`).
+- `user.ValidateUserToken` refuses a token that names a service
+  (`ErrTokenBound`). None exists until a host names services. Code that
+  reads a token for whose it is, and leaves the check to `Auth`, calls
+  `ValidateBoundToken`.
+- The kit's `ApiExplorer` gives `authHeaders` the address a request goes to,
+  and takes a promise. A function without a parameter goes on as it was.
+- `ServiceEndpoint` has `audience`, left out when it is empty.
+
+### Going back from v0.69.0
+
+Take every process back together: a service of v0.68.1 reads no audience, so
+it takes a token made for another. Nothing is stored differently, but for the
+following.
+
+- The accounts of `EnsureHostAccount` stay, and an earlier version lets users
+  and agents be made in them and deletes them when asked. Streams that were
+  moved are not moved back.
+- The endpoints the host writes at its start have `audience`.
+- Usage records of a gateway apart that were stored meanwhile have no
+  `source_account`; an earlier version shows their identity with an empty
+  first part.
 
 ## v0.68.1
 
