@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -364,6 +365,65 @@ func TestRecorderLocalOnlyKeepsNoOutbox(t *testing.T) {
 	}
 	if n, _ := local.counts(); n != 1 {
 		t.Fatalf("local records = %d, want 1", n)
+	}
+}
+
+// refusingLocal refuses its first records.
+type refusingLocal struct {
+	fakeLocal
+	refuse atomic.Int32
+}
+
+func (l *refusingLocal) PutRecord(r Record) error {
+	if l.refuse.Add(-1) >= 0 {
+		return errors.New("not now")
+	}
+	return l.fakeLocal.PutRecord(r)
+}
+
+// An instance that ran apart from its collector and is beside it now: what
+// its store still had to send reaches the collector, more than one read of
+// the outbox and a refusal included, and leaves the outbox.
+func TestRecorderGivesLocalWhatWaitedInTheOutbox(t *testing.T) {
+	s := newStore(t)
+	pub := &fakePublisher{fail: true}
+	apart, err := NewRecorder(RecorderOptions{Instance: "gateway", Store: s, Publisher: pub, HeartbeatInterval: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const made = OutboxFlushLimit + 20
+	for range made {
+		apart.RecordRun(context.Background(), run(1, ""))
+	}
+	if err := apart.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waiting := outbox(t, s)
+	if len(waiting) != made {
+		t.Fatalf("outbox = %d records, want %d", len(waiting), made)
+	}
+
+	local := &refusingLocal{}
+	local.refuse.Store(1)
+	beside, err := NewRecorder(RecorderOptions{Instance: "gateway", Store: s, Local: local, HeartbeatInterval: 20 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer beside.Close()
+	beside.Start()
+	waitFor(t, "the outbox to be given", func() bool { return len(outbox(t, s)) == 0 })
+	local.mu.Lock()
+	defer local.mu.Unlock()
+	if len(local.records) != made {
+		t.Fatalf("the collector has %d records, want %d", len(local.records), made)
+	}
+	for i, r := range local.records {
+		if r.ID != waiting[i].ID || !r.At.Equal(waiting[i].At) {
+			t.Fatalf("record %d is %s, want %s", i, r.ID, waiting[i].ID)
+		}
+	}
+	if got := beside.Totals().Runs; got != made {
+		t.Errorf("the instance's totals count %d runs, want %d", got, made)
 	}
 }
 

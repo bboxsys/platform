@@ -73,9 +73,14 @@ type RecorderOptions struct {
 	// Publisher sends records and heartbeats over NATS. With neither a
 	// Publisher nor a Local, every record waits in the outbox until a
 	// restart with a publisher sends it. A host that is its own collector
-	// (Local set, no Publisher) keeps no outbox: Local already has the record.
+	// (Local set, no Publisher) keeps no outbox: Local already has the
+	// record. What waits in the outbox of the Store it was given, from a
+	// time when the instance ran in another process than its collector, goes
+	// to Local once the Recorder is started.
 	Publisher Publisher
-	// Local, when set, receives every record and heartbeat in-process.
+	// Local, when set, receives every record and heartbeat in-process. It
+	// takes a record it has already as stored (by its ID): one of the outbox
+	// can come twice.
 	Local Local
 	// Retention is how long records (and outbox entries) are kept; zero
 	// means DefaultRetention.
@@ -603,8 +608,9 @@ func (r *Recorder) toOutbox(rec Record) {
 
 // Start loads the totals from the hour totals the store keeps (a store
 // written before v0.41.0 has its records counted into them once, with one
-// scan), sends a heartbeat, and then every HeartbeatInterval retries the
-// outbox and sends a heartbeat. RecordRun waits on neither read. A second
+// scan), sends a heartbeat, gives a Local without a Publisher what waits in
+// the outbox, and then every HeartbeatInterval retries the outbox and sends a
+// heartbeat. RecordRun waits on neither read. A second
 // call does nothing.
 func (r *Recorder) Start() {
 	r.lifeMu.Lock()
@@ -624,11 +630,13 @@ func (r *Recorder) loop() {
 	defer close(r.loopDone)
 	t := time.NewTicker(r.opts.HeartbeatInterval)
 	defer t.Stop()
+	r.giveOutbox()
 	for {
 		select {
 		case <-r.stop:
 			return
 		case <-t.C:
+			r.giveOutbox()
 			r.flushOutbox()
 			r.heartbeat()
 		}
@@ -962,6 +970,48 @@ func (r *Recorder) flushOutbox() {
 		}
 		if err := r.opts.Store.DeleteOneByKey(OutboxPrefix + rec.ID); err != nil {
 			r.logErr(err, "usage: delete outbox record")
+		}
+	}
+}
+
+// giveOutbox gives Local what waits in the outbox, oldest first, where Local
+// is the only one to take a record: the store was that of an instance with a
+// Publisher. Each leaves the outbox once Local has stored it. It stops at the
+// first failure, for the next heartbeat, and when the Recorder closes.
+func (r *Recorder) giveOutbox() {
+	if r.opts.Local == nil || r.opts.Publisher != nil {
+		return
+	}
+	given := 0
+	defer func() {
+		if given > 0 && r.opts.Logger != nil {
+			r.opts.Logger.InfoE().Str("instance", r.opts.Instance).Int("records", given).Msg("usage: the records that waited in the outbox are stored")
+		}
+	}()
+	for {
+		var recs []Record
+		if err := r.opts.Store.GetWithQuery(&store.Query{Prefix: OutboxPrefix, Limit: OutboxFlushLimit}, &recs); err != nil {
+			r.logErr(err, "usage: read outbox")
+			return
+		}
+		if len(recs) == 0 {
+			return
+		}
+		for _, rec := range recs {
+			select {
+			case <-r.stop:
+				return
+			default:
+			}
+			if err := r.opts.Local.PutRecord(rec); err != nil {
+				r.logErr(err, "usage: give an outbox record to the collector")
+				return
+			}
+			if err := r.opts.Store.DeleteOneByKey(OutboxPrefix + rec.ID); err != nil {
+				r.logErr(err, "usage: delete outbox record")
+				return
+			}
+			given++
 		}
 	}
 }
