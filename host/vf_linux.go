@@ -62,7 +62,7 @@ func GetVfs() (Vfs, error) {
 	if err != nil {
 		return vfs, err
 	}
-	hostname, err := GetHostname()
+	hostname, err := recordedHostname()
 	if err != nil {
 		return vfs, err
 	}

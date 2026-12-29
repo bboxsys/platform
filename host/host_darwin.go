@@ -14,7 +14,7 @@ func GetHost() (*Host, error) {
 	var host Host
 	host.OS = runtime.GOOS
 	host.CPUs = runtime.NumCPU()
-	hostname, err := GetHostname()
+	hostname, err := recordedHostname()
 	if err != nil {
 		return &host, err
 	}

@@ -2,6 +2,7 @@ package host
 
 import (
 	"errors"
+	"os"
 	"time"
 
 	"github.com/Showmax/go-fqdn"
@@ -66,4 +67,16 @@ func GetHostname() (string, error) {
 	case <-timeout.C:
 		return "", ErrHostnameTimeout
 	}
+}
+
+// recordedHostname is the name GetHost, GetPfs and GetVfs write into what
+// they answer: GetHostname's, or the one the host has of itself when the
+// resolver did not answer in time. What they read of the host, which a plan
+// is applied from, does not wait on the resolver.
+func recordedHostname() (string, error) {
+	name, err := GetHostname()
+	if errors.Is(err, ErrHostnameTimeout) {
+		return os.Hostname()
+	}
+	return name, err
 }

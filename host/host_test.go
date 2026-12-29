@@ -3,6 +3,7 @@ package host
 import (
 	"errors"
 	"fmt"
+	"os"
 	"testing"
 	"time"
 )
@@ -42,6 +43,15 @@ func TestGetHostnameGivesUpOnAResolverThatDoesNotAnswer(t *testing.T) {
 		t.Fatal("GetHostname waits for the resolver")
 	}
 
+	// What reads the host itself takes the name it has of itself then.
+	own, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name, err := recordedHostname(); err != nil || name != own {
+		t.Errorf("the recorded name is %q (%v), want %q", name, err, own)
+	}
+
 	hostnameTimeout = time.Minute
 	lookupFQDN = func() (string, error) { return "host.example.com", nil }
 	if name, err := GetHostname(); err != nil || name != "host.example.com" {
@@ -51,6 +61,9 @@ func TestGetHostnameGivesUpOnAResolverThatDoesNotAnswer(t *testing.T) {
 	lookupFQDN = func() (string, error) { return "", unknown }
 	if _, err := GetHostname(); !errors.Is(err, unknown) {
 		t.Errorf("a lookup that fails: %v", err)
+	}
+	if _, err := recordedHostname(); !errors.Is(err, unknown) {
+		t.Errorf("a lookup that fails is recorded as a name: %v", err)
 	}
 	lookupFQDN = func() (string, error) { return "", nil }
 	if _, err := GetHostname(); err == nil {

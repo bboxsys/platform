@@ -45,7 +45,7 @@ func GetPfs() ([]*Pf, error) {
 	if err != nil {
 		return pfs, err
 	}
-	hostname, err := GetHostname()
+	hostname, err := recordedHostname()
 	if err != nil {
 		return pfs, err
 	}
