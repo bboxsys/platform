@@ -16946,16 +16946,6 @@
               }
             }
           },
-          "429": {
-            "description": "Too many unknown API keys asked by this caller. Ask again after Retry-After",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
           "500": {
             "description": "The identities could not be read"
           },

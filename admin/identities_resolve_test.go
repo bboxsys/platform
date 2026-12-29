@@ -220,47 +220,34 @@ func TestAnAPIKeyNobodyHasAnswersTheSameWhateverItIs(t *testing.T) {
 	f.noLeak(t, []string{secret, ofService, revokedSecret, expiredSecret, unknown, ofNobody})
 }
 
-func TestUnknownAPIKeysAreBoundedPerCaller(t *testing.T) {
+// However many API keys nobody has are asked, each is "nobody", a key of
+// somebody's is answered, and a minute with many of them has a line that says
+// so and tells no key.
+func TestUnknownAPIKeysAreAnsweredAndCounted(t *testing.T) {
 	f := newResolveFixture(t)
-	clock := newTestClock()
-	f.as.resolves.now = clock.now
+	f.as.Logger.AttachPublisher(f.logs, "admin_server", 1_000_000) // every line of the many requests
 	member := f.member.user
-	_, used := f.apiKeyOf(t, f.tenant, member.PublicKey, IdentityKindUser, member.ID, false)
-	_, fresh := f.apiKeyOf(t, f.tenant, member.PublicKey, IdentityKindUser, member.ID, false)
-	require.Len(t, f.answer(t, client.ResolveRequest{APIKey: used}).Identities, 1)
-
-	guess := func() vaultReply {
-		secret, _, err := newAPIKey()
+	_, secret := f.apiKeyOf(t, f.tenant, member.PublicKey, IdentityKindUser, member.ID, false)
+	var guess string
+	for n := range manyUnknownAPIKeys {
+		var err error
+		guess, _, err = newAPIKey()
 		require.NoError(t, err)
-		return f.resolve(t, client.ResolveRequest{APIKey: secret})
+		r := f.resolve(t, client.ResolveRequest{APIKey: guess})
+		require.Equal(t, http.StatusOK, r.status, "guess %d", n)
+		require.Equal(t, `{"account":null,"identities":[]}`, strings.TrimSpace(string(r.body)))
 	}
-	for n := range unknownAPIKeys {
-		require.Equal(t, http.StatusOK, guess().status, "guess %d", n)
-	}
-	// Past the bound a key that is somebody's and one that is not answer the
-	// same, so the route tells nothing of either.
-	refused := guess()
-	require.Equal(t, http.StatusTooManyRequests, refused.status)
-	unseen := f.resolve(t, client.ResolveRequest{APIKey: fresh})
-	assert.Equal(t, refused.status, unseen.status)
-	assert.Equal(t, string(refused.body), string(unseen.body))
-	// What is in use goes on, and so do the other questions.
-	assert.Len(t, f.answer(t, client.ResolveRequest{APIKey: used}).Identities, 1)
+	assert.Len(t, f.answer(t, client.ResolveRequest{APIKey: secret}).Identities, 1)
 	assert.Len(t, f.answer(t, client.ResolveRequest{AccountID: f.tenant, PublicKeys: []string{member.PublicKey}}).Identities, 1)
-	assert.Equal(t, http.StatusTooManyRequests, guess().status, "a known key gives nothing back")
-	// The bound is the caller's own.
-	second := f.namedService(t, f.adminAccount, "second")
-	f.holdCapabilities(t, f.adminAccount, map[*user.Service][]string{f.resolver: {CapabilityIdentitiesResolve}, second: {CapabilityIdentitiesResolve}})
-	r := f.do(t, f.bearerOfService(t, f.adminAccount, second), f.adminAccount, "POST", resolveRoute, client.ResolveRequest{APIKey: fresh})
-	assert.Equal(t, http.StatusOK, r.status)
 
-	clock.add(time.Second)
-	assert.Len(t, f.answer(t, client.ResolveRequest{APIKey: fresh}).Identities, 1, "refilled")
-
-	refusals := map[string]int{}
-	f.as.resolves.flush(func(caller string, _, _, refused int) { refusals[caller] = refused })
-	assert.Equal(t, map[string]int{f.resolver.PublicKey: 3, second.PublicKey: 0}, refusals)
-	f.noLeak(t, []string{used, fresh})
+	counts := map[string]resolveCaller{}
+	f.as.resolves.flush(func(caller string, n resolveCaller) { counts[caller] = n; f.as.logResolved(caller, n) })
+	assert.Equal(t, map[string]resolveCaller{f.resolver.PublicKey: {asked: manyUnknownAPIKeys + 2, found: 2, unknownKeys: manyUnknownAPIKeys}}, counts)
+	const line = "identities: many unknown API keys asked"
+	assert.Eventually(t, func() bool { return strings.Count(f.logs.all(), line) == 1 }, 5*time.Second, 5*time.Millisecond)
+	f.as.logResolved(f.resolver.PublicKey, resolveCaller{asked: 10, unknownKeys: manyUnknownAPIKeys - 1})
+	f.noLeak(t, []string{secret, guess})
+	assert.Equal(t, 1, strings.Count(f.logs.all(), line), "a few are no line")
 }
 
 func TestTheResolveRouteTakesOneQuestionAtATime(t *testing.T) {

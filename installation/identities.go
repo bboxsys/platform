@@ -434,18 +434,27 @@ func (i *Identities) cached(k cacheKey, now time.Time, stale bool) (cacheEntry, 
 	if age := now.Sub(e.at); age < 0 || age >= limit {
 		return cacheEntry{}, false
 	}
-	i.used.MoveToFront(el)
+	if !unknownAPIKey(e) {
+		i.used.MoveToFront(el)
+	}
 	return e, true
 }
+
+// unknownAPIKey reports whether an entry is of an API key nobody has. Anybody
+// can make those up, as many as they like, so they are the first to leave the
+// cache and take the place of nobody in it.
+func unknownAPIKey(e cacheEntry) bool { return e.key.of == ofAPIKey && !e.found }
 
 // keep puts an answer into the cache. i.mu is held.
 func (i *Identities) keep(e cacheEntry) {
 	if el := i.entries[e.key]; el != nil {
-		el.Value = &e
-		i.used.MoveToFront(el)
-		return
+		i.used.Remove(el)
 	}
-	i.entries[e.key] = i.used.PushFront(&e)
+	if unknownAPIKey(e) {
+		i.entries[e.key] = i.used.PushBack(&e)
+	} else {
+		i.entries[e.key] = i.used.PushFront(&e)
+	}
 	for i.used.Len() > identityEntries {
 		last := i.used.Back()
 		delete(i.entries, last.Value.(*cacheEntry).key)
@@ -482,8 +491,8 @@ func (i *Identities) ask(q client.ResolveRequest) (client.ResolveAnswer, error) 
 	switch a.Status {
 	case http.StatusOK:
 	case http.StatusTooManyRequests:
-		// About this question alone (a bound on unknown API keys): the
-		// others go on.
+		// An earlier admin server says so about one API key: the other
+		// questions go on.
 		i.answered()
 		return client.ResolveAnswer{}, fmt.Errorf("%w: %s: status %d", client.ErrIdentitiesUnavailable, resolveRoute, a.Status)
 	default:

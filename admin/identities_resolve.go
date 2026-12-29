@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -31,135 +30,62 @@ const (
 	resolveBodyLimit = 32 << 10
 	// resolveLogEvery is how often a caller's counts are logged.
 	resolveLogEvery = time.Minute
-	// unknownAPIKeys is how many API keys nobody has a caller may ask for
-	// at once, refilled over unknownAPIKeysOver. Past it, only a key it was
-	// told about before is looked at, and every other question of a key is a
-	// 429, one that somebody has included.
-	unknownAPIKeys     = 300
-	unknownAPIKeysOver = time.Minute
-	// knownAPIKeyFor is how long a key a caller was told about is
-	// remembered, by its hash, since it last asked.
-	knownAPIKeyFor = 10 * time.Minute
+	// manyUnknownAPIKeys is from how many API keys nobody has, asked by one
+	// caller between two lines, a second line says so. Nothing is refused for
+	// it: a key is 256 random bits, so none is found by asking, and one nobody
+	// has is the cheapest answer of the route, a single read of a hash that is
+	// not there.
+	manyUnknownAPIKeys = 300
 )
 
 // identityResolves is what the resolve route keeps, in memory: per caller a
-// count, logged once a minute, and the bound on unknown API keys.
+// count, logged once a minute.
 type identityResolves struct {
 	mu      sync.Mutex
 	callers map[string]*resolveCaller
 	timer   *time.Timer
 	closed  bool
-	// now is the clock of the bound; nil is time.Now.
-	now func() time.Time
 }
 
-type resolveCaller struct {
-	// asked and found count keys and names since the last line, refused the
-	// questions the bound answered.
-	asked, found, refused int
-	// left are the unknown keys the caller may still ask for, at the time
-	// at.
-	left float64
-	at   time.Time
-	// known are the hashes of the keys it was told about, never the keys.
-	known map[string]time.Time
-}
+// resolveCaller counts the keys and names of a caller since its last line,
+// and the API keys among them that nobody has.
+type resolveCaller struct{ asked, found, unknownKeys int }
 
-func (c *identityResolves) clock() time.Time {
-	if c.now != nil {
-		return c.now()
-	}
-	return time.Now()
-}
-
-// caller returns the caller's state. c.mu is held.
-func (c *identityResolves) caller(name string, now time.Time) *resolveCaller {
+// count adds a request to the caller's next line; write is called with the
+// counts of a minute.
+func (c *identityResolves) count(name string, asked, found, unknownKeys int, write func(caller string, n resolveCaller)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.callers == nil {
 		c.callers = map[string]*resolveCaller{}
 	}
 	rc := c.callers[name]
 	if rc == nil {
-		rc = &resolveCaller{left: unknownAPIKeys, at: now, known: map[string]time.Time{}}
+		rc = &resolveCaller{}
 		c.callers[name] = rc
 	}
-	if passed := now.Sub(rc.at); passed > 0 {
-		rc.left = math.Min(unknownAPIKeys, rc.left+unknownAPIKeys*float64(passed)/float64(unknownAPIKeysOver))
-	}
-	rc.at = now
-	return rc
-}
-
-// takeKey reserves one question of an API key. It is false, with how long to
-// wait, for a caller past the bound that was never told about the key.
-func (c *identityResolves) takeKey(name, hash string) (bool, time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	rc := c.caller(name, c.clock())
-	if _, ok := rc.known[hash]; !ok && rc.left < 1 {
-		rc.refused++
-		return false, time.Duration((1 - rc.left) / unknownAPIKeys * float64(unknownAPIKeysOver))
-	}
-	rc.left--
-	return true, 0
-}
-
-// keyAnswered ends a question takeKey reserved: only a key nobody has costs
-// one. A question that failed (err) says nothing of the key.
-func (c *identityResolves) keyAnswered(name, hash string, found bool, err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := c.clock()
-	rc := c.caller(name, now)
-	switch {
-	case err != nil:
-		rc.left = math.Min(unknownAPIKeys, rc.left+1)
-	case found:
-		rc.known[hash] = now
-		rc.left = math.Min(unknownAPIKeys, rc.left+1)
-	default:
-		delete(rc.known, hash)
-		rc.left = math.Max(rc.left, 0)
-	}
-}
-
-// count adds a request to the caller's next line; write is called with the
-// counts of a minute.
-func (c *identityResolves) count(name string, asked, found int, write func(caller string, asked, found, refused int)) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	rc := c.caller(name, c.clock())
 	rc.asked += asked
 	rc.found += found
+	rc.unknownKeys += unknownKeys
 	if c.timer == nil && !c.closed {
 		c.timer = time.AfterFunc(resolveLogEvery, func() { c.flush(write) })
 	}
 }
 
-// flush writes one line for each caller that asked and drops the keys no
-// longer remembered.
-func (c *identityResolves) flush(write func(caller string, asked, found, refused int)) {
-	type line struct {
-		caller                string
-		asked, found, refused int
-	}
-	var lines []line
+// flush writes one line for each caller that asked.
+func (c *identityResolves) flush(write func(caller string, n resolveCaller)) {
+	lines := map[string]resolveCaller{}
 	c.mu.Lock()
 	c.timer = nil
-	now := c.clock()
 	for name, rc := range c.callers {
-		if rc.asked > 0 || rc.refused > 0 {
-			lines = append(lines, line{name, rc.asked, rc.found, rc.refused})
+		if rc.asked > 0 {
+			lines[name] = *rc
 		}
-		rc.asked, rc.found, rc.refused = 0, 0, 0
-		for hash, at := range rc.known {
-			if now.Sub(at) > knownAPIKeyFor {
-				delete(rc.known, hash)
-			}
-		}
+		*rc = resolveCaller{}
 	}
 	c.mu.Unlock()
-	for _, l := range lines {
-		write(l.caller, l.asked, l.found, l.refused)
+	for name, n := range lines {
+		write(name, n)
 	}
 }
 
@@ -176,10 +102,10 @@ func (c *identityResolves) close() {
 
 // logResolved is the line of a minute: a caller and its counts, never what
 // it asked.
-func (adminServer *AdminServer) logResolved(caller string, asked, found, refused int) {
-	adminServer.Logger.InfoE().Str("caller", caller).Int("asked", asked).Int("found", found).Msg("identities resolved")
-	if refused > 0 {
-		adminServer.Logger.WarnE().Str("caller", caller).Int("refused", refused).Msg("identities: too many unknown API keys asked")
+func (adminServer *AdminServer) logResolved(caller string, n resolveCaller) {
+	adminServer.Logger.InfoE().Str("caller", caller).Int("asked", n.asked).Int("found", n.found).Msg("identities resolved")
+	if n.unknownKeys >= manyUnknownAPIKeys {
+		adminServer.Logger.WarnE().Str("caller", caller).Int("unknown", n.unknownKeys).Msg("identities: many unknown API keys asked")
 	}
 }
 
@@ -205,19 +131,13 @@ func (adminServer *AdminServer) ResolveIdentities(w http.ResponseWriter, r *http
 	caller := UserIDFromContext(r.Context())
 	var out client.ResolveAnswer
 	var err error
-	asked := len(in.PublicKeys) + len(in.Services)
+	asked, unknown := len(in.PublicKeys)+len(in.Services), 0
 	if in.APIKey != "" {
 		asked = 1
-		hash := apiKeyHash(in.APIKey)
-		ok, wait := adminServer.resolves.takeKey(caller, hash)
-		if !ok {
-			adminServer.resolves.count(caller, asked, 0, adminServer.logResolved)
-			w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(wait.Seconds())))))
-			writeErrorJSON(w, http.StatusTooManyRequests, "too many unknown API keys; ask again later")
-			return
-		}
 		out, err = adminServer.st.resolveAPIKey(in.APIKey)
-		adminServer.resolves.keyAnswered(caller, hash, len(out.Identities) > 0, err)
+		if err == nil && len(out.Identities) == 0 {
+			unknown = 1
+		}
 	} else {
 		out, err = adminServer.st.resolveInAccount(in)
 	}
@@ -226,7 +146,7 @@ func (adminServer *AdminServer) ResolveIdentities(w http.ResponseWriter, r *http
 		writeErrorJSON(w, http.StatusInternalServerError, "the identities could not be read")
 		return
 	}
-	adminServer.resolves.count(caller, asked, len(out.Identities), adminServer.logResolved)
+	adminServer.resolves.count(caller, asked, len(out.Identities), unknown, adminServer.logResolved)
 	if out.Identities == nil {
 		out.Identities = []client.ResolvedIdentity{}
 	}

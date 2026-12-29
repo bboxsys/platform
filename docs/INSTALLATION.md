@@ -420,10 +420,12 @@ four questions, the last for the account itself:
   asked refuses a token issued before it.
 - At most 100 keys or names a request, else 400. A body is at most
   32 KiB.
-- One caller may ask for 300 API keys nobody has, refilled over a minute;
-  past that a key it was not told about in the last ten minutes is a 429
-  with `Retry-After`, whether or not somebody has it. `Identities` answers
-  that key `ErrIdentitiesUnavailable`, and the other questions go on.
+- An API key nobody has is answered like any other, however many are asked:
+  it costs one read of a hash that is not there, and a key is 256 random
+  bits, so none is found by asking. A caller that asked for 300 of them in a
+  minute has a line of its own (`identities: many unknown API keys asked`:
+  `caller`, `unknown`). `Identities` keeps "nobody" for two seconds, and
+  drops those answers first when its cache is full.
 - Never in the answer: a seed, a token, claims, a password, an activity,
   a preference, a list of what the caller did not name.
 - A service checks a JWT's signature itself, against the account that

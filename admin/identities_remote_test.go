@@ -111,6 +111,27 @@ func TestARevokedIdentityIsRefusedByASplitServiceWithinTheCache(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, f.send(secret, "", "GET").Code, "and its keys")
 }
 
+// Made-up API keys keep no valid one out of a split service, however many
+// come: each is a 401, and a key the service never saw is let in.
+func TestMadeUpAPIKeysKeepNoValidOneOut(t *testing.T) {
+	f := newSplitFixture(t)
+	key := func() string {
+		_, secret := f.apiKeyOf(t, f.tenant, f.member.user.PublicKey, IdentityKindUser, f.member.user.ID, false)
+		return secret
+	}
+	seen, unseen := key(), key()
+	require.Equal(t, http.StatusOK, f.send(seen, "", "GET").Code)
+	for n := range manyUnknownAPIKeys + 20 {
+		made, _, err := newAPIKey()
+		require.NoError(t, err)
+		require.Equal(t, http.StatusUnauthorized, f.send(made, "", "GET").Code, "the made-up key %d", n)
+	}
+	assert.Equal(t, http.StatusOK, f.send(unseen, "", "GET").Code, "a key the service never saw")
+	assert.Equal(t, http.StatusOK, f.send(f.member.bearer, f.tenant, "GET").Code)
+	f.clock.add(10 * time.Second)
+	assert.Equal(t, http.StatusOK, f.send(seen, "", "GET").Code, "one it asks for again")
+}
+
 func TestASplitServiceNeverTrustsATokenAlone(t *testing.T) {
 	f := newSplitFixture(t)
 	require.Equal(t, http.StatusOK, f.send(f.member.bearer, f.tenant, "GET").Code)

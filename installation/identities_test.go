@@ -425,7 +425,7 @@ func TestAnAPIKeyIsAskedByItselfAndKeptByItsHash(t *testing.T) {
 	}
 	assert.Zero(t, f.admin.count())
 
-	// A bound the admin server puts on unknown keys is about the key: it is
+	// A 429, which an earlier admin server may answer, is about the key: it is
 	// no "nobody", and the other questions go on.
 	f.admin.set(func() { f.admin.status = http.StatusTooManyRequests })
 	_, _, err = f.ResolveAPIKey("bbk_other")
@@ -495,6 +495,35 @@ func TestManyKeysAreAskedInBatchesAndTheOldestUsedGoesFirst(t *testing.T) {
 	assert.False(t, oldest)
 	assert.Len(t, f.entries, identityEntries)
 	f.mu.Unlock()
+}
+
+// API keys that nobody has fill what is free of the cache and take nobody's
+// place in it, asked once or again.
+func TestMadeUpAPIKeysPushNobodyOutOfTheCache(t *testing.T) {
+	f := newIdentitiesFixture(t)
+	require.Equal(t, "somebody", f.who(t))
+	f.mu.Lock()
+	for range 2 {
+		for n := range identityEntries + 10 {
+			k := cacheKey{of: ofAPIKey, key: fmt.Sprint(n)}
+			f.keep(cacheEntry{key: k, at: f.now()})
+			f.cached(k, f.now(), false)
+		}
+	}
+	assert.Len(t, f.entries, identityEntries)
+	assert.Equal(t, identityEntries, f.used.Len())
+	f.keep(cacheEntry{key: cacheKey{key: "somebody new"}, found: true, at: f.now()})
+	assert.Contains(t, f.entries, cacheKey{key: "somebody new"})
+	assert.Len(t, f.entries, identityEntries)
+	f.mu.Unlock()
+	f.admin.count()
+	require.Equal(t, "somebody", f.who(t))
+	assert.Zero(t, f.admin.count(), "who was known is asked for again")
+
+	// "Nobody" is kept for a moment all the same.
+	_, ok, err := f.ResolveAPIKey("bbk_nobodys")
+	require.NoError(t, err)
+	assert.False(t, ok)
 }
 
 func TestASilentAdminServerIsOneLineAndOneWhenItIsBack(t *testing.T) {
