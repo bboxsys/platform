@@ -100,6 +100,7 @@ func (a *app) memberApp(name string) *app {
 		pingInterval:  a.pingInterval,
 		reconnectWait: a.reconnectWait,
 		dialNATS:      a.dialNATS,
+		pairing:       a.pairing,
 	}
 	m.connect = m.connectNATS
 	m.l = logger.NewLogger(a.opts.Name, "rootCmd")
@@ -278,7 +279,8 @@ func (a *app) redeemToken(ctx context.Context, name string) {
 	}
 	pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	err = m.pair(pctx, io.Discard, strings.TrimSpace(string(data)))
+	say := func(msg string) { m.l.InfoE().Str("step", msg).Msg("pairing waits") }
+	err = m.pair(pctx, io.Discard, say, strings.TrimSpace(string(data)))
 	var refused *pairRefusedError
 	switch {
 	case err == nil:

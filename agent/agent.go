@@ -54,6 +54,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -61,6 +62,7 @@ import (
 
 	"github.com/bboxsys/platform/agent/secrets"
 	"github.com/bboxsys/platform/config"
+	"github.com/bboxsys/platform/host"
 	"github.com/bboxsys/platform/logger"
 	"github.com/bboxsys/platform/messenger"
 	"github.com/spf13/cobra"
@@ -191,6 +193,8 @@ type app struct {
 	pingInterval  time.Duration
 	reconnectWait time.Duration
 	dialNATS      func(*messenger.ClientOptions) (*messenger.Client, error)
+	// pairing are the bounds of the steps of pair (pair_steps.go).
+	pairing pairWaits
 
 	// statusMu orders the writes of the status file and guards what is
 	// below: synced once a sync wrote every granted secret,
@@ -246,6 +250,13 @@ func newCommand(opts Options) (*cobra.Command, *app) {
 		dialNATS:     messenger.Dial,
 	}
 	a.connect = a.connectNATS
+	a.pairing = pairWaits{
+		hostname: pairHostnameWait, hostID: pairHostIDWait, trust: pairTrustWait, request: pairRequestWait,
+		sayAfter:    pairSayAfter,
+		getHostname: a.hostname,
+		getHostID:   host.GetHostID,
+		client:      func() (*http.Client, error) { return a.httpClient(nil, "") },
+	}
 	a.l = logger.NewLogger(a.opts.Name, "rootCmd")
 
 	root := &cobra.Command{

@@ -10,7 +10,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/bboxsys/platform/host"
 	"github.com/bboxsys/platform/natsapi"
@@ -59,15 +61,20 @@ func (a *app) newPairCmd() *cobra.Command {
 		Long: `pairs this host with the admin service using a one-time pairing token
 from the console, and writes the agent configuration (mode 0600) where run
 reads it. The admin server is trusted through the system roots and
---ca-file.`,
+--ca-file. A step that waits says on standard error what it waits for, and
+the command ends within 30 s with an error that names the step.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return a.pair(cmd.Context(), cmd.OutOrStdout(), args[0])
+			errOut := cmd.ErrOrStderr()
+			say := func(msg string) { fmt.Fprintln(errOut, msg) }
+			return a.pair(cmd.Context(), cmd.OutOrStdout(), say, args[0])
 		},
 	}
 }
 
-func (a *app) pair(ctx context.Context, out io.Writer, token string) error {
+// pair redeems the token. say is told what a step waits for; neither it nor an
+// error is given the token.
+func (a *app) pair(ctx context.Context, out io.Writer, say func(string), token string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -75,18 +82,25 @@ func (a *app) pair(ctx context.Context, out io.Writer, token string) error {
 	if err != nil {
 		return err
 	}
-	hostname, err := a.hostname()
+	w := a.pairing
+	hostname, err := bounded(ctx, w.hostname, w.sayAfter, say, fixedStep("asking the resolver for this host's full name"), w.getHostname)
+	if isStepTimeout(err) {
+		// The name is for people to read and for the certificate: the one the
+		// host has of itself does, and needs no resolver.
+		say(err.Error() + "; using the name the host has of itself")
+		hostname, err = os.Hostname()
+	}
 	if err != nil {
 		return fmt.Errorf("error getting hostname: %w", err)
 	}
-	hostID, err := host.GetHostID()
+	hostID, err := bounded(ctx, w.hostID, w.sayAfter, say, fixedStep("reading this host's id"), w.getHostID)
 	if err != nil {
 		return fmt.Errorf("error getting host id: %w", err)
 	}
 	body, _ := json.Marshal(map[string]string{"token": strings.TrimSpace(token), "hostname": hostname, "host_id": hostID})
-	client, err := a.httpClient(nil, "")
+	client, err := bounded(ctx, w.trust, w.sayAfter, say, fixedStep("reading the certificate authorities (--ca-file and the system's)"), w.client)
 	if err != nil {
-		return err
+		return fmt.Errorf("error preparing the connection: %w", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(p.URL, "/")+"/api/v1/agents/pair", bytes.NewReader(body))
 	if err != nil {
@@ -95,29 +109,28 @@ func (a *app) pair(ctx context.Context, out io.Writer, token string) error {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(natsapi.HeaderAccountID, p.AccountID)
 	a.l.InfoE().Str("accountID", p.AccountID).Str("hostname", hostname).Msg("pairing")
-	resp, err := client.Do(req)
+	ans, err := a.sendPairing(req, client, say)
 	if err != nil {
-		return fmt.Errorf("error reaching the admin server: %s", errReason(err))
+		return err
 	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return fmt.Errorf("error reading the admin server's answer: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
+	data := ans.data
+	if ans.status != http.StatusOK {
 		var e struct {
 			Error string `json:"error"`
 		}
 		_ = json.Unmarshal(data, &e)
 		if e.Error == "" {
-			e.Error = http.StatusText(resp.StatusCode)
+			e.Error = http.StatusText(ans.status)
 		}
-		return &pairRefusedError{status: resp.StatusCode, reason: e.Error}
+		return &pairRefusedError{status: ans.status, reason: e.Error}
 	}
 	var cfg host.AgentConfig
 	if err := json.Unmarshal(data, &cfg); err != nil || cfg.JWT == "" || cfg.Seed == "" {
 		return errors.New("the admin server answered no agent configuration")
 	}
+	// The token is spent: writing has no bound, and says when it waits.
+	late := time.AfterFunc(w.sayAfter, func() { say("still writing the configuration to " + a.configFile) })
+	defer late.Stop()
 	// A section kept from before is another pairing's.
 	a.removeCopy()
 	if err := writeFileAtomic(a.configFile, data); err != nil {

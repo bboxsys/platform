@@ -260,6 +260,16 @@ old one expires.
 `agent` gains, beside `register`, `run` and `api`:
 
 - `pair TOKEN [--ca-file F]`: pairs and writes the configuration (0600).
+  Every step that waits for something outside the process is bounded, all
+  of them together under 30 s: this host's full name from the resolver
+  (3 s), its id (2 s), the certificate authorities (3 s), and the request
+  (20 s: the look-up of the admin server's name, the connection, the TLS
+  handshake, the answer). A step that takes more than 2 s says on standard
+  error what it waits for, and one that runs out ends the command with an
+  error that names it, never the token; when the request had been sent, the
+  error says that the token may be spent. Only the host's own name has a
+  way around: without an answer the name the host has of itself
+  (`os.Hostname`) is sent, and the command says so.
 - `run [--signin kubernetes --admin-url URL --token-file F --ca-file F]`:
   with `--signin` it signs in at start and again before each expiry,
   keeping the configuration in memory; without, it reads the paired
