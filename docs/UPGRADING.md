@@ -174,6 +174,11 @@ works as before.
   `IdentityKind*` constants, `RenewProof`, `RenewProofMessage`,
   `ErrAgentNameTaken`, `ErrAgentNotManaged` and `ErrSignInUnavailable` are in
   `admin/client`. The root package `admin` keeps every name as an alias.
+- A NATS client of the platform (`messenger.Client`, a leaf remote,
+  `User.NATSCreds`) signs what a server sends it as a nonce only when it is
+  base64, as every NATS server's is. A product that connects with an
+  identity's seed by `nats.UserJWTAndSeed` signs whatever it is sent: use
+  `messenger.Client`.
 - `APITokenResolver.BearerUntil` and `GatewayKeyVault.KeyUntil` answer the
   expiry of a minted bearer too.
 - The kit's `Service` type has `process` and `capabilities`.
