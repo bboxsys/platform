@@ -140,6 +140,7 @@ export const IDENTITY_ELEMENTS: Element[] = [
     notes: [
       'A service never administers, whatever its record says.',
       'What it may do in a product is what the product grants its public key.',
+      'What it may do on the admin server\'s routes from another process is a capability.',
     ],
     sources: ['user/service.go', 'admin/sessions.go', 'admin/agent_identity.go'],
     module: 'platform/service-identities',
@@ -381,6 +382,40 @@ export const IDENTITY_ELEMENTS: Element[] = [
     module: 'platform/service-identities',
   },
   {
+    id: 'z-id-process', name: 'Another process', kind: 'zone', icon: 'boxes',
+    summary: 'A process of the product beside the one that hosts the admin server.',
+    module: 'platform/service-identities',
+  },
+  {
+    id: 'id-capabilities', name: 'Capabilities', kind: 'service', icon: 'badge',
+    summary: 'What each service identity may do on the routes that name a capability, as the host gave it at its start.',
+    status: 'optional',
+    needs: 'The host calls SetServiceProcesses.',
+    facts: [
+      fact('The platform\'s', 'identities.resolve, agents.manage, gateway.keys, gateway.read', true),
+      fact('Kept', 'in memory, by account and public key'),
+      fact('Asked by', 'Auth.RequireCapability, Auth.HasCapability', true),
+    ],
+    notes: [
+      'No route sets one, and no record and no token holds one.',
+      'An agent, a person, an API key and a gateway key never have one.',
+      'A service made again under the name of a deleted one has none until the host names it again.',
+    ],
+    sources: ['admin/capabilities.go', 'admin/client/capability.go', 'docs/INSTALLATION.md'],
+    module: 'platform/service-identities',
+  },
+  {
+    id: 'id-installation', name: 'installation', kind: 'service', icon: 'plug',
+    summary: 'The clients a process beside the admin server works with: its session, the bearer checks, and the routes a capability opens.',
+    facts: [
+      fact('Every call', 'installation.Send: HTTPS alone, 10 s and 8 MiB by default', true),
+      fact('No answer', 'ErrUnavailable, never a no', true),
+    ],
+    notes: ['It never links the admin server or its store.', 'A redirect is not followed, and no error quotes a URL or a value.'],
+    sources: ['installation/client.go', 'docs/INSTALLATION.md'],
+    module: 'platform/service-identities',
+  },
+  {
     id: 'id-credentials-file', name: 'Credentials file', kind: 'store', icon: 'file-key',
     summary: 'A NATS credentials file for a user or a service, minted when it is asked for and kept nowhere.',
     facts: [
@@ -388,7 +423,10 @@ export const IDENTITY_ELEMENTS: Element[] = [
       fact('A service\'s', 'POST /api/v1/services/{id}/credentials', true),
       fact('Lifetime', 'that of a session'),
     ],
-    notes: ['It leaves the process, so a service\'s file always has both allow lists.'],
+    notes: [
+      'It leaves the process, so a service\'s file always has both allow lists.',
+      'The file of a service the host named in a process is for super administrators alone: who holds it has its capabilities.',
+    ],
     sources: ['admin/credentials_file.go', 'user/permissions.go'],
     module: 'platform/service-identities',
   },
