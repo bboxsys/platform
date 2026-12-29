@@ -43,8 +43,28 @@ type KeyLookup interface {
 // only a sign-in's token is taken.
 const sessionRequiredBody = `{"result":"error", "message": "a sign-in is required"}`
 
+// plainKeys is a KeyLookup as a KeyResolver: one that always answers.
+type plainKeys struct{ KeyLookup }
+
+func (k plainKeys) ResolveAPIKey(secret string) (APIKey, bool, error) {
+	key, ok := k.LookupAPIKey(secret)
+	return key, ok, nil
+}
+
+// keyResolver returns v as the lookup of API keys, a KeyResolver before a
+// KeyLookup, nil when it is neither.
+func keyResolver(v any) KeyResolver {
+	switch keys := v.(type) {
+	case KeyResolver:
+		return keys
+	case KeyLookup:
+		return plainKeys{keys}
+	}
+	return nil
+}
+
 // keyLookup returns the key lookup, nil when the Auth has none.
-func (auth *Auth) keyLookup() KeyLookup {
+func (auth *Auth) keyLookup() KeyResolver {
 	auth.mu.RLock()
 	defer auth.mu.RUnlock()
 	return auth.keys
@@ -56,8 +76,9 @@ func (auth *Auth) keyLookup() KeyLookup {
 // now, so a deleted identity's keys stop at once. Its roles are the
 // record's at the request. On success the context has the key's account
 // and identity, as a token's would, and APIKeyFromContext names the key;
-// otherwise it has answered 401. Without a key lookup and identities (a
-// service in another process) no key is taken.
+// otherwise it has answered 401, or 503 when whose the key is cannot be told
+// now (refuseUnavailable). Without a key lookup and identities no key is
+// taken.
 func (auth *Auth) keyBearer(w http.ResponseWriter, r *http.Request, credential string) (*http.Request, bool) {
 	refuse := func(reason string) (*http.Request, bool) {
 		auth.l.InfoE().Str("reason", reason).Msg("authorization failed: api key")
@@ -68,8 +89,11 @@ func (auth *Auth) keyBearer(w http.ResponseWriter, r *http.Request, credential s
 	if keys == nil || ids == nil {
 		return refuse("api keys are not taken here")
 	}
-	key, ok := keys.LookupAPIKey(credential)
-	if !ok || key.ID == "" || key.AccountID == "" || key.PublicKey == "" {
+	key, ok, err := keys.ResolveAPIKey(credential)
+	if auth.refuseUnavailable(w, err) {
+		return nil, false
+	}
+	if err != nil || !ok || key.ID == "" || key.AccountID == "" || key.PublicKey == "" {
 		return refuse("not valid")
 	}
 	if named := AccountIDFromContext(r.Context()); named != "" && named != key.AccountID {
@@ -79,6 +103,9 @@ func (auth *Auth) keyBearer(w http.ResponseWriter, r *http.Request, credential s
 		return refuse("the account is not trusted")
 	}
 	id, err := ids.GetUserByPublicKey(key.AccountID, key.PublicKey)
+	if auth.refuseUnavailable(w, err) {
+		return nil, false
+	}
 	if err != nil || id == nil || id.PublicKey == "" || id.PublicKey != key.PublicKey {
 		return refuse("no identity on record")
 	}

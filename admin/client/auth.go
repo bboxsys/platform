@@ -28,7 +28,9 @@ type AuthConfig struct {
 	Identities IdentityLookup
 	// Keys, when set, lets a bearer be an API key (KeyLookup). A Store or
 	// Identities that is also a KeyLookup serves as Keys when this is nil.
-	// Keys are taken only together with Identities.
+	// Keys are taken only together with Identities. One that is also a
+	// KeyResolver is asked through that, and a Store or Identities that is a
+	// KeyResolver alone serves too.
 	Keys KeyLookup
 	// Capabilities says which service identities hold a capability
 	// (CapabilityLookup), for RequireCapability and HasCapability. A Store or
@@ -44,7 +46,10 @@ type AuthConfig struct {
 // bearer is refused when the token has no expiry, when no identity of the
 // account has the subject's public key, and when the token was issued
 // before the identity's TokensValidAfter. There is no cache: a deletion
-// or a revocation acts on the next request.
+// or a revocation acts on the next request. *installation.Identities is one
+// for a process without the store, with the cache its documentation states.
+// An error that wraps ErrIdentitiesUnavailable is no answer: the bearer is
+// neither passed nor refused, and gets a 503 with Retry-After.
 type IdentityLookup interface {
 	GetUserByPublicKey(accountID, publicKey string) (*user.User, error)
 }
@@ -56,7 +61,7 @@ type Auth struct {
 	basicAuth       bool
 	st              IdentityStore
 	identities      IdentityLookup
-	keys            KeyLookup
+	keys            KeyResolver
 	capabilities    CapabilityLookup
 	l               *logger.Logger
 	trustedAccounts []string
@@ -96,13 +101,12 @@ func NewAuth(authConfig AuthConfig) *Auth {
 	if auth.identities == nil && authConfig.Store != nil {
 		auth.identities = authConfig.Store
 	}
-	auth.keys = authConfig.Keys
+	auth.keys = keyResolver(authConfig.Keys)
 	if auth.keys == nil {
-		if keys, ok := authConfig.Store.(KeyLookup); ok {
-			auth.keys = keys
-		} else if keys, ok := authConfig.Identities.(KeyLookup); ok {
-			auth.keys = keys
-		}
+		auth.keys = keyResolver(authConfig.Store)
+	}
+	if auth.keys == nil {
+		auth.keys = keyResolver(authConfig.Identities)
 	}
 	auth.capabilities = authConfig.Capabilities
 	if auth.capabilities == nil {
@@ -149,7 +153,7 @@ func (auth *Auth) SetStore(st IdentityStore) {
 	auth.st = st
 	if st != nil {
 		auth.identities = st
-		if keys, ok := st.(KeyLookup); ok {
+		if keys := keyResolver(st); keys != nil {
 			auth.keys = keys
 		}
 		if held, ok := st.(CapabilityLookup); ok {
@@ -171,7 +175,8 @@ func (auth *Auth) lookup() IdentityLookup {
 // record, and it was not issued before that identity's TokensValidAfter.
 // A credential that is an API key (IsAPIKey) is checked by keyBearer.
 // On success it returns r with the token's subject as the context's user,
-// ValidTokenFromContext true and the claims; otherwise it has answered 401.
+// ValidTokenFromContext true and the claims; otherwise it has answered 401,
+// or 503 when whose the token is cannot be told now (refuseUnavailable).
 func (auth *Auth) bearer(w http.ResponseWriter, r *http.Request, credential string) (*http.Request, bool) {
 	if IsAPIKey(credential) {
 		return auth.keyBearer(w, r, credential)
@@ -198,6 +203,9 @@ func (auth *Auth) bearer(w http.ResponseWriter, r *http.Request, credential stri
 			return nil, false
 		}
 		id, err := ids.GetUserByPublicKey(AccountIDFromContext(r.Context()), claims.Subject)
+		if auth.refuseUnavailable(w, err) {
+			return nil, false
+		}
 		if err != nil || id == nil || id.PublicKey == "" || id.PublicKey != claims.Subject {
 			auth.l.InfoE().Str("subject", claims.Subject).Msg("authorization failed: no identity on record")
 			http.Error(w, unauthorized, http.StatusUnauthorized)
@@ -217,6 +225,20 @@ func (auth *Auth) bearer(w http.ResponseWriter, r *http.Request, credential stri
 	ctx = context.WithValue(ctx, authContextClaimsKey, claims)
 	ctx = context.WithValue(ctx, authContextReadOnlyKey, user.ReadOnly(roles))
 	return r.WithContext(ctx), true
+}
+
+// refuseUnavailable answers 503 with Retry-After and reports true when err
+// wraps ErrIdentitiesUnavailable: nothing is known of the caller now. It is
+// never a 401 or a 403, which a console takes for the end of its session and
+// an agent for the loss of its identity, and never a pass.
+func (auth *Auth) refuseUnavailable(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, ErrIdentitiesUnavailable) {
+		return false
+	}
+	auth.l.InfoE().Msg("authorization: whose the bearer is cannot be told now")
+	w.Header().Set("Retry-After", UnavailableRetryAfter)
+	http.Error(w, UnavailableBody, http.StatusServiceUnavailable)
+	return true
 }
 
 // readOnlyBody is the body of the 403 a viewer's write is answered with.
@@ -405,22 +427,27 @@ func (auth *Auth) store() IdentityStore {
 // userOnRecord returns the user record of a request the Bearer middleware
 // passed: a user (an identity with an e-mail address, never an agent or a
 // service) whose public key is the token's subject, in the request's
-// account. ok is false without a store and for any other identity.
-func (auth *Auth) userOnRecord(r *http.Request) (*user.User, bool) {
+// account. ok is false without a store and for any other identity. err is
+// set when the store cannot tell now (ErrIdentitiesUnavailable), and for no
+// other failure.
+func (auth *Auth) userOnRecord(r *http.Request) (u *user.User, ok bool, err error) {
 	st := auth.store()
 	if st == nil {
-		return nil, false
+		return nil, false, nil
 	}
 	accountID := AccountIDFromContext(r.Context())
 	publicKey := UserIDFromContext(r.Context())
 	if accountID == "" || publicKey == "" {
-		return nil, false
+		return nil, false, nil
 	}
-	u, err := st.GetUserByPublicKey(accountID, publicKey)
+	u, err = st.GetUserByPublicKey(accountID, publicKey)
+	if errors.Is(err, ErrIdentitiesUnavailable) {
+		return nil, false, err
+	}
 	if err != nil || u == nil || u.PublicKey != publicKey || u.Email == "" {
-		return nil, false
+		return nil, false, nil
 	}
-	return u, true
+	return u, true, nil
 }
 
 // IsSuperAdmin reports whether the caller of a request the Bearer middleware
@@ -428,13 +455,26 @@ func (auth *Auth) userOnRecord(r *http.Request) (*user.User, bool) {
 // with the administrator role. Being in the ADMIN account is not enough, and
 // agents and services never are, whatever their account or roles. The role
 // is the record's, read now, never the token's. False without a store, and
-// for a request an API key authenticated: a key never administers.
+// for a request an API key authenticated: a key never administers. False
+// too when the store cannot tell now; RequireSuperAdmin answers 503 then.
 func (auth *Auth) IsSuperAdmin(r *http.Request, adminAccountID string) bool {
-	if adminAccountID == "" || AccountIDFromContext(r.Context()) != adminAccountID || APIKeyFromContext(r.Context()) != "" {
-		return false
+	super, err := auth.superAdmin(r, adminAccountID)
+	return super && err == nil
+}
+
+// superAdmin is IsSuperAdmin that can say it does not know (userOnRecord).
+func (auth *Auth) superAdmin(r *http.Request, adminAccountID string) (bool, error) {
+	if !inAdminAccount(r, adminAccountID) {
+		return false, nil
 	}
-	u, ok := auth.userOnRecord(r)
-	return ok && user.HasRole(u.Roles, user.RoleAdministrator)
+	u, ok, err := auth.userOnRecord(r)
+	return ok && user.HasRole(u.Roles, user.RoleAdministrator), err
+}
+
+// inAdminAccount reports whether a request can be a super administrator's by
+// its account and its credential: the ADMIN account, and no API key.
+func inAdminAccount(r *http.Request, adminAccountID string) bool {
+	return adminAccountID != "" && AccountIDFromContext(r.Context()) == adminAccountID && APIKeyFromContext(r.Context()) == ""
 }
 
 // RequireSuperAdmin wraps a Bearer-authenticated handler and only allows
@@ -442,7 +482,11 @@ func (auth *Auth) IsSuperAdmin(r *http.Request, adminAccountID string) bool {
 // with the administrator role. Without a store every caller gets 403.
 func (auth *Auth) RequireSuperAdmin(adminAccountID string, h http.HandlerFunc) http.HandlerFunc {
 	return auth.BearerViewer(func(w http.ResponseWriter, r *http.Request) {
-		if !auth.IsSuperAdmin(r, adminAccountID) {
+		super, err := auth.superAdmin(r, adminAccountID)
+		if auth.refuseUnavailable(w, err) {
+			return
+		}
+		if !super {
 			auth.l.InfoE().Str("accountID", AccountIDFromContext(r.Context())).Msg("authorization failed: super admin required")
 			http.Error(w, forbidden, http.StatusForbidden)
 			return
@@ -464,13 +508,17 @@ func (auth *Auth) RequireSuperAdmin(adminAccountID string, h http.HandlerFunc) h
 func (auth *Auth) RequireRole(adminAccountID string, role string, h http.HandlerFunc) http.HandlerFunc {
 	return auth.BearerViewer(func(w http.ResponseWriter, r *http.Request) {
 		accountID := AccountIDFromContext(r.Context())
-		u, ok := auth.userOnRecord(r)
+		u, ok, err := auth.userOnRecord(r)
+		if auth.refuseUnavailable(w, err) {
+			return
+		}
 		if !ok {
 			auth.l.InfoE().Str("accountID", accountID).Msg("authorization failed: a user on record is required")
 			http.Error(w, forbidden, http.StatusForbidden)
 			return
 		}
-		if !auth.IsSuperAdmin(r, adminAccountID) && !user.HasRole(u.Roles, role) {
+		super := inAdminAccount(r, adminAccountID) && user.HasRole(u.Roles, user.RoleAdministrator)
+		if !super && !user.HasRole(u.Roles, role) {
 			auth.l.InfoE().Str("userID", u.PublicKey).Str("role", role).Msg("authorization failed: user does not have required role")
 			http.Error(w, forbidden, http.StatusForbidden)
 			return
