@@ -3892,15 +3892,17 @@ a reason, a log line) and prose a model wrote after reading them.
 | Function | For |
 |---|---|
 | `OneLine(s, limit)` | a title, a summary: one line |
-| `Prose(s, limit)` | a paragraph or a list item: one line, angle brackets as entities, no link |
+| `Prose(s, limit)` | a paragraph or a list item: one line, no HTML, no link whose text hides its address, nothing that starts a block (a heading, a list, a rule, a fence, a link definition), no backtick left open |
 | `Paragraphs(s, limit)` | prose of several paragraphs, each as `Prose` |
-| `Cell(s, limit)` | a table cell: `Prose` with its pipes escaped |
+| `Cell(s, limit)` | a table cell, a space at each side: as `Prose`, with its pipes escaped |
 | `Code(s, limit)` | inline code: one line, no backtick |
 | `Block(s, limit)` | a fenced block: lines kept, no fence |
-| `StripControl(s)` | control characters (C0 and C1, but tab, newline and carriage return), and the bidirectional and zero-width characters, taken out |
-| `Truncate(s, limit)` | at most `limit` characters, a cut marked `...` |
+| `StripControl(s)` | control characters (C0 and C1, but tab, newline and carriage return), and what shows nothing itself (bidirectional marks, zero-width characters, variation selectors, tags), taken out |
+| `Truncate(s, limit)` | at most `limit` characters, a cut marked `...`, never between a letter and its accent or in the middle of a flag |
 
 All but the last two strip first. A limit counts characters before markup
-is escaped. It escapes for markdown, not for HTML attributes, a shell or a
-query. No dependency; `ai/agentkit` ([AI.md](AI.md#22-one-bounded-run-for-a-program-aiagentkit))
+is escaped. It escapes for the place in markdown the table names, not for
+HTML attributes, a shell or a query, and what it answers is not for a plain
+text message (`OneLine` is). Emphasis and inline code in prose stay markup,
+and a bare address stays one, which some renderers link. No dependency; `ai/agentkit` ([AI.md](AI.md#22-one-bounded-run-for-a-program-aiagentkit))
 is what usually needs it.

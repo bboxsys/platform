@@ -111,3 +111,107 @@ func TestTruncateNeverAnswersMoreThanItsLimit(t *testing.T) {
 		}
 	}
 }
+
+// Prose stays the one paragraph it is put in: nothing at its start makes a
+// block, a definition or a check box of it, and no entity brings a hidden
+// character back.
+func TestProseStartsNoBlock(t *testing.T) {
+	for in, want := range map[string]string{
+		"# title":                        `\# title`,
+		"- item":                         `\- item`,
+		"* item":                         `\* item`,
+		"---":                            `\---`,
+		"* * *":                          `\* * *`,
+		"===":                            `\===`,
+		"~~~ sh":                         `\~~~ sh`,
+		"```sh rm":                       "\\`\\`\\`sh rm",
+		"1. first":                       `1\. first`,
+		"12) twelfth":                    `12\) twelfth`,
+		"[x]: http://example.com":        `\[x]: http://example.com`,
+		"[^1]: a note":                   `\[^1]: a note`,
+		"[x] done":                       `\[x] done`,
+		"> quoted":                       "&gt; quoted",
+		"&#x202e;drow &lt;b&gt; AT&T":    "&amp;#x202e;drow &amp;lt;b&amp;gt; AT&T",
+		`C:\_tmp \](http://example.com)`: `C:\\_tmp \\] (http://example.com)`,
+		"#1 of 3, -5 or 1.5 * 2":         "#1 of 3, -5 or 1.5 * 2",
+		"*emphasis* and `code\\`":        "*emphasis* and `code\\`",
+	} {
+		if got := Prose(in, ProseLimit); got != want {
+			t.Errorf("Prose(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A backtick that opens no inline code is escaped: it would take the
+// markup after the text into code, and leave open the code that follows.
+func TestProseLeavesNoBacktickOpen(t *testing.T) {
+	for in, want := range map[string]string{
+		"run `a` or `b":                  "run `a` or \\`b",
+		"``a` b":                         "\\`\\`a\\` b",
+		"``a`b``":                        "``a`b``",
+		"http://example.com/` and `more": "http://example.com/\\` and \\`more",
+	} {
+		if got := Prose(in, ProseLimit); got != want {
+			t.Errorf("Prose(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestACellIsNotEndedByItsText(t *testing.T) {
+	for in, want := range map[string]string{
+		`a \| b`:    `a \\\| b`,
+		"`a \\| b`": "`a \\\\\\| b`",
+		`end\`:      `end\\`,
+		"# 1":       "# 1",
+	} {
+		if got := Cell(in, CellLimit); got != want {
+			t.Errorf("Cell(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := Block("a\n~~~\nb", BlockLimit); strings.Contains(got, "~~~") {
+		t.Errorf("a tilde fence survived Block: %q", got)
+	}
+}
+
+// What can carry a text of its own unseen goes too.
+func TestStripControlTakesOutSelectorsAndFillers(t *testing.T) {
+	for r := range map[rune]bool{0xfe00: true, 0xfe0f: true, 0xe0100: true, 0xe01ef: true, 0x115f: true, 0x1160: true,
+		0x3164: true, 0xffa0: true, 0x17b4: true, 0x180b: true, 0xfff9: true, 0xfffb: true, 0x1d173: true} {
+		if got := StripControl("a" + string(r) + "b"); got != "ab" {
+			t.Errorf("%U stays: %q", r, got)
+		}
+	}
+	if got := StripControl("a\xffb"); got != "a\ufffdb" {
+		t.Errorf("not UTF-8: %q", got)
+	}
+}
+
+// A cut falls between what a reader sees as characters.
+func TestTruncateCutsNoCharacterInTwo(t *testing.T) {
+	for _, c := range []struct {
+		s     string
+		limit int
+		want  string
+	}{
+		{"abce\u0301def", 7, "abc..."},                                                  // e and its accent
+		{"ab\U0001f44d\U0001f3ffcdef", 6, "ab..."},                                      // a thumb and its skin tone
+		{"a\U0001f1e9\U0001f1ea\U0001f1eb\U0001f1f7bcd", 5, "a..."},                     // the first of two flags
+		{"a\U0001f1e9\U0001f1ea\U0001f1eb\U0001f1f7bcd", 6, "a\U0001f1e9\U0001f1ea..."}, // between them
+		{"e\u0301", 1, ""},
+	} {
+		if got := Truncate(c.s, c.limit); got != c.want {
+			t.Errorf("Truncate(%q, %d) = %q, want %q", c.s, c.limit, got, c.want)
+		}
+	}
+}
+
+// A limit counts what is there before anything is escaped, and no escape
+// is cut in half.
+func TestParagraphsAreCutBeforeTheyAreEscaped(t *testing.T) {
+	if got := Paragraphs("<<<<\n\n<<<<<<<<", 9); got != "&lt;&lt;&lt;&lt;..." {
+		t.Errorf("got %q", got)
+	}
+	if got := Paragraphs("<a>\n\n# b", 8); got != "&lt;a&gt;\n\n\\# b" {
+		t.Errorf("got %q", got)
+	}
+}
