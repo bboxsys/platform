@@ -10,7 +10,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -30,6 +29,7 @@ import (
 	"github.com/bboxsys/platform/ai/usage"
 	"github.com/bboxsys/platform/server"
 	"github.com/bboxsys/platform/user"
+	"github.com/dgraph-io/badger/v4"
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -63,7 +63,7 @@ func (ids *identities) GetAccountByID(id string) (user.Account, error) {
 	if ids.accounts[id] {
 		return user.Account{ID: id}, nil
 	}
-	return user.Account{}, errors.New("no such account")
+	return user.Account{}, badger.ErrKeyNotFound // as *admin.Store
 }
 
 type account struct {
@@ -861,7 +861,7 @@ func TestUsageRecord(t *testing.T) {
 	n := f.usage.count()
 	f.do(t, f.nobody, "POST", "/v1/embeddings", map[string]any{"model": "embed", "input": "x"}, true)
 	assert.Equal(t, n, f.usage.count())
-	assert.Contains(t, f.logs.all(), "no_grant")
+	f.waitLog(t, "no_grant")
 
 	// The gateway's own store keeps the records for its heartbeat totals.
 	recs, err := f.gw.Recorder().Records(context.Background(), time.Time{}, 0)
@@ -869,9 +869,8 @@ func TestUsageRecord(t *testing.T) {
 	assert.Len(t, recs, 2)
 	assert.Equal(t, int64(123*2), f.gw.Recorder().Totals().Usage.CostMicros)
 
-	logs := f.logs.all()
-	assert.Contains(t, logs, `"alias":"embed"`)
-	assert.Contains(t, logs, `"operation":"rerank"`)
+	f.waitLog(t, `"alias":"embed"`)
+	f.waitLog(t, `"operation":"rerank"`)
 	f.noLeak(t)
 }
 
@@ -942,7 +941,7 @@ func TestCredentialFile(t *testing.T) {
 	r := g.do(t, g.user, "POST", "/v1/embeddings", map[string]any{"model": "embed", "input": "x"}, true)
 	assert.Equal(t, http.StatusServiceUnavailable, r.status)
 	assert.Equal(t, OutcomeFile, g.usage.last(t).Error)
-	assert.Contains(t, g.logs.all(), OutcomeFile)
+	g.waitLog(t, OutcomeFile)
 
 	// A name taken by another kind of credential is refused, not overwritten.
 	clash := newVault()

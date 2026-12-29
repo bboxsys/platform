@@ -310,7 +310,7 @@ func TestNATSUpstreamNoServiceFallsBack(t *testing.T) {
 	rec := f.usage.last(t)
 	assert.Equal(t, "chat-http", rec.Provider)
 	assert.Equal(t, "http-chat", rec.Alias)
-	assert.Contains(t, f.logs.all(), `"fallbackAfter":"`+OutcomeUnreachable+`"`)
+	f.waitLog(t, `"fallbackAfter":"`+OutcomeUnreachable+`"`)
 
 	resp, out = f.post(t, f.admin, "/v1/chat/completions", `{"model":"absent-only","messages":[]}`, nil)
 	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, out)

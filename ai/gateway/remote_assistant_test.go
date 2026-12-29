@@ -161,7 +161,7 @@ func TestRemoteKeyOnTheAssistantsRoutes(t *testing.T) {
 		noKeyIn(t, k, f.logs.all())
 	}
 	assert.Equal(t, calls, ant.count()+chat.count(), "a refused key reaches no upstream")
-	assert.Contains(t, f.logs.all(), "gateway: call", "the log capture is live")
+	f.waitLog(t, "gateway: call") // the log capture is live
 }
 
 // remoteProvider builds the provider of one offered alias as the

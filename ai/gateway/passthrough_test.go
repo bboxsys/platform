@@ -293,7 +293,7 @@ func TestMessagesFallBackOnOverload(t *testing.T) {
 	rec := f.usage.last(t)
 	assert.Equal(t, "opus-b", rec.Alias, "the alias that served the call")
 	assert.Empty(t, rec.Error)
-	assert.Contains(t, f.logs.all(), `"fallbackAfter":"status_529"`)
+	f.waitLog(t, `"fallbackAfter":"status_529"`)
 
 	// Both fail: the last answer reaches the caller.
 	ant.set(func(w http.ResponseWriter, r *http.Request, n int) {
@@ -315,7 +315,7 @@ func TestCountTokensLeavesNoRecord(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 	assert.JSONEq(t, `{"input_tokens":1234}`, body)
 	assert.Equal(t, "/v1/messages/count_tokens", ant.call(0).path)
-	assert.Contains(t, f.logs.all(), `"operation":"count_tokens"`)
+	f.waitLog(t, `"operation":"count_tokens"`)
 	time.Sleep(50 * time.Millisecond)
 	assert.Equal(t, 0, f.usage.count())
 }

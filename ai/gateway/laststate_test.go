@@ -157,7 +157,7 @@ func TestLastCallWriteFailureDoesNotFailACall(t *testing.T) {
 	assert.Equal(t, 1, writes.count(), "a failed write is not tried again on every call")
 	view := upstreamsView(t, f, f.http.URL)
 	assert.NotNil(t, view["openrouter"].LastOKAt, "the view answers from memory")
-	assert.Contains(t, f.logs.all(), "store_write")
+	f.waitLog(t, "store_write")
 	f.gw.Close()
 	assert.Equal(t, 2, writes.count(), "the close tries what is pending again")
 }

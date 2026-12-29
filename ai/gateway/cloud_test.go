@@ -886,7 +886,7 @@ func TestCloudFallbacks(t *testing.T) {
 	rec := f.usage.last(t)
 	assert.Equal(t, "claude-vertex", rec.Alias, "the fallback served it")
 	assert.Equal(t, "vertex", rec.Provider)
-	assert.Contains(t, f.logs.all(), `"fallbackAfter":"credential"`)
+	f.waitLog(t, `"fallbackAfter":"credential"`)
 
 	ups := upstreamsOf(t, f)
 	assert.Equal(t, OutcomeCredential, ups["bedrock"].KeyProblem)

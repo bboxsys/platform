@@ -147,9 +147,9 @@ func TestKeysCreateListRevoke(t *testing.T) {
 	f.do(t, f.user, "DELETE", "/api/v1/gateway/keys/not-a-key-id", nil, true).decode(t, &del)
 	assert.Equal(t, KeyDeleted{ID: "not-a-key-id", Deleted: false}, del)
 
+	f.waitLog(t, "gateway: key create")
+	f.waitLog(t, "gateway: key revoke")
 	logs := f.logs.all()
-	assert.Contains(t, logs, "gateway: key create")
-	assert.Contains(t, logs, "gateway: key revoke")
 	assert.NotContains(t, logs, `"keyID":"not-a-key-id"`)
 	for _, secret := range []string{k.Key, ka.Key, kt.Key} {
 		assert.NotContains(t, logs, secret)

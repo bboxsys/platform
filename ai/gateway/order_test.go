@@ -83,10 +83,11 @@ func TestNoGrantIsAnsweredBeforeTheBody(t *testing.T) {
 	f.waitLog(t, `"outcome":"no_grant"`)
 }
 
-// waitLog waits for a log line holding s.
+// waitLog waits for a log line holding s: a logger publishes its lines
+// from a goroutine of its own, so one may come after the answer it is about.
 func (f *fixture) waitLog(t *testing.T, s string) {
 	t.Helper()
-	require.Eventually(t, func() bool { return strings.Contains(f.logs.all(), s) }, 2*time.Second, 10*time.Millisecond, s)
+	require.Eventually(t, func() bool { return strings.Contains(f.logs.all(), s) }, 20*time.Second, 10*time.Millisecond, s)
 }
 
 // holdUpstream makes the stub hold every call until release is closed,

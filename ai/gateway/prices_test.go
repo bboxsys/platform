@@ -158,5 +158,5 @@ func TestUnpricedAliases(t *testing.T) {
 	// One warning names them all.
 	f.gw.warnUnpriced()
 	f.waitLog(t, `"aliases":["claude","embed-local","local-chat"]`)
-	assert.Contains(t, f.logs.all(), "count nothing against a budget")
+	f.waitLog(t, "count nothing against a budget")
 }
