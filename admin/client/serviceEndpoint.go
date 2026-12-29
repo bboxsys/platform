@@ -49,8 +49,11 @@ type EndpointHealth struct {
 }
 
 type ServiceEndpoint struct {
-	Kind      string         `json:"kind"`
-	URL       string         `json:"url"`
+	Kind string `json:"kind"`
+	URL  string `json:"url"`
+	// Audience is set for a service that is to be sent tokens made for it
+	// and no others (audience.go): the name to ask POST service-tokens for.
+	Audience  string         `json:"audience,omitempty"`
 	Health    EndpointHealth `json:"health"`
 	ProxyHost string         `json:"proxy_host,omitempty"`
 	ProxyPort int            `json:"proxy_port,omitempty"`

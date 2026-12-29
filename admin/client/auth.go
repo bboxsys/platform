@@ -36,7 +36,19 @@ type AuthConfig struct {
 	// (CapabilityLookup), for RequireCapability and HasCapability. A Store or
 	// Identities that is also one serves when this is nil. Without any,
 	// nobody holds a capability.
-	Capabilities    CapabilityLookup
+	Capabilities CapabilityLookup
+	// Audience is the name this service has in a token made for one service
+	// (audience.go): such a token is taken only when it names it. "" takes
+	// none. Tokens good everywhere are taken as before, whatever it is.
+	Audience string
+	// RequireBound refuses a user's token that is good everywhere: 403
+	// BoundRequiredBody. An agent's, a service's and an API key are taken as
+	// before. It needs Identities, which say who is a user.
+	RequireBound bool
+	// Unbound, when set, is told of each request that passed with a user's
+	// token that is good everywhere, or was refused for it. It must not
+	// block.
+	Unbound         func()
 	Logger          *logger.Logger
 	TrustedAccounts []string
 }
@@ -63,6 +75,9 @@ type Auth struct {
 	identities      IdentityLookup
 	keys            KeyResolver
 	capabilities    CapabilityLookup
+	audience        string
+	requireBound    bool
+	unbound         func()
 	l               *logger.Logger
 	trustedAccounts []string
 	mu              sync.RWMutex
@@ -117,6 +132,7 @@ func NewAuth(authConfig AuthConfig) *Auth {
 		}
 	}
 	auth.trustedAccounts = authConfig.TrustedAccounts
+	auth.audience, auth.requireBound, auth.unbound = authConfig.Audience, authConfig.RequireBound, authConfig.Unbound
 	auth.l = authConfig.Logger
 	return auth
 }
@@ -173,6 +189,8 @@ func (auth *Auth) lookup() IdentityLookup {
 // the token is signed by it and within its lifetime, and with Identities
 // the token has an expiry, its subject is an identity of the account on
 // record, and it was not issued before that identity's TokensValidAfter.
+// A token made for one service is taken at that service alone, and where
+// the route says so (AlsoFor).
 // A credential that is an API key (IsAPIKey) is checked by keyBearer.
 // On success it returns r with the token's subject as the context's user,
 // ValidTokenFromContext true and the claims; otherwise it has answered 401,
@@ -187,9 +205,14 @@ func (auth *Auth) bearer(w http.ResponseWriter, r *http.Request, credential stri
 		http.Error(w, unauthorized, http.StatusUnauthorized)
 		return nil, false
 	}
-	claims, err := user.ValidateUserToken(credential, publicKey)
+	claims, err := user.ValidateBoundToken(credential, publicKey)
 	if err != nil {
 		auth.l.InfoE().Err(err).Msg("authorization failed: error validating token from token string")
+		http.Error(w, unauthorized, http.StatusUnauthorized)
+		return nil, false
+	}
+	if !auth.takesAudience(r.Context(), claims.Audience) {
+		auth.l.InfoE().Str("subject", claims.Subject).Msg("authorization failed: the token was made for another service")
 		http.Error(w, unauthorized, http.StatusUnauthorized)
 		return nil, false
 	}
@@ -211,9 +234,15 @@ func (auth *Auth) bearer(w http.ResponseWriter, r *http.Request, credential stri
 			http.Error(w, unauthorized, http.StatusUnauthorized)
 			return nil, false
 		}
-		if claims.IssuedAt < id.TokensValidAfter {
+		if claims.IssuedAt < id.TokensValidAfter || claims.Audience != "" && claims.IssuedAt == id.TokensValidAfter {
+			// A sign-in of the second of the revocation came after it, by a
+			// route that revokes and then signs. A token made for a service
+			// is made by none of those: it may be from before.
 			auth.l.InfoE().Str("subject", claims.Subject).Msg("authorization failed: the token was issued before the identity's sessions were revoked")
 			http.Error(w, unauthorized, http.StatusUnauthorized)
+			return nil, false
+		}
+		if claims.Audience == "" && id.Email != "" && auth.refuseUnbound(w, claims.Subject) {
 			return nil, false
 		}
 		// The record's roles, read now: a role changed since the token

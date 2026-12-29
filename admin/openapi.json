@@ -838,6 +838,10 @@
           "url": {
             "type": "string"
           },
+          "audience": {
+            "type": "string",
+            "description": "Set for a service that is to be sent tokens made for it (POST service-tokens) and no others."
+          },
           "health": {
             "type": "object"
           },
@@ -4256,6 +4260,39 @@
               "invalid",
               "rate_limited"
             ]
+          }
+        }
+      },
+      "ServiceTokenInput": {
+        "type": "object",
+        "required": [
+          "audience"
+        ],
+        "properties": {
+          "audience": {
+            "type": "string",
+            "description": "The service the token is for, by the audience of its entry in /serviceendpoints/."
+          }
+        }
+      },
+      "ServiceToken": {
+        "type": "object",
+        "required": [
+          "token",
+          "audience",
+          "expires_in"
+        ],
+        "properties": {
+          "token": {
+            "type": "string"
+          },
+          "audience": {
+            "type": "string"
+          },
+          "expires_in": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds it lasts"
           }
         }
       }
@@ -17456,7 +17493,7 @@
           "Auth"
         ],
         "summary": "Whether the caller's second factor is open",
-        "description": "The user's own sign-in alone: no API key, no agent and no service. 404 until the host turns it on.",
+        "description": "The user's own sign-in alone: no API key, no agent and no service. A token made for one service is taken too, since a service asks on behalf of the person whose request it has. 404 until the host turns it on.",
         "security": [
           {
             "bearerAuth": []
@@ -17520,7 +17557,7 @@
           "Auth"
         ],
         "summary": "Open the caller's second factor with a code",
-        "description": "The user's own sign-in alone: no API key, no agent and no service. 404 until the host turns it on. The code is neither logged nor kept, and a wrong one counts towards the lockout.",
+        "description": "The user's own sign-in alone: no API key, no agent and no service. A token made for one service is taken too, since a service asks on behalf of the person whose request it has. 404 until the host turns it on. The code is neither logged nor kept, and a wrong one counts towards the lockout.",
         "security": [
           {
             "bearerAuth": []
@@ -17604,6 +17641,98 @@
           },
           "500": {
             "description": "The step-up could not be read"
+          }
+        }
+      }
+    },
+    "/api/v1/service-tokens": {
+      "post": {
+        "operationId": "createServiceToken",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Exchange the caller's token for one that is good at one service",
+        "description": "Where the services of an installation are processes apart, each is sent a token made for it and no other: the admin server and every other service refuse it. The names are the audience of the entries of /serviceendpoints/. It is the caller's own token, with the caller's roles and no right on NATS, and lasts at most ten minutes and never longer than the one it is exchanged for. A sign-in's or an identity's own token alone: no API key, and no token made for a service. 404 until the host names the services.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceTokenInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceToken"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No such service",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A sign-in is required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not turned on",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The token could not be made",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }

@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/bboxsys/platform/admin/client"
 	"github.com/bboxsys/platform/admin/email"
 	"github.com/bboxsys/platform/ai/instance"
 	"github.com/bboxsys/platform/clientip"
@@ -119,6 +120,7 @@ type AdminServer struct {
 	// keeps in memory. The set itself is the store's (capabilities.go).
 	resolves  identityResolves
 	stepUp    stepUpBook
+	audiences tokenAudiences
 	processes serviceProcesses
 	upstreams upstreamKeys
 }
@@ -885,8 +887,12 @@ func (adminServer *AdminServer) AddHandlers() {
 	// Any agent's or service's own record; the handler refuses a user.
 	adminServer.Router.HandleFunc("/api/v1/ai/usage/records", adminServer.auth.Bearer(adminServer.PostAIUsageRecord)).Methods("POST")
 	// The caller's own second factor, a sign-in's token alone.
-	adminServer.Router.HandleFunc("/api/v1/users/me/step-up", adminServer.auth.BearerSession(adminServer.GetMyStepUp)).Methods("GET")
-	adminServer.Router.HandleFunc("/api/v1/users/me/step-up", adminServer.auth.BearerSession(adminServer.OpenMyStepUp)).Methods("POST")
+	// They take a token made for one service too: a service asks them with
+	// the bearer of the person whose request it has.
+	adminServer.Router.HandleFunc("/api/v1/users/me/step-up", client.AlsoFor(adminServer.audiences.all, adminServer.auth.BearerSession(adminServer.GetMyStepUp))).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/users/me/step-up", client.AlsoFor(adminServer.audiences.all, adminServer.auth.BearerSession(adminServer.OpenMyStepUp))).Methods("POST")
+	// The caller's own token for one service (bindtoken.go).
+	adminServer.Router.HandleFunc(client.ServiceTokenPath, adminServer.auth.BearerSession(adminServer.CreateServiceToken)).Methods("POST")
 
 	/////////////////////////////////////////////////////////////////////////////////////////
 	// Nodes (nodes.go, docs/NODES.md): super administrators; pair carries

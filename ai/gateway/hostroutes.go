@@ -134,7 +134,8 @@ func (s *Server) hostCaller(w http.ResponseWriter, r *http.Request) (Caller, boo
 // one request. unread is set when the token's account or the API key could
 // not be read; without a token there is nothing to read.
 func (s *Server) hostAuth(r *http.Request, token string, ids IdentityStore) (auth *admin.Auth, unread error) {
-	cfg := admin.AuthConfig{Logger: s.Logger}
+	cfg := admin.AuthConfig{Logger: s.Logger,
+		Audience: EndpointKind, RequireBound: s.opts.RequireBoundTokens, Unbound: s.opts.UnboundToken}
 	trust := func(account string) {
 		if token != "" {
 			unread = errors.Join(unread, s.trustAccount(account))

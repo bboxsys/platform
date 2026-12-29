@@ -111,6 +111,15 @@ type Options struct {
 	// TrustAllAccounts accepts tokens from every account IdentityStore
 	// knows, including accounts created after the start.
 	TrustAllAccounts bool
+	// RequireBoundTokens refuses a user's sign-in token that is good at
+	// every service (admin.AuthConfig.RequireBound): a host whose gateway is
+	// a process apart sets it once every client sends one made for the
+	// gateway. A token made for the gateway names EndpointKind as its
+	// audience and is taken with or without it; gateway keys, API keys and
+	// the tokens of agents and services are too. UnboundToken, when set, is
+	// told of each user's token that was not made for the gateway.
+	RequireBoundTokens bool
+	UnboundToken       func()
 	// StorePath is the gateway's Badger store: stored grants, keys,
 	// spend, each upstream's last call and usage records. Required.
 	StorePath string
@@ -406,7 +415,8 @@ func (s *Server) addRoutes() {
 			trusted = append(trusted, k)
 		}
 	}
-	ac := admin.AuthConfig{Logger: s.Logger, TrustedAccounts: trusted}
+	ac := admin.AuthConfig{Logger: s.Logger, TrustedAccounts: trusted,
+		Audience: EndpointKind, RequireBound: s.opts.RequireBoundTokens, Unbound: s.opts.UnboundToken}
 	if s.opts.IdentityStore != nil {
 		// The bearer check asks the identity store: a token of an identity
 		// that is not on record, or issued before its not-before, is refused.

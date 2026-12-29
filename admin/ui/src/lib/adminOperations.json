@@ -181,6 +181,7 @@
     "PUT /api/v1/users/me/preferences/{key}": "BearerSession",
     "DELETE /api/v1/users/me/preferences/{key}": "BearerSession",
     "POST /api/v1/users/me/revoke-sessions": "BearerSession",
+    "POST /api/v1/service-tokens": "BearerSession",
     "GET /api/v1/users/me/step-up": "BearerSession",
     "POST /api/v1/users/me/step-up": "BearerSession",
     "PUT /api/v1/users/me/theme": "BearerSession",

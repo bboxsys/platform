@@ -339,6 +339,9 @@ PUT /api/v1/secrets/{name}: 403 {message result}: viewer
 GET /api/v1/secrets: 200 [{description grants keys name updated_at updated_by version versions}]: super administrator, administrator
 GET /api/v1/secrets: 401 {message result}: nobody
 GET /api/v1/secrets: 403 {error}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/service-tokens: 401 {message result}: nobody
+POST /api/v1/service-tokens: 403 {message result}: super administrator's API key, administrator's API key, service's API key
+POST /api/v1/service-tokens: 404 {error}: super administrator, administrator, member, viewer, agent, managed agent, service
 GET /api/v1/servicecredentials/{accountName}/{serviceName}: 401 {message result}: nobody
 GET /api/v1/servicecredentials/{accountName}/{serviceName}: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
 GET /api/v1/servicecredentials/{accountName}/{serviceName}: 404 {error}: super administrator

@@ -220,6 +220,27 @@ func (userBase *UserBase) MintUserToken(signingKeyPair nkeys.KeyPair, ttl time.D
 	return userBase.IssueToken(signingKeyPair, userBase.userPermissions(), time.Now().Add(ttl))
 }
 
+// boundPermissions let a NATS client that presents the JWT do nothing.
+var boundPermissions = &NATSPermissions{PublishDeny: []string{">"}, SubscribeDeny: []string{">"}}
+
+// MintBoundToken signs a token for the identity's nkey that is good at one
+// service alone: its Audience is audience, and only a service that calls
+// itself so takes it (ValidateBoundToken). It carries the identity's roles,
+// no right on NATS, and expires at expires. The stored Token and Claims are
+// left as they are.
+func (userBase *UserBase) MintBoundToken(signingKeyPair nkeys.KeyPair, audience string, expires time.Time) (string, error) {
+	if userBase.PublicKey == "" {
+		return "", errors.New("user: cannot issue a token without a public key")
+	}
+	if audience == "" || !expires.After(time.Now()) {
+		return "", errors.New("user: a token for one service needs its name and a lifetime")
+	}
+	claims := userBase.claimsFor(boundPermissions)
+	claims.Audience = audience
+	claims.Expires = expires.Unix()
+	return claims.Encode(signingKeyPair)
+}
+
 // userPermissions are the permissions of a user's JWT, by its roles.
 func (userBase *UserBase) userPermissions() *NATSPermissions {
 	if HasRole(userBase.Roles, RoleAdministrator) {
@@ -430,7 +451,29 @@ func NewUserToken(user *User, minutesValid int, keyPair nkeys.KeyPair) (Token, e
 	}, nil
 }
 
+// ValidateUserToken checks a token as a bearer that is good everywhere: its
+// signature, its issuer (publicKey) and its lifetime. A token made for one
+// service (MintBoundToken) is refused; who takes one asks
+// ValidateBoundToken.
 func ValidateUserToken(tokenString string, publicKey string) (*UserClaims, error) {
+	claims, err := ValidateBoundToken(tokenString, publicKey)
+	if err != nil {
+		return nil, err
+	}
+	if claims.Audience != "" {
+		return nil, ErrTokenBound
+	}
+	return claims, nil
+}
+
+// ErrTokenBound is ValidateUserToken's error for a token that was made for
+// one service.
+var ErrTokenBound = errors.New("jwt is made for one service")
+
+// ValidateBoundToken is ValidateUserToken that takes a token made for one
+// service as well: the claims' Audience names it, and the caller must
+// compare it with its own. "" is a token good everywhere.
+func ValidateBoundToken(tokenString string, publicKey string) (*UserClaims, error) {
 	claims, err := DecodeUserClaims(tokenString)
 	if err != nil {
 		return nil, err

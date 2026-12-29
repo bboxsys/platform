@@ -39,6 +39,13 @@ func serviceRoutes(tenant string) []serviceRoute {
 	}
 	machines := map[string]int{"agent": 400, "managed agent": 400, "service": 400, "process service": 400, "holder": 400}
 	nobody := map[string]int{}
+	everyToken := func(status int) map[string]int {
+		out := people(status)
+		for who := range machines {
+			out[who] = status
+		}
+		return out
+	}
 	// Off, the step-up is not there for any sign-in's token.
 	off := people(404)
 	for who := range machines {
@@ -59,6 +66,7 @@ func serviceRoutes(tenant string) []serviceRoute {
 		{"POST", "/api/v1/ai/usage/records", map[string]any{"subject": "sys.ai.usage.i.UNOBODY", "data": map[string]any{}}, machines, nil},
 		{"GET", "/api/v1/users/me/step-up", nil, people(200), off},
 		{"POST", "/api/v1/users/me/step-up", map[string]any{}, people(400), off},
+		{"POST", "/api/v1/service-tokens", map[string]any{"audience": "library"}, everyToken(200), everyToken(404)},
 	}
 }
 
@@ -81,6 +89,7 @@ func TestTheTableOfEveryServiceRouteAndCaller(t *testing.T) {
 		require.NoError(t, f.as.InitAIUsageStore(t.TempDir()+"/usage.db", 0))
 		if named {
 			require.NoError(t, f.as.EnableStepUp(StepUpOptions{Required: true, Window: time.Minute}))
+			require.NoError(t, f.as.SetTokenAudiences([]string{"library"}))
 		}
 		bearers, seeds := f.everyCaller(t, named)
 
@@ -89,7 +98,7 @@ func TestTheTableOfEveryServiceRouteAndCaller(t *testing.T) {
 		for _, rt := range append(slices.Clone(openServiceRoutes), routes...) {
 			covered[rt.method+" "+rt.path] = true
 		}
-		mine := regexp.MustCompile(`^/api/v1/(services/(processes|pair|signin|renew|me/|pairing-tokens)|identities/resolve|managed-agents|ai/upstream-keys|ai/usage/records|users/me/step-up)`)
+		mine := regexp.MustCompile(`^/api/v1/(services/(processes|pair|signin|renew|me/|pairing-tokens)|identities/resolve|managed-agents|ai/upstream-keys|ai/usage/records|users/me/step-up|service-tokens)`)
 		for _, rt := range walkAdminRoutes(t, f.as) {
 			if !mine.MatchString(rt[1]) {
 				continue

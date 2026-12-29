@@ -57,7 +57,8 @@ type proxyTarget struct {
 // headers, and copies the answer back. With no such endpoint it answers
 // 503 {"error": "{label} not configured"}.
 func (adminServer *AdminServer) proxyEndpoint(w http.ResponseWriter, r *http.Request, t proxyTarget, method, path string, body io.Reader) {
-	base, err := adminServer.serviceURL(t.kind)
+	endpoint, err := adminServer.endpointOf(t.kind)
+	base := endpoint.URL
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Str("kind", t.kind).Msg("proxy: error reading service endpoints")
 		http.Error(w, `{"error":"`+t.label+` lookup failed"}`, http.StatusInternalServerError)
@@ -78,6 +79,16 @@ func (adminServer *AdminServer) proxyEndpoint(w http.ResponseWriter, r *http.Req
 		if v := r.Header.Get(h); v != "" {
 			req.Header.Set(h, v)
 		}
+	}
+	// A service that is a process apart is sent a token for itself alone.
+	if endpoint.Audience != "" {
+		bearer, err := adminServer.BindToken(r.Context(), AccountIDFromContext(r.Context()), BearerCredential(r.Header.Get("Authorization")), endpoint.Audience)
+		if err != nil {
+			adminServer.Logger.ErrorE().Err(err).Str("kind", t.kind).Msg("proxy: no token for the service")
+			http.Error(w, `{"error":"`+t.label+` request failed"}`, http.StatusInternalServerError)
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
@@ -104,14 +115,14 @@ func (adminServer *AdminServer) proxyEndpoint(w http.ResponseWriter, r *http.Req
 	}
 }
 
-// serviceURL returns the URL of the endpoint of a kind, or "" when none is
+// endpointOf returns the endpoint of a kind; its URL is "" when none is
 // published in the service endpoint map.
-func (adminServer *AdminServer) serviceURL(kind string) (string, error) {
+func (adminServer *AdminServer) endpointOf(kind string) (ServiceEndpoint, error) {
 	endpoints, err := adminServer.st.GetServiceEndpoints()
 	if err != nil {
-		return "", err
+		return ServiceEndpoint{}, err
 	}
-	return endpoints[kind].URL, nil
+	return endpoints[kind], nil
 }
 
 var (

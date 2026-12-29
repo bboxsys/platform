@@ -45,6 +45,7 @@ var viewerMay = map[string]string{
 	"POST /api/v1/services/signin":                 "no bearer",
 	"POST /api/v1/services/renew":                  "a service's own renewal: the body is the proof",
 	"POST /api/v1/users/me/step-up":                "own",
+	"POST /api/v1/service-tokens":                  "own: the caller's own token, good at one service",
 	"POST /api/v1/oidc/{slug}/authorize":           "no bearer",
 	"POST /api/v1/oauth/google/authorize":          "no bearer",
 	"POST /api/v1/oauth/google/callback":           "no bearer",

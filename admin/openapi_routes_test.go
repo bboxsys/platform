@@ -93,7 +93,7 @@ func TestOpenAPIDocumentsRoutes(t *testing.T) {
 		"POST /api/v1/services/renew", "POST /api/v1/services/me/status", "POST /api/v1/identities/resolve",
 		"PUT /api/v1/managed-agents/{account}/{name}", "DELETE /api/v1/managed-agents/{account}/{name}",
 		"GET /api/v1/ai/upstream-keys/{name}", "PUT /api/v1/ai/upstream-keys/{name}", "POST /api/v1/ai/usage/records",
-		"GET /api/v1/users/me/step-up", "POST /api/v1/users/me/step-up",
+		"GET /api/v1/users/me/step-up", "POST /api/v1/users/me/step-up", "POST /api/v1/service-tokens",
 		// The assistant's routes.
 		"POST /api/v1/ai/credentials/models", "PATCH /api/v1/ai/sessions/{id}", "GET /api/v1/ai/services",
 		// Credentials files and the invitation token in the body.
@@ -123,7 +123,7 @@ func TestAssistantNeverHandlesAgentCredentials(t *testing.T) {
 		{"POST", "/api/v1/services/pairing-tokens"}, {"POST", "/api/v1/identities/resolve"},
 		{"PUT", "/api/v1/managed-agents/a/b"}, {"DELETE", "/api/v1/managed-agents/a/b"},
 		{"GET", "/api/v1/ai/upstream-keys/a"}, {"PUT", "/api/v1/ai/upstream-keys/a"}, {"POST", "/api/v1/ai/usage/records"},
-		{"GET", "/api/v1/users/me/step-up"}, {"POST", "/api/v1/users/me/step-up"},
+		{"GET", "/api/v1/users/me/step-up"}, {"POST", "/api/v1/users/me/step-up"}, {"POST", "/api/v1/service-tokens"},
 	} {
 		assert.False(t, include(c.method, c.path), "%s %s", c.method, c.path)
 	}
