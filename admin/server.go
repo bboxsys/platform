@@ -1576,6 +1576,11 @@ func userView(u *user.User) *UserView {
 type ServiceView struct {
 	IdentityView
 	Name string `json:"name"`
+	// Process is the service process the host named it in, Capabilities what
+	// it may do there (docs/INSTALLATION.md): in GET /api/v1/services alone,
+	// both absent when empty.
+	Process      string   `json:"process,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 func serviceView(s *user.Service) ServiceView {
@@ -1933,6 +1938,8 @@ func (adminServer *AdminServer) DeleteUser(w http.ResponseWriter, r *http.Reques
 	if deleted != nil && deleted.ID == id {
 		adminServer.identityDeleted(accountID, IdentityKindUser, deleted.PublicKey)
 	}
+	// The id names whoever is made next with the address.
+	adminServer.stepUp.shut(accountID, id)
 	adminServer.Logger.InfoE().Str("userID", id).Msg("user deleted")
 
 	w.Header().Set("Content-Type", "application/json")
@@ -2555,7 +2562,14 @@ func (adminServer *AdminServer) GetServices(w http.ResponseWriter, r *http.Reque
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 		return
 	}
-	writeViews(w, r, *services, func(a, b user.Service) bool { return nameOrder(a.Name, a.ID, b.Name, b.ID) }, serviceView)
+	view := func(s *user.Service) ServiceView {
+		v := serviceView(s)
+		if p, ok := adminServer.st.processIdentity(accountID, s.PublicKey); ok {
+			v.Process, v.Capabilities = p.Process, p.Capabilities
+		}
+		return v
+	}
+	writeViews(w, r, *services, func(a, b user.Service) bool { return nameOrder(a.Name, a.ID, b.Name, b.ID) }, view)
 }
 
 // NewService makes a service identity in the account the body names, else in

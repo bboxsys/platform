@@ -14683,7 +14683,7 @@
           "Auth"
         ],
         "summary": "A service's NATS credentials file",
-        "description": "An administrator of the service's account. {id} is the service's id, looked up in the caller's account or, for a super administrator, the one account_id names. Each call mints a new JWT; nothing keeps the file.",
+        "description": "An administrator of the service's account. {id} is the service's id, looked up in the caller's account or, for a super administrator, the one account_id names. Each call mints a new JWT; nothing keeps the file. The file of an identity in a service process is for super administrators alone: another administrator gets 403.",
         "security": [
           {
             "bearerAuth": []
