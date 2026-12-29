@@ -270,12 +270,22 @@ a start before the next call too: `POST /api/v1/users`,
 `POST /api/v1/pairing-tokens` and
 `PUT /api/v1/managed-agents/{account}/{name}` answer 400 for it,
 `DELETE /api/v1/accounts/{id}` 409, and the methods that make a user or an
-agent `ErrHostAccount`. Names of accounts are not unique: the host's stays the
-one it was, whoever makes another of its name. An account that had the name
+agent `ErrHostAccount`. An account that had the name
 before the first call becomes the host's with the services in it, but one with
 a user or an agent does not: the answer is `ErrHostAccountTaken`, and the host
 goes on without that account. A super administrator can still make a service
 in it.
+
+Names of accounts are not unique, but for those an account is found by: the
+platform's own (`SYS`, `nodes`, `fleet-link`), the admin account's, the ones
+the host keeps, and each name `ServiceCredentials` or `NewServiceSession` was
+asked for. Which account such a name means is on record from the first time
+on, and nobody makes a second one of it: `POST /api/v1/accounts` and a
+sign-in's own account answer 409, `Store.NewAccount`
+`ErrAccountNameReserved`. A store of an earlier version may hold two. Then the
+name means the one that was made first (for `nodes`, the one the hub used last
+if nodes are paired in it), and each start says so (`accounts: more than one
+account has this name`, a warning with `account`, the name).
 
 The store keeps the public keys a set has named, beside when their process
 joined, and nothing of what they may do.
@@ -1009,4 +1019,6 @@ service: give the endpoint of neither an `Audience`.
 | A session is listed under whom the summary counts it | `TestTheSessionsAreCountedUnderWhomTheSummaryCountsThem` |
 | No user and no agent is made in an account the host keeps for its services, and it is not deleted | `TestAHostAccountIsTheHostsServicesAlone` |
 | An account of the same name that somebody else has does not become the host's | `TestAHostAccountIsNobodyElsesOfItsName` |
+| An account the platform or its host finds by a name stays the one it was, and no second one of the name is made | `TestAnAccountFoundByItsNameStaysTheOneItWas`, `TestNoSecondAccountOfAReservedName` |
+| A start with two accounts of such a name takes the first | `TestAStartWithTwoSystemAccountsTakesTheFirst`, `TestAHubWithTwoNodesAccountsKeepsItsNodes` |
 | A process beside the admin server does not link it | `TestTheClientLinksNoAdminServer` |

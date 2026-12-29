@@ -54,9 +54,11 @@ Contents:
 A product that runs its services in the process of the admin server, or
 that has none beside it, raises the version and changes nothing: no token
 names a service, `POST /api/v1/service-tokens` answers 404, and every other
-route answers every caller as v0.68.1 does. The rest of this section is for a
-product with service processes ([INSTALLATION.md](INSTALLATION.md)). It
-raises every process to this version, and:
+route answers every caller as v0.68.1 does, but for a new account under a
+reserved name ([Accounts found by a name](#accounts-found-by-a-name)). The
+rest of this section is for a product with service processes
+([INSTALLATION.md](INSTALLATION.md)). It raises every process to this version,
+and:
 
 - to have a stream that no other service can delete, give it an account of
   its own and move what is kept ([An account for a work
@@ -91,8 +93,32 @@ stream in a process of its own puts the stream there:
 
 Choose a name nobody gives an account. One that is there already and has a user
 or an agent is refused (`ErrHostAccountTaken`): say so and leave what needs
-the account off, until that account is deleted or the name is another. An
-account of the name that is made later changes nothing.
+the account off, until that account is deleted or the name is another.
+Nobody makes a second account of the name.
+
+### Accounts found by a name
+
+This goes for every product. The platform and its host find some accounts by
+their name: `SYS`, `nodes`, `fleet-link`, the admin account, those of
+`EnsureHostAccount` and those `ServiceCredentials` or `NewServiceSession`
+names. From now on the store has on record which account each name means.
+
+- A new account does not get such a name: `POST /api/v1/accounts` and `POST
+  /api/v1/oauth/accounts` answer 409, and `Store.NewAccount`
+  `ErrAccountNameReserved`. `SYS`, `nodes` and `fleet-link` are refused to
+  people before the platform has made them too.
+- `Store.GetAccountByName` answers the account on record, and without one the
+  account of that name that was made first. Before, of several accounts of a
+  name it answered the one whose id sorts first.
+- **A store that holds two accounts of such a name already** starts on the one
+  that was made first, or, for `nodes`, on the one the hub used last when nodes
+  are paired in it. An earlier version may have used the other. A warning
+  names the name, at each start: `accounts: more than one account has this
+  name` (`account`). `GET /api/v1/accounts/name/{name}` answers the one that is
+  used. Look at what is in the other, which is an account as any now, and
+  delete it: `DELETE /api/v1/accounts/{id}` refuses the platform's own and the
+  host's with 409. What the host kept in the other, such as a stream,
+  is not moved.
 
 ### Bearers for one service
 
@@ -188,6 +214,8 @@ following.
 - The accounts of `EnsureHostAccount` stay, and an earlier version lets users
   and agents be made in them and deletes them when asked. Streams that were
   moved are not moved back.
+- Which account a name means is no longer asked: an earlier version finds them
+  by the name alone, and lets a second one be made.
 - The endpoints the host writes at its start have `audience`.
 - Usage records of a gateway apart that were stored meanwhile have no
   `source_account`; an earlier version shows their identity with an empty

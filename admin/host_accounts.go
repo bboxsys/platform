@@ -2,6 +2,7 @@ package admin
 
 import (
 	"errors"
+	"slices"
 
 	"github.com/bboxsys/platform/user"
 )
@@ -31,14 +32,13 @@ type hostAccountRecord struct {
 // EnsureHostAccount answers the id of the account of that name, made on
 // first use, and keeps it for the host's own services: no user and no agent
 // is made in it, by any route or method, and it is not deleted. The one it
-// answered before is the one it answers, whoever makes another account of
-// that name. An account that has the name already and is not the host's yet
+// answered before is the one it answers. An account that has the name already and is not the host's yet
 // becomes it, with the services in it; one with a user or an agent is refused
 // (ErrHostAccountTaken). It has JetStream as every account does. Call
 // it at every start, once the admin server is ready and before a session
 // (NewServiceSessionByID) or a process (SetServiceProcesses) names it.
 func (adminServer *AdminServer) EnsureHostAccount(name, description string) (string, error) {
-	if name == "" || name == systemAccountName || name == NodesAccountName {
+	if name == "" || slices.Contains(platformAccountNames, name) {
 		return "", errors.New("admin: host account: the name is the platform's or empty")
 	}
 	// Serialized with ServiceCredentials, which makes accounts by name too.

@@ -4593,6 +4593,16 @@
               }
             }
           },
+          "409": {
+            "description": "The name is reserved: an account of the platform or of its host has it, or will",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal server error (JSON-shaped body served as text/plain)"
           },
@@ -7305,7 +7315,7 @@
             "description": "Bad request (JSON-shaped body served as text/plain)"
           },
           "409": {
-            "description": "Account already created for this OAuth identity (JSON-shaped body served as text/plain)"
+            "description": "Account already created for this OAuth identity, or the name is reserved (JSON-shaped body served as text/plain)"
           },
           "500": {
             "description": "Internal server error (JSON-shaped body served as text/plain)"

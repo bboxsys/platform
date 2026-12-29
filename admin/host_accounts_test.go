@@ -22,7 +22,7 @@ func TestAHostAccountIsTheHostsServicesAlone(t *testing.T) {
 	require.Equal(t, id, again)
 	claims, _ := accountClaims(t, as, id)
 	assert.True(t, claims.Limits.IsJSEnabled(), "it has JetStream")
-	for _, name := range []string{"", systemAccountName, NodesAccountName} {
+	for _, name := range []string{"", systemAccountName, NodesAccountName, FleetAccountName} {
 		_, err := as.EnsureHostAccount(name, "")
 		assert.Error(t, err, name)
 	}
@@ -86,11 +86,8 @@ func TestAHostAccountIsNobodyElsesOfItsName(t *testing.T) {
 	}
 	id, err := as.EnsureHostAccount("records", "")
 	require.NoError(t, err)
-	// The ids are random and their order is the store's: one of many comes
-	// before the host's.
-	for range 8 {
-		made("records")
-	}
+	// NewAccount makes no other of the name; an earlier version did.
+	namesake(t, as, id)
 	again, err := as.EnsureHostAccount("records", "")
 	require.NoError(t, err)
 	assert.Equal(t, id, again)

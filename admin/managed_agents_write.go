@@ -28,8 +28,6 @@ const (
 	maxManagedAgentBody = 128 << 10
 	// maxSignInSubject bounds ManagedAgent.SignIn.
 	maxSignInSubject = 512
-	// systemAccountName is the account NATS keeps for itself.
-	systemAccountName = "SYS"
 )
 
 // errNoAgentAccount is wrapped by ApplyManagedAgent for an account that does

@@ -111,7 +111,8 @@ controller has a leaf listener (`LeafPort` > 0), before or after
 enabled` (`pair`: `pairing is not configured`). `EnableNodes` ensures an
 account named `nodes` (`NodesAccountName`) without JetStream
 (`AccountConfig.NoJetStream`), created once and kept; an existing account
-of that name with JetStream is signed again without it and pushed. The
+of that name with JetStream is signed again without it and pushed, and no
+other is made under the name afterwards (409). The
 store remembers which account it is (`nodes_hub`), so
 `EnableAccountsJetStream` leaves it alone at every start. A node's user
 lives in it. `NodesAccountID()` names it. The accounts API does not

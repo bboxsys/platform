@@ -471,7 +471,9 @@ adminServer.Close()
 ```
 
 First boot creates operator, the ADMIN account, the default admin user
-(role `administrator`), and the SYS account, persisting
+(role `administrator`), and the SYS account (found from then on by a record,
+as every account the platform or its host names is; `named_accounts.go`),
+persisting
 `InitializerData{OperatorID, AdminAccountID}`. Super admin == a user of the
 ADMIN account with the administrator role. A start that finds none logs an
 error.

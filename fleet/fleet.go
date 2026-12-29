@@ -32,7 +32,7 @@ import (
 const (
 	// LinkAccount is the one local account the link binds. It holds the
 	// member's own publisher and nothing else of the installation.
-	LinkAccount = "fleet-link"
+	LinkAccount = admin.FleetAccountName
 	linkService = "fleet-member"
 
 	// OpLogs is the call that answers a page of the log.

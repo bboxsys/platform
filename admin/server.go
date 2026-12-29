@@ -55,6 +55,9 @@ type AdminServer struct {
 	// accountClaimsMu orders the read, change and signing of an account's
 	// JWT by revokeIdentity.
 	accountClaimsMu sync.Mutex
+	// namesakesTold are the names the log has said several accounts have
+	// (findNamedAccount).
+	namesakesTold sync.Map
 	// legacyRevoke is the timer of the next legacy JWT revocation that is
 	// due (sessions.go, revokeLegacyJWTs); nil when none is pending.
 	legacyRevoke   *time.Timer
@@ -211,7 +214,7 @@ type InitializerData struct {
 }
 
 func (adminServer *AdminServer) GetSysAccountID() (string, error) {
-	account, err := adminServer.st.GetAccountByName("SYS")
+	account, err := adminServer.st.GetAccountByName(systemAccountName)
 	if err != nil {
 		return "", err
 	}
@@ -228,7 +231,8 @@ func (adminServer *AdminServer) GetOperatorJWT() (string, error) {
 
 // ServiceCredentials is for bootstrapping services (the queue server, a
 // product's own services): the service identity serviceName of the
-// account accountName, both made on first use, with its seed and a JWT
+// account accountName, both made on first use (the account stays the one it
+// was, whoever makes another of its name), with its seed and a JWT
 // minted now that expires after ServiceJWTLifetime (Credentials.Expires);
 // its nkey and permissions are kept. Every account is a trusted account of
 // the answer. A process that keeps a connection or a bearer for longer
@@ -245,7 +249,7 @@ func (adminServer *AdminServer) ServiceCredentials(accountName string, serviceNa
 	// Check if account exists
 	var account user.Account
 	var err error
-	account, err = adminServer.st.GetAccountByName(accountName)
+	account, err = adminServer.findNamedAccount(accountName)
 	if err != nil {
 		return &credentials, err
 	}
@@ -254,9 +258,12 @@ func (adminServer *AdminServer) ServiceCredentials(accountName string, serviceNa
 		account, err = adminServer.st.NewAccount(user.AccountConfig{
 			Name:        accountName,
 			OperatorID:  adminServer.OperatorID(),
-			NoJetStream: accountName == "SYS",
+			NoJetStream: accountName == systemAccountName,
 		})
 		if err != nil {
+			return &credentials, err
+		}
+		if err := adminServer.st.keepNamedAccount(accountName, account.ID); err != nil {
 			return &credentials, err
 		}
 	}
@@ -669,7 +676,7 @@ func NewAdminServer(options *server.ServerOptions) (*AdminServer, error) {
 
 		// Create SYS Account
 		account, err := adminServer.st.NewAccount(user.AccountConfig{
-			Name:        "SYS",
+			Name:        systemAccountName,
 			Description: "used for NATS.io accounting service",
 			Owner:       adminServer.ServerOptions.GetMetadata("defaultAdminEmail").(string),
 			OperatorID:  operator.ID,
@@ -707,6 +714,8 @@ func NewAdminServer(options *server.ServerOptions) (*AdminServer, error) {
 		adminServer.Logger.InfoE().Any("initialized", initialized).Msg("initialize: put initialized result")
 
 	}
+	// Before the accounts get their limits: the system account has none.
+	adminServer.settleSystemAccount()
 	// Accounts stored before the admin issued JetStream limits get them
 	// now; the controller fetches the new JWTs, or hears of them through
 	// PushAccountClaims when it is already running.
@@ -1315,10 +1324,16 @@ func (adminServer *AdminServer) NewAccount(w http.ResponseWriter, r *http.Reques
 			}
 			accountConfig.OperatorID = adminServer.OperatorID()
 			adminServer.Logger.InfoE().Any("accountConfig", accountConfig).Msg("new account: creating new account")
-			a, err := adminServer.st.NewAccount(accountConfig)
+			a, err := adminServer.newPersonsAccount(accountConfig)
+			if errors.Is(err, ErrAccountNameReserved) {
+				adminServer.Logger.WarnE().Str("account", logger.RedactKeys(accountConfig.Name)).Msg("new account: refused, the name is reserved")
+				writeErrorJSON(w, http.StatusConflict, errAccountNameReserved)
+				return
+			}
 			if err != nil {
 				http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 				adminServer.Logger.ErrorE().Err(err).Msg("new account: error creating new account")
+				return
 			}
 			adminServer.Logger.InfoE().Str("accountID", a.ID).Msg("new account created")
 			adminServer.accountCreated(a)
@@ -3699,12 +3714,16 @@ func (adminServer *AdminServer) OAuthCreateAccount(w http.ResponseWriter, r *htt
 	}
 
 	// Create the account
-	account, err := adminServer.st.NewAccount(user.AccountConfig{
+	account, err := adminServer.newPersonsAccount(user.AccountConfig{
 		Name:        request.AccountName,
 		Description: request.Description,
 		Owner:       identity.Email,
 		OperatorID:  adminServer.OperatorID(),
 	})
+	if errors.Is(err, ErrAccountNameReserved) {
+		http.Error(w, errAccountNameReserved, http.StatusConflict)
+		return
+	}
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("oauth create account: error creating account")
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)

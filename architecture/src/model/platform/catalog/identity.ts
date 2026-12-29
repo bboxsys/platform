@@ -119,6 +119,7 @@ export const IDENTITY_ELEMENTS: Element[] = [
     notes: [
       'The JWT route needs no sign-in: it is where the NATS server resolves an account, and it holds no secret.',
       'The ADMIN, SYS and nodes accounts cannot be deleted.',
+      'Names are not unique, but for those the platform or its host finds an account by: which one is meant is on record, and a second is refused.',
     ],
     sources: ['user/account.go', 'admin/server.go'],
     module: 'platform/identity',

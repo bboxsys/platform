@@ -274,7 +274,10 @@ func (adminServer *AdminServer) NodesAccountID() string {
 func (adminServer *AdminServer) ensureNodesAccount() (user.Account, bool, error) {
 	adminServer.serviceCredentialsMu.Lock()
 	defer adminServer.serviceCredentialsMu.Unlock()
-	account, err := adminServer.st.GetAccountByName(NodesAccountName)
+	if err := adminServer.st.keepPairedNodesAccount(); err != nil {
+		return user.Account{}, false, err
+	}
+	account, err := adminServer.findNamedAccount(NodesAccountName)
 	if err != nil {
 		return account, false, err
 	}
@@ -290,23 +293,53 @@ func (adminServer *AdminServer) ensureNodesAccount() (user.Account, bool, error)
 			return account, false, err
 		}
 		created = true
-	} else if account.Token != "" {
-		claims, err := jwt.DecodeAccountClaims(account.Token)
-		if err != nil {
+		if err := adminServer.st.keepNamedAccount(NodesAccountName, account.ID); err != nil {
 			return account, false, err
 		}
-		if claims.Limits.IsJSEnabled() {
-			claims.Limits.JetStreamLimits = jwt.JetStreamLimits{}
-			if err := adminServer.signAccount(&account, claims); err != nil {
-				return account, false, err
-			}
-			adminServer.pushAccountNow(account.ID)
-		}
+	} else if _, err := adminServer.withoutJetStream(&account); err != nil {
+		return account, false, err
 	}
 	if err := adminServer.st.PutOne(nodesHubKey, nodesHubRecord{AccountID: account.ID}); err != nil {
 		return account, false, err
 	}
 	return account, created, nil
+}
+
+// withoutJetStream signs the account again without JetStream when its JWT has
+// limits of it, and reports whether it did.
+func (adminServer *AdminServer) withoutJetStream(account *user.Account) (bool, error) {
+	if account.Token == "" {
+		return false, nil
+	}
+	claims, err := jwt.DecodeAccountClaims(account.Token)
+	if err != nil || !claims.Limits.IsJSEnabled() {
+		return false, err
+	}
+	claims.Limits.JetStreamLimits = jwt.JetStreamLimits{}
+	if err := adminServer.signAccount(account, claims); err != nil {
+		return false, err
+	}
+	adminServer.pushAccountNow(account.ID)
+	return true, nil
+}
+
+// keepPairedNodesAccount settles, for a hub of an earlier version, which of
+// several accounts of the nodes' name is the hub's: the one it used last, when
+// nodes are paired in it. They reach no other account.
+func (s *Store) keepPairedNodesAccount() error {
+	var rec namedAccountRecord
+	if err := s.GetOne(namedAccountPrefix+NodesAccountName, &rec); !notOnRecord(err) {
+		return err
+	}
+	id := s.nodesAccountID()
+	if exists, err := s.AccountExists(id); err != nil || !exists {
+		return err
+	}
+	var nodes []nodeRecord
+	if err := s.ListScoped(id, nodeRecordPrefix, &nodes); err != nil || len(nodes) == 0 {
+		return err
+	}
+	return s.keepNamedAccount(NodesAccountName, id)
 }
 
 // nodesAccountID is the account EnableNodes stored, "" when none.

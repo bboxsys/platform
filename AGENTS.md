@@ -59,9 +59,16 @@ wiring a new service or changing any exported surface.
 - An account the host keeps (`EnsureHostAccount`, `admin/host_accounts.go`)
   takes no user and no agent and is not deleted: a new way to make either, or
   to delete an account, asks `isHostAccount` first
-  (`TestAHostAccountIsTheHostsServicesAlone`). Names are not unique: it is
-  found by its record, never by its name alone
-  (`TestAHostAccountIsNobodyElsesOfItsName`).
+  (`TestAHostAccountIsTheHostsServicesAlone`).
+- An account the platform or its host finds by a name (`SYS`, `nodes`,
+  `fleet-link`, the admin account, a host's own, what `ServiceCredentials` is
+  given) is the one on record for it (`admin/named_accounts.go`): look one up
+  with `findNamedAccount` or `Store.GetAccountByName` and never by a scan for
+  the name (`TestAnAccountFoundByItsNameStaysTheOneItWas`,
+  `TestAHostAccountIsNobodyElsesOfItsName`). An account a person asks for is
+  made with `newPersonsAccount`, which refuses those names
+  (`TestNoSecondAccountOfAReservedName`). A new name of the platform's goes
+  into `platformAccountNames`.
 - A usage record counts under the account and the key it came from, whatever
   it says of itself. The one exception is the holder of `gateway.keys` at
   `POST /api/v1/ai/usage/records`, whose records count under the callers they

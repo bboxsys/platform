@@ -676,7 +676,15 @@ func (s *Store) UpdateActivity(accountID string, a user.Activity) error {
 // Account
 /////////////////////////////////////////////////////////////////////////////////////////
 
+// NewAccount makes an account. Names are not unique, but for those the
+// platform or its host finds an account by: a second one of such a name is
+// refused (ErrAccountNameReserved).
 func (s *Store) NewAccount(accountConfig user.AccountConfig) (user.Account, error) {
+	if taken, err := s.accountNameTaken(accountConfig.Name); err != nil {
+		return user.Account{}, err
+	} else if taken {
+		return user.Account{}, ErrAccountNameReserved
+	}
 	signingKeyPair, err := s.GetOperatorKeyPair(accountConfig.OperatorID)
 	if err != nil {
 		return user.Account{}, err
@@ -745,11 +753,6 @@ func (s *Store) GetAccountsStream(w io.Writer, wg *sync.WaitGroup) {
 func (s *Store) GetAccountByID(id string) (user.Account, error) {
 	var a user.Account
 	err := s.getSealed(accountKeyPrefix+id, &a)
-	return a, err
-}
-func (s *Store) GetAccountByName(name string) (user.Account, error) {
-	var a user.Account
-	err := s.findSealed(accountKeyPrefix, fieldIs("name", name), &a)
 	return a, err
 }
 func (s *Store) GetAccountKeyPair(id string) (nkeys.KeyPair, error) {
