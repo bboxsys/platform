@@ -1,0 +1,492 @@
+GET /api/v1/accounts/me/apikeys: 200 [{account_id created_at created_by id identity kind name read_only}]: super administrator, administrator
+GET /api/v1/accounts/me/apikeys: 401 {message result}: nobody
+GET /api/v1/accounts/me/apikeys: 403 {message result}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/accounts/me/apitokens/{name}: 401 {message result}: nobody
+DELETE /api/v1/accounts/me/apitokens/{name}: 403 {message result}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/accounts/me/apitokens/{name}: 404 text: super administrator, administrator
+GET /api/v1/accounts/me/apitokens/{name}: 401 {message result}: nobody
+GET /api/v1/accounts/me/apitokens/{name}: 404 text: super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+PUT /api/v1/accounts/me/apitokens/{name}: 401 {message result}: nobody
+PUT /api/v1/accounts/me/apitokens/{name}: 403 {message result}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+PUT /api/v1/accounts/me/apitokens/{name}: 404 text: super administrator, administrator
+GET /api/v1/accounts/me/apitokens: 200 []: super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/accounts/me/apitokens: 401 {message result}: nobody
+POST /api/v1/accounts/me/apitokens: 400 text: super administrator, administrator
+POST /api/v1/accounts/me/apitokens: 401 {message result}: nobody
+POST /api/v1/accounts/me/apitokens: 403 {message result}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/accounts/me: 200 {claims created_at description id name owner public_key token}: super administrator, administrator
+GET /api/v1/accounts/me: 401 {message result}: nobody
+GET /api/v1/accounts/me: 403 {message result}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/accounts/name/{accountName}: 401 {message result}: nobody
+GET /api/v1/accounts/name/{accountName}: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/accounts/name/{accountName}: 404 {error}: super administrator
+GET /api/v1/accounts/stats: 200 {KEY}: super administrator
+GET /api/v1/accounts/stats: 401 {message result}: nobody
+GET /api/v1/accounts/stats: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/accounts/{accountID}/users/{userID}/unlock: 401 {message result}: nobody
+POST /api/v1/accounts/{accountID}/users/{userID}/unlock: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/accounts/{accountID}/users/{userID}/unlock: 404 {error}: super administrator
+DELETE /api/v1/accounts/{accountID}: 401 {message result}: nobody
+DELETE /api/v1/accounts/{accountID}: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/accounts/{accountID}: 404 {error}: super administrator
+GET /api/v1/accounts: 200 [{claims created_at description id name owner public_key token}]: super administrator
+GET /api/v1/accounts: 401 {message result}: nobody
+GET /api/v1/accounts: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/accounts: 201 {claims created_at description id name owner public_key token}: super administrator
+POST /api/v1/accounts: 401 {message result}: nobody
+POST /api/v1/accounts: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/activities: 200 []: super administrator, administrator
+GET /api/v1/activities: 401 {message result}: nobody
+GET /api/v1/activities: 403 {message result}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/admin: 200 [{claims created_at id name public_key}]: super administrator
+GET /api/v1/admin: 401 {message result}: nobody
+GET /api/v1/admin: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/agents/configuration: 401 {message result}: nobody
+POST /api/v1/agents/configuration: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/agents/configuration: 500 {message status}: super administrator
+GET /api/v1/agents/me/config: 200 {access_version config generation version}: agent, managed agent
+GET /api/v1/agents/me/config: 200 {config generation version}: super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, service, service's API key
+GET /api/v1/agents/me/config: 401 {message result}: nobody
+GET /api/v1/agents/me/secrets: 200 []: super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/agents/me/secrets: 401 {message result}: nobody
+POST /api/v1/agents/me/status: 400 {error}: agent, managed agent
+POST /api/v1/agents/me/status: 401 {message result}: nobody
+POST /api/v1/agents/me/status: 403 {error}: super administrator, super administrator's API key, administrator, administrator's API key, member, service, service's API key
+POST /api/v1/agents/me/status: 403 {message result}: viewer
+POST /api/v1/agents/pair: 401 {error}: nobody, super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/agents/renew: 401 {error}: nobody, super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/agents/signin: 401 {error}: nobody, super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/agents/{id}: 401 {message result}: nobody
+DELETE /api/v1/agents/{id}: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/agents/{id}: 404 {error}: super administrator
+GET /api/v1/agents: 200 []: super administrator
+GET /api/v1/agents: 200 [{account_id claims created_at host_id hostname id kind last_seen managed_by name publicKey roles}]: administrator
+GET /api/v1/agents: 401 {message result}: nobody
+GET /api/v1/agents: 403 {message result}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/agents: 201 {account_id claims created_at host_id hostname id name publicKey roles}: super administrator
+POST /api/v1/agents: 401 {message result}: nobody
+POST /api/v1/agents: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/ai/gateway/aliases/{name}: 401 {message result}: nobody
+DELETE /api/v1/ai/gateway/aliases/{name}: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/ai/gateway/aliases/{name}: 503 {error}: super administrator
+PUT /api/v1/ai/gateway/aliases/{name}: 401 {message result}: nobody
+PUT /api/v1/ai/gateway/aliases/{name}: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+PUT /api/v1/ai/gateway/aliases/{name}: 503 {error}: super administrator
+GET /api/v1/ai/gateway/aliases: 401 {message result}: nobody
+GET /api/v1/ai/gateway/aliases: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/ai/gateway/aliases: 503 {error}: super administrator
+DELETE /api/v1/ai/gateway/budgets/default: 401 {message result}: nobody
+DELETE /api/v1/ai/gateway/budgets/default: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/ai/gateway/budgets/default: 503 {error}: super administrator
+PUT /api/v1/ai/gateway/budgets/default: 401 {message result}: nobody
+PUT /api/v1/ai/gateway/budgets/default: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+PUT /api/v1/ai/gateway/budgets/default: 503 {error}: super administrator
+DELETE /api/v1/ai/gateway/budgets/identities/{identity}: 401 {message result}: nobody
+DELETE /api/v1/ai/gateway/budgets/identities/{identity}: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/ai/gateway/budgets/identities/{identity}: 503 {error}: super administrator
+PUT /api/v1/ai/gateway/budgets/identities/{identity}: 401 {message result}: nobody
+PUT /api/v1/ai/gateway/budgets/identities/{identity}: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+PUT /api/v1/ai/gateway/budgets/identities/{identity}: 503 {error}: super administrator
+GET /api/v1/ai/gateway/budgets: 401 {message result}: nobody
+GET /api/v1/ai/gateway/budgets: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/ai/gateway/budgets: 503 {error}: super administrator
+GET /api/v1/ai/gateway/console: 401 {message result}: nobody
+GET /api/v1/ai/gateway/console: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/ai/gateway/console: 503 {error}: super administrator
+DELETE /api/v1/ai/gateway/grants/{identity}: 401 {message result}: nobody
+DELETE /api/v1/ai/gateway/grants/{identity}: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/ai/gateway/grants/{identity}: 503 {error}: super administrator
+PUT /api/v1/ai/gateway/grants/{identity}: 401 {message result}: nobody
+PUT /api/v1/ai/gateway/grants/{identity}: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+PUT /api/v1/ai/gateway/grants/{identity}: 503 {error}: super administrator
+GET /api/v1/ai/gateway/grants: 401 {message result}: nobody
+GET /api/v1/ai/gateway/grants: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/ai/gateway/grants: 503 {error}: super administrator
+DELETE /api/v1/ai/gateway/keys/{id}: 401 {message result}: nobody
+DELETE /api/v1/ai/gateway/keys/{id}: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/ai/gateway/keys/{id}: 503 {error}: super administrator
+GET /api/v1/ai/gateway/keys: 401 {message result}: nobody
+GET /api/v1/ai/gateway/keys: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/ai/gateway/keys: 503 {error}: super administrator
+POST /api/v1/ai/gateway/keys: 401 {message result}: nobody
+POST /api/v1/ai/gateway/keys: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/ai/gateway/keys: 503 {error}: super administrator
+GET /api/v1/ai/gateway/spend: 401 {message result}: nobody
+GET /api/v1/ai/gateway/spend: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/ai/gateway/spend: 503 {error}: super administrator
+DELETE /api/v1/ai/gateway/upstreams/{name}: 401 {message result}: nobody
+DELETE /api/v1/ai/gateway/upstreams/{name}: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/ai/gateway/upstreams/{name}: 503 {error}: super administrator
+PUT /api/v1/ai/gateway/upstreams/{name}: 401 {message result}: nobody
+PUT /api/v1/ai/gateway/upstreams/{name}: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+PUT /api/v1/ai/gateway/upstreams/{name}: 503 {error}: super administrator
+GET /api/v1/ai/gateway/upstreams: 401 {message result}: nobody
+GET /api/v1/ai/gateway/upstreams: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/ai/gateway/upstreams: 503 {error}: super administrator
+GET /api/v1/ai/upstream-keys/{name}: 401 {message result}: nobody
+GET /api/v1/ai/upstream-keys/{name}: 403 {message result}: super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+PUT /api/v1/ai/upstream-keys/{name}: 401 {message result}: nobody
+PUT /api/v1/ai/upstream-keys/{name}: 403 {message result}: super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/ai/usage/instances: 401 {message result}: nobody
+GET /api/v1/ai/usage/instances: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/ai/usage/instances: 503 {error}: super administrator
+POST /api/v1/ai/usage/records: 401 {message result}: nobody
+POST /api/v1/ai/usage/records: 403 {error}: super administrator, super administrator's API key, administrator, administrator's API key, member, service's API key
+POST /api/v1/ai/usage/records: 403 {message result}: viewer
+POST /api/v1/ai/usage/records: 503 {error}: agent, managed agent, service
+GET /api/v1/ai/usage/runs: 401 {message result}: nobody
+GET /api/v1/ai/usage/runs: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/ai/usage/runs: 503 {error}: super administrator
+GET /api/v1/ai/usage/sessions: 401 {message result}: nobody
+GET /api/v1/ai/usage/sessions: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/ai/usage/sessions: 503 {error}: super administrator
+GET /api/v1/ai/usage/summary: 401 {message result}: nobody
+GET /api/v1/ai/usage/summary: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/ai/usage/summary: 503 {error}: super administrator
+DELETE /api/v1/apikeys/{id}: 200 {deleted id}: super administrator, administrator, member, viewer
+DELETE /api/v1/apikeys/{id}: 401 {message result}: nobody
+DELETE /api/v1/apikeys/{id}: 403 {error}: agent, managed agent, service
+DELETE /api/v1/apikeys/{id}: 403 {message result}: super administrator's API key, administrator's API key, service's API key
+GET /api/v1/apikeys: 200 []: member, viewer
+GET /api/v1/apikeys: 200 [{account_id created_at created_by id identity kind last_used_at name read_only}]: super administrator, administrator
+GET /api/v1/apikeys: 401 {message result}: nobody
+GET /api/v1/apikeys: 403 {error}: agent, managed agent, service
+GET /api/v1/apikeys: 403 {message result}: super administrator's API key, administrator's API key, service's API key
+POST /api/v1/apikeys: 400 {error}: super administrator, administrator, member, viewer
+POST /api/v1/apikeys: 401 {message result}: nobody
+POST /api/v1/apikeys: 403 {error}: agent, managed agent, service
+POST /api/v1/apikeys: 403 {message result}: super administrator's API key, administrator's API key, service's API key
+DELETE /api/v1/apitokens/{name}: 401 {message result}: nobody
+DELETE /api/v1/apitokens/{name}: 403 {message result}: viewer
+DELETE /api/v1/apitokens/{name}: 404 text: super administrator, super administrator's API key, administrator, administrator's API key, member, agent, managed agent, service, service's API key
+GET /api/v1/apitokens/{name}: 401 {message result}: nobody
+GET /api/v1/apitokens/{name}: 404 text: super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+PUT /api/v1/apitokens/{name}: 401 {message result}: nobody
+PUT /api/v1/apitokens/{name}: 403 {message result}: viewer
+PUT /api/v1/apitokens/{name}: 404 text: super administrator, super administrator's API key, administrator, administrator's API key, member, agent, managed agent, service, service's API key
+GET /api/v1/apitokens: 200 []: super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/apitokens: 401 {message result}: nobody
+POST /api/v1/apitokens: 400 text: super administrator, super administrator's API key, administrator, administrator's API key, member, agent, managed agent, service, service's API key
+POST /api/v1/apitokens: 401 {message result}: nobody
+POST /api/v1/apitokens: 403 {message result}: viewer
+GET /api/v1/config/loglevel: 200 {level}: super administrator
+GET /api/v1/config/loglevel: 401 {message result}: nobody
+GET /api/v1/config/loglevel: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+PUT /api/v1/config/loglevel: 400 {error}: super administrator
+PUT /api/v1/config/loglevel: 401 {message result}: nobody
+PUT /api/v1/config/loglevel: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/config/logmaxentries: 401 {message result}: nobody
+GET /api/v1/config/logmaxentries: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/config/logmaxentries: 503 {error}: super administrator
+PUT /api/v1/config/logmaxentries: 401 {message result}: nobody
+PUT /api/v1/config/logmaxentries: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+PUT /api/v1/config/logmaxentries: 503 {error}: super administrator
+POST /api/v1/identities/resolve: 401 {message result}: nobody
+POST /api/v1/identities/resolve: 403 {message result}: super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/identity-names: 400 {message status}: super administrator
+GET /api/v1/identity-names: 401 {message result}: nobody
+GET /api/v1/identity-names: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/invitations/lookup: 400 text: nobody, super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/invitations/redeem: 400 text: nobody, super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/invitations/{invitation}/accept: 410 {error}: nobody, super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/invitations/{invitation}: 401 {message result}: nobody
+DELETE /api/v1/invitations/{invitation}: 403 {message result}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/invitations/{invitation}: 404 text: super administrator, administrator
+GET /api/v1/invitations/{invitation}: 410 {error}: nobody, super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/invitations: 200 []: super administrator, administrator
+GET /api/v1/invitations: 401 {message result}: nobody
+GET /api/v1/invitations: 403 {message result}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/invitations: 400 text: super administrator, administrator
+POST /api/v1/invitations: 401 {message result}: nobody
+POST /api/v1/invitations: 403 {message result}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/login: 401 {message result}: super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/login: 401 {message status}: nobody
+GET /api/v1/logout: 401 {message result}: nobody
+GET /api/v1/logout: 401 {message status}: super administrator, administrator, member, viewer, agent, managed agent, service
+GET /api/v1/logout: 403 {message result}: super administrator's API key, administrator's API key, service's API key
+GET /api/v1/logs/count: 401 {message result}: nobody
+GET /api/v1/logs/count: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/logs/count: 503 {error}: super administrator
+GET /api/v1/logs/summary: 401 {message result}: nobody
+GET /api/v1/logs/summary: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/logs/summary: 503 {error}: super administrator
+GET /api/v1/logs: 401 {message result}: nobody
+GET /api/v1/logs: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/logs: 503 {error}: super administrator
+DELETE /api/v1/managed-agents/{account}/{name}: 401 {message result}: nobody
+DELETE /api/v1/managed-agents/{account}/{name}: 403 {message result}: super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+PUT /api/v1/managed-agents/{account}/{name}: 401 {message result}: nobody
+PUT /api/v1/managed-agents/{account}/{name}: 403 {message result}: super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/managed-agents: 200 [{account_id kind last_seen managed_by name paired public_key roles}]: super administrator, administrator
+GET /api/v1/managed-agents: 401 {message result}: nobody
+GET /api/v1/managed-agents: 403 {error}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/metrics/stores/history/count: 401 {message result}: nobody
+GET /api/v1/metrics/stores/history/count: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/metrics/stores/history/count: 503 {error}: super administrator
+GET /api/v1/metrics/stores/history: 401 {message result}: nobody
+GET /api/v1/metrics/stores/history: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/metrics/stores/history: 503 {error}: super administrator
+GET /api/v1/metrics/stores: 401 {message result}: nobody
+GET /api/v1/metrics/stores: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/metrics/stores: 503 {error}: super administrator
+POST /api/v1/nodes/pair: 503 {error}: nobody, super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/nodes/pairing-tokens/{id}: 401 {message result}: nobody
+DELETE /api/v1/nodes/pairing-tokens/{id}: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/nodes/pairing-tokens/{id}: 503 {error}: super administrator
+GET /api/v1/nodes/pairing-tokens: 401 {message result}: nobody
+GET /api/v1/nodes/pairing-tokens: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/nodes/pairing-tokens: 503 {error}: super administrator
+POST /api/v1/nodes/pairing-tokens: 401 {message result}: nobody
+POST /api/v1/nodes/pairing-tokens: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/nodes/pairing-tokens: 503 {error}: super administrator
+DELETE /api/v1/nodes/{name}: 401 {message result}: nobody
+DELETE /api/v1/nodes/{name}: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/nodes/{name}: 503 {error}: super administrator
+GET /api/v1/nodes/{name}: 401 {message result}: nobody
+GET /api/v1/nodes/{name}: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/nodes/{name}: 503 {error}: super administrator
+GET /api/v1/nodes: 401 {message result}: nobody
+GET /api/v1/nodes: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/nodes: 503 {error}: super administrator
+GET /api/v1/noop: 200 {message}: super administrator, administrator, member, viewer, agent, managed agent, service
+GET /api/v1/noop: 401 {message result}: nobody
+GET /api/v1/noop: 403 {message result}: super administrator's API key, administrator's API key, service's API key
+POST /api/v1/oauth/accounts: 401 {message result}: nobody
+POST /api/v1/oauth/accounts: 403 text: super administrator, administrator, member, agent, managed agent, service
+POST /api/v1/oauth/accounts: 403 {message result}: super administrator's API key, administrator's API key, viewer, service's API key
+GET /api/v1/oauth/config: 200 {enabled}: nobody, super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/oauth/google/authorize: 410 {error}: nobody, super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/oauth/google/authorize: 503 {error}: nobody, super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/oauth/google/callback: 503 text: nobody, super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/oidc/config: 200 {enabled}: nobody, super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/oidc/connection: 401 {message result}: nobody
+DELETE /api/v1/oidc/connection: 403 {message result}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/oidc/connection: 404 {error}: super administrator, administrator
+GET /api/v1/oidc/connection: 401 {message result}: nobody
+GET /api/v1/oidc/connection: 403 {message result}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/oidc/connection: 404 {message result}: super administrator, administrator
+PUT /api/v1/oidc/connection: 400 text: super administrator, administrator
+PUT /api/v1/oidc/connection: 401 {message result}: nobody
+PUT /api/v1/oidc/connection: 403 {message result}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/oidc/{slug}/authorize: 410 {error}: nobody, super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/oidc/{slug}/authorize: 404 {error}: nobody, super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/oidc/{slug}/callback: 404 text: nobody, super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/openapi.json: 200 {components info openapi paths servers tags}: nobody, super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/pairing-tokens/{id}: 200 {deleted id}: super administrator, administrator
+DELETE /api/v1/pairing-tokens/{id}: 401 {message result}: nobody
+DELETE /api/v1/pairing-tokens/{id}: 403 {error}: super administrator's API key, administrator's API key, member, agent, managed agent, service, service's API key
+DELETE /api/v1/pairing-tokens/{id}: 403 {message result}: viewer
+GET /api/v1/pairing-tokens: 200 []: super administrator, administrator
+GET /api/v1/pairing-tokens: 401 {message result}: nobody
+GET /api/v1/pairing-tokens: 403 {error}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/pairing-tokens: 400 {error}: super administrator, administrator
+POST /api/v1/pairing-tokens: 401 {message result}: nobody
+POST /api/v1/pairing-tokens: 403 {error}: super administrator's API key, administrator's API key, member, agent, managed agent, service, service's API key
+POST /api/v1/pairing-tokens: 403 {message result}: viewer
+GET /api/v1/pki/certificates: 200 []: super administrator
+GET /api/v1/pki/certificates: 401 {message result}: nobody
+GET /api/v1/pki/certificates: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/pki/settings: 200 {lets_encrypt}: super administrator
+GET /api/v1/pki/settings: 401 {message result}: nobody
+GET /api/v1/pki/settings: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/pki/status: 200 {certificates enabled}: super administrator
+GET /api/v1/pki/status: 401 {message result}: nobody
+GET /api/v1/pki/status: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/proxy/status: 200 {backends listen_addr route_count running}: super administrator
+GET /api/v1/proxy/status: 401 {message result}: nobody
+GET /api/v1/proxy/status: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/proxy: 200 {enabled health_check listen_addr routes tls}: super administrator
+GET /api/v1/proxy: 401 {message result}: nobody
+GET /api/v1/proxy: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/proxy: 200 {enabled health_check listen_addr routes tls}: super administrator
+POST /api/v1/proxy: 401 {message result}: nobody
+POST /api/v1/proxy: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+PUT /api/v1/proxy: 200 {enabled health_check listen_addr routes tls}: super administrator
+PUT /api/v1/proxy: 401 {message result}: nobody
+PUT /api/v1/proxy: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/queue/{id}: 401 {message result}: nobody
+GET /api/v1/queue/{id}: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/queue/{id}: 503 {error}: super administrator
+GET /api/v1/queue: 401 {message result}: nobody
+GET /api/v1/queue: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/queue: 503 {error}: super administrator
+GET /api/v1/roles: 200 [value]: super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/roles: 401 {message result}: nobody
+GET /api/v1/secrets/{name}/audit: 200 []: super administrator, administrator
+GET /api/v1/secrets/{name}/audit: 401 {message result}: nobody
+GET /api/v1/secrets/{name}/audit: 403 {error}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/secrets/{name}/grants/{identity}: 401 {message result}: nobody
+DELETE /api/v1/secrets/{name}/grants/{identity}: 403 {error}: super administrator's API key, administrator's API key, member, agent, managed agent, service, service's API key
+DELETE /api/v1/secrets/{name}/grants/{identity}: 403 {message result}: viewer
+DELETE /api/v1/secrets/{name}/grants/{identity}: 404 {error}: super administrator, administrator
+PUT /api/v1/secrets/{name}/grants/{identity}: 401 {message result}: nobody
+PUT /api/v1/secrets/{name}/grants/{identity}: 403 {error}: super administrator's API key, administrator's API key, member, agent, managed agent, service, service's API key
+PUT /api/v1/secrets/{name}/grants/{identity}: 403 {message result}: viewer
+PUT /api/v1/secrets/{name}/grants/{identity}: 404 {error}: super administrator, administrator
+GET /api/v1/secrets/{name}/value: 401 {message result}: nobody
+GET /api/v1/secrets/{name}/value: 404 {error}: super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/secrets/{name}: 200 {deleted name}: super administrator, administrator
+DELETE /api/v1/secrets/{name}: 401 {message result}: nobody
+DELETE /api/v1/secrets/{name}: 403 {error}: super administrator's API key, administrator's API key, member, agent, managed agent, service, service's API key
+DELETE /api/v1/secrets/{name}: 403 {message result}: viewer
+GET /api/v1/secrets/{name}: 401 {message result}: nobody
+GET /api/v1/secrets/{name}: 403 {error}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/secrets/{name}: 404 {error}: super administrator, administrator
+PUT /api/v1/secrets/{name}: 200 {description grants keys name updated_at updated_by version versions}: super administrator, administrator
+PUT /api/v1/secrets/{name}: 401 {message result}: nobody
+PUT /api/v1/secrets/{name}: 403 {error}: super administrator's API key, administrator's API key, member, agent, managed agent, service, service's API key
+PUT /api/v1/secrets/{name}: 403 {message result}: viewer
+GET /api/v1/secrets: 200 [{description grants keys name updated_at updated_by version versions}]: super administrator, administrator
+GET /api/v1/secrets: 401 {message result}: nobody
+GET /api/v1/secrets: 403 {error}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/servicecredentials/{accountName}/{serviceName}: 401 {message result}: nobody
+GET /api/v1/servicecredentials/{accountName}/{serviceName}: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/servicecredentials/{accountName}/{serviceName}: 404 {error}: super administrator
+GET /api/v1/serviceendpoints/kind/{kind}: 200 []: super administrator
+GET /api/v1/serviceendpoints/kind/{kind}: 401 {message result}: nobody
+GET /api/v1/serviceendpoints/kind/{kind}: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/serviceendpoints/{endpointURL}: 401 {message result}: nobody
+DELETE /api/v1/serviceendpoints/{endpointURL}: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/serviceendpoints/{endpointURL}: 404 {error}: super administrator
+GET /api/v1/serviceendpoints: 200 {admin_service controller_service}: super administrator
+GET /api/v1/serviceendpoints: 401 {message result}: nobody
+GET /api/v1/serviceendpoints: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/serviceendpoints: 201 {health kind url}: super administrator
+POST /api/v1/serviceendpoints: 401 {message result}: nobody
+POST /api/v1/serviceendpoints: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/services/me/status: 401 {message result}: nobody
+POST /api/v1/services/me/status: 403 {error}: super administrator, super administrator's API key, administrator, administrator's API key, member, agent, managed agent, service, service's API key
+POST /api/v1/services/me/status: 403 {message result}: viewer
+POST /api/v1/services/pair: 503 {error}: nobody, super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/services/pairing-tokens/{id}: 200 {deleted id}: super administrator
+DELETE /api/v1/services/pairing-tokens/{id}: 401 {message result}: nobody
+DELETE /api/v1/services/pairing-tokens/{id}: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/services/pairing-tokens: 200 []: super administrator
+GET /api/v1/services/pairing-tokens: 401 {message result}: nobody
+GET /api/v1/services/pairing-tokens: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/services/pairing-tokens: 401 {message result}: nobody
+POST /api/v1/services/pairing-tokens: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/services/pairing-tokens: 404 {error}: super administrator
+GET /api/v1/services/processes: 200 []: super administrator
+GET /api/v1/services/processes: 401 {message result}: nobody
+GET /api/v1/services/processes: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/services/renew: 503 {error}: nobody, super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/services/signin: 503 {error}: nobody, super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/services/status: 401 {message result}: nobody
+GET /api/v1/services/status: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/services/status: 503 {error}: super administrator
+GET /api/v1/services/varz: 401 {message result}: nobody
+GET /api/v1/services/varz: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/services/varz: 503 {error}: super administrator
+GET /api/v1/services/{id}/apikeys: 401 {message result}: nobody
+GET /api/v1/services/{id}/apikeys: 403 {message result}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/services/{id}/apikeys: 404 {error}: super administrator, administrator
+POST /api/v1/services/{id}/apikeys: 401 {message result}: nobody
+POST /api/v1/services/{id}/apikeys: 403 {message result}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/services/{id}/apikeys: 404 {error}: super administrator, administrator
+POST /api/v1/services/{id}/credentials: 401 {message result}: nobody
+POST /api/v1/services/{id}/credentials: 403 {message result}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/services/{id}/credentials: 404 {error}: super administrator, administrator
+DELETE /api/v1/services/{id}: 401 {message result}: nobody
+DELETE /api/v1/services/{id}: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/services/{id}: 404 {error}: super administrator
+GET /api/v1/services: 200 []: administrator
+GET /api/v1/services: 200 [{account_id claims created_at id name publicKey roles}]: super administrator
+GET /api/v1/services: 401 {message result}: nobody
+GET /api/v1/services: 403 {message result}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/services: 201 {account_id claims created_at id name publicKey roles}: super administrator
+POST /api/v1/services: 401 {message result}: nobody
+POST /api/v1/services: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/telegram/codes: 401 {message result}: nobody
+POST /api/v1/telegram/codes: 403 {message result}: super administrator's API key, administrator's API key, service's API key
+POST /api/v1/telegram/codes: 404 {error}: super administrator, administrator, member, viewer, agent, managed agent, service
+DELETE /api/v1/telegram/link: 401 {message result}: nobody
+DELETE /api/v1/telegram/link: 403 {message result}: super administrator's API key, administrator's API key, service's API key
+DELETE /api/v1/telegram/link: 404 {error}: super administrator, administrator, member, viewer, agent, managed agent, service
+DELETE /api/v1/telegram/links/{telegramUserID}: 401 {message result}: nobody
+DELETE /api/v1/telegram/links/{telegramUserID}: 403 {message result}: viewer
+DELETE /api/v1/telegram/links/{telegramUserID}: 404 {error}: super administrator, super administrator's API key, administrator, administrator's API key, member, agent, managed agent, service, service's API key
+GET /api/v1/telegram/links: 401 {message result}: nobody
+GET /api/v1/telegram/links: 404 {error}: super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/telegram: 401 {message result}: nobody
+GET /api/v1/telegram: 404 {error}: super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/users/me/credentials: 200 text: super administrator, administrator, member, viewer
+POST /api/v1/users/me/credentials: 401 {message result}: nobody
+POST /api/v1/users/me/credentials: 403 {error}: agent, managed agent, service
+POST /api/v1/users/me/credentials: 403 {message result}: super administrator's API key, administrator's API key, service's API key
+PUT /api/v1/users/me/password: 400 {error}: super administrator, administrator, member, viewer, agent, managed agent, service
+PUT /api/v1/users/me/password: 401 {message result}: nobody
+PUT /api/v1/users/me/password: 403 {message result}: super administrator's API key, administrator's API key, service's API key
+DELETE /api/v1/users/me/photo: 204 nothing: super administrator, administrator, member, viewer
+DELETE /api/v1/users/me/photo: 401 {message result}: nobody
+DELETE /api/v1/users/me/photo: 403 {message result}: super administrator's API key, administrator's API key, service's API key
+DELETE /api/v1/users/me/photo: 404 text: agent, managed agent, service
+POST /api/v1/users/me/photo: 400 text: super administrator, administrator, member, viewer, agent, managed agent, service
+POST /api/v1/users/me/photo: 401 {message result}: nobody
+POST /api/v1/users/me/photo: 403 {message result}: super administrator's API key, administrator's API key, service's API key
+DELETE /api/v1/users/me/preferences/{key}: 200 {}: super administrator, administrator, member, viewer
+DELETE /api/v1/users/me/preferences/{key}: 401 {message result}: nobody
+DELETE /api/v1/users/me/preferences/{key}: 403 {message result}: super administrator's API key, administrator's API key, service's API key
+DELETE /api/v1/users/me/preferences/{key}: 404 text: agent, managed agent, service
+PUT /api/v1/users/me/preferences/{key}: 200 {walkvalue}: super administrator, administrator, member, viewer
+PUT /api/v1/users/me/preferences/{key}: 401 {message result}: nobody
+PUT /api/v1/users/me/preferences/{key}: 403 {message result}: super administrator's API key, administrator's API key, service's API key
+PUT /api/v1/users/me/preferences/{key}: 404 text: agent, managed agent, service
+GET /api/v1/users/me/preferences: 200 {walkvalue}: super administrator, super administrator's API key, administrator, administrator's API key, member, viewer
+GET /api/v1/users/me/preferences: 200 {}: agent, managed agent, service, service's API key
+GET /api/v1/users/me/preferences: 401 {message result}: nobody
+GET /api/v1/users/me/step-up: 401 {message result}: nobody
+GET /api/v1/users/me/step-up: 403 {message result}: super administrator's API key, administrator's API key, service's API key
+GET /api/v1/users/me/step-up: 404 {error}: super administrator, administrator, member, viewer, agent, managed agent, service
+POST /api/v1/users/me/step-up: 401 {message result}: nobody
+POST /api/v1/users/me/step-up: 403 {message result}: super administrator's API key, administrator's API key, service's API key
+POST /api/v1/users/me/step-up: 404 {error}: super administrator, administrator, member, viewer, agent, managed agent, service
+PUT /api/v1/users/me/theme: 400 {error}: super administrator, administrator, member, viewer, agent, managed agent, service
+PUT /api/v1/users/me/theme: 401 {message result}: nobody
+PUT /api/v1/users/me/theme: 403 {message result}: super administrator's API key, administrator's API key, service's API key
+POST /api/v1/users/me/totp/confirm: 400 {error}: super administrator, administrator, member, viewer
+POST /api/v1/users/me/totp/confirm: 401 {message result}: nobody
+POST /api/v1/users/me/totp/confirm: 403 {error}: agent, managed agent, service
+POST /api/v1/users/me/totp/confirm: 403 {message result}: super administrator's API key, administrator's API key, service's API key
+POST /api/v1/users/me/totp/remove: 401 {message result}: nobody
+POST /api/v1/users/me/totp/remove: 403 {error}: agent, managed agent, service
+POST /api/v1/users/me/totp/remove: 403 {message result}: super administrator's API key, administrator's API key, service's API key
+POST /api/v1/users/me/totp/remove: 404 {error}: super administrator, administrator, member, viewer
+GET /api/v1/users/me/totp: 200 {enrolled enrolled_at pending}: super administrator, super administrator's API key, administrator, administrator's API key, member, viewer
+GET /api/v1/users/me/totp: 401 {message result}: nobody
+GET /api/v1/users/me/totp: 403 {error}: agent, managed agent, service, service's API key
+POST /api/v1/users/me/totp: 201 {expires_at otpauth_uri qr_png secret}: super administrator, administrator, member, viewer
+POST /api/v1/users/me/totp: 401 {message result}: nobody
+POST /api/v1/users/me/totp: 403 {error}: agent, managed agent, service
+POST /api/v1/users/me/totp: 403 {message result}: super administrator's API key, administrator's API key, service's API key
+GET /api/v1/users/me: 200 {is_super_admin user}: super administrator, super administrator's API key, administrator, administrator's API key, member, viewer
+GET /api/v1/users/me: 401 {message result}: nobody
+GET /api/v1/users/me: 403 {error}: agent, managed agent, service, service's API key
+DELETE /api/v1/users/{id}/totp: 401 {message result}: nobody
+DELETE /api/v1/users/{id}/totp: 403 {error}: super administrator's API key, administrator's API key, member, agent, managed agent, service, service's API key
+DELETE /api/v1/users/{id}/totp: 403 {message result}: viewer
+DELETE /api/v1/users/{id}/totp: 404 {error}: super administrator, administrator
+POST /api/v1/users/{userID}/revoke-sessions: 401 {message result}: nobody
+POST /api/v1/users/{userID}/revoke-sessions: 403 {message result}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/users/{userID}/revoke-sessions: 404 {error}: super administrator, administrator
+POST /api/v1/users/{userID}/token: 401 {message result}: nobody
+POST /api/v1/users/{userID}/token: 401 {message status}: super administrator, administrator, member, viewer, agent, managed agent, service
+POST /api/v1/users/{userID}/token: 403 {message result}: super administrator's API key, administrator's API key, service's API key
+DELETE /api/v1/users/{userID}: 401 {message result}: nobody
+DELETE /api/v1/users/{userID}: 403 {message result}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+DELETE /api/v1/users/{userID}: 404 {error}: super administrator, administrator
+GET /api/v1/users/{userID}: 401 {message result}: nobody
+GET /api/v1/users/{userID}: 403 {message result}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/users/{userID}: 404 text: super administrator, administrator
+GET /api/v1/users: 200 [{account_id claims created_at email firstname id lastname preferences publicKey roles}]: administrator
+GET /api/v1/users: 200 [{account_id claims created_at email firstname id lastname publicKey roles}]: super administrator
+GET /api/v1/users: 401 {message result}: nobody
+GET /api/v1/users: 403 {message result}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/users: 201 {account_id claims created_at email firstname id lastname publicKey roles}: super administrator, administrator
+POST /api/v1/users: 401 {message result}: nobody
+POST /api/v1/users: 403 {message result}: super administrator's API key, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+GET /api/v1/version: 404 {error}: nobody, super administrator, super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
+POST /api/v1/users/me/revoke-sessions: 200 {tokens_valid_after}: super administrator, administrator, member, viewer
+POST /api/v1/users/me/revoke-sessions: 401 {message result}: nobody
+POST /api/v1/users/me/revoke-sessions: 403 {error}: agent, managed agent, service
+POST /api/v1/users/me/revoke-sessions: 403 {message result}: super administrator's API key, administrator's API key, service's API key
