@@ -1,0 +1,99 @@
+POST /api/v1/chat/completions: 401 {message result}: nobody, an account not trusted
+POST /api/v1/chat/completions: 403 {error}: a user without a grant
+POST /api/v1/chat/completions: 404 {error}: an administrator, a user, an agent, another account's administrator, a gateway key
+POST /api/v1/embeddings: 401 {message result}: nobody, an account not trusted
+POST /api/v1/embeddings: 403 {error}: a user without a grant
+POST /api/v1/embeddings: 404 {error}: an administrator, a user, an agent, another account's administrator, a gateway key
+DELETE /api/v1/gateway/aliases/{name}: 200 {name}: an administrator
+DELETE /api/v1/gateway/aliases/{name}: 401 {message result}: nobody, an account not trusted
+DELETE /api/v1/gateway/aliases/{name}: 403 {error}: a user, a user without a grant, an agent, another account's administrator, a gateway key
+PUT /api/v1/gateway/aliases/{name}: 400 {error}: an administrator
+PUT /api/v1/gateway/aliases/{name}: 401 {message result}: nobody, an account not trusted
+PUT /api/v1/gateway/aliases/{name}: 403 {error}: a user, a user without a grant, an agent, another account's administrator, a gateway key
+GET /api/v1/gateway/aliases: 200 [{data_collection dimensions input_type model name providers source type unpriced upstream zdr}]: an administrator
+GET /api/v1/gateway/aliases: 401 {message result}: nobody, an account not trusted
+GET /api/v1/gateway/aliases: 403 {error}: a user, a user without a grant, an agent, another account's administrator, a gateway key
+DELETE /api/v1/gateway/budgets/default: 200 {deleted}: an administrator
+DELETE /api/v1/gateway/budgets/default: 401 {message result}: nobody, an account not trusted
+DELETE /api/v1/gateway/budgets/default: 403 {error}: a user, a user without a grant, an agent, another account's administrator, a gateway key
+PUT /api/v1/gateway/budgets/default: 200 {budget scope set_at set_by}: an administrator
+PUT /api/v1/gateway/budgets/default: 401 {message result}: nobody, an account not trusted
+PUT /api/v1/gateway/budgets/default: 403 {error}: a user, a user without a grant, an agent, another account's administrator, a gateway key
+DELETE /api/v1/gateway/budgets/identities/{identity}: 200 {deleted}: an administrator
+DELETE /api/v1/gateway/budgets/identities/{identity}: 401 {message result}: nobody, an account not trusted
+DELETE /api/v1/gateway/budgets/identities/{identity}: 403 {error}: a user, a user without a grant, an agent, another account's administrator, a gateway key
+PUT /api/v1/gateway/budgets/identities/{identity}: 200 {budget identity scope set_at set_by}: an administrator
+PUT /api/v1/gateway/budgets/identities/{identity}: 401 {message result}: nobody, an account not trusted
+PUT /api/v1/gateway/budgets/identities/{identity}: 403 {error}: a user, a user without a grant, an agent, another account's administrator, a gateway key
+GET /api/v1/gateway/budgets: 200 {configured default effective identities overrides_enabled}: an administrator
+GET /api/v1/gateway/budgets: 401 {message result}: nobody, an account not trusted
+GET /api/v1/gateway/budgets: 403 {error}: a user, a user without a grant, an agent, another account's administrator, a gateway key
+GET /api/v1/gateway/console: 200 {}: an administrator
+GET /api/v1/gateway/console: 401 {message result}: nobody, an account not trusted
+GET /api/v1/gateway/console: 403 {error}: a user, a user without a grant, an agent, another account's administrator, a gateway key
+DELETE /api/v1/gateway/grants/{identity}: 200 {deleted identity}: an administrator
+DELETE /api/v1/gateway/grants/{identity}: 401 {message result}: nobody, an account not trusted
+DELETE /api/v1/gateway/grants/{identity}: 403 {error}: a user, a user without a grant, an agent, another account's administrator, a gateway key
+PUT /api/v1/gateway/grants/{identity}: 200 {aliases identity static updated_at updated_by}: an administrator
+PUT /api/v1/gateway/grants/{identity}: 401 {message result}: nobody, an account not trusted
+PUT /api/v1/gateway/grants/{identity}: 403 {error}: a user, a user without a grant, an agent, another account's administrator, a gateway key
+GET /api/v1/gateway/grants: 200 [{aliases identity static}]: an administrator
+GET /api/v1/gateway/grants: 401 {message result}: nobody, an account not trusted
+GET /api/v1/gateway/grants: 403 {error}: a user, a user without a grant, an agent, another account's administrator, a gateway key
+DELETE /api/v1/gateway/keys/{id}: 200 {deleted id}: an administrator, a user, a user without a grant, an agent, another account's administrator
+DELETE /api/v1/gateway/keys/{id}: 401 {message result}: nobody, an account not trusted
+DELETE /api/v1/gateway/keys/{id}: 403 {error}: a gateway key
+GET /api/v1/gateway/keys: 200 []: a user without a grant, an agent, another account's administrator
+GET /api/v1/gateway/keys: 200 [{account created_at id identity last_used_at name}]: an administrator, a user
+GET /api/v1/gateway/keys: 401 {message result}: nobody, an account not trusted
+GET /api/v1/gateway/keys: 403 {error}: a gateway key
+POST /api/v1/gateway/keys: 400 {error}: an administrator, a user, an agent, another account's administrator
+POST /api/v1/gateway/keys: 401 {message result}: nobody, an account not trusted
+POST /api/v1/gateway/keys: 403 {error}: a user without a grant, a gateway key
+DELETE /api/v1/gateway/managed-grants/{identity}: 401 {message result}: nobody, an account not trusted
+DELETE /api/v1/gateway/managed-grants/{identity}: 403 {error}: an administrator, a user, a user without a grant, an agent, another account's administrator, a gateway key
+PUT /api/v1/gateway/managed-grants/{identity}: 401 {message result}: nobody, an account not trusted
+PUT /api/v1/gateway/managed-grants/{identity}: 403 {error}: an administrator, a user, a user without a grant, an agent, another account's administrator, a gateway key
+GET /api/v1/gateway/spend: 200 [{budget budget_source configured configured_source daily_micros day identity month monthly_micros override}]: an administrator
+GET /api/v1/gateway/spend: 200 [{budget budget_source configured configured_source daily_micros day identity month monthly_micros}]: a user, a user without a grant, an agent, another account's administrator, a gateway key
+GET /api/v1/gateway/spend: 401 {message result}: nobody, an account not trusted
+DELETE /api/v1/gateway/upstreams/{name}: 200 {name}: an administrator
+DELETE /api/v1/gateway/upstreams/{name}: 401 {message result}: nobody, an account not trusted
+DELETE /api/v1/gateway/upstreams/{name}: 403 {error}: a user, a user without a grant, an agent, another account's administrator, a gateway key
+PUT /api/v1/gateway/upstreams/{name}: 400 {error}: an administrator
+PUT /api/v1/gateway/upstreams/{name}: 401 {message result}: nobody, an account not trusted
+PUT /api/v1/gateway/upstreams/{name}: 403 {error}: a user, a user without a grant, an agent, another account's administrator, a gateway key
+GET /api/v1/gateway/upstreams: 200 [{aliases base_url credential_file key_present kind name provider_policy source timeout_seconds unpriced_aliases}]: an administrator
+GET /api/v1/gateway/upstreams: 401 {message result}: nobody, an account not trusted
+GET /api/v1/gateway/upstreams: 403 {error}: a user, a user without a grant, an agent, another account's administrator, a gateway key
+POST /api/v1/messages/count_tokens: 401 {message result}: nobody, an account not trusted
+POST /api/v1/messages/count_tokens: 403 {error type}: a user without a grant
+POST /api/v1/messages/count_tokens: 404 {error type}: an administrator, a user, an agent, another account's administrator, a gateway key
+POST /api/v1/messages: 401 {message result}: nobody, an account not trusted
+POST /api/v1/messages: 403 {error type}: a user without a grant
+POST /api/v1/messages: 404 {error type}: an administrator, a user, an agent, another account's administrator, a gateway key
+GET /api/v1/models: 200 {data object}: an administrator, a user, an agent, another account's administrator, a gateway key
+GET /api/v1/models: 401 {message result}: nobody, an account not trusted
+GET /api/v1/models: 403 {error}: a user without a grant
+GET /api/v1/openapi.json: 200 {components info openapi paths security}: nobody, an administrator, a user, a user without a grant, an agent, another account's administrator, an account not trusted, a gateway key
+POST /api/v1/rerank: 401 {message result}: nobody, an account not trusted
+POST /api/v1/rerank: 403 {error}: a user without a grant
+POST /api/v1/rerank: 404 {error}: an administrator, a user, an agent, another account's administrator, a gateway key
+POST /v1/chat/completions: 401 {message result}: nobody, an account not trusted
+POST /v1/chat/completions: 403 {error}: a user without a grant
+POST /v1/chat/completions: 404 {error}: an administrator, a user, an agent, another account's administrator, a gateway key
+POST /v1/embeddings: 401 {message result}: nobody, an account not trusted
+POST /v1/embeddings: 403 {error}: a user without a grant
+POST /v1/embeddings: 404 {error}: an administrator, a user, an agent, another account's administrator, a gateway key
+POST /v1/messages/count_tokens: 401 {message result}: nobody, an account not trusted
+POST /v1/messages/count_tokens: 403 {error type}: a user without a grant
+POST /v1/messages/count_tokens: 404 {error type}: an administrator, a user, an agent, another account's administrator, a gateway key
+POST /v1/messages: 401 {message result}: nobody, an account not trusted
+POST /v1/messages: 403 {error type}: a user without a grant
+POST /v1/messages: 404 {error type}: an administrator, a user, an agent, another account's administrator, a gateway key
+GET /v1/models: 200 {data object}: an administrator, a user, an agent, another account's administrator, a gateway key
+GET /v1/models: 401 {message result}: nobody, an account not trusted
+GET /v1/models: 403 {error}: a user without a grant
+POST /v1/rerank: 401 {message result}: nobody, an account not trusted
+POST /v1/rerank: 403 {error}: a user without a grant
+POST /v1/rerank: 404 {error}: an administrator, a user, an agent, another account's administrator, a gateway key
