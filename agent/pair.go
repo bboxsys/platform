@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/bboxsys/platform/host"
 	"github.com/bboxsys/platform/natsapi"
@@ -128,12 +127,13 @@ func (a *app) pair(ctx context.Context, out io.Writer, say func(string), token s
 	if err := json.Unmarshal(data, &cfg); err != nil || cfg.JWT == "" || cfg.Seed == "" {
 		return errors.New("the admin server answered no agent configuration")
 	}
-	// The token is spent: writing has no bound, and says when it waits.
-	late := time.AfterFunc(w.sayAfter, func() { say("still writing the configuration to " + a.configFile) })
-	defer late.Stop()
-	// A section kept from before is another pairing's.
-	a.removeCopy()
-	if err := writeFileAtomic(a.configFile, data); err != nil {
+	// The token is spent: writing has no bound and does not end with ctx, and
+	// says when it waits.
+	if _, err := bounded(context.WithoutCancel(ctx), 0, w.sayAfter, say, fixedStep("writing the configuration to "+a.configFile), func() (struct{}, error) {
+		// A section kept from before is another pairing's.
+		a.removeCopy()
+		return struct{}{}, writeFileAtomic(a.configFile, data)
+	}); err != nil {
 		return fmt.Errorf("error writing the configuration: %w", err)
 	}
 	a.l.InfoE().Str("path", a.configFile).Str("name", cfg.Name).Msg("paired; agent configuration saved")

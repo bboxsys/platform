@@ -211,6 +211,28 @@ func TestPairNamesAFileThatIsNotRead(t *testing.T) {
 	mustFailAt(t, res, path, "still reading the certificate authorities", "while reading the certificate authorities")
 }
 
+// What is told is told before the step has ended, by the one that waits: a
+// step without a bound that ends as it is told of leaves nothing behind.
+func TestAStepWithoutABoundIsToldOfWhileItWaits(t *testing.T) {
+	said := 0 // no lock: the race detector watches it
+	for range 200 {
+		v, err := bounded(context.Background(), 0, time.Millisecond, func(msg string) {
+			said++
+			if msg != "still writing" {
+				t.Errorf("said %q", msg)
+			}
+		}, fixedStep("writing"), func() (int, error) { time.Sleep(time.Millisecond); return 1, nil })
+		if v != 1 || err != nil {
+			t.Fatalf("%d, %v", v, err)
+		}
+	}
+	before := said
+	if _, err := bounded(context.Background(), 0, time.Millisecond, func(string) { said++ }, fixedStep("writing"),
+		func() (int, error) { time.Sleep(100 * time.Millisecond); return 1, nil }); err != nil || said != before+1 {
+		t.Fatalf("told %d times of one step, %v", said-before, err)
+	}
+}
+
 // A pairing that nothing holds says nothing of waiting.
 func TestPairSaysNothingWhenNothingWaits(t *testing.T) {
 	f := newFakeAdmin(t, newTestPKI(t))

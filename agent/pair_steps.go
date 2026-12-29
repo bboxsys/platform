@@ -55,8 +55,8 @@ func isStepTimeout(err error) bool {
 	return errors.As(err, &e)
 }
 
-// bounded runs f and answers what it does, or a stepTimeoutError after limit,
-// or the end of ctx. After sayAfter it tells say what step it is at, and again
+// bounded runs f and answers what it does, or a stepTimeoutError after limit
+// (0: none), or the end of ctx. After sayAfter it tells say what step it is at, and again
 // when that is another one. f may go on after bounded has returned: it takes
 // no context where the system gives none.
 func bounded[T any](ctx context.Context, limit, sayAfter time.Duration, say func(string), step func() string, f func() (T, error)) (T, error) {
@@ -70,8 +70,12 @@ func bounded[T any](ctx context.Context, limit, sayAfter time.Duration, say func
 		done <- answer{v, err}
 	}()
 	var none T
-	end := time.NewTimer(limit)
-	defer end.Stop()
+	var end <-chan time.Time
+	if limit > 0 {
+		t := time.NewTimer(limit)
+		defer t.Stop()
+		end = t.C
+	}
 	tell := time.NewTicker(sayAfter)
 	defer tell.Stop()
 	said := ""
@@ -84,7 +88,7 @@ func bounded[T any](ctx context.Context, limit, sayAfter time.Duration, say func
 				say("still " + now)
 				said = now
 			}
-		case <-end.C:
+		case <-end:
 			return none, &stepTimeoutError{step(), limit}
 		case <-ctx.Done():
 			return none, fmt.Errorf("stopped while %s: %w", step(), ctx.Err())
