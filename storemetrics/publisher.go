@@ -2,6 +2,7 @@ package storemetrics
 
 import (
 	"encoding/json"
+	"sync"
 	"time"
 
 	"github.com/bboxsys/platform/logger"
@@ -23,6 +24,8 @@ type Publisher struct {
 	client   *messenger.Client
 	logger   *logger.Logger
 	stopChan chan struct{}
+	stop     sync.Once
+	running  sync.WaitGroup
 }
 
 // NewPublisher creates a new metrics publisher.
@@ -39,12 +42,19 @@ func NewPublisher(service string, stores []StoreInfo, interval time.Duration, cl
 
 // Start begins periodic metrics collection and publishing.
 func (p *Publisher) Start() {
-	go p.run()
+	p.running.Add(1)
+	go func() {
+		defer p.running.Done()
+		p.run()
+	}()
 }
 
-// Stop signals the publisher to stop.
+// Stop ends the publisher and waits for a collection under way: once it has
+// returned, no store is read any more and each may be closed. It may be
+// called more than once.
 func (p *Publisher) Stop() {
-	close(p.stopChan)
+	p.stop.Do(func() { close(p.stopChan) })
+	p.running.Wait()
 }
 
 func (p *Publisher) run() {
@@ -67,6 +77,11 @@ func (p *Publisher) run() {
 func (p *Publisher) collectAndPublish() {
 	subject := NATSSubject(p.service)
 	for _, si := range p.stores {
+		select {
+		case <-p.stopChan:
+			return
+		default:
+		}
 		metrics := si.Store.CollectMetrics()
 		entry := NewStoreMetricsEntry(p.service, si.Name, metrics)
 		data, err := json.Marshal(entry)
