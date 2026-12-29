@@ -394,19 +394,34 @@ func (adminServer *AdminServer) SetServiceReports(fn func(process string, produc
 }
 
 // joinedProcess is what the store keeps of a process: when it last paired
-// or signed in, and from where. Never a credential.
+// or signed in, from where, and the public keys it was handed. Never a
+// credential.
 type joinedProcess struct {
-	JoinedAt time.Time `json:"joined_at"`
-	Hostname string    `json:"hostname,omitempty"`
+	JoinedAt   time.Time `json:"joined_at"`
+	Hostname   string    `json:"hostname,omitempty"`
+	PublicKeys []string  `json:"public_keys,omitempty"`
 }
 
 // processJoined records a pairing or a sign-in. One that could not be
 // written changes nothing for the process.
-func (adminServer *AdminServer) processJoined(process, hostname string) {
+func (adminServer *AdminServer) processJoined(c *client.ServiceConfiguration, hostname string) {
 	rec := joinedProcess{JoinedAt: time.Now().UTC(), Hostname: hostname}
-	if err := adminServer.st.PutScoped(adminServer.AdminAccountID(), serviceProcessPrefix, process, rec); err != nil {
-		adminServer.Logger.ErrorE().Err(err).Str("process", process).Msg("service process: the time it joined was not stored")
+	for _, s := range c.Services {
+		rec.PublicKeys = append(rec.PublicKeys, s.PublicKey)
 	}
+	if err := adminServer.st.PutScoped(adminServer.AdminAccountID(), serviceProcessPrefix, c.Process, rec); err != nil {
+		adminServer.Logger.ErrorE().Err(err).Str("process", c.Process).Msg("service process: the time it joined was not stored")
+	}
+}
+
+// joinedBefore reports whether a process was handed the identity: what is
+// known of whose it is before the host has named its processes.
+func (adminServer *AdminServer) joinedBefore(publicKey string) bool {
+	var recs []joinedProcess
+	if err := adminServer.st.ListScoped(adminServer.AdminAccountID(), serviceProcessPrefix, &recs); err != nil {
+		return true // it cannot be told: no refusal
+	}
+	return slices.ContainsFunc(recs, func(j joinedProcess) bool { return slices.Contains(j.PublicKeys, publicKey) })
 }
 
 // ServiceProcessStates is what GET services/processes answers, in the order
@@ -460,7 +475,7 @@ func (adminServer *AdminServer) PostMyServiceStatus(w http.ResponseWriter, r *ht
 		writeErrorJSON(w, http.StatusForbidden, errServiceProcessNeeded)
 		return
 	}
-	if !adminServer.processes.ready() {
+	if !adminServer.processes.ready() && adminServer.joinedBefore(c.PublicKey) {
 		answerNotNow(w, errProcessesNotNow)
 		return
 	}

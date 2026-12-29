@@ -287,7 +287,7 @@ func (adminServer *AdminServer) PairService(w http.ResponseWriter, r *http.Reque
 		writeErrorJSON(w, http.StatusInternalServerError, "the configuration could not be issued")
 		return
 	}
-	adminServer.processJoined(name, in.Hostname)
+	adminServer.processJoined(configuration, in.Hostname)
 	line(name, serviceNames(configuration), "paired", "")
 	writeJSONBody(w, http.StatusOK, configuration)
 }
@@ -361,7 +361,7 @@ func (adminServer *AdminServer) SignInService(w http.ResponseWriter, r *http.Req
 		writeErrorJSON(w, http.StatusInternalServerError, "the configuration could not be issued")
 		return
 	}
-	adminServer.processJoined(name, "")
+	adminServer.processJoined(configuration, "")
 	line(name, serviceNames(configuration), "signed in", "")
 	writeJSONBody(w, http.StatusOK, configuration)
 }

@@ -185,36 +185,41 @@ func TestTheSetMakesEachIdentityOnceAndKeepsItsKey(t *testing.T) {
 }
 
 // Until the host has named its processes nobody can be told that it is none
-// of them.
+// of them: a process that asks while the host starts, or while it closes, is
+// asked to come again.
 func TestBeforeTheHostNamesItsProcessesNobodyIsRefused(t *testing.T) {
-	f := newVaultFixture(t)
-	svc, err := f.as.Store().NewService(&user.UserConfig{AccountID: f.tenant, Name: "library"})
+	f := newProcessFixture(t)
+	mine, open := f.pair(t, "library").Services[0], f.mint(t, "library")
+	stranger, err := f.as.Store().NewService(&user.UserConfig{AccountID: f.tenant, Name: "stranger"})
 	require.NoError(t, err)
-	bearer := mintBearer(t, f.as, f.tenant, &svc.UserBase)
-	token := newServicePairingToken("https://admin.example.com", "library", "a-secret")
 	ask := func() []int {
 		var out []int
 		for _, r := range []vaultReply{
-			f.do(t, "", "", "POST", servicePairPath, client.ServicePairRequest{Token: token}),
+			f.do(t, "", "", "POST", servicePairPath, client.ServicePairRequest{Token: open.Token}),
 			f.do(t, "", "", "POST", serviceSignInPath, client.ServiceSignInRequest{Kind: AgentKindKubernetes, Credential: "x"}),
-			f.do(t, "", f.tenant, "POST", serviceRenewPath, client.ServiceRenewRequest{RenewProof: proofOf(t, svc.Seed)}),
-			f.do(t, bearer, f.tenant, "POST", serviceStatusPath, map[string]any{"version": "v1"}),
+			f.renew(t, mine, false),
+			f.do(t, mine.JWT, mine.AccountID, "POST", serviceStatusPath, map[string]any{"version": "v1"}),
+			f.do(t, mintBearer(t, f.as, f.tenant, &stranger.UserBase), f.tenant, "POST", serviceStatusPath, map[string]any{"version": "v1"}),
 		} {
 			out = append(out, r.status)
 		}
 		return out
 	}
-	unavailable := []int{503, 503, 503, 503}
+	// As a start of the admin server leaves it.
+	f.as.processes.known, f.as.processes.list = false, nil
+	f.as.Store().processes.Store(nil)
+	unavailable := []int{503, 503, 503, 503, 403}
 	assert.Equal(t, unavailable, ask())
-	r := httptest.NewRequest("POST", servicePairPath, strings.NewReader(`{"token":"x"}`))
 	rr := httptest.NewRecorder()
-	f.as.Srv.Handler.ServeHTTP(rr, r)
+	f.as.Srv.Handler.ServeHTTP(rr, httptest.NewRequest("POST", servicePairPath, strings.NewReader(`{"token":"x"}`)))
 	assert.Equal(t, "5", rr.Header().Get("Retry-After"))
 
+	require.NoError(t, f.as.SetServiceProcesses(f.set))
+	assert.Equal(t, []int{200, 503, 200, 200, 403}, ask(), "the token was not spent; no verifier is set yet")
 	require.NoError(t, f.as.SetServiceProcesses(nil))
-	assert.Equal(t, []int{401, 401, 401, 403}, ask())
+	assert.Equal(t, []int{401, 401, 401, 403, 403}, ask())
 	f.as.processes.close()
-	assert.Equal(t, unavailable, ask(), "nor while the admin server closes")
+	assert.Equal(t, unavailable, ask())
 }
 
 // ---- Pairing --------------------------------------------------------------------
