@@ -221,6 +221,54 @@ func TestEveryRunIsBounded(t *testing.T) {
 	}
 }
 
+// However many calls the turns ask for, the tools of a run answer no more
+// than MaxRunResultBytes in all, and a small answer takes little of it.
+func TestTheToolsAnswerNoMoreThanTheRunsBound(t *testing.T) {
+	f := agentkit.NewFiles(0, 0)
+	if err := f.Add("big.txt", []byte(strings.Repeat(strings.Repeat("x", 99)+"\n", 1200))); err != nil {
+		t.Fatal(err)
+	}
+	big := make([]ai.ToolCall, 500)
+	for i := range big {
+		big[i] = agentkittest.Call("read_file", map[string]any{"path": "big.txt"})
+	}
+	small := make([]agentkittest.Turn, 0, 402)
+	for range 400 {
+		small = append(small, agentkittest.Calls(agentkittest.Call("list_files", nil)))
+	}
+	p := agentkittest.New(append(small, agentkittest.Calls(big...), agentkittest.Text("done"))...)
+	s := agentkit.Spec{Name: "t", Prompt: "p", Tools: f.Tools(), MaxTurns: 500}
+	if _, err := (&agentkit.Runner{Provider: p}).Run(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range p.ResultsSeen(400) {
+		if r.Result.IsError {
+			t.Fatalf("a small answer was refused: %+v", r.Result)
+		}
+	}
+	bytes, refused := 0, 0
+	for _, r := range p.ResultsSeen(401) {
+		if r.Result.IsError {
+			refused++
+			continue
+		}
+		bytes += len(r.Result.Content)
+	}
+	// The mark of a cut answer comes on top of its bytes.
+	if bytes > agentkit.MaxRunResultBytes+500*100 || bytes < agentkit.MaxRunResultBytes*9/10 || refused == 0 {
+		t.Errorf("%d bytes answered, %d calls refused", bytes, refused)
+	}
+}
+
+func TestASpecTheLoopRefusesIsSaidSo(t *testing.T) {
+	s := spec(t)
+	s.Tools = append(s.Tools, s.Tools[0])
+	_, err := (&agentkit.Runner{Provider: agentkittest.New()}).Run(context.Background(), s)
+	if err == nil || !strings.Contains(err.Error(), "list_files") {
+		t.Errorf("a tool offered twice: %v", err)
+	}
+}
+
 func TestAProviderFailureIsDescribedWithoutItsText(t *testing.T) {
 	p := agentkittest.New(agentkittest.Turn{Err: ai.WithStatus(errors.New("upstream said PRIVATE things about the prompt"), 529)})
 	res, err := (&agentkit.Runner{Provider: p}).Run(context.Background(), spec(t))

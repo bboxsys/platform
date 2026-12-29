@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/bboxsys/platform/ai"
@@ -16,6 +17,11 @@ import (
 const (
 	DefaultMaxTurns = 20
 	DefaultTimeout  = 10 * time.Minute
+	// MaxRunResultBytes bounds what the tools of one run answer in all,
+	// however many calls a turn asks for: a call that could pass it, with
+	// those that run beside it, is answered with an error and does not
+	// run. The submit tool is not counted.
+	MaxRunResultBytes = 8 * 1024 * 1024
 )
 
 // Stop reasons of a Result besides the model's own (end_turn, max_tokens,
@@ -54,7 +60,8 @@ type Spec struct {
 	// Timeout bounds the run's wall-clock time (zero means DefaultTimeout).
 	Timeout time.Duration
 	// MaxToolResultBytes bounds one tool result as the model sees it; zero
-	// means ai.DefaultMaxToolResultBytes.
+	// means ai.DefaultMaxToolResultBytes. MaxRunResultBytes bounds those of
+	// the run together.
 	MaxToolResultBytes int
 }
 
@@ -112,7 +119,16 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (Result, error) {
 	runCtx, cancel := context.WithCancelCause(runCtx)
 	defer cancel(nil)
 
-	tools := append([]ai.Tool(nil), spec.Tools...)
+	perCall := spec.MaxToolResultBytes
+	if perCall <= 0 {
+		perCall = ai.DefaultMaxToolResultBytes
+	}
+	left := &resultRoom{perCall: min(perCall, MaxRunResultBytes)}
+	left.bytes.Store(MaxRunResultBytes)
+	tools := make([]ai.Tool, 0, len(spec.Tools)+1)
+	for _, t := range spec.Tools {
+		tools = append(tools, boundedTool{t, left})
+	}
 	var submit *submitTool
 	if spec.Submit != nil {
 		var err error
@@ -200,6 +216,40 @@ func (r *Runner) logEnd(name string, res Result, err error) {
 		Msg("agent run finished")
 }
 
+// specError is a Spec the loop refuses, a tool named twice for one: the
+// program's mistake, in words that quote no model and no API.
+type specError struct{ err error }
+
+func (e *specError) Error() string { return "agentkit: " + e.err.Error() }
+func (e *specError) Unwrap() error { return e.err }
+
+// resultRoom is what the tools of a run may still answer.
+type resultRoom struct {
+	perCall int
+	bytes   atomic.Int64
+}
+
+// boundedTool is a tool that answers within the run's room.
+type boundedTool struct {
+	ai.Tool
+	room *resultRoom
+}
+
+// Unwrap is the tool itself, as package ai looks through wrappers.
+func (t boundedTool) Unwrap() ai.Tool { return t.Tool }
+
+func (t boundedTool) Execute(ctx context.Context, input json.RawMessage) (ai.Result, error) {
+	// The room of a whole answer is taken first, so that calls that run
+	// together do not pass the bound between them.
+	if t.room.bytes.Add(-int64(t.room.perCall)) < 0 {
+		t.room.bytes.Add(int64(t.room.perCall))
+		return ai.ErrorResult("not run: the tools may answer no more in this turn or in this run; answer with what you have"), nil
+	}
+	res, err := t.Tool.Execute(ctx, input)
+	t.room.bytes.Add(int64(t.room.perCall - min(len(res.Content), t.room.perCall)))
+	return res, err
+}
+
 // loop runs one ai.Agent.Run over the session and returns its stop reason.
 func (r *Runner) loop(ctx context.Context, spec Spec, tools []ai.Tool, maxTurns int, session *ai.Session, prompt string, emit func(ai.Event)) (string, error) {
 	agent, err := ai.New(ai.Options{
@@ -213,7 +263,7 @@ func (r *Runner) loop(ctx context.Context, spec Spec, tools []ai.Tool, maxTurns 
 		Approve: func(context.Context, ai.ToolCall, ai.Tool) bool { return true },
 	})
 	if err != nil {
-		return "", err
+		return "", &specError{err}
 	}
 	var stop string
 	err = agent.Run(ctx, session, prompt, func(e ai.Event) {
@@ -262,6 +312,10 @@ func outcome(runCtx, parent context.Context, res *Result, stop string, runErr er
 // describe words a provider failure without quoting it: the provider's
 // error text quotes the API's answer, which may quote the request.
 func describe(err error) error {
+	var spec *specError
+	if errors.As(err, &spec) {
+		return spec
+	}
 	if errors.Is(err, errKeyUnreadable) {
 		return errors.New("the gateway key cannot be read")
 	}

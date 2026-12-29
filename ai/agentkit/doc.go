@@ -41,8 +41,11 @@
 // no network: the file tools read only the Files map, so no name the model
 // writes reaches the operating system.
 //
-// A run is bounded by its turn cap and its timeout; what it spends is
-// bounded by the budget of the identity its provider calls as.
+// A run is bounded by its turn cap, its timeout and what its tools may
+// answer (Spec.MaxToolResultBytes a call, MaxRunResultBytes in all); what
+// it spends is bounded by the budget of the identity its provider calls
+// as. The timeout ends a tool that heeds its context, as the file tools
+// do.
 //
 // # Submit
 //

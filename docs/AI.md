@@ -2107,6 +2107,11 @@ files.Holds("alert.json", quoted)           // is the excerpt there, white space
   nothing else. The file tools read a map in memory: no name a model
   writes reaches a file system. Every tool offered runs without a
   question, so offer none that acts.
+- **Bounds.** `MaxTurns`, `Timeout`, `MaxToolResultBytes` for one tool
+  result (64 KiB) and `MaxRunResultBytes` (8 MiB) for all of a run's,
+  however many calls a turn asks for. A search pattern is RE2, at most
+  1,000 bytes, and refused when its counted repeats make it large. What a
+  run spends is the budget's of the identity its token names.
 - **Structured output.** The model answers by calling `submit` with an
   input that matches `Schema` and passes `Check`; a valid call ends the
   run without another turn. An invalid one is answered with what is wrong,

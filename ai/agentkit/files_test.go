@@ -141,6 +141,27 @@ func TestGrep(t *testing.T) {
 	}
 }
 
+// A pattern whose counted repeats make a large program is refused, since
+// a long line would keep it busy for minutes, and a search ends with its
+// run.
+func TestGrepIsBoundedInItsWork(t *testing.T) {
+	f := sample(t)
+	if err := f.Add("one-line.txt", []byte(strings.Repeat("ab", DefaultMaxFileBytes/2))); err != nil {
+		t.Fatal(err)
+	}
+	if res := call(t, f.Tools(), "grep", map[string]any{"pattern": strings.Repeat("(.{0,900}x)?", 80) + "y"}); !res.IsError || !strings.Contains(res.Content, "too large") {
+		t.Errorf("a pattern of 144,000 steps: %+v", res)
+	}
+	if res := call(t, f.Tools(), "grep", map[string]any{"pattern": `\b[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|error.{0,200}refused`}); res.IsError {
+		t.Errorf("an ordinary pattern: %+v", res)
+	}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := f.grep(ended, json.RawMessage(`{"pattern":"a"}`)); !errors.Is(err, context.Canceled) {
+		t.Errorf("a run that has ended: %v", err)
+	}
+}
+
 func TestAddEnforcesTheCapsAndTheNameRule(t *testing.T) {
 	f := NewFiles(10, 25)
 	if err := f.Add("a.txt", []byte("0123456789")); err != nil {
@@ -175,7 +196,7 @@ func TestAddEnforcesTheCapsAndTheNameRule(t *testing.T) {
 
 func TestHoldsFindsAnExcerptAcrossWhiteSpaceInItsFileAlone(t *testing.T) {
 	f := sample(t)
-	if err := f.Add("odd.txt", []byte("caf\xe9 closed\r\n\tat noon")); err != nil {
+	if err := f.Add("odd.txt", []byte("caf\xe9 closed\r\n\tat noon \xff\xfe\xfd end")); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
@@ -186,6 +207,8 @@ func TestHoldsFindsAnExcerptAcrossWhiteSpaceInItsFileAlone(t *testing.T) {
 		{"logs/api-1.log", "  ERROR  connection\n refused\tretry ", true},
 		{"alert.json", `"alertname": "KubePodCrashLooping", "pod": "api-1"`, true},
 		{"odd.txt", "caf\uFFFD closed at noon", true},
+		{"odd.txt", "noon \uFFFD\uFFFD\uFFFD end", true},
+		{"odd.txt", "noon \uFFFD end", false},
 		{"alert.json", "connection refused", false},
 		{"logs/api-1.log", "connectionrefused", false},
 		{"logs/api-1.log", "Connection Refused", false},

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"regexp/syntax"
 	"sort"
 	"strings"
 
@@ -29,6 +30,11 @@ const (
 	maxMatches       = 500
 	grepLineRunes    = 500
 	maxPatternBytes  = 1000
+	// maxPatternSteps bounds what a pattern costs: matching takes time by
+	// the instructions of its program and the length of a line, and one
+	// line is matched whatever became of the run. At this size a line of
+	// 128 KiB takes a second or two; counted repeats make a program large.
+	maxPatternSteps = 2000
 )
 
 // Errors Files.Add returns; a caller notes the gap and goes on.
@@ -120,7 +126,8 @@ func (f *Files) Holds(name, excerpt string) bool {
 	if !ok || needle == "" {
 		return false
 	}
-	return strings.Contains(oneSpace(strings.ToValidUTF8(string(content), "\uFFFD")), needle)
+	// Each byte that is not UTF-8 is one U+FFFD, as JSON writes it.
+	return strings.Contains(oneSpace(string([]rune(string(content)))), needle)
 }
 
 // oneSpace replaces each run of white space with one space, and drops it
@@ -235,6 +242,19 @@ func (f *Files) readFile(_ context.Context, input json.RawMessage) (ai.Result, e
 	return ai.Result{Content: b.String()}, nil
 }
 
+// patternSteps is the size of the program of a pattern that compiles.
+func patternSteps(pattern string) int {
+	re, err := syntax.Parse(pattern, syntax.Perl)
+	if err != nil {
+		return 0
+	}
+	prog, err := syntax.Compile(re.Simplify())
+	if err != nil {
+		return 0
+	}
+	return len(prog.Inst)
+}
+
 func (f *Files) grep(ctx context.Context, input json.RawMessage) (ai.Result, error) {
 	var in struct {
 		Pattern    string `json:"pattern"`
@@ -256,6 +276,9 @@ func (f *Files) grep(ctx context.Context, input json.RawMessage) (ai.Result, err
 	if err != nil {
 		return ai.ErrorResult("pattern is not a valid RE2 expression: %v", err), nil
 	}
+	if patternSteps(pattern) > maxPatternSteps {
+		return ai.ErrorResult("pattern is too large; use smaller repeat counts"), nil
+	}
 	if in.Glob != "" {
 		if _, err := path.Match(in.Glob, ""); err != nil {
 			return ai.ErrorResult("glob is malformed"), nil
@@ -274,6 +297,9 @@ func (f *Files) grep(ctx context.Context, input json.RawMessage) (ai.Result, err
 			}
 		}
 		for i, line := range splitLines(f.files[name]) {
+			if err := ctx.Err(); err != nil {
+				return ai.Result{}, err
+			}
 			if !re.MatchString(line) {
 				continue
 			}
@@ -283,9 +309,6 @@ func (f *Files) grep(ctx context.Context, input json.RawMessage) (ai.Result, err
 			}
 			fmt.Fprintf(&b, "%s:%d: %s\n", name, i+1, cutRunes(line, grepLineRunes))
 			found++
-		}
-		if ctx.Err() != nil {
-			break
 		}
 	}
 	if found == 0 {
