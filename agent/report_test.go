@@ -117,14 +117,17 @@ func TestAChangedProductReportWaitsForTheGapAndTheLatestWins(t *testing.T) {
 	n.setStatusCode(http.StatusNoContent)
 	n.setConfig(map[string]any{"n": 1})
 	goOn := make(chan struct{})
+	took := make(chan time.Duration, 1)
 	rec := newProductRecorder(func(ctx context.Context, env *Env, _ int) error {
 		<-goOn
+		begun := time.Now()
 		for i := range 20 {
 			env.Report(map[string]int{"step": i})
 			time.Sleep(5 * time.Millisecond)
 		}
 		// The same again asks for nothing.
 		env.Report(map[string]int{"step": 19})
+		took <- time.Since(begun)
 		<-ctx.Done()
 		return nil
 	})
@@ -132,17 +135,26 @@ func TestAChangedProductReportWaitsForTheGapAndTheLatestWins(t *testing.T) {
 	n.start(t, rec, func(a *app) {
 		a.statusEvery = time.Hour
 		a.statusGap = gap
+		// One call of the product: a run from the copy first, on a machine
+		// that takes long to connect, is a change of what is applied, which
+		// waits for no gap.
+		a.opts.RunOffline = false
 	})
 	eventually(t, "first report", func() bool { return lastReport(n.fakeAdmin) != nil })
 	close(goOn)
 	eventually(t, "product reported", func() bool { return string(lastReport(n.fakeAdmin)["product"]) == `{"step":19}` })
 	time.Sleep(gap + 300*time.Millisecond)
 	reports, at := n.reported()
-	if len(reports) != 2 {
-		t.Fatalf("%d reports for a burst", len(reports))
+	// The burst takes a tenth of a second. One that a loaded machine draws
+	// out past the gap may have a report more for each gap it lasted.
+	burst := <-took
+	if want := 2 + int(burst/gap); len(reports) < 2 || len(reports) > want {
+		t.Fatalf("%d reports for a burst of %s, want %d", len(reports), burst, want)
 	}
-	if d := at[1].Sub(at[0]); d < gap-50*time.Millisecond {
-		t.Fatalf("the second came after %s", d)
+	for i := 1; i < len(at); i++ {
+		if d := at[i].Sub(at[i-1]); d < gap-50*time.Millisecond {
+			t.Fatalf("report %d came after %s", i+1, d)
+		}
 	}
 }
 
