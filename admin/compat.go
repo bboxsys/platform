@@ -79,4 +79,5 @@ var (
 	ErrAgentNotManaged          = client.ErrAgentNotManaged
 	ErrSignInUnavailable        = client.ErrSignInUnavailable
 	ErrIdentitiesUnavailable    = client.ErrIdentitiesUnavailable
+	ErrNoAccount                = client.ErrNoAccount
 )

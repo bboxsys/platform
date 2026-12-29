@@ -42,6 +42,10 @@ var (
 	// or capability lookup that could not be made. It says nothing about the
 	// credential: the answer to the caller is a 503, never a 401.
 	ErrIdentitiesUnavailable = errors.New("the identities cannot be read now")
+	// ErrNoAccount is wrapped by a lookup of an account that does not exist,
+	// where the lookup is not the store itself (whose answer is badger's
+	// ErrKeyNotFound). It is an answer, and never ErrIdentitiesUnavailable.
+	ErrNoAccount = errors.New("no such account")
 )
 
 // UnavailableBody is the body of the 503 a bearer gets while whose it is

@@ -214,10 +214,11 @@ func (i *Identities) IdentitiesByPublicKey(accountID string, keys []string) (map
 }
 
 // errNoAccount is GetAccountByID's answer for an account that is not there.
-var errNoAccount = errors.New("installation: no such account")
+var errNoAccount = fmt.Errorf("installation: %w", client.ErrNoAccount)
 
 // GetAccountByID returns an account, with its id and name alone. One that
-// does not exist is an error that does not wrap ErrIdentitiesUnavailable.
+// does not exist is an error that wraps client.ErrNoAccount and never
+// ErrIdentitiesUnavailable.
 func (i *Identities) GetAccountByID(id string) (user.Account, error) {
 	if id == "" {
 		return user.Account{}, errNoAccount

@@ -82,8 +82,9 @@ var (
 type IdentityStore interface {
 	// GetUserByPublicKey finds a user, an agent or a service by its NATS
 	// public key; an agent or a service comes back without an email. One
-	// not on record is an empty user or badger.ErrKeyNotFound, here and
-	// below; any other error is a store that did not answer.
+	// not on record is an empty user or badger.ErrKeyNotFound, and below
+	// badger.ErrKeyNotFound or admin.ErrNoAccount; any other error is a
+	// store that did not answer.
 	GetUserByPublicKey(accountID, publicKey string) (*user.User, error)
 	// GetAccountByID returns an account; TrustAllAccounts uses it.
 	GetAccountByID(id string) (user.Account, error)
@@ -565,7 +566,7 @@ func (s *Server) trustAccount(account string) error {
 		return nil
 	}
 	a, err := s.opts.IdentityStore.GetAccountByID(account)
-	if err != nil && !errors.Is(err, badger.ErrKeyNotFound) {
+	if err != nil && !errors.Is(err, badger.ErrKeyNotFound) && !errors.Is(err, admin.ErrNoAccount) {
 		return err
 	}
 	if err == nil && a.ID == account {
