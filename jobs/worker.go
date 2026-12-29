@@ -171,8 +171,10 @@ func (s *Service) run(ctx context.Context, k Kind, attempts int, cfg WorkerConfi
 			skip = true
 			return ErrConflict
 		}
-		if interrupted = k.AtMostOnce && r.State == StateRunning; interrupted {
-			if delivery <= 1 {
+		// A job that is queued again was started before its kind became
+		// AtMostOnce, and an attempt failed.
+		if interrupted = k.AtMostOnce && (r.State == StateRunning || r.Attempts > 0); interrupted {
+			if r.State == StateRunning && delivery <= 1 {
 				// The job was queued twice (the reconciler, past the
 				// stream's duplicate window) and the other message's run
 				// goes on: that message, or the sweep, ends the job.

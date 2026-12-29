@@ -77,7 +77,8 @@ const (
 	DefaultAttempts = 3
 	// OutcomeInterrupted is the Record.Outcome of a failed job of an
 	// AtMostOnce kind whose run was started and whose end nobody heard:
-	// whether it took effect is not known.
+	// whether it took effect is not known. The sweep of a process that did
+	// not register a job's kind uses it too.
 	OutcomeInterrupted = "interrupted"
 )
 
@@ -138,7 +139,10 @@ type Kind struct {
 	// So does the sweep past the deadline. A handler's error ends the job
 	// failed, as any kind's last attempt does. A job still queued was not
 	// started, and runs. For work that must not happen twice, such as a
-	// message sent to a person.
+	// message sent to a person. It holds as far as the record does: a NATS
+	// server syncs its streams to disk every two minutes unless told
+	// otherwise (sync_interval), and one whose machine loses power may
+	// forget that a run was started.
 	AtMostOnce bool
 	// Describe checks a payload and says what the job will do, in words
 	// a person approves: the record's summary. An error refuses the

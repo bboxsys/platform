@@ -29,8 +29,9 @@ func (s *Service) sweepLoop(ctx context.Context) {
 // Sweep expires the jobs that waited too long: an approval past its
 // expiry, a queued job past its deadline, and fails a running job well
 // past its deadline (its worker stopped), as interrupted when its kind is
-// AtMostOnce. The service runs it every
-// Config.SweepEvery.
+// AtMostOnce or not registered here: a process that does not know the kind
+// cannot say that the run may simply be asked for again. The service runs
+// it every Config.SweepEvery.
 func (s *Service) Sweep(ctx context.Context) {
 	ids, err := s.ids(ctx)
 	if err != nil {
@@ -58,7 +59,7 @@ func (s *Service) Sweep(ctx context.Context) {
 			if r.State != rec.State {
 				return ErrConflict
 			}
-			if k, _ := s.Kind(r.Kind); to == StateFailed && k.AtMostOnce {
+			if k, known := s.Kind(r.Kind); to == StateFailed && (k.AtMostOnce || !known) {
 				s.interrupt(r)
 				return nil
 			}

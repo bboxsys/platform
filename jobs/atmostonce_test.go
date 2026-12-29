@@ -250,3 +250,55 @@ func TestASecondMessageDoesNotInterruptTheRun(t *testing.T) {
 		t.Fatalf("%d calls", calls.Load())
 	}
 }
+
+// A job an attempt of which failed before its kind became AtMostOnce is
+// queued, and was started: it is not started again.
+func TestAJobStartedBeforeItsKindWasSuchIsNotStartedAgain(t *testing.T) {
+	s := newService(t, nil)
+	register(t, s, Kind{Name: "test.send", Attempts: 5})
+	var calls atomic.Int32
+	h := func(context.Context, *Job) (json.RawMessage, error) {
+		calls.Add(1)
+		return nil, errors.New("no")
+	}
+	w, err := s.Work(context.Background(), "test.send", WorkerConfig{Backoff: []time.Duration{2 * time.Second}}, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := submit(t, s, "test.send", "x")
+	for calls.Load() == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := w.Stop(ctx(t)); err != nil {
+		t.Fatal(err)
+	}
+	if cur, _ := s.Get(ctx(t), rec.ID); cur.State != StateQueued || cur.Attempts != 1 {
+		t.Fatalf("after a failed attempt: %+v", cur)
+	}
+	register(t, s, Kind{Name: "test.send", AtMostOnce: true})
+	workKind(t, s, "test.send", h)
+	wantInterrupted(t, waitState(t, s, rec.ID, StateFailed))
+	if calls.Load() != 1 {
+		t.Fatalf("%d calls", calls.Load())
+	}
+}
+
+// The sweep of a process that did not register the kind cannot tell that
+// it is not AtMostOnce, and never says that the job failed and no more.
+func TestTheSweepOfAProcessWithoutTheKindSaysInterrupted(t *testing.T) {
+	clk := &clock{}
+	s := newService(t, clk)
+	register(t, s, Kind{Name: "test.send", AtMostOnce: true, Inline: true})
+	rec := submit(t, s, "test.send", "x")
+	if _, err := s.Start(ctx(t), rec.ID); err != nil {
+		t.Fatal(err)
+	}
+	other, _ := secondProcess(t, s)
+	other.now = func() time.Time { return time.Now().Add(DefaultDeadline + 2*runGrace) }
+	other.Sweep(ctx(t))
+	done, err := s.Get(ctx(t), rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantInterrupted(t, done)
+}
