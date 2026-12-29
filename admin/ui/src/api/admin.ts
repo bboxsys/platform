@@ -280,8 +280,6 @@ export const agentsApi = {
     call<AgentConfiguration>('/api/v1/agents/configuration', { method: 'POST', json: opts }),
 }
 
-// Pairing tokens (account administrators): one token lets one host become
-// the named agent, once. The token itself is in the create answer only.
 // One process of the installation beside the one that hosts the admin
 // server. Mirrors ServiceProcessState in admin/service_processes.go. kind is
 // '' for the identities of the hosting process itself.
@@ -317,6 +315,8 @@ export const serviceProcessesApi = {
     call<{ id: string; deleted: boolean }>(`/api/v1/services/pairing-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 }
 
+// Pairing tokens (account administrators): one token lets one host become
+// the named agent, once. The token itself is in the create answer only.
 export const pairingApi = {
   list: (accountId?: string) =>
     call<PairingToken[] | null>('/api/v1/pairing-tokens', { query: scoped(accountId) }).then(l => l ?? []),
