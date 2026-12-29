@@ -772,6 +772,7 @@ const USAGE: Element[] = [
     notes: [
       'The sender is the public key that ends the subject. A JWT with a publish list may publish usage under its own key alone.',
       'Instances that report in process are reserved: their names are refused over NATS.',
+      'A record counts under the account and the key it came from. Those of the installation\'s gateway, sent over HTTPS, count under the callers they name.',
       'Drops are reported once a minute for each account and kind, by reason and count.',
     ],
     sources: ['admin/collectors.go', 'admin/ai_usage_store.go'],

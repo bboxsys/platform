@@ -45,6 +45,7 @@ export const serviceIdentitiesModule: Module = {
         rel('asks', 'id-installation', 'admin', 'its own bearer', 'Over HTTPS. A route that names a capability asks whether the identity of the bearer holds it, and answers everybody else 403.'),
         rel('held', 'id-capabilities', 'admin', 'held or not', 'By the account that signed the token and the key it names. The service must be on record at the request.'),
         rel('request', 'user', 'id-auth', 'JWT', 'A person calls the service directly. The service checks the signature itself.'),
+        rel('bound', 'user', 'admin', 'service-tokens', 'A person\'s console exchanges its token for one that is good at one service alone, for ten minutes at most, where the endpoint map says that the service wants one. The admin server and every other service refuse it.'),
         rel('whose', 'id-auth', 'id-installation', 'whose is it?', 'By the public key; the token stays where it is. When the admin server does not answer, the request is a 503 and never a 401.'),
       ],
     },

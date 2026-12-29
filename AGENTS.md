@@ -48,6 +48,23 @@ wiring a new service or changing any exported surface.
   do: until the host has named a set after a start, a capability asked of one
   of them is a 503, and its credentials file is a super administrator's for
   good.
+- A bearer may name one service (`aud`, `user.MintBoundToken`; section 15 of
+  `docs/INSTALLATION.md`). `Auth` takes it at the service of that name alone
+  (`AuthConfig.Audience`), and the admin server at the caller's own step-up
+  alone: never add `AlsoFor` to a route that opens anything or answers more
+  than the caller's own state
+  (`TestATokenForOneServiceIsRefusedByTheAdminServer`). What one process
+  sends another goes through a `client.TokenBinder`. A host that names no
+  service has none of it.
+- An account the host keeps (`EnsureHostAccount`, `admin/host_accounts.go`)
+  takes no user and no agent and is not deleted: a new way to make either, or
+  to delete an account, asks `isHostAccount` first
+  (`TestAHostAccountIsTheHostsServicesAlone`).
+- A usage record counts under the account and the key it came from, whatever
+  it says of itself. The one exception is the holder of `gateway.keys` at
+  `POST /api/v1/ai/usage/records`, whose records count under the callers they
+  name (`collectFrom`, `TestTheGatewaysRecordsCountUnderTheirCallers`); never
+  widen it to another capability or to what arrives over NATS.
 - Every route of a service process has its line in `serviceRoutes` or
   `openServiceRoutes` (`admin/service_routes_test.go`), with the callers it
   lets in, at a host that named its processes and at one that never did. One

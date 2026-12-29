@@ -411,8 +411,8 @@ export const IDENTITY_ELEMENTS: Element[] = [
       fact('Every call', 'installation.Send: HTTPS alone, 10 s and 8 MiB by default', true),
       fact('No answer', 'ErrUnavailable, never a no', true),
     ],
-    notes: ['It never links the admin server or its store.', 'A redirect is not followed, and no error quotes a URL or a value.'],
-    sources: ['installation/client.go', 'docs/INSTALLATION.md'],
+    notes: ['It never links the admin server or its store.', 'A redirect is not followed, and no error quotes a URL or a value.', 'NewBinder exchanges a bearer that is sent on for one that is good at the called service alone.'],
+    sources: ['installation/client.go', 'installation/binder.go', 'docs/INSTALLATION.md'],
     module: 'platform/service-identities',
   },
   {

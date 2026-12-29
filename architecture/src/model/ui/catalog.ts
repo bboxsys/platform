@@ -195,8 +195,8 @@ export const UI_ELEMENTS: Element[] = [
   {
     id: 'ui-session-store', name: 'Session store', kind: 'service', icon: 'user-check', module: 'ui/session',
     summary: 'createSessionStore(): the Pinia store that signs a user in, holds the bearer and says what the user may do.',
-    facts: [fact('Option', 'storageKey, required, one per app'), fact('Bearer', 'the NATS user JWT the admin server issued'), fact('Getters', 'auth, isViewer, canWrite, canAdminister, isSuperAdmin', true)],
-    notes: ['An identity seed or stored token in a sign-in\'s answer is dropped before it is saved, and removed from a session an older kit saved.', 'The getters shape the page. The server decides at each request.'],
+    facts: [fact('Option', 'storageKey, required, one per app'), fact('Bearer', 'the NATS user JWT the admin server issued'), fact('Getters', 'auth, isViewer, canWrite, canAdminister, isSuperAdmin', true), fact('For a service', 'authFor(kind)', true)],
+    notes: ['auth is for the admin server. A service whose endpoint names an audience is sent a token made for it alone, kept in memory.', 'An identity seed or stored token in a sign-in\'s answer is dropped before it is saved, and removed from a session an older kit saved.', 'The getters shape the page. The server decides at each request.'],
     sources: ['ui/src/session/createSessionStore.ts', 'admin/ui/src/stores/session.ts'],
   },
   {
