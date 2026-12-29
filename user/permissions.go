@@ -444,6 +444,35 @@ func ServiceFilePermissions(p *NATSPermissions, publicKey, name string) *NATSPer
 	return out
 }
 
+// ServiceProcessPermissions returns the permissions written into the JWT of a
+// service that runs in a process of its own (docs/INSTALLATION.md), for the
+// service with the public key and the name. They are ServiceFilePermissions
+// of the lists the host names for it, and two things are stricter, since the
+// host means what it wrote:
+//
+//   - lists that are given (p is not nil) with an empty publish allow list
+//     publish the identity's own log and usage subjects and nothing else,
+//     never MachinePublishSubjects;
+//   - a subscribe subject that takes in the inboxes of others (_INBOX.>, >,
+//     *.>) is left out, since NATS cannot allow it without them. Its own
+//     inbox (AgentInboxPrefix) is always among its subjects.
+//
+// Nil is the default lists of ServiceFilePermissions.
+func ServiceProcessPermissions(p *NATSPermissions, publicKey, name string) *NATSPermissions {
+	out := ServiceFilePermissions(p, publicKey, name)
+	if p != nil && len(p.PublishAllow) == 0 {
+		out.PublishAllow = OwnPublishSubjects(publicKey)
+	}
+	allow := []string{AgentInboxPrefix(publicKey) + ".>"}
+	for _, s := range out.SubscribeAllow {
+		if !reachesInboxes(s) {
+			allow = append(allow, s)
+		}
+	}
+	out.SubscribeAllow = allow
+	return out
+}
+
 // subjectToken reports whether s is one literal token of a NATS subject.
 func subjectToken(s string) bool {
 	return s != "" && !strings.ContainsAny(s, ".*> \t\r\n")
