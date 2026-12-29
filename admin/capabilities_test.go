@@ -521,11 +521,15 @@ func TestAProcessIdentitysFileIsASuperAdministrators(t *testing.T) {
 	assert.Equal(t, http.StatusOK, f.do(t, f.super.bearer, f.adminAccount, http.MethodPost, path+"?account_id="+f.tenant, nil).status)
 }
 
-// TestCompatHasTheCapabilities: the root package names what a product that
-// hosts the admin uses.
-func TestCompatHasTheCapabilities(t *testing.T) {
+// TestEveryCapabilityIsNamed: the root package names what a product that
+// hosts the admin uses, and the console says what each opens.
+func TestEveryCapabilityIsNamed(t *testing.T) {
+	hints, err := os.ReadFile("ui/src/lib/capabilities.ts")
+	require.NoError(t, err)
 	for _, c := range platformCapabilities() {
 		assert.True(t, ValidCapability(c), c)
+		assert.Contains(t, string(hints), "'"+c+"':", "admin/ui/src/lib/capabilities.ts does not say what it opens")
+		assert.Contains(t, capabilityRoutes, c)
 	}
 	var _ CapabilityLookup = (*Store)(nil)
 	assert.ErrorIs(t, ErrIdentitiesUnavailable, client.ErrIdentitiesUnavailable)
