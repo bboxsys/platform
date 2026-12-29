@@ -428,7 +428,8 @@ type routeHandle func(method, path string, h http.HandlerFunc)
 
 // authenticate lets a request through with a gateway key (keys.go) or a
 // platform token (Auth.BearerViewer). A gateway key is recognised by its
-// prefix; one that is unknown, revoked or expired answers 401.
+// prefix; one that is unknown, revoked or expired answers 401, and one whose
+// holder cannot be told now 503.
 func (s *Server) authenticate(h http.HandlerFunc) http.HandlerFunc {
 	// BearerViewer: a model call is a POST that writes nothing of the
 	// account's, and the grant decides who may make it, a viewer included.
@@ -439,7 +440,11 @@ func (s *Server) authenticate(h http.HandlerFunc) http.HandlerFunc {
 			bearer(w, r)
 			return
 		}
-		c, ok := s.keyCaller(r.Context(), token)
+		c, ok, away := s.keyCaller(r.Context(), token)
+		if away {
+			writeCallerUnavailable(w)
+			return
+		}
 		if !ok {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
@@ -487,8 +492,13 @@ func (s *Server) credentialsMiddleware(next http.Handler) http.Handler {
 			if admin.IsAPIKey(token) {
 				// The key names its account; the bearer check resolves it
 				// again and takes it only in a trusted account.
-				if keys, ok := s.opts.IdentityStore.(admin.KeyLookup); ok && s.opts.TrustAllAccounts {
-					if k, ok := keys.LookupAPIKey(token); ok {
+				if s.opts.TrustAllAccounts {
+					k, ok, err := s.lookupAPIKey(token)
+					if errors.Is(err, admin.ErrIdentitiesUnavailable) {
+						writeCallerUnavailable(w)
+						return
+					}
+					if ok {
 						account = k.AccountID
 					}
 				}
@@ -500,25 +510,48 @@ func (s *Server) credentialsMiddleware(next http.Handler) http.Handler {
 				}
 			}
 		}
-		s.trustAccount(account)
+		if err := s.trustAccount(account); err != nil {
+			writeCallerUnavailable(w)
+			return
+		}
 		next.ServeHTTP(w, r)
 	})
 }
 
+// lookupAPIKey resolves an API key with the identity store. An error says
+// nothing of the key; without a store that knows keys there is none.
+func (s *Server) lookupAPIKey(token string) (admin.APIKey, bool, error) {
+	switch keys := s.opts.IdentityStore.(type) {
+	case admin.KeyResolver:
+		return keys.ResolveAPIKey(token)
+	case admin.KeyLookup:
+		k, ok := keys.LookupAPIKey(token)
+		return k, ok, nil
+	}
+	return admin.APIKey{}, false, nil
+}
+
 // trustAccount adds an account the identity store knows to the trusted
-// accounts, when TrustAllAccounts is on.
-func (s *Server) trustAccount(account string) {
+// accounts, when TrustAllAccounts is on. It answers an error only when the
+// store cannot tell now (admin.ErrIdentitiesUnavailable): the account is
+// then neither trusted nor refused, and the request is a 503.
+func (s *Server) trustAccount(account string) error {
 	if account == "" || !s.opts.TrustAllAccounts || s.opts.IdentityStore == nil || s.auth.IsPublicKeyTrusted(account) {
-		return
+		return nil
 	}
 	s.trustMu.Lock()
 	defer s.trustMu.Unlock()
 	if s.auth.IsPublicKeyTrusted(account) {
-		return
+		return nil
 	}
-	if a, err := s.opts.IdentityStore.GetAccountByID(account); err == nil && a.ID == account {
+	a, err := s.opts.IdentityStore.GetAccountByID(account)
+	if errors.Is(err, admin.ErrIdentitiesUnavailable) {
+		return err
+	}
+	if err == nil && a.ID == account {
 		s.auth.AddTrustedAccount(account)
 	}
+	return nil
 }
 
 // normalizeStatic copies the static grants with each alias list sorted and

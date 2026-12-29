@@ -89,7 +89,12 @@ func (s *Server) hostCaller(w http.ResponseWriter, r *http.Request) (Caller, boo
 		// Bearer answers 401 for an identity it could not read as for one
 		// not on record, so its answer is held until noted has been asked.
 		held := &heldAnswer{header: http.Header{}, status: http.StatusUnauthorized}
-		s.hostAuth(r, token, ids).Bearer(func(w http.ResponseWriter, r *http.Request) {
+		auth, err := s.hostAuth(r, token, ids)
+		if err != nil {
+			s.answerUnread(w, err)
+			return Caller{}, false
+		}
+		auth.Bearer(func(w http.ResponseWriter, r *http.Request) {
 			var err error
 			if caller, err = resolveCaller(r.Context(), ids); err != nil {
 				writeError(w, http.StatusUnauthorized, errAuthentication, "authentication is required")
@@ -119,8 +124,8 @@ func (s *Server) hostCaller(w http.ResponseWriter, r *http.Request) (Caller, boo
 }
 
 // hostAuth is the gateway's bearer check with the identities of ids, for
-// one request.
-func (s *Server) hostAuth(r *http.Request, token string, ids IdentityStore) *admin.Auth {
+// one request. An error is of an API key that could not be looked up.
+func (s *Server) hostAuth(r *http.Request, token string, ids IdentityStore) (*admin.Auth, error) {
 	cfg := admin.AuthConfig{Logger: s.Logger}
 	trust := func(account string) {
 		if s.auth.IsPublicKeyTrusted(account) {
@@ -131,12 +136,15 @@ func (s *Server) hostAuth(r *http.Request, token string, ids IdentityStore) *adm
 	if ids != nil {
 		cfg.Identities = ids
 	}
-	if keys, ok := s.opts.IdentityStore.(admin.KeyLookup); ok && admin.IsAPIKey(token) {
-		k, found := keys.LookupAPIKey(token)
+	if ids != nil && admin.IsAPIKey(token) {
+		k, found, err := s.lookupAPIKey(token)
+		if err != nil {
+			return nil, err
+		}
 		cfg.Keys = foundKey{k, found}
 		trust(k.AccountID)
 	}
-	return admin.NewAuth(cfg)
+	return admin.NewAuth(cfg), nil
 }
 
 // foundKey is the answer of a KeyLookup already asked.

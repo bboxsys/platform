@@ -170,15 +170,24 @@ func newKey() (secret, id string, err error) {
 // is unknown, revoked or expired, or whose identity no longer exists; for
 // a request whose account header names another account than the key's;
 // and for a key of an account the gateway no longer trusts. The caller's
-// kind and administrator rights are those its identity has now.
-func (s *Server) keyCaller(ctx context.Context, token string) (Caller, bool) {
-	c, ok, _ := s.readKeyCaller(ctx, token, s.opts.IdentityStore)
-	return c, ok
+// kind and administrator rights are those its identity has now. away is
+// true when whose the key is cannot be told now, which is no refusal.
+func (s *Server) keyCaller(ctx context.Context, token string) (c Caller, ok, away bool) {
+	var ids IdentityStore
+	noted := &notedIdentities{IdentityStore: s.opts.IdentityStore}
+	if s.opts.IdentityStore != nil {
+		ids = noted
+	}
+	c, ok, err := s.readKeyCaller(ctx, token, ids)
+	if !ok && errors.Is(errors.Join(err, noted.err), admin.ErrIdentitiesUnavailable) {
+		return Caller{}, false, true
+	}
+	return c, ok, false
 }
 
 // readKeyCaller is keyCaller with the identities of ids. err is set when
-// the key's record could not be read, which says nothing about the key; a
-// fault of ids is for ids to note (notedIdentities).
+// the key's record or its account could not be read, which says nothing
+// about the key; a fault of ids is for ids to note (notedIdentities).
 func (s *Server) readKeyCaller(ctx context.Context, token string, ids IdentityStore) (c Caller, ok bool, err error) {
 	if !wellFormedKey(token) {
 		return Caller{}, false, nil
@@ -199,7 +208,9 @@ func (s *Server) readKeyCaller(ctx context.Context, token string, ids IdentitySt
 	if a := admin.AccountIDFromContext(ctx); a != "" && a != k.Account {
 		return Caller{}, false, nil
 	}
-	s.trustAccount(k.Account)
+	if err := s.trustAccount(k.Account); err != nil {
+		return Caller{}, false, err
+	}
 	if !s.auth.IsPublicKeyTrusted(k.Account) {
 		return Caller{}, false, nil
 	}

@@ -380,6 +380,11 @@ func (s *Server) failCall(w http.ResponseWriter, c *call, e *callError) {
 	case e.status == http.StatusServiceUnavailable && e.kind == OutcomeUnreachable:
 		s.writeCallError(w, c, e.status, errUnavailable, "the upstream of this model is not available (unreachable)")
 	case e.status == http.StatusServiceUnavailable:
+		if e.kind == OutcomeVault {
+			// Nothing is known of the key: the vault did not answer
+			// (ErrKeysUnavailable), and may in a moment.
+			w.Header().Set("Retry-After", unreadRetryAfter)
+		}
 		s.writeCallError(w, c, e.status, errUnavailable, "the upstream of this model has no usable key ("+e.kind+")")
 	case e.status == http.StatusGatewayTimeout:
 		s.writeCallError(w, c, e.status, errTimeout, "the upstream did not answer in time")
