@@ -1,10 +1,13 @@
 package gateway
 
 import (
+	"errors"
 	"net/http"
+	"strings"
 
 	admin "github.com/bboxsys/platform/admin/client"
 	"github.com/bboxsys/platform/apicontract"
+	"github.com/gorilla/mux"
 )
 
 // ManagedGrantInput is the body of PUT
@@ -25,15 +28,87 @@ func (s *Server) addManagedRoutes(handle routeHandle) {
 }
 
 // handlePutManagedGrant serves PUT
-// /api/v1/gateway/managed-grants/{identity}: PutManagedGrant.
+// /api/v1/gateway/managed-grants/{identity}: PutManagedGrant. What that
+// refuses is told apart here, so that a 400 is always about what was sent.
 func (s *Server) handlePutManagedGrant(w http.ResponseWriter, r *http.Request) {
-	writeError(w, http.StatusNotImplemented, errInternal, "not built yet")
+	identity := mux.Vars(r)["identity"]
+	if !validIdentity(identity) {
+		writeError(w, http.StatusBadRequest, errInvalid, "the identity is not valid")
+		return
+	}
+	var in ManagedGrantInput
+	if st := decodeBody(w, r, &in); st != 0 {
+		return
+	}
+	if why := s.refusedManagedGrant(in); why != "" {
+		s.Logger.WarnE().Str("identity", identity).Str("by", admin.UserIDFromContext(r.Context())).Str("reason", why).Msg("gateway: managed grant refused")
+		writeError(w, http.StatusBadRequest, errInvalid, why)
+		return
+	}
+	err := s.PutManagedGrant(Grant{Identity: identity, Aliases: in.Aliases, Budget: in.Budget, ManagedBy: in.ManagedBy})
+	if s.managedGrantFailed(w, err, "gateway: storing a managed grant") {
+		return
+	}
+	g, err := s.getGrant(identity)
+	if s.managedGrantFailed(w, err, "gateway: reading a managed grant") {
+		return
+	}
+	writeJSON(w, http.StatusOK, GrantInfo{Identity: g.Identity, Aliases: append([]string{}, g.Aliases...), Budget: g.Budget, UpdatedBy: g.UpdatedBy, UpdatedAt: g.UpdatedAt, ManagedBy: g.ManagedBy})
+}
+
+// refusedManagedGrant is why PutManagedGrant would refuse what was sent, ""
+// when it would not.
+func (s *Server) refusedManagedGrant(in ManagedGrantInput) string {
+	if strings.TrimSpace(in.ManagedBy) == "" {
+		return "managed_by is required"
+	}
+	aliases := s.catalog().cfg.Aliases
+	for _, a := range cleanAliases(in.Aliases) {
+		if _, ok := aliases[a]; !ok && a != AllAliases {
+			return "aliases names an alias the gateway does not have"
+		}
+	}
+	if _, field, err := cleanBudget(in.Budget); err != nil {
+		return field + " " + err.Error()
+	}
+	return ""
+}
+
+// managedGrantFailed answers an error of the managed grants: 409 for a
+// grant an administrator set, else 500. It reports whether there was one.
+func (s *Server) managedGrantFailed(w http.ResponseWriter, err error, what string) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, ErrNotManaged):
+		writeError(w, http.StatusConflict, errInvalid, "an administrator set this identity's grant")
+	default:
+		s.Logger.ErrorE().Err(err).Msg(what)
+		writeError(w, http.StatusInternalServerError, errInternal, "the gateway could not change the grant")
+	}
+	return true
 }
 
 // handleDeleteManagedGrant serves DELETE
 // /api/v1/gateway/managed-grants/{identity}: DeleteManagedGrant.
 func (s *Server) handleDeleteManagedGrant(w http.ResponseWriter, r *http.Request) {
-	writeError(w, http.StatusNotImplemented, errInternal, "not built yet")
+	identity := mux.Vars(r)["identity"]
+	if !validIdentity(identity) {
+		writeError(w, http.StatusBadRequest, errInvalid, "the identity is not valid")
+		return
+	}
+	_, err := s.getGrant(identity)
+	there := err == nil
+	if errors.Is(err, errGrantNotFound) {
+		err = nil
+	}
+	if err == nil {
+		err = s.DeleteManagedGrant(identity)
+	}
+	if s.managedGrantFailed(w, err, "gateway: deleting a managed grant") {
+		return
+	}
+	writeJSON(w, http.StatusOK, GrantDeleted{Identity: identity, Deleted: there})
 }
 
 // managedOperations describes the routes of the managed grants.
