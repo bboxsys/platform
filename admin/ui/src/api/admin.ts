@@ -240,8 +240,13 @@ export const oidcApi = {
     call<{ result: string }>('/api/v1/oidc/connection', { method: 'DELETE', query: scoped(accountId) }),
 }
 
+// A service identity with what the product's host says of it: the process it
+// runs in and its capabilities (docs/INSTALLATION.md), absent for one of
+// none.
+export type ServiceRow = Service & { process?: string; capabilities?: string[] }
+
 export const servicesApi = {
-  list: (accountId?: string) => call<Service[]>('/api/v1/services', { query: scoped(accountId) }),
+  list: (accountId?: string) => call<ServiceRow[]>('/api/v1/services', { query: scoped(accountId) }),
   // In the account cfg.account_id names.
   create: (cfg: UserConfig) => call<Service>('/api/v1/services', { method: 'POST', json: cfg }),
   remove: (id: string, accountId?: string) =>
@@ -277,6 +282,41 @@ export const agentsApi = {
 
 // Pairing tokens (account administrators): one token lets one host become
 // the named agent, once. The token itself is in the create answer only.
+// One process of the installation beside the one that hosts the admin
+// server. Mirrors ServiceProcessState in admin/service_processes.go. kind is
+// '' for the identities of the hosting process itself.
+export interface ServiceProcess {
+  process: string
+  kind: '' | 'host' | 'kubernetes'
+  services: { service: string; account_id: string; public_key: string; capabilities?: string[] }[]
+  joined_at?: string
+  hostname?: string
+  version?: string
+  reported_at?: string
+}
+
+export interface ServicePairingToken {
+  id: string
+  process: string
+  expires_at: string
+  created_by: string
+  created_at: string
+}
+
+// The answer that makes one: the only time token is shown.
+export interface ServicePairingTokenCreated extends ServicePairingToken {
+  token: string
+}
+
+export const serviceProcessesApi = {
+  list: () => call<ServiceProcess[] | null>('/api/v1/services/processes').then(l => l ?? []),
+  tokens: () => call<ServicePairingToken[] | null>('/api/v1/services/pairing-tokens').then(l => l ?? []),
+  mint: (input: { process: string; ttl_minutes?: number }) =>
+    call<ServicePairingTokenCreated>('/api/v1/services/pairing-tokens', { method: 'POST', json: input }),
+  revoke: (id: string) =>
+    call<{ id: string; deleted: boolean }>(`/api/v1/services/pairing-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+}
+
 export const pairingApi = {
   list: (accountId?: string) =>
     call<PairingToken[] | null>('/api/v1/pairing-tokens', { query: scoped(accountId) }).then(l => l ?? []),

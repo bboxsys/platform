@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { DownloadIcon, KeyRoundIcon, MoreHorizontalIcon, PlusIcon, Trash2Icon } from '@lucide/vue'
-import { servicesApi } from '@/api/admin'
+import { servicesApi, type ServiceRow } from '@/api/admin'
 import { useAsync, errorMessage, saveText } from '@bboxsys/ui'
 import type { Service } from '@bboxsys/ui'
 import { fmtDay, shortKey } from '@bboxsys/ui'
@@ -21,7 +21,7 @@ import {
 const props = defineProps<{ accountId: string }>()
 const router = useRouter()
 
-const services = useAsync(() => servicesApi.list(props.accountId), [] as Service[])
+const services = useAsync(() => servicesApi.list(props.accountId), [] as ServiceRow[])
 onMounted(() => services.run())
 // Another account's rows are never shown, or acted on, under this one.
 watch(() => props.accountId, () => {
@@ -31,12 +31,21 @@ watch(() => props.accountId, () => {
   services.run()
 })
 
-const columns: Column<Service>[] = [
+// Process and Capabilities are the product's configuration's, read-only
+// here, and shown when a service of the account has one.
+const inProcess = computed(() => services.data.value.some(s => s.process || s.capabilities?.length))
+const columns = computed<Column<ServiceRow>[]>(() => [
   { key: 'name', label: 'Name', sortable: true },
   { key: 'roles', label: 'Roles', value: s => (s.roles ?? []).join(', ') },
+  ...(inProcess.value
+    ? [
+        { key: 'process', label: 'Process', sortable: true, value: (s: ServiceRow) => s.process ?? '' },
+        { key: 'capabilities', label: 'Capabilities', value: (s: ServiceRow) => (s.capabilities ?? []).join(', ') },
+      ]
+    : []),
   { key: 'publicKey', label: 'Public key', class: 'font-mono text-xs', value: s => shortKey(s.publicKey ?? '') },
   { key: 'created_at', label: 'Created', sortable: true, value: s => fmtDay(s.created_at) },
-]
+])
 
 const session = useSessionStore()
 
@@ -88,6 +97,9 @@ async function downloadCreds(s: Service) {
     </template>
     <template #cell-roles="{ row }">
       <Badge v-for="r in row.roles" :key="r" variant="outline" class="mr-1 capitalize">{{ r }}</Badge>
+    </template>
+    <template #cell-capabilities="{ row }">
+      <Badge v-for="c in row.capabilities ?? []" :key="c" variant="outline" class="mr-1">{{ c }}</Badge>
     </template>
     <template #actions="{ row }">
       <DropdownMenu>

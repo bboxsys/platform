@@ -19,6 +19,7 @@ import type { Account, NatsConnInfo, NatsConnz, NatsVarz } from '@bboxsys/ui'
 import { fmtBytes, fmtInt, fmtRelative } from '@bboxsys/ui'
 import { DataTable, PageHeader, type Column } from '@bboxsys/ui'
 import EChart from '@/components/EChart.vue'
+import ServiceProcesses from '@/components/ServiceProcesses.vue'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
@@ -30,7 +31,8 @@ import {
 
 // The NATS server's client connections, from the controller's monitoring
 // endpoint: the server's totals, the message rates while the page is open,
-// and one row per connection. Read every 10 s while auto refresh is on.
+// and one row per connection. Read every 10 s while auto refresh is on. Above
+// them are the processes of an installation of several.
 
 const ABOUT = "Live NATS connections from the controller's monitoring endpoint. In and Out count messages since each connection opened; Msgs/s and the charts are measured between two refreshes while this page is open."
 
@@ -48,9 +50,13 @@ const clientOf = (c: NatsConnInfo) => c.name || c.name_tag || `cid ${c.cid}`
 const autoRefresh = ref(true)
 let timer: number | undefined
 
+// The processes of the installation read themselves with the rest.
+const processes = ref<InstanceType<typeof ServiceProcesses> | null>(null)
+
 function load() {
   connz.run()
   varz.run()
+  processes.value?.load()
 }
 
 // A rate needs two readings: the second comes FIRST_RATE_MS after the
@@ -161,6 +167,7 @@ const columns: Column<NatsConnInfo>[] = [
   </PageHeader>
 
   <div class="grid gap-4 px-6 pb-6">
+    <ServiceProcesses ref="processes" />
 
     <div v-if="stats.length" class="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
       <Card v-for="s in stats" :key="s.label" class="gap-1 py-4">
