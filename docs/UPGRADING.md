@@ -48,39 +48,130 @@ Contents:
 
 ## v0.67.0
 
-Additive. Nothing to change in the product.
+Additive: a product that uses none of it changes nothing. There is no
+clean way back once a store holds what is new ([below](#going-back-from-v0670)).
+Upgrade the admin before anything that sends it notional records.
 
-- **Notional cost.** `ai.RunRecord.Notional` and
-  `usage.Totals.NotionalMicros` (`notional_micros` in `GET
-  /api/v1/ai/usage/summary` and `/instances`): a cost at list price that
-  nobody paid is kept apart from `usage.cost_micros`. A product that sums
-  `cost_micros` over the records themselves (`/runs`) leaves out those
-  with `notional`. The kit's `addUsageTotals` and `sumUsageGroups` sum
-  both, apart. An earlier version on the same store does not know the
-  flag and counts such a cost as spent, so do not go back once a store
-  holds notional records.
-- **The usage store's retention may change.** `InitAIUsageStore` and
-  `NewAIUsageStore` take another retention than the last time: a record
-  keeps the life it was written with. The first open writes the key
-  `auv:retention`; a store that has none, from an earlier version, gives
-  its retention by the expiry of what it holds. An earlier version
-  ignores the key: go back only with the retention unchanged.
-- **`(*AIUsageStore).AddRecord`** is `PutRecord` that says whether the
-  record was new.
-- **`jobs.Kind.AtMostOnce`**, with the outcome `jobs.OutcomeInterrupted`.
-  A view of jobs shows a `failed` job by its `outcome`: `interrupted` is
-  one whose effect is not known.
-- **`gateway.Server.HandleCaller`** serves a route of the host's on the
-  gateway's port ([DEVELOPER.md](DEVELOPER.md#a-route-of-the-hosts-v0670)).
-  A client of such a route sees 401 or 403 when it is refused, and 503
-  with `Retry-After` when the gateway could not read its key, its identity
-  or its grant: that one is to be sent again.
-- **New packages**: `ai/agentkit`, one bounded model run for a program
-  ([AI.md](AI.md#22-one-bounded-run-for-a-program-aiagentkit)), and
-  `textsafe` ([DEVELOPER.md](DEVELOPER.md#19-text-from-outside-textsafe)).
-  `pki.WithExtraCA` trusts one more certificate authority.
-  `github.com/google/jsonschema-go`, which the MCP SDK brought before, is
+### Notional cost
+
+A tool on a subscription may report what its tokens would have cost at
+list price. `ai.RunRecord.Notional` (`notional` in a record) marks such a
+cost: nobody paid it. `usage.Totals` keeps it in `NotionalMicros`
+(`notional_micros`, absent when there is none) and never in
+`Usage.CostMicros`; its tokens, runs and errors count as any. `GET
+/api/v1/ai/usage/summary` and `/instances` answer both, `/runs` the record
+as it was reported, `/sessions` the money spent alone. `ai/budget` and the
+gateway's month counters charge nothing for it, and nothing the platform
+makes itself is notional.
+
+What this asks of a product that sums costs itself:
+
+- **From records** (`/runs`, `AIUsageStore.Runs`, `Recorder.Records`, an
+  `ai.UsageSink` or a `usage.Local` of its own): `usage.cost_micros` of a
+  record with `notional` is no money. Leave it out of the sum, or sum it
+  apart.
+- **From totals**: `usage.cost_micros` is money spent alone, as before.
+  Code that adds `usage.Totals` field by field, or keeps them in a type of
+  its own, adds `NotionalMicros` too, or loses it. The kit's
+  `addUsageTotals`, `sumUsageGroups` and `foldUsageGroups` do.
+- Never add the two, and show them in two columns.
+
+A process of an earlier version that collects the records of one of this
+version drops the flag as it reads them, and stores the cost as spent for
+good: hence the admin first.
+
+### The usage store's retention
+
+- `InitAIUsageStore` and `NewAIUsageStore` take another retention than the
+  last time, longer or shorter. A record keeps the life it was written
+  with; those stored from then on have the new one. The first open writes
+  the key `auv:retention`, the list of retentions the store was opened
+  with. A store without it, from an earlier version, gives its retention
+  by the expiry of what it holds.
+- For as long as the longer of the two retentions after a change, a
+  summary that reaches back before the change may walk more records than
+  it did.
+- `(*AIUsageStore).AddRecord` is `PutRecord` for a record made elsewhere:
+  it says whether the record was new, and refuses one whose ID is not a
+  ULID within a minute of its time. The store takes its word for who made
+  the call and what it cost.
+- A record dated more than a minute ahead lives the retention from its
+  time, not from when it was stored.
+
+### Going back from v0.67.0
+
+An earlier version opens the stores, but:
+
+- It does not know `notional`. A read of the records counts the cost as
+  spent; its hour totals and those of the instances leave the cost out;
+  and each total it writes again loses the notional part, which a later
+  upgrade does not bring back to the summary. The gateway's month counters
+  are not touched.
+- It ignores `auv:retention` and takes the retention it is given for the
+  one everything was written with: go back only with the retention
+  unchanged since the store's first open.
+- A job of an `AtMostOnce` kind is an ordinary one to it: a run that was
+  interrupted is started again. Let those jobs end first.
+
+### Jobs that run at most once
+
+`jobs.Kind.AtMostOnce` is for work whose effect must not happen twice.
+The handler is called at most once for a job: its error is not retried,
+and a run whose end nobody heard ends the job `failed` with the outcome
+`interrupted` (`jobs.OutcomeInterrupted`), at the next delivery or, at the
+latest, a minute past the deadline (`Kind.Deadline`, an hour by default).
+
+- A view of jobs shows a `failed` job by its `outcome`: whether an
+  `interrupted` one took effect is not known, and a person has to look.
+- A job cancelled as it runs ends `succeeded` when its handler returned
+  without an error all the same: the work was done.
+- The property rests on the job's record. A NATS server, the embedded
+  controller among them, syncs its streams to disk every two minutes by
+  default, so a machine that loses power may forget that a run was started.
+- A job an attempt of which had failed when its kind became `AtMostOnce`
+  ends interrupted.
+- The sweep of a process that did not register a job's kind ends a run
+  past its deadline `interrupted` as well, where it said `failed` with the
+  code 504.
+
+### Routes of the host's on the gateway's port
+
+`gateway.Server.HandleCaller(method, path, handler)`, called before
+`Start`, serves a route of the host's to a caller the gateway knows and
+that has a grant ([DEVELOPER.md](DEVELOPER.md#a-route-of-the-hosts-v0670)).
+The gateway answers for it:
+
+| Status | When | A client |
+|---|---|---|
+| 401 | no credential, or one the gateway does not take | stops |
+| 403 | no grant, or a viewer or a read-only API key on a method that writes | stops |
+| 405 | the path has no such method | stops |
+| 503 with `Retry-After` | the caller's key, account, identity or grant could not be read | sends it again |
+
+The handler bounds the request's body itself (`http.MaxBytesReader`); the
+gateway charges and records nothing.
+
+For the 503 the identity store tells a record it could not read from one
+that is not there. `*admin.Store` does: `ReadAPIKey` is new
+(`client.KeyReader`), and `GetUserByPublicKey` answers an error when the
+lookup among the agents or the services failed, where it answered an empty
+user. An `IdentityStore` of your own answers `badger.ErrKeyNotFound` or an
+empty record for what is not there, and any other error for a fault.
+
+### New packages
+
+- `ai/agentkit`: one bounded model run for a program with nobody to ask,
+  over an in-memory file set, with structured output and a check of the
+  evidence it quotes
+  ([AI.md](AI.md#22-one-bounded-run-for-a-program-aiagentkit)).
+  `ai/agentkit/agentkittest` is a scripted provider for tests.
+- `textsafe`: text from outside made safe to place in markdown and short
+  messages ([DEVELOPER.md](DEVELOPER.md#19-text-from-outside-textsafe)).
+- `pki.WithExtraCA`: a transport that trusts one more certificate
+  authority.
+- `github.com/google/jsonschema-go`, which the MCP SDK brought before, is
   a direct dependency.
+
 ## v0.66.0
 
 The admin and the agents can be upgraded in either order. Nothing to change
