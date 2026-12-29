@@ -1,0 +1,62 @@
+package admin
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/bboxsys/platform/user"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// An account of the host's holds the host's services and nobody else: no
+// user, no agent, by no route and no method, and it is not deleted. That
+// holds from the start of the admin server on, before the host asks again.
+func TestAHostAccountIsTheHostsServicesAlone(t *testing.T) {
+	storeLocation := t.TempDir() + "/admin.db"
+	as := newTestAdminServer(t, storeLocation)
+	id, err := as.EnsureHostAccount("records", "the records of the host")
+	require.NoError(t, err)
+	again, err := as.EnsureHostAccount("records", "the records of the host")
+	require.NoError(t, err)
+	require.Equal(t, id, again)
+	claims, _ := accountClaims(t, as, id)
+	assert.True(t, claims.Limits.IsJSEnabled(), "it has JetStream")
+	for _, name := range []string{"", systemAccountName, NodesAccountName} {
+		_, err := as.EnsureHostAccount(name, "")
+		assert.Error(t, err, name)
+	}
+	as.Close()
+	as = newTestAdminServer(t, storeLocation)
+	_, err = as.Store().NewAgent(&user.UserConfig{AccountID: id, HostID: "h", Name: "listener"})
+	assert.ErrorIs(t, err, ErrHostAccount, "after a restart, before the host asks again")
+	as.Close()
+
+	f := newVaultFixture(t)
+	id, err = f.as.EnsureHostAccount("records", "the records of the host")
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusConflict, f.as_(f.super, f.adminAccount, "DELETE", "/api/v1/accounts/"+id, nil, t).status)
+	r := f.as_(f.super, f.adminAccount, "POST", "/api/v1/agents", map[string]any{"account_id": id, "host_id": "h", "name": "listener"}, t)
+	assert.Equal(t, http.StatusBadRequest, r.status, string(r.body))
+	r = f.as_(f.super, f.adminAccount, "POST", "/api/v1/users", map[string]any{"account_id": id, "email": "a@example.com", "password": "made-up-password", "roles": []string{"user"}}, t)
+	assert.Equal(t, http.StatusBadRequest, r.status, string(r.body))
+	_, err = f.as.ApplyManagedAgent(ManagedAgent{AccountID: id, Name: "listener", ManagedBy: "test", Kind: AgentKindHost})
+	assert.ErrorIs(t, err, ErrHostAccount)
+	_, err = f.as.AgentConfiguration(&user.AgentConfigurationOptions{AccountID: id, HostID: "h"})
+	assert.ErrorIs(t, err, ErrHostAccount)
+	agents, err := f.as.st.GetAgents(id)
+	require.NoError(t, err)
+	assert.Empty(t, *agents)
+
+	// The host's services are at home there.
+	session, err := f.as.NewServiceSessionByID(id, "worker")
+	require.NoError(t, err)
+	defer session.Close()
+	assert.Equal(t, id, session.Credentials().AccountID)
+	require.NoError(t, f.as.SetServiceProcesses([]ServiceProcess{{Name: "work", Kind: AgentKindHost,
+		Services: []ProcessService{{AccountID: id, Service: "worker"}}}}))
+
+	// Every other account takes agents and users as before.
+	_, err = f.as.ApplyManagedAgent(ManagedAgent{AccountID: f.other, Name: "listener", ManagedBy: "test", Kind: AgentKindHost})
+	assert.NoError(t, err)
+}

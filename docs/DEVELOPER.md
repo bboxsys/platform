@@ -496,7 +496,10 @@ Host-process integration methods you will actually call:
 `AddTrustedAccount(id)`,
 `ServiceCredentials(accountName, serviceName) (*user.Credentials, error)`,
 `NewServiceSession(accountName, serviceName)`,
-`NewServiceSessionByID(accountID, serviceName)`, `AgentConfiguration(...)`,
+`NewServiceSessionByID(accountID, serviceName)`,
+`EnsureHostAccount(name, description)` (an account for the host's own
+services alone, such as a work queue's; [INSTALLATION.md](INSTALLATION.md),
+section 2), `AgentConfiguration(...)`,
 `StartCollectors(opts)`, `StartClaimsPush(opts)`,
 `LogStore()`, `MetricsStore()`, `SetConfigPersister(fn)`.
 

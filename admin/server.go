@@ -1436,7 +1436,7 @@ func (adminServer *AdminServer) DeleteAccount(w http.ResponseWriter, r *http.Req
 
 // platformAccount names the account when it is one the platform itself
 // depends on (the system account, the admin account, the hub's nodes
-// account), and is "" for every other. DeleteAccount refuses these: without
+// account, those the host keeps for its services), and is "" for every other. DeleteAccount refuses these: without
 // the first two nothing connects or signs in, and without the third every
 // node's link fails and each must pair again.
 func (adminServer *AdminServer) platformAccount(accountID string) string {
@@ -1451,6 +1451,9 @@ func (adminServer *AdminServer) platformAccount(accountID string) string {
 	}
 	if accountID == adminServer.st.nodesAccountID() {
 		return "nodes"
+	}
+	if adminServer.st.isHostAccount(accountID) {
+		return "host's own"
 	}
 	return ""
 }
@@ -1715,6 +1718,10 @@ func (adminServer *AdminServer) NewUser(w http.ResponseWriter, r *http.Request) 
 				}
 			}
 			u, err := adminServer.st.NewUser(&userConfig)
+			if errors.Is(err, ErrHostAccount) {
+				writeErrorJSON(w, http.StatusBadRequest, "this account takes no user")
+				return
+			}
 			if err != nil {
 				http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 				adminServer.Logger.ErrorE().Err(err).Msg("new user: error creating new user")
@@ -2889,6 +2896,9 @@ func (adminServer *AdminServer) NewAgent(w http.ResponseWriter, r *http.Request)
 			}
 			u, err := adminServer.st.NewAgent(&userConfig)
 			switch {
+			case errors.Is(err, ErrHostAccount):
+				writeErrorJSON(w, http.StatusBadRequest, "this account takes no agent")
+				return
 			case errors.Is(err, ErrAgentNameInvalid):
 				writeErrorJSON(w, http.StatusBadRequest, "name must be a DNS label")
 				return

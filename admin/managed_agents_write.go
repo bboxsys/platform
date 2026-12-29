@@ -346,6 +346,9 @@ func (adminServer *AdminServer) accountForAgent(m ManagedAgent) error {
 	if err != nil || a.ID == "" {
 		return fmt.Errorf("managed agent %s: %w", m.Name, errNoAgentAccount)
 	}
+	if adminServer.st.isHostAccount(a.ID) {
+		return &managedAgentRefused{ErrHostAccount}
+	}
 	return nil
 }
 

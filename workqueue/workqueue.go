@@ -291,8 +291,9 @@ func covers(a, b string) bool {
 // What the subjects do not hold: an answer goes to the reply subject the
 // client names. So a client with them can have one of its own messages, or
 // an empty one, delivered to any subject of its account, and an empty one
-// is how JetStream is asked to delete or purge a stream. Clients that must
-// not be able to belong in another account.
+// is how JetStream is asked to delete or purge a stream. So a stream whose
+// client is not the host belongs in an account of its own, where there is
+// nothing else to reach (admin.EnsureHostAccount).
 func PublishSubjects(cfg Config) []string {
 	out := slices.Clone(cfg.Subjects)
 	ends := []string{"STREAM.INFO." + cfg.Stream, "CONSUMER.INFO." + cfg.Stream + ".*", "CONSUMER.MSG.NEXT." + cfg.Stream + ".*"}

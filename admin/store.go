@@ -163,6 +163,9 @@ func (s *Store) GetInitializerData() (InitializerData, error) {
 // User (Account-Scoped)
 // ///////////////////////////////////////////////////////////////////////////////////////
 func (s *Store) NewUser(userConfig *user.UserConfig) (*user.User, error) {
+	if s.isHostAccount(userConfig.AccountID) {
+		return &user.User{}, ErrHostAccount
+	}
 	signingKeyPair, err := s.GetAccountKeyPair(userConfig.AccountID)
 	if err != nil {
 		return &user.User{}, err
@@ -433,6 +436,9 @@ func (s *Store) DeleteUser(accountID, userID string) error {
 // (ErrAgentNameInvalid, ErrAgentNameTaken), or when that is empty a free
 // name made from its hostname or host id.
 func (s *Store) NewAgent(userConfig *user.UserConfig) (*user.Agent, error) {
+	if s.isHostAccount(userConfig.AccountID) {
+		return &user.Agent{}, ErrHostAccount
+	}
 	signingKeyPair, err := s.GetAccountKeyPair(userConfig.AccountID)
 	if err != nil {
 		return &user.Agent{}, err

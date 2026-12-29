@@ -250,8 +250,25 @@ makes the streams (`jobs.Ensure`, `workqueue.New`) and the service opens them
 (`Existing` in `jobs.Config` and `workqueue.Config`) on
 `jobs.PublishSubjects` or `workqueue.PublishSubjects`. A client of a work
 queue can still have an answer sent to any subject of its account, an empty
-one to the JetStream API included, which deletes or purges a stream: streams
-that a service must not be able to delete belong in an account it is not in.
+one to the JetStream API included, which deletes or purges a stream. So give
+each work queue an account of its own, and the service an identity there
+beside its own one, with the queue's `PublishSubjects` alone: in that account
+there is nothing else to reach.
+
+```go
+// EnsureHostAccount answers the id of the account of that name, made on
+// first use, and keeps it for the host's own services: no user and no agent
+// is made in it, and it is not deleted.
+func (adminServer *AdminServer) EnsureHostAccount(name, description string) (accountID string, err error)
+```
+
+The host calls it at every start, once the admin server is ready and before
+it names the processes. From the first call on the account is the host's, at
+a start before the next call too: `POST /api/v1/users`,
+`POST /api/v1/agents` and `PUT /api/v1/managed-agents/{account}/{name}` answer
+400 for it, `DELETE /api/v1/accounts/{id}` 409, and the methods that make a
+user or an agent `ErrHostAccount`. An account that has the name already
+becomes the host's with what is in it.
 
 The store keeps the public keys a set has named, beside when their process
 joined, and nothing of what they may do.
@@ -628,7 +645,7 @@ Capability `agents.manage`.
 
 | Route | Body and answer |
 |---|---|
-| `PUT /api/v1/managed-agents/{account}/{name}` | A `ManagedAgent` without `account_id` and `name` (sent, they must match). 200 with the `ManagedAgentState`. It is `ApplyManagedAgent`. 400 for a value refused and for the system's and the nodes' accounts, 404 for no such account, 409 when an unmanaged agent has the name. A body is at most 128 KiB |
+| `PUT /api/v1/managed-agents/{account}/{name}` | A `ManagedAgent` without `account_id` and `name` (sent, they must match). 200 with the `ManagedAgentState`. It is `ApplyManagedAgent`. 400 for a value refused and for the system's, the nodes' and the host's own accounts, 404 for no such account, 409 when an unmanaged agent has the name. A body is at most 128 KiB |
 | `DELETE /api/v1/managed-agents/{account}/{name}` | 200 `{"name", "deleted"}`; `deleted` false when there was none. 409 for an agent that is not managed |
 | `GET /api/v1/managed-agents` | For a holder every account's, whole and unpaged: `limit`, `offset` and `account_id` are a 400, and a record that cannot be read fails the whole. `?sections=false` leaves `config` out and keeps `config_version` and `config_generation` |
 
