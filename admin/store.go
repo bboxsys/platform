@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -299,16 +300,18 @@ func (s *Store) GetUserByPublicKey(accountID, publicKey string) (*user.User, err
 		return &u, nil
 	}
 	var agent user.Agent
-	if aerr := s.findScopedSealed(accountID, "agent", match, &agent); aerr == nil && agent.PublicKey == publicKey {
+	aerr := s.findScopedSealed(accountID, "agent", match, &agent)
+	if aerr == nil && agent.PublicKey == publicKey {
 		return &user.User{UserBase: agent.UserBase, FirstName: agent.Hostname}, nil
 	}
 	var service user.Service
-	if serr := s.findScopedSealed(accountID, "service", match, &service); serr == nil && service.PublicKey == publicKey {
+	serr := s.findScopedSealed(accountID, "service", match, &service)
+	if serr == nil && service.PublicKey == publicKey {
 		return &user.User{UserBase: service.UserBase, FirstName: service.Name}, nil
 	}
-	// No identity has the key: the user lookup's result is returned as
-	// before (an empty user and no error when nothing matched).
-	return &u, err
+	// No identity has the key: an empty user and no error. A lookup that
+	// failed is told, whichever it was: the key may be the one it missed.
+	return &u, cmp.Or(err, aerr, serr)
 }
 
 // Identity kinds: what IdentitiesByPublicKey and GET

@@ -95,10 +95,32 @@ func TestAHostsRouteTakesACallerWithAGrantAlone(t *testing.T) {
 }
 
 // faultyIdentities is an identity store that cannot be read while err is
-// set.
+// set, and whose accounts or API keys cannot while theirs is.
 type faultyIdentities struct {
 	apiKeys
-	err error
+	err, accountErr, keyErr error
+}
+
+func (f *faultyIdentities) GetAccountByID(id string) (user.Account, error) {
+	if f.accountErr != nil {
+		return user.Account{}, f.accountErr
+	}
+	return f.apiKeys.GetAccountByID(id)
+}
+
+func (f *faultyIdentities) ReadAPIKey(secret string) (admin.APIKey, bool, error) {
+	if f.keyErr != nil {
+		return admin.APIKey{}, false, f.keyErr
+	}
+	k, ok := f.LookupAPIKey(secret)
+	return k, ok, nil
+}
+
+func (f *faultyIdentities) LookupAPIKey(secret string) (admin.APIKey, bool) {
+	if f.keyErr != nil {
+		return admin.APIKey{}, false
+	}
+	return f.apiKeys.LookupAPIKey(secret)
 }
 
 func (f *faultyIdentities) GetUserByPublicKey(accountID, publicKey string) (*user.User, error) {
@@ -173,6 +195,41 @@ func TestACallerWhoseGrantOrIdentityCannotBeReadIsAskedToTryAgain(t *testing.T) 
 	assert.Equal(t, http.StatusServiceUnavailable, post(asKey(key.Key)).StatusCode)
 }
 
+// An API key or an account whose record cannot be read says nothing about
+// the caller either. What a caller makes up is refused all the same.
+func TestACallerWhoseKeyOrAccountCannotBeReadIsAskedToTryAgain(t *testing.T) {
+	keys := map[string]admin.APIKey{}
+	ids := &faultyIdentities{}
+	f := newFixture(t, func(o *Options) {
+		ids.apiKeys = apiKeys{o.IdentityStore.(*identities), keys}
+		o.IdentityStore, o.TrustAllAccounts = ids, true
+	})
+	calls := 0
+	f.gw.HandleCaller(http.MethodPost, "/export", func(http.ResponseWriter, *http.Request, Caller) { calls++ })
+	keys["bbk_writer"] = admin.APIKey{ID: "k1", AccountID: f.home.id, PublicKey: f.user.key}
+	post := func(id identity) int { return f.do(t, id, http.MethodPost, "/export", map[string]any{}, false).status }
+
+	assert.Equal(t, http.StatusOK, post(asKey("bbk_writer")))
+	assert.Equal(t, http.StatusUnauthorized, post(asKey("bbk_other")))
+	ids.keyErr = errors.New("the store did not answer")
+	assert.Equal(t, http.StatusServiceUnavailable, post(asKey("bbk_writer")))
+	assert.Equal(t, http.StatusOK, post(f.user), "a token reads no key")
+	ids.keyErr = nil
+
+	// An account the gateway comes to trust at its first request.
+	assert.Equal(t, http.StatusUnauthorized, post(f.stranger), "an account not on record")
+	f.ids.accounts[f.stranger.account] = true
+	ids.accountErr = errors.New("the store did not answer")
+	assert.Equal(t, http.StatusServiceUnavailable, post(f.stranger))
+	assert.Equal(t, http.StatusOK, post(f.user), "an account trusted already is not asked for")
+	assert.Equal(t, http.StatusUnauthorized, post(identity{}))
+	assert.Equal(t, http.StatusUnauthorized, post(identity{token: "x.y.z"}))
+	assert.Equal(t, http.StatusUnauthorized, post(asKey(KeyPrefix+"nothing")))
+	assert.Equal(t, 3, calls)
+	ids.accountErr = nil
+	assert.Equal(t, http.StatusOK, post(f.stranger))
+}
+
 // A host cannot take a path of the gateway's, by any method, nor register
 // one twice or once the gateway runs.
 func TestAHostsRouteTakesNoPathOfTheGateways(t *testing.T) {
@@ -187,7 +244,9 @@ func TestAHostsRouteTakesNoPathOfTheGateways(t *testing.T) {
 	assert.NotPanics(t, func() { f.gw.HandleCaller("POST", "/export", h) })
 	assert.NotPanics(t, func() { f.gw.HandleCaller("GET", "/export", h) }, "another method of the host's own path")
 	assert.Panics(t, func() { f.gw.HandleCaller("GET", "/export", h) }, "twice")
+	assert.Panics(t, func() { f.gw.HandleCaller("get", "/export", h) }, "twice, spelled another way")
 	assert.Panics(t, func() { f.gw.HandleCaller("GET", "export", h) })
+	assert.Panics(t, func() { f.gw.HandleCaller("GET", "/export/{id", h) }, "no route: the router would pass over it")
 	assert.Panics(t, func() { f.gw.HandleCaller("GET", "/other", nil) })
 	f.gw.mu.Lock()
 	f.gw.ready = true

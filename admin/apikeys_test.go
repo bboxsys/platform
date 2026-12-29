@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bboxsys/platform/admin/client"
 	"github.com/bboxsys/platform/logger"
 	"github.com/bboxsys/platform/user"
 	"github.com/bboxsys/store"
@@ -446,4 +447,53 @@ func TestAccountHooksFollowAccounts(t *testing.T) {
 	assert.Equal(t, []string{"later=ACCT1"}, made)
 	as.accountHooks.deleted("ACCT1")
 	assert.Equal(t, []string{"ACCT1"}, gone)
+}
+
+// A record that cannot be read says nothing about the key or the identity:
+// the store tells it from one that is not there (client.KeyReader, which
+// the gateway's host routes answer 503 by), while the bearer check refuses
+// both alike.
+func TestAKeyOrAnIdentityThatCannotBeReadIsToldFromNone(t *testing.T) {
+	f := newKeyFixture(t)
+	st := f.as.Store()
+	var reader client.KeyReader = st
+	made := f.makeKey(t, f.member, "/api/v1/apikeys", `{"name":"exporter"}`)
+	k, ok, err := reader.ReadAPIKey(made.Key)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, f.member.user.PublicKey, k.PublicKey)
+	for _, none := range []string{"", "bbk_short", client.APIKeyPrefix + strings.Repeat("A", apiKeySecretChars)} {
+		_, ok, err = reader.ReadAPIKey(none)
+		assert.NoError(t, err)
+		assert.False(t, ok)
+	}
+	require.NoError(t, st.Update(func(tx *store.Tx) error { return tx.Put(apiKeyRecordPrefix+apiKeyHash(made.Key), []byte("not json")) }))
+	_, ok, err = reader.ReadAPIKey(made.Key)
+	assert.Error(t, err)
+	assert.False(t, ok)
+	_, ok = st.LookupAPIKey(made.Key)
+	assert.False(t, ok)
+
+	// An agent's record: the user lookup finds nothing, and the agent's fails.
+	agent, err := st.NewAgent(&user.UserConfig{AccountID: f.tenant, HostID: "h1", Hostname: "host-1"})
+	require.NoError(t, err)
+	_, err = st.GetUserByPublicKey(f.tenant, agent.PublicKey)
+	require.NoError(t, err)
+	prefix, err := scopedRecordPrefix(f.tenant, "agent")
+	require.NoError(t, err)
+	require.NoError(t, st.Update(func(tx *store.Tx) error {
+		var keys []string
+		if err := tx.Scan(store.ScanOptions{Prefix: prefix}, func(key string, _ []byte) error {
+			keys = append(keys, key)
+			return nil
+		}); err != nil {
+			return err
+		}
+		return tx.Put(keys[0], []byte(`{"publicKey":"`+agent.PublicKey+`","hostname":7}`))
+	}))
+	_, err = st.GetUserByPublicKey(f.tenant, agent.PublicKey)
+	assert.Error(t, err)
+	u, err := st.GetUserByPublicKey(f.tenant, "UNKNOWN")
+	assert.NoError(t, err)
+	assert.Empty(t, u.PublicKey)
 }

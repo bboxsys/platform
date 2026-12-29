@@ -39,6 +39,13 @@ type KeyLookup interface {
 	LookupAPIKey(secret string) (APIKey, bool)
 }
 
+// KeyReader is a KeyLookup that tells a key it could not read from one
+// that is none: err is set when the store did not answer, which says
+// nothing about the key. *admin.Store is one.
+type KeyReader interface {
+	ReadAPIKey(secret string) (key APIKey, ok bool, err error)
+}
+
 // sessionRequiredBody is the body of the 403 an API key is answered where
 // only a sign-in's token is taken.
 const sessionRequiredBody = `{"result":"error", "message": "a sign-in is required"}`

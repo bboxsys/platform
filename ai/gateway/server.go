@@ -18,6 +18,7 @@ import (
 	"github.com/bboxsys/platform/server"
 	"github.com/bboxsys/platform/user"
 	"github.com/bboxsys/store"
+	"github.com/dgraph-io/badger/v4"
 	"github.com/nats-io/nats.go"
 )
 
@@ -77,7 +78,9 @@ var (
 // accounts. *admin.Store (the root admin package) satisfies it.
 type IdentityStore interface {
 	// GetUserByPublicKey finds a user, an agent or a service by its NATS
-	// public key; an agent or a service comes back without an email.
+	// public key; an agent or a service comes back without an email. One
+	// not on record is an empty user or badger.ErrKeyNotFound, here and
+	// below; any other error is a store that did not answer.
 	GetUserByPublicKey(accountID, publicKey string) (*user.User, error)
 	// GetAccountByID returns an account; TrustAllAccounts uses it.
 	GetAccountByID(id string) (user.Account, error)
@@ -496,25 +499,31 @@ func (s *Server) credentialsMiddleware(next http.Handler) http.Handler {
 				}
 			}
 		}
-		s.trustAccount(account)
+		_ = s.trustAccount(account) // an account not trusted is refused by the bearer check
 		next.ServeHTTP(w, r)
 	})
 }
 
 // trustAccount adds an account the identity store knows to the trusted
-// accounts, when TrustAllAccounts is on.
-func (s *Server) trustAccount(account string) {
+// accounts, when TrustAllAccounts is on. It answers an error when the
+// store could not be asked, which says nothing about the account.
+func (s *Server) trustAccount(account string) error {
 	if account == "" || !s.opts.TrustAllAccounts || s.opts.IdentityStore == nil || s.auth.IsPublicKeyTrusted(account) {
-		return
+		return nil
 	}
 	s.trustMu.Lock()
 	defer s.trustMu.Unlock()
 	if s.auth.IsPublicKeyTrusted(account) {
-		return
+		return nil
 	}
-	if a, err := s.opts.IdentityStore.GetAccountByID(account); err == nil && a.ID == account {
+	a, err := s.opts.IdentityStore.GetAccountByID(account)
+	if err != nil && !errors.Is(err, badger.ErrKeyNotFound) {
+		return err
+	}
+	if err == nil && a.ID == account {
 		s.auth.AddTrustedAccount(account)
 	}
+	return nil
 }
 
 // normalizeStatic copies the static grants with each alias list sorted and

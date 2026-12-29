@@ -177,7 +177,8 @@ func (s *Server) keyCaller(ctx context.Context, token string) (Caller, bool) {
 }
 
 // readKeyCaller is keyCaller with the identities of ids. err is set when
-// the key's record could not be read, which says nothing about the key; a
+// the key's record or its account could not be read, which says nothing
+// about the key; a
 // fault of ids is for ids to note (notedIdentities).
 func (s *Server) readKeyCaller(ctx context.Context, token string, ids IdentityStore) (c Caller, ok bool, err error) {
 	if !wellFormedKey(token) {
@@ -199,7 +200,9 @@ func (s *Server) readKeyCaller(ctx context.Context, token string, ids IdentitySt
 	if a := admin.AccountIDFromContext(ctx); a != "" && a != k.Account {
 		return Caller{}, false, nil
 	}
-	s.trustAccount(k.Account)
+	if err := s.trustAccount(k.Account); err != nil {
+		return Caller{}, false, err
+	}
 	if !s.auth.IsPublicKeyTrusted(k.Account) {
 		return Caller{}, false, nil
 	}

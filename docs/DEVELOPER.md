@@ -3789,13 +3789,18 @@ gw.Start()
 The caller is one the gateway authenticates (a gateway key, an API key, a
 platform token) that has a grant; without one it is 403, and a viewer (by
 a gateway key of its own too) and a read-only API key are refused every
-method that is no read. A caller whose key, identity or grant could not be
-read is answered 503 with `Retry-After`, so that an exporter sends its
-batch again. The handler gets the caller (`Account`,
-`Identity`, `Kind`). Which aliases the grant names does not matter. The
-handler bounds the body itself; the gateway charges nothing and records
-nothing for the call. A path the gateway serves itself, one registered
-twice and one registered after `Start` are a panic. The gateway's
+method that is no read. A caller whose key, account, identity or grant
+could not be read is answered 503 with `Retry-After`, so that an exporter
+sends its batch again; that takes a store that does not answer, and
+nothing a caller sends brings it about. The handler gets the caller
+(`Account`, `Identity`, `Kind`). Which aliases the grant names does not
+matter. The handler bounds the body itself (`http.MaxBytesReader`): the
+gateway does not. It charges nothing and records nothing for the call. A
+path the gateway serves itself, one registered twice, one that is no route
+and one registered after `Start` are a panic, never at a request. The
+statuses of the gateway's own: 401 for a caller it does not know, 403 for
+one without a grant or without the right to write, 503 for one it could
+not judge, 405 for another method of the path. The gateway's
 OpenAPI document does not hold the route: the host documents it. Over
 NATS only paths under `/api/` are carried.
 

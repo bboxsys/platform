@@ -194,25 +194,35 @@ func newAPIKey() (secret, id string, err error) {
 // identity is still on record and its account trusted is the bearer
 // check's to ask. It records the use, at most once a minute per key.
 func (s *Store) LookupAPIKey(secret string) (client.APIKey, bool) {
+	k, ok, _ := s.ReadAPIKey(secret)
+	return k, ok
+}
+
+// ReadAPIKey is LookupAPIKey that says when the key's record could not be
+// read (client.KeyReader).
+func (s *Store) ReadAPIKey(secret string) (key client.APIKey, ok bool, err error) {
 	if !wellFormedAPIKey(secret) {
-		return client.APIKey{}, false
+		return client.APIKey{}, false, nil
 	}
 	hash := apiKeyHash(secret)
 	var k apiKeyRecord
 	if err := s.GetOne(apiKeyRecordPrefix+hash, &k); err != nil {
-		if !errors.Is(err, badger.ErrKeyNotFound) && s.log != nil {
+		if errors.Is(err, badger.ErrKeyNotFound) {
+			return client.APIKey{}, false, nil
+		}
+		if s.log != nil {
 			s.log.ErrorE().Err(err).Msg("api keys: reading a key")
 		}
-		return client.APIKey{}, false
+		return client.APIKey{}, false, err
 	}
 	now := time.Now().UTC()
 	if k.Hash != hash || k.ID == "" || k.expired(now) {
-		return client.APIKey{}, false
+		return client.APIKey{}, false, nil
 	}
 	if k.LastUsedAt == nil || now.Sub(*k.LastUsedAt) >= apiKeyTouchInterval {
 		s.touchAPIKey(hash, now)
 	}
-	return client.APIKey{ID: k.ID, AccountID: k.Account, PublicKey: k.PublicKey, ReadOnly: k.ReadOnly}, true
+	return client.APIKey{ID: k.ID, AccountID: k.Account, PublicKey: k.PublicKey, ReadOnly: k.ReadOnly}, true, nil
 }
 
 // touchAPIKey records a key's use. A key revoked meanwhile stays revoked.

@@ -23,19 +23,25 @@ import (
 // host documents the route.
 //
 // A grant is what the model routes ask for: an account administrator has
-// one without a stored grant, by token or gateway key. Which aliases the grant names does
-// not matter here. A viewer is refused a write with a gateway key of its
-// own too. The handler reads the request as it came: the gateway bounds
-// neither its body nor its parameters, charges nothing and records no
+// one without a stored grant, by token or gateway key. Which aliases the
+// grant names does not matter here. A viewer is refused a write with a
+// gateway key of its own too. The handler reads the request as it came:
+// the gateway bounds neither its body nor its parameters, which are the
+// host's to bound (http.MaxBytesReader), charges nothing and records no
 // usage for it. Over NATS only paths under /api/ are reachable.
 //
-// A caller whose key, identity or grant could not be read is told so with
-// 503 and Retry-After, and not refused: an exporter sends such a batch
-// again, and drops one answered 401, 403 or 500.
+// A caller whose key, account, identity or grant could not be read is told
+// so with 503 and Retry-After, and not refused: an exporter sends such a
+// batch again, and drops one answered 401, 403 or 500. That takes a store
+// that does not answer: nothing a caller sends brings it about. An API
+// key's own record is told apart when the identity store is an
+// admin.KeyReader, as *admin.Store is.
 //
 // It panics on a path the gateway serves itself, whatever the method, on
-// one registered twice for a method, and once the gateway has started.
+// one registered twice for a method, on one that is no route, and once the
+// gateway has started: never while a request is served.
 func (s *Server) HandleCaller(method, path string, h func(http.ResponseWriter, *http.Request, Caller)) {
+	method = strings.ToUpper(method)
 	if h == nil || method == "" || !strings.HasPrefix(path, "/") {
 		panic("gateway: HandleCaller needs a method, a path and a handler")
 	}
@@ -52,11 +58,15 @@ func (s *Server) HandleCaller(method, path string, h func(http.ResponseWriter, *
 		s.hostRoutes, s.hostPaths = map[string]bool{}, map[string]bool{}
 	}
 	s.hostRoutes[method+" "+path], s.hostPaths[path] = true, true
-	s.Router.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+	route := s.Router.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 		if caller, ok := s.hostCaller(w, r); ok {
 			h(w, r, caller)
 		}
 	}).Methods(method)
+	if err := route.GetError(); err != nil {
+		// The router would pass over it, and every request be a 404.
+		panic(fmt.Sprintf("gateway: HandleCaller %s %s: %v", method, path, err))
+	}
 }
 
 // hostCaller authenticates a request of a host's route, or answers it: 401
@@ -89,7 +99,8 @@ func (s *Server) hostCaller(w http.ResponseWriter, r *http.Request) (Caller, boo
 		// Bearer answers 401 for an identity it could not read as for one
 		// not on record, so its answer is held until noted has been asked.
 		held := &heldAnswer{header: http.Header{}, status: http.StatusUnauthorized}
-		s.hostAuth(r, token, ids).Bearer(func(w http.ResponseWriter, r *http.Request) {
+		auth, unread := s.hostAuth(r, token, ids)
+		auth.Bearer(func(w http.ResponseWriter, r *http.Request) {
 			var err error
 			if caller, err = resolveCaller(r.Context(), ids); err != nil {
 				writeError(w, http.StatusUnauthorized, errAuthentication, "authentication is required")
@@ -97,8 +108,8 @@ func (s *Server) hostCaller(w http.ResponseWriter, r *http.Request) (Caller, boo
 			}
 			ok = true
 		})(held, r)
-		if noted.err != nil {
-			s.answerUnread(w, noted.err)
+		if err := errors.Join(unread, noted.err); err != nil {
+			s.answerUnread(w, err)
 			return Caller{}, false
 		}
 		if !ok {
@@ -119,10 +130,14 @@ func (s *Server) hostCaller(w http.ResponseWriter, r *http.Request) (Caller, boo
 }
 
 // hostAuth is the gateway's bearer check with the identities of ids, for
-// one request.
-func (s *Server) hostAuth(r *http.Request, token string, ids IdentityStore) *admin.Auth {
+// one request. unread is set when the token's account or the API key could
+// not be read; without a token there is nothing to read.
+func (s *Server) hostAuth(r *http.Request, token string, ids IdentityStore) (auth *admin.Auth, unread error) {
 	cfg := admin.AuthConfig{Logger: s.Logger}
 	trust := func(account string) {
+		if token != "" {
+			unread = errors.Join(unread, s.trustAccount(account))
+		}
 		if s.auth.IsPublicKeyTrusted(account) {
 			cfg.TrustedAccounts = append(cfg.TrustedAccounts, account)
 		}
@@ -131,12 +146,22 @@ func (s *Server) hostAuth(r *http.Request, token string, ids IdentityStore) *adm
 	if ids != nil {
 		cfg.Identities = ids
 	}
-	if keys, ok := s.opts.IdentityStore.(admin.KeyLookup); ok && admin.IsAPIKey(token) {
-		k, found := keys.LookupAPIKey(token)
-		cfg.Keys = foundKey{k, found}
+	if admin.IsAPIKey(token) {
+		var k admin.APIKey
+		var found bool
+		switch keys := s.opts.IdentityStore.(type) {
+		case admin.KeyReader:
+			var err error
+			k, found, err = keys.ReadAPIKey(token)
+			unread = errors.Join(unread, err)
+			cfg.Keys = foundKey{k, found}
+		case admin.KeyLookup:
+			k, found = keys.LookupAPIKey(token)
+			cfg.Keys = foundKey{k, found}
+		}
 		trust(k.AccountID)
 	}
-	return admin.NewAuth(cfg)
+	return admin.NewAuth(cfg), unread
 }
 
 // foundKey is the answer of a KeyLookup already asked.
