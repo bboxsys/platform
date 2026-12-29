@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bboxsys/platform/internal/natsnonce"
 	"github.com/bboxsys/platform/logger"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
@@ -346,8 +347,8 @@ func (mc *Client) NATSCreds() nats.Option {
 			if err != nil {
 				return nil, err
 			}
-			sig, _ := kp.Sign(nonce)
-			return sig, nil
+			defer kp.Wipe()
+			return natsnonce.Sign(kp, nonce)
 		}
 		o.UserJWT = userCB
 		o.SignatureCB = sigCB

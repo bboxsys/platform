@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/bboxsys/platform/internal/natsnonce"
 	"github.com/nats-io/jwt/v2"
 	natsd "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nkeys"
@@ -98,7 +99,7 @@ func remoteLeafOpts(r LeafRemote, systemAccount string) (*natsd.RemoteLeafOpts, 
 	}
 	token := r.JWT
 	o.SignatureCB = func(nonce []byte) (string, []byte, error) {
-		sig, err := kp.Sign(nonce)
+		sig, err := natsnonce.Sign(kp, nonce)
 		return token, sig, err
 	}
 
