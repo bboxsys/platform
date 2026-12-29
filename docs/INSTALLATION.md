@@ -182,7 +182,10 @@ func (adminServer *AdminServer) ServiceProcessStates() []ServiceProcessState
 ```
 
 An identity is in one process alone. One that is in no process of the set
-can neither pair, sign in nor renew: 401. Its report is a 403.
+can neither pair, sign in nor renew: 401. Its report is a 403. Until the
+host has named a set after a start, nothing can be said of either: 503 with
+`Retry-After`, so that a process does not take a restart of the host for the
+loss of its identity.
 
 ```go
 err := adminServer.SetServiceProcesses([]admin.ServiceProcess{{
@@ -320,6 +323,8 @@ three questions:
   API key's and set for that question alone.
 - At most 100 keys or names a request, else 400. A body is at most
   32 KiB.
+- A caller that asks for many API keys nobody has is answered 429 with
+  `Retry-After`.
 - Never in the answer: a seed, a token, claims, a password, an activity,
   a preference, a list of what the caller did not name.
 - A service checks a JWT's signature itself, against the account that
@@ -593,7 +598,8 @@ before.
 publishes on NATS. 204 once it is stored, or was before: a record's id is
 stored once. The checks are the collector's: the last token must be the
 caller's key; a record refused for what it is is 400 and not worth a
-second try; over the rate is 429 with `Retry-After`.
+second try; over the rate is 429 with `Retry-After`; one that
+cannot be taken now is 409, or 503 without a usage store, and is sent again.
 
 ```go
 // package installation

@@ -16625,6 +16625,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The host has not named its processes yet. Ask again after Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -16737,6 +16747,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The host has not named its processes yet. Ask again after Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -16819,6 +16839,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The host has not named its processes yet. Ask again after Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -16884,6 +16914,16 @@
           },
           "403": {
             "description": "Forbidden: the capability identities.resolve is required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many unknown API keys. Ask again after Retry-After",
             "content": {
               "application/json": {
                 "schema": {
@@ -17356,8 +17396,28 @@
               }
             }
           },
+          "409": {
+            "description": "The record cannot be taken now: worth another try later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Over the rate. Ask again after Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The usage store is not there. Ask again after Retry-After",
             "content": {
               "application/json": {
                 "schema": {
