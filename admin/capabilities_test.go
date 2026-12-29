@@ -19,6 +19,7 @@ import (
 	"github.com/bboxsys/platform/user"
 	"github.com/bboxsys/store"
 	"github.com/gorilla/mux"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -68,6 +69,9 @@ func platformCapabilities() []string {
 
 func newCapabilityFixture(t *testing.T) *capabilityFixture {
 	t.Helper()
+	// A walk of the routes sets the log level, which is the process's.
+	level := zerolog.GlobalLevel()
+	t.Cleanup(func() { zerolog.SetGlobalLevel(level) })
 	f := &capabilityFixture{vaultFixture: newVaultFixture(t), services: map[string]*user.Service{}, bearers: map[string]string{}}
 	var set []processIdentity
 	add := func(process, name string, capabilities ...string) {
