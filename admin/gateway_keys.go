@@ -35,24 +35,31 @@ func NewGatewayKeyVault(store *Store, accountID string) *GatewayKeyVault {
 // holds no key is gateway.ErrNoKey; one of another resource type is
 // gateway.ErrKeyType. Errors name the credential, never its value.
 func (v *GatewayKeyVault) Key(ctx context.Context, name string) (string, error) {
+	key, _, err := v.KeyUntil(ctx, name)
+	return key, err
+}
+
+// KeyUntil is Key with the time a minted key expires: zero for a stored one,
+// and for one whose provider names no expiry.
+func (v *GatewayKeyVault) KeyUntil(ctx context.Context, name string) (key string, expires time.Time, err error) {
 	token, err := v.lookup(name)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	if token == nil {
-		return "", fmt.Errorf("credential %q: %w", name, gateway.ErrNoKey)
+		return "", time.Time{}, fmt.Errorf("credential %q: %w", name, gateway.ErrNoKey)
 	}
 	if token.Metadata.ResourceType != ai.ResourceTypeUpstream {
-		return "", fmt.Errorf("credential %q: %w", name, gateway.ErrKeyType)
+		return "", time.Time{}, fmt.Errorf("credential %q: %w", name, gateway.ErrKeyType)
 	}
-	key, err := v.bearers.Bearer(ctx, v.accountID, token)
+	key, expires, err = v.bearers.BearerUntil(ctx, v.accountID, token)
 	if err != nil {
-		return "", fmt.Errorf("credential %q: the key could not be resolved", name)
+		return "", time.Time{}, fmt.Errorf("credential %q: the key could not be resolved", name)
 	}
 	if key == "" {
-		return "", fmt.Errorf("credential %q: %w", name, gateway.ErrNoKey)
+		return "", time.Time{}, fmt.Errorf("credential %q: %w", name, gateway.ErrNoKey)
 	}
-	return key, nil
+	return key, expires, nil
 }
 
 // Import stores value under name: it creates an ai_upstream credential
