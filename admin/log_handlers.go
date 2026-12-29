@@ -275,8 +275,10 @@ func (adminServer *AdminServer) SetLogLevel(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// "no level" is one of zerolog's levels, "" its name, and it silences
+	// the log: a body without a level is refused and is not that.
 	level, err := zerolog.ParseLevel(req.Level)
-	if err != nil {
+	if err != nil || level == zerolog.NoLevel {
 		http.Error(w, fmt.Sprintf(`{"error":"invalid level: %s"}`, req.Level), http.StatusBadRequest)
 		return
 	}
