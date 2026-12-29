@@ -180,6 +180,46 @@ func TestUsageCollectKeepsAnOnlineInstanceToItsSender(t *testing.T) {
 	assert.Equal(t, other, ins[0].Sender)
 }
 
+// An instance that reported from another process and now runs in the admin
+// server's own, on the same host: its records and heartbeats are taken at
+// once, and none is lost while the row still looks online under the key it
+// had there.
+func TestAnInstanceThatMovesIntoTheProcessLosesNoRecord(t *testing.T) {
+	us := newTestAIUsageStore(t)
+	now := time.Now().UTC()
+	key := testSenderKey(t)
+	apart := aiTestRecord(now, "gateway", "h1", "acct", "m", 1, "")
+	require.NoError(t, us.handleAIUsageMessage("acct", usage.UsageSubjectFor("gateway", key), usageJSON(t, apart)))
+	require.NoError(t, us.handleAIUsageMessage("acct", usage.HeartbeatSubjectFor("gateway", key),
+		usageJSON(t, usage.Heartbeat{Instance: "gateway", Host: "h1", At: now, IntervalSeconds: 60, Totals: usage.Totals{Runs: 1}})))
+
+	us.ReserveInstance("gateway")
+	for i, queued := range []bool{false, true} {
+		r := aiTestRecord(now.Add(time.Duration(i+1)*time.Millisecond), "gateway", "h1", "acct", "m", 1, "")
+		if queued {
+			us.QueueRecord(r)
+		} else {
+			require.NoError(t, us.PutRecord(r))
+		}
+	}
+	n, err := us.CountRuns(AIRunQuery{})
+	require.NoError(t, err)
+	assert.Equal(t, 3, n)
+	ins, err := us.Instances()
+	require.NoError(t, err)
+	require.Len(t, ins, 1)
+	assert.Empty(t, ins[0].Sender, "the row is the process's")
+	assert.Empty(t, ins[0].SourceAccount)
+	assert.Equal(t, int64(3), ins[0].Totals.Runs)
+	assert.Equal(t, dropReserved, dropReason(us.handleAIUsageMessage("acct", usage.UsageSubjectFor("gateway", key),
+		usageJSON(t, aiTestRecord(now.Add(time.Second), "gateway", "h1", "acct", "m", 1, "")))))
+
+	// The heartbeat alone takes a row over too.
+	beat := usage.Heartbeat{Instance: "worker", Host: "h1", At: now, IntervalSeconds: 60}
+	require.NoError(t, us.handleAIUsageMessage("acct", usage.HeartbeatSubjectFor("worker", key), usageJSON(t, beat)))
+	require.NoError(t, us.PutHeartbeat(beat))
+}
+
 func TestUsageCollectLimitsTheRate(t *testing.T) {
 	us := newTestAIUsageStore(t)
 	now := time.Now().UTC()

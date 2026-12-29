@@ -627,7 +627,7 @@ func (s *AIUsageStore) putRecordTx(x *txIndex, r *usage.Record, minute int64, fo
 	// While the row is online and has a sender, a record of another sender
 	// is refused, as a heartbeat is: it would name the row's account under
 	// another identity's key.
-	if exists && row.Sender != "" && r.Sender != row.Sender && online(row.AIInstanceSummary, s.now()) {
+	if exists && s.anothers(row, r.Sender) {
 		return ix, false, true, errAIRecordSender
 	}
 	if !exists {
@@ -640,11 +640,12 @@ func (s *AIUsageStore) putRecordTx(x *txIndex, r *usage.Record, minute int64, fo
 	if r.Service != "" {
 		row.Service = r.Service
 	}
-	if r.SourceAccount != "" {
+	if r.SourceAccount != "" || r.Sender == "" {
 		row.SourceAccount = r.SourceAccount
 	}
 	// The row's sender and account change together: an online row with a
-	// sender takes no record of another sender (above).
+	// sender takes no record of another sender (above), and one of this
+	// process names its own account or none.
 	row.Sender = r.Sender
 	if r.At.After(row.LastRunAt) {
 		row.LastRunAt = r.At
@@ -699,10 +700,22 @@ var (
 	errAIRecordSender    = errors.New("ai usage: record from another sender than the instance's")
 )
 
+// anothers reports whether row is another sender's to report for: it is
+// online and has a sender, which is not this one. A record or heartbeat
+// without a sender was made in this process (the collector names the sender
+// of all that arrives) and is never refused: the instance has moved into the
+// process of the admin server, and the row goes with it at once. A refusal
+// would lose the record, since a Recorder beside its collector keeps no
+// outbox.
+func (s *AIUsageStore) anothers(row aiInstanceRow, sender string) bool {
+	return sender != "" && row.Sender != "" && sender != row.Sender && online(row.AIInstanceSummary, s.now())
+}
+
 // PutHeartbeat creates or updates the instance the heartbeat describes.
 // LastSeen only moves forward (a late heartbeat never hides a newer run).
 // While the row is online and has a sender, a heartbeat of another sender
-// is refused with errAIHeartbeatSender.
+// is refused with errAIHeartbeatSender; one of this process, which has
+// none, takes the row over.
 func (s *AIUsageStore) PutHeartbeat(h usage.Heartbeat) error {
 	if h.Instance == "" {
 		return errors.New("ai usage: heartbeat needs instance")
@@ -723,7 +736,7 @@ func (s *AIUsageStore) PutHeartbeat(h usage.Heartbeat) error {
 			FirstSeen:         h.At,
 		}
 	}
-	if row.Sender != "" && h.Sender != row.Sender && online(row.AIInstanceSummary, s.now()) {
+	if s.anothers(row, h.Sender) {
 		return errAIHeartbeatSender
 	}
 	row.Sender = h.Sender
@@ -744,7 +757,7 @@ func (s *AIUsageStore) PutHeartbeat(h usage.Heartbeat) error {
 		row.Totals = h.Totals
 		row.HeartbeatAt = h.At
 	}
-	if h.SourceAccount != "" {
+	if h.SourceAccount != "" || h.Sender == "" {
 		row.SourceAccount = h.SourceAccount
 	}
 	row.HasHeartbeat = true
