@@ -123,6 +123,15 @@ func (adminServer *AdminServer) mintServiceBearer(accountID string, claims *user
 	if err != nil {
 		return client.ServiceToken{}, errors.New("admin: the token could not be signed")
 	}
+	// Sessions revoked since the record was read: the token may be dated
+	// after that, and would outlive it.
+	now, err := adminServer.st.GetUserByPublicKey(accountID, claims.Subject)
+	if err != nil {
+		return client.ServiceToken{}, errors.New("admin: the identity could not be read")
+	}
+	if now == nil || now.PublicKey != id.PublicKey || now.TokensValidAfter != id.TokensValidAfter {
+		return client.ServiceToken{}, errBindRefused
+	}
 	return client.ServiceToken{Token: token, Audience: audience, ExpiresIn: int64(time.Until(expires) / time.Second)}, nil
 }
 

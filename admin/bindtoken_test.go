@@ -178,6 +178,45 @@ func TestARevocationEndsTheTokensForServices(t *testing.T) {
 	assert.ErrorIs(t, err, errBindRefused)
 }
 
+// A revocation while a token is being made ends it too: the token would be
+// dated after it.
+func TestARevocationMeanwhileLeavesNoTokenForAService(t *testing.T) {
+	f := newVaultFixture(t)
+	require.NoError(t, f.as.SetTokenAudiences([]string{"library"}))
+	kp, err := f.as.Store().GetAccountKeyPair(f.tenant)
+	require.NoError(t, err)
+	revokedAt := func(second int64) {
+		_, err := f.as.Store().UpdateUser(f.tenant, f.member.user.ID, func(u *user.User) error {
+			u.TokensValidAfter = second
+			return nil
+		})
+		require.NoError(t, err)
+	}
+	// In the second of a revocation the exchange waits for the next, so that
+	// early in one there is time for another revocation. A host too slow for
+	// that says nothing, and it is tried again.
+	for range 20 {
+		time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
+		second := time.Now().Unix()
+		revokedAt(second)
+		again, err := f.member.user.MintUserToken(kp, time.Hour)
+		require.NoError(t, err)
+		refused := make(chan error, 1)
+		go func() {
+			_, err := f.as.BindToken(t.Context(), f.tenant, again, "library")
+			refused <- err
+		}()
+		time.Sleep(300 * time.Millisecond)
+		revokedAt(second + 1)
+		inTime := time.Now().Unix() == second
+		if err := <-refused; inTime {
+			assert.ErrorIs(t, err, errBindRefused)
+			return
+		}
+	}
+	t.Fatal("no second was long enough")
+}
+
 // A service reads and opens the step-up of the person whose token it was
 // sent, and no one else's.
 func TestAServiceAsksTheStepUpWithATokenMadeForIt(t *testing.T) {
