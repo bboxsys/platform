@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -97,6 +98,58 @@ func TestAMemberHearsNobodyElse(t *testing.T) {
 					t.Errorf("subscription %q heard %q: %q", sub.Subject, m.Subject, m.Data)
 				}
 			}
+		})
+	}
+}
+
+// TestAMembersFileHearsNobodyElse: with the credentials file a user of the
+// role user or viewer downloads, the NATS server refuses a subscription to
+// everything, to every inbox, to another identity's inbox, to the API's
+// requests, to the account's events and to JetStream's, and takes the one to
+// the user's own inbox.
+func TestAMembersFileHearsNobodyElse(t *testing.T) {
+	f := newVaultFixture(t)
+	hub := startOperatorHubWith(t, f.as, func(*natsd.Options) {})
+	other := makeTokenTestUser(t, f.as, f.adminAccount, "other@example.com", []string{user.RoleAdministrator})
+	for _, role := range []string{user.RoleUser, user.RoleViewer} {
+		t.Run(role, func(t *testing.T) {
+			u := makeTokenTestUser(t, f.as, f.adminAccount, role+"-file@example.com", []string{role})
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/users/me/credentials", nil)
+			r.Header.Set("X-Blackbox-AccountID", f.adminAccount)
+			r.Header.Set("Authorization", "Bearer "+identityBearer(t, f.as, f.adminAccount, u.user.UserBase))
+			rr := httptest.NewRecorder()
+			f.as.Srv.Handler.ServeHTTP(rr, r)
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+			token, err := jwt.ParseDecoratedJWT(rr.Body.Bytes())
+			require.NoError(t, err)
+
+			refused := make(chan error, 16)
+			nc, err := nats.Connect(hub.ClientURL(), nats.UserJWTAndSeed(token, u.user.Seed),
+				nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { refused <- err }))
+			require.NoError(t, err)
+			t.Cleanup(nc.Close)
+			for _, s := range []string{
+				">", "_INBOX.>", "_INBOX." + other.user.PublicKey + ".>", "api.>", "api.admin_service.GET.users",
+				"events.>", "secrets.rotated.>", "agents.config.*", "kg.changed.*", "sys.>", "$JS.EVENT.>", "$SRV.>",
+			} {
+				_, err := nc.SubscribeSync(s)
+				require.NoError(t, err)
+				select {
+				case err := <-refused:
+					assert.ErrorIs(t, err, nats.ErrPermissionViolation, s)
+					assert.ErrorContains(t, err, `"`+s+`"`)
+				case <-time.After(5 * time.Second):
+					t.Errorf("a subscription to %q is not refused", s)
+				}
+			}
+
+			own, err := nc.SubscribeSync("_INBOX." + u.user.PublicKey + ".x")
+			require.NoError(t, err)
+			require.NoError(t, nc.Publish(own.Subject, []byte("mine")))
+			m, err := own.NextMsg(5 * time.Second)
+			require.NoError(t, err)
+			assert.Equal(t, "mine", string(m.Data))
+			assert.Empty(t, refused)
 		})
 	}
 }
