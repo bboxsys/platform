@@ -171,9 +171,11 @@ func TestRunOverNATS(t *testing.T) {
 	if target, err := os.Readlink(filepath.Join(secretsDir, "db")); err != nil || target != fmt.Sprintf(".db.%d", version) {
 		t.Fatalf("link %q %v", target, err)
 	}
-	if _, err := os.Stat(filepath.Join(secretsDir, ".db.1")); !os.IsNotExist(err) {
-		t.Fatalf("the previous version's directory is still there: %v", err)
-	}
+	// It goes once the link names the new one.
+	eventually(t, "the previous version's directory removed", func() bool {
+		_, err := os.Stat(filepath.Join(secretsDir, ".db.1"))
+		return os.IsNotExist(err)
+	})
 
 	// Renewal at three quarters of four seconds, written back with 0600.
 	eventually(t, "JWT renewed", func() bool {
