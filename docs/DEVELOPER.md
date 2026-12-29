@@ -918,7 +918,15 @@ NewIssuer(t, authMethods...)` is a TLS fake provider for tests.
 (STARTTLS submission; Google Workspace app password in production),
 `NewNoopSender` (logs the invitation's id and address, never its token).
 SMTP is chosen only when host, username, password, from, AND
-invite_accept_url are all set.
+invite_accept_url are all set. The e-mail's link is
+`{invite_accept_url}?token=...`, for whatever page a product serves there.
+
+The links the admin console makes itself carry the token in the fragment
+(`/invite/accept#token=...`, `inviteLink` in `admin/ui/src/lib/invitation.ts`),
+which no server, log or Referer sees. Its invitation page takes a link of
+either form, removes the token from the address bar at once, and keeps it in
+the history entry's state, so that a reload and a return from an identity
+provider still have it.
 
 ### Agents: pairing, sign-in and secrets (managed_agents.go, pairing.go, secrets_vault.go)
 
@@ -3142,7 +3150,10 @@ heuristic.
   `clientip.FromRequest(r)` directly.
 - The client address is `clientip.FromRequest`: the peer, or, from a peer
   in `clientip.SetTrustedProxies`, the right-most untrusted
-  X-Forwarded-For entry. Nothing believes the header by default.
+  X-Forwarded-For entry. Nothing believes the header by default. It is the
+  one reader of the header and of a request's `RemoteAddr`
+  (`clientip/readers_test.go` walks the module); `requestTransport` alone
+  looks at `RemoteAddr` for the NATS bridge's mark.
 - admin root `server_test.go`/`store_test.go` note in README is stale:
   admin tests were rewritten 2026-08-30 and pass.
 - After adding an import of a module the workspace has not vendored yet
