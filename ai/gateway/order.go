@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	admin "github.com/bboxsys/platform/admin/client"
 	"github.com/bboxsys/platform/ai"
 )
 
@@ -19,7 +20,7 @@ import (
 // runs the same steps in this order:
 //
 //  1. authorize: the caller and its grant, before a byte of the body is
-//     read (401, 500 grant_lookup, 403 no_grant);
+//     read (401, 503 identity_lookup, 500 grant_lookup, 403 no_grant);
 //  2. admit: a slot among the caller's calls in flight (429 in_flight);
 //  3. the body, read under an idle deadline (408 body_timeout, 413, 400);
 //  4. pick: the alias, its type and the budget (404, 400, 429 budget_*).
@@ -77,11 +78,18 @@ func (l *inflight) acquire(identity string) (func(), bool) {
 	}, true
 }
 
-// authorize resolves the caller and its access: 401 without a caller,
-// 500 when the grants cannot be read, 403 for a caller with no grant. No
-// byte of the body has been read.
+// authorize resolves the caller and its access: 401 without a caller, 503
+// with Retry-After when who calls cannot be told now, 500 when the grants
+// cannot be read, 403 for a caller with no grant. No byte of the body has
+// been read.
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request, c *call) (access, bool) {
 	caller, err := resolveCaller(r.Context(), s.opts.IdentityStore)
+	if errors.Is(err, admin.ErrIdentitiesUnavailable) {
+		c.status, c.outcome = http.StatusServiceUnavailable, "identity_lookup"
+		w.Header().Set("Retry-After", admin.UnavailableRetryAfter)
+		s.writeCallError(w, c, c.status, errInternal, "sign-in cannot be checked now")
+		return access{}, false
+	}
 	if err != nil {
 		c.status = http.StatusUnauthorized
 		s.writeCallError(w, c, c.status, errAuthentication, "authentication is required")

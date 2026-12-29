@@ -93,3 +93,21 @@ func TestResolveCallerSaysWhenItCannotTell(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, c.Admin)
 }
+
+// The model routes say so too when the second lookup, the call's own, finds
+// the store away, before a byte of the body is read.
+func TestAModelCallWhoseCallerIsAwayIsNoRefusal(t *testing.T) {
+	ids := &awayIdentities{}
+	f := newFixture(t, func(o *Options) { ids.IdentityStore, o.IdentityStore = o.IdentityStore, ids })
+	for _, path := range []string{"/v1/embeddings", "/api/v1/rerank", "/v1/chat/completions", "/v1/messages", "/v1/messages/count_tokens"} {
+		for reads := range 2 {
+			ids.err, ids.reads = errIdentitiesAway, reads
+			r := httptest.NewRequest(http.MethodPost, path, http.NoBody)
+			r.Header.Set("Authorization", "Bearer "+f.user.token)
+			rr := httptest.NewRecorder()
+			f.gw.Router.ServeHTTP(rr, r)
+			assert.Equal(t, http.StatusServiceUnavailable, rr.Code, "%s after %d reads", path, reads)
+			assert.Equal(t, "5", rr.Header().Get("Retry-After"), "%s after %d reads", path, reads)
+		}
+	}
+}
