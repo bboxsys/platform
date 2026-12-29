@@ -11,6 +11,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/bboxsys/platform/clientip"
 	"github.com/bboxsys/platform/logger"
 )
 
@@ -79,7 +80,7 @@ func (websocket *Websocket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		websocket.Logger.ErrorE().Err(err).Msg("error with connection")
 		return
 	}
-	websocket.Logger.InfoE().Str("remoteAddr", conn.RemoteAddr().String()).Msg("websocket client connected")
+	websocket.Logger.InfoE().Str("clientIP", clientip.FromRequest(r).String()).Msg("websocket client connected")
 	defer conn.Close()
 	for {
 		mt, message, err := conn.ReadMessage()
