@@ -9,8 +9,9 @@ import table from './adminOperations.json'
 // administrator role in the account (RequireAdmin, or a handler that asks
 // for an account administrator); superAdministrator an administrator of the
 // ADMIN account (RequireSuperAdmin), who has every other one too; agent an
-// agent for itself, which no user is, a super administrator included.
-export type Need = 'signedIn' | 'write' | 'administrator' | 'superAdministrator' | 'agent'
+// agent for itself, and service a service of the installation
+// (docs/INSTALLATION.md), which no user is, a super administrator included.
+export type Need = 'signedIn' | 'write' | 'administrator' | 'superAdministrator' | 'agent' | 'service'
 
 export interface Caller {
   readonly canWrite: boolean
@@ -25,6 +26,7 @@ export function refusal(caller: Caller, need: Need = 'signedIn'): string {
     case 'administrator': return caller.canAdminister ? '' : 'Needs an account administrator'
     case 'superAdministrator': return caller.isSuperAdmin ? '' : 'Needs a super administrator'
     case 'agent': return 'An agent calls it for itself'
+    case 'service': return 'A service of the installation calls it'
     default: return ''
   }
 }
@@ -41,7 +43,7 @@ export function refusal(caller: Caller, need: Need = 'signedIn'): string {
 // line, or a line no route; that a line is right is checked on the Go side,
 // where admin/operations_table_test.go calls every route as each of the
 // four callers and compares the answers with this table.
-export type Wrapper = 'open' | 'Basic' | 'BasicOrBearer' | 'Bearer' | 'BearerViewer' | 'BearerSession' | 'RequireAdmin' | 'RequireSuperAdmin'
+export type Wrapper = 'open' | 'Basic' | 'BasicOrBearer' | 'Bearer' | 'BearerViewer' | 'BearerSession' | 'RequireAdmin' | 'RequireSuperAdmin' | 'RequireCapability'
 
 const wrappers = table.wrappers as Record<string, Wrapper>
 const handlers = table.handlers as Record<string, Need>
@@ -52,6 +54,7 @@ export function operationNeed(method: string, path: string): Need {
   switch (Object.hasOwn(wrappers, operation) ? wrappers[operation] : 'Bearer') {
     case 'RequireSuperAdmin': return 'superAdministrator'
     case 'RequireAdmin': return 'administrator'
+    case 'RequireCapability': return 'service'
     // Bearer, and an operation the table does not know (a server newer than
     // the console): a viewer reads and does not write.
     case 'Bearer': return ['GET', 'HEAD', 'OPTIONS'].includes(method) ? 'signedIn' : 'write'
