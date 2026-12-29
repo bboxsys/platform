@@ -14,14 +14,10 @@ const maxUsageRecordBody = 2 * maxCollectedUsageBytes
 // sent again: a sender's bucket has 50 more by then.
 const usageRetryAfter = "1"
 
-// usageIntake is what the usage route keeps between two requests: nothing.
-// Each sender's rate is the store's own (AIUsageStore.gate), one with what
-// it sends over NATS.
-type usageIntake struct{}
-
 // PostAIUsageRecord serves POST /api/v1/ai/usage/records: a usage record, or
 // a heartbeat, of the calling agent or service, as its recorder publishes it
-// on NATS and with the checks of the collector. 204 says that the record is
+// on NATS and with the checks of the collector and its rate, one for what a
+// sender gives either way (AIUsageStore.gate). 204 says that the record is
 // stored, now or before. 400 is for a record refused for what it is, 429
 // for one over the rate, and 409 for one that may be taken later: it is
 // dated ahead, or another sender reports as its instance.

@@ -121,7 +121,6 @@ type AdminServer struct {
 	stepUp    stepUpBook
 	processes serviceProcesses
 	upstreams upstreamKeys
-	usageHTTP usageIntake
 }
 
 func (adminServer *AdminServer) Ready() bool {

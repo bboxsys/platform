@@ -216,7 +216,7 @@ func (adminServer *AdminServer) ResolveIdentities(w http.ResponseWriter, r *http
 			writeErrorJSON(w, http.StatusTooManyRequests, "too many unknown API keys; ask again later")
 			return
 		}
-		out, err = adminServer.st.resolveAPIKey(in.APIKey, hash)
+		out, err = adminServer.st.resolveAPIKey(in.APIKey)
 		adminServer.resolves.keyAnswered(caller, hash, len(out.Identities) > 0, err)
 	} else {
 		out, err = adminServer.st.resolveInAccount(in)
@@ -237,14 +237,12 @@ func (adminServer *AdminServer) ResolveIdentities(w http.ResponseWriter, r *http
 // resolveAPIKey answers whose an API key is, with the account of an
 // identity that is there and nothing at all otherwise. An error is a store
 // that could not be read, which says nothing of the key.
-func (s *Store) resolveAPIKey(secret, hash string) (client.ResolveAnswer, error) {
-	key, ok := s.LookupAPIKey(secret)
+func (s *Store) resolveAPIKey(secret string) (client.ResolveAnswer, error) {
+	key, ok, err := s.ReadAPIKey(secret)
+	if err != nil {
+		return client.ResolveAnswer{}, errors.New("an API key's record could not be read")
+	}
 	if !ok {
-		// LookupAPIKey says no as well when it could not read.
-		var k apiKeyRecord
-		if err := s.GetOne(apiKeyRecordPrefix+hash, &k); err != nil && !errors.Is(err, badger.ErrKeyNotFound) {
-			return client.ResolveAnswer{}, errors.New("an API key's record could not be read")
-		}
 		return client.ResolveAnswer{}, nil
 	}
 	out, err := s.resolveInAccount(client.ResolveRequest{AccountID: key.AccountID, PublicKeys: []string{key.PublicKey}})
