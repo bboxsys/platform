@@ -1540,7 +1540,27 @@ const maxCollectedUsageBytes = 8192
 //
 // What it drops it counts for the drop report and answers as an error.
 func (s *AIUsageStore) handleAIUsageMessage(accountID, subject string, data []byte) error {
-	kind := collectKindUsage
+	kind, sender, reason, err := s.collect(accountID, subject, data)
+	if reason != "" {
+		return s.gate.drop(accountID, sender, kind, reason)
+	}
+	return err
+}
+
+// collectFrom is collect for a message whose sender is known, which came
+// with its own bearer: the subject must name its key.
+func (s *AIUsageStore) collectFrom(accountID, publicKey, subject string, data []byte) (kind, sender, reason string, err error) {
+	if publicKey == "" || !strings.HasSuffix(subject, "."+publicKey) {
+		return collectKindUsage, publicKey, dropSubject, nil
+	}
+	return s.collect(accountID, subject, data)
+}
+
+// collect stores one message as handleAIUsageMessage describes. reason is
+// why it was not taken, "" when it was, or was before; err is a store that
+// failed. It counts nothing.
+func (s *AIUsageStore) collect(accountID, subject string, data []byte) (kind, sender, reason string, err error) {
+	kind = collectKindUsage
 	instance, sender, ok := parseCollectSubject(subject, usage.SubjectPrefix+".usage")
 	if !ok {
 		kind = collectKindHeartbeat
@@ -1550,70 +1570,69 @@ func (s *AIUsageStore) handleAIUsageMessage(accountID, subject string, data []by
 		if !strings.HasPrefix(subject, usage.SubjectPrefix+".heartbeat.") {
 			kind = collectKindUsage
 		}
-		return s.gate.drop(accountID, "", kind, dropSubject)
+		return kind, "", dropSubject, nil
 	}
 	if len(data) > maxCollectedUsageBytes {
-		return s.gate.drop(accountID, sender, kind, dropSize)
+		return kind, sender, dropSize, nil
 	}
 	// The rate before the decode, as the log collector does.
 	now := s.now()
 	if !s.gate.allow(accountID, sender, now) {
-		return s.gate.drop(accountID, sender, kind, dropRate)
+		return kind, sender, dropRate, nil
 	}
 	var r usage.Record
 	var h usage.Heartbeat
-	var err error
 	if kind == collectKindUsage {
 		err = json.Unmarshal(data, &r)
 	} else {
 		err = json.Unmarshal(data, &h)
 	}
 	if err != nil {
-		return s.gate.drop(accountID, sender, kind, dropDecode)
+		return kind, sender, dropDecode, nil
 	}
 	if (kind == collectKindUsage && r.Instance != instance) || (kind == collectKindHeartbeat && h.Instance != instance) {
-		return s.gate.drop(accountID, sender, kind, dropSubject)
+		return kind, sender, dropSubject, nil
 	}
 	if s.isReserved(instance) {
-		return s.gate.drop(accountID, sender, kind, dropReserved)
+		return kind, sender, dropReserved, nil
 	}
 	ahead := now.Add(collectAhead)
 	if kind == collectKindHeartbeat {
 		if h.At.After(ahead) {
-			return s.gate.drop(accountID, sender, kind, dropAhead)
+			return kind, sender, dropAhead, nil
 		}
 		h.SourceAccount = accountID
 		h.Sender = sender
 		if err := s.PutHeartbeat(h); err != nil {
 			if errors.Is(err, errAIHeartbeatSender) {
-				return s.gate.drop(accountID, sender, kind, dropSender)
+				return kind, sender, dropSender, nil
 			}
-			return err
+			return kind, sender, "", err
 		}
-		return nil
+		return kind, sender, "", nil
 	}
 	id, err := ulid.ParseStrict(r.ID)
 	if err != nil || id.String() != r.ID {
-		return s.gate.drop(accountID, sender, kind, dropDecode)
+		return kind, sender, dropDecode, nil
 	}
 	if ulid.Time(id.Time()).After(ahead) || r.At.After(ahead) {
-		return s.gate.drop(accountID, sender, kind, dropAhead)
+		return kind, sender, dropAhead, nil
 	}
 	if r.At.Before(now.Add(-s.retention)) {
-		return s.gate.drop(accountID, sender, kind, dropOld)
+		return kind, sender, dropOld, nil
 	}
 	// The reads find a record by its id and count it by its time: the two
 	// must agree.
 	if !idAgrees(id, r.At) {
-		return s.gate.drop(accountID, sender, kind, dropDecode)
+		return kind, sender, dropDecode, nil
 	}
 	r.SourceAccount = accountID
 	r.Sender = sender
 	if err := s.PutRecord(r); err != nil {
 		if errors.Is(err, errAIRecordSender) {
-			return s.gate.drop(accountID, sender, kind, dropSender)
+			return kind, sender, dropSender, nil
 		}
-		return err
+		return kind, sender, "", err
 	}
-	return nil
+	return kind, sender, "", nil
 }

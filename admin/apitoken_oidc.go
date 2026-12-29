@@ -166,39 +166,46 @@ func NewAPITokenResolver(store *Store) *APITokenResolver {
 // secret is open). accountID is the tenant the token belongs to, needed to
 // persist a rotated refresh token.
 func (r *APITokenResolver) Bearer(ctx context.Context, accountID string, token *APIToken) (string, error) {
+	bearer, _, err := r.BearerUntil(ctx, accountID, token)
+	return bearer, err
+}
+
+// BearerUntil is Bearer with the time the bearer expires: zero for a static
+// token, and for one whose provider names no expiry.
+func (r *APITokenResolver) BearerUntil(ctx context.Context, accountID string, token *APIToken) (bearer string, expires time.Time, err error) {
 	if token == nil {
-		return "", errors.New("api token is nil")
+		return "", time.Time{}, errors.New("api token is nil")
 	}
 	if token.AuthMode() == APITokenAuthModeStatic {
-		return token.Token, nil
+		return token.Token, time.Time{}, nil
 	}
 	if r == nil || r.tokens == nil {
-		return "", errors.New("OIDC token manager is not configured")
+		return "", time.Time{}, errors.New("OIDC token manager is not configured")
 	}
 	source, secret, err := token.OIDCSource()
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	minted, err := r.tokens.Token(ctx, source)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	if minted.RefreshToken != "" && minted.RefreshToken != secret.RefreshToken {
 		if r.store == nil {
-			return "", errors.New("admin store is not available to persist the rotated refresh token")
+			return "", time.Time{}, errors.New("admin store is not available to persist the rotated refresh token")
 		}
 		secret.RefreshToken = minted.RefreshToken
 		encoded, err := secret.Encode()
 		if err != nil {
-			return "", fmt.Errorf("encode rotated refresh token: %w", err)
+			return "", time.Time{}, fmt.Errorf("encode rotated refresh token: %w", err)
 		}
 		token.Token = encoded
 		token.UpdatedAt = time.Now().UTC()
 		if err := r.store.PutAPIToken(accountID, token); err != nil {
-			return "", fmt.Errorf("store rotated refresh token: %w", err)
+			return "", time.Time{}, fmt.Errorf("store rotated refresh token: %w", err)
 		}
 	}
-	return minted.Value, nil
+	return minted.Value, minted.ExpiresAt, nil
 }
 
 // Forget drops the cached bearer of an OIDC token so the next Bearer call
