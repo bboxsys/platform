@@ -1,7 +1,7 @@
 # Upgrading the platform
 
 This guide is for a product built on platform v0.22.x or later that moves
-to a newer release, up to v0.65.0. Read the section of every release after
+to a newer release, up to v0.66.0. Read the section of every release after
 the one the product is built on, the oldest first. One built on v0.22.x,
 with store v0.3.0 and `@bboxsys/ui` 0.22, reads
 [Before you start](#before-you-start) and [v0.39.0](#v0390) first, then
@@ -19,6 +19,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.66.0](#v0660)
 - [v0.65.0](#v0650)
 - [v0.64.0](#v0640)
 - [v0.63.0](#v0630)
@@ -43,6 +44,56 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.66.0
+
+The admin and the agents can be upgraded in either order. Nothing to change
+in a product, but for one that reads the websocket's log line or calls
+`host.GetHostname` (below).
+
+- **An agent that was away.** `GET /api/v1/agents/me/config` answers an agent
+  `access_version` (`AgentConfigResponse.AccessVersion`), the version of the
+  roles and NATS permissions its next JWT would carry
+  (`user.AccessVersion`). An agent whose own JWT is of another version renews
+  at once, and its product is not called before that was tried, for 10 s at
+  most. So permissions changed while an agent was down or out of reach are
+  there when its product starts. An agent of an earlier release ignores the
+  field, and an admin of one does not send it: either way the agent renews on
+  the notice and at three quarters of the lifetime, as before
+  ([AGENT_PAIRING_AND_SECRETS.md](AGENT_PAIRING_AND_SECRETS.md#permissions-of-a-managed-agent)).
+- **The host's name.** `host.GetHostname` gives the resolver up after two
+  seconds and answers `host.ErrHostnameTimeout`, where it used to wait as
+  long as the resolver did. A caller that can do with the name the host has
+  of itself takes `os.Hostname` then, as `agent pair` and `agent register`
+  do. `GetHost`, `GetPfs` and `GetVfs` do so themselves.
+- **Pairing.** Each step of `agent pair` that waits is bounded, all of them
+  together under 30 s. One that takes more than two seconds says on standard
+  error what it waits for, and one that runs out ends the command with an
+  error that names it. When the request had been sent, the error says that
+  the token may be spent: make a new one.
+- **Memory at the start.** The admin's AI usage store has memory tables of
+  16 MiB, not 64 MiB, and reads its indexes in room that does not grow with
+  the records. After a process that did not close the store, the next start
+  opens it with 64 MiB once more. The gateway's store has a block cache of
+  16 MiB, not 256 MiB. Nothing to migrate, and an earlier release opens both
+  stores.
+- **Usage totals after a downgrade.** `usage.NewRecorder` counts the records
+  that a version before v0.41.0 stored since, before it returns; `Start`
+  counted them before, and missed them when a run had been stored already. A
+  store that never saw such a version has none to count.
+- **The websocket's line.** `websocket client connected` names the client as
+  `clientIP`, the address of `clientip.FromRequest`, in the place of
+  `remoteAddr`, which had the port too. Change a search or a rule that reads
+  the old field.
+- **Invitation links.** The links the admin console makes are
+  `/invite/accept#token=...`: a browser sends the fragment to no server. The
+  page still takes `?token=...`, and removes the token from the address bar
+  in either form, so the links given out before the upgrade work. A console
+  of an earlier release does not read the fragment: after a downgrade, copy
+  the link of an open invitation again. The link in an invitation's e-mail is
+  `{invite_accept_url}?token=...`, as before.
+
+The kit is unchanged from v0.65.0.
 
 ## v0.65.0
 

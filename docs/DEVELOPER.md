@@ -1379,7 +1379,7 @@ publishers, and the admin publishes it as `queue_service`. With
 `queue_server` inside the `queue` account. `admin -init` seeds it on the
 port after the monitoring port.
 
-**host** -- host facts (`host.GetHostname()` FQDN) and the on-host agent
+**host** -- host facts (`host.GetHostname()` FQDN, `host.ErrHostnameTimeout` when the resolver takes longer than two seconds) and the on-host agent
 (`AgentConfigFromFile`, `NewAgent`, `Start`) with SR-IOV PF/VF management
 on Linux.
 
