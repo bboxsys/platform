@@ -87,8 +87,8 @@ func TestCloudBodyMovesTheCacheBreakpoint(t *testing.T) {
 
 // The betas reach Bedrock and Vertex in the body, and Vertex also as its
 // anthropic-beta header (it enables compaction from the header alone);
-// Bedrock gets no such header. A body anthropic_beta of another shape is
-// a 400 that reaches no upstream.
+// Bedrock gets no such header, streamed or not. A body anthropic_beta of
+// another shape is a 400 that reaches no upstream.
 func TestCloudMessagesCarryTheBetas(t *testing.T) {
 	stub := newCloudStub(t)
 	stub.setAuth("key")
@@ -115,6 +115,24 @@ func TestCloudMessagesCarryTheBetas(t *testing.T) {
 		assert.JSONEq(t, `[{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}}]}]`, string(sent["messages"]), alias)
 		f.waitUsage(t, i+1)
 	}
+
+	// A streamed call goes to another of Bedrock's URLs, with the same body.
+	var frames [][]byte
+	for _, e := range streamEvents(t) {
+		frames = append(frames, chunkFrame(t, e))
+	}
+	stub.on("/model/anthropic.claude-opus-5-5-v1%3A0/invoke-with-response-stream", eventStreamAnswer(frames...))
+	resp, out := f.post(t, f.admin, "/v1/messages",
+		`{"model":"claude-bedrock","max_tokens":8,"stream":true,"anthropic_beta":["body-beta"],"messages":[{"role":"user","content":"hi"}]}`,
+		map[string]string{"anthropic-beta": "one-beta"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, out)
+	streamed := stub.call(stub.count() - 1)
+	assert.Contains(t, streamed.path, "invoke-with-response-stream")
+	assert.Empty(t, streamed.header.Values("Anthropic-Beta"))
+	var sent map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(streamed.body, &sent))
+	assert.JSONEq(t, `["body-beta","one-beta"]`, string(sent["anthropic_beta"]))
+	f.waitUsage(t, 3)
 
 	calls := stub.count()
 	for _, alias := range []string{"claude-bedrock", "claude-vertex"} {
