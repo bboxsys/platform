@@ -9,6 +9,7 @@ import type { Service } from '@bboxsys/ui'
 import { fmtDay, shortKey } from '@bboxsys/ui'
 import { DataTable, type Column } from '@bboxsys/ui'
 import { ConfirmDialog, ApiKeysCard } from '@bboxsys/ui'
+import ServiceCapabilities from '@/components/ServiceCapabilities.vue'
 import WriteGate from '@/components/WriteGate.vue'
 import { useSessionStore } from '@/stores/session'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -98,9 +99,7 @@ async function downloadCreds(s: Service) {
     <template #cell-roles="{ row }">
       <Badge v-for="r in row.roles" :key="r" variant="outline" class="mr-1 capitalize">{{ r }}</Badge>
     </template>
-    <template #cell-capabilities="{ row }">
-      <Badge v-for="c in row.capabilities ?? []" :key="c" variant="outline" class="mr-1">{{ c }}</Badge>
-    </template>
+    <template #cell-capabilities="{ row }"><ServiceCapabilities :capabilities="row.capabilities" /></template>
     <template #actions="{ row }">
       <DropdownMenu>
         <DropdownMenuTrigger as-child>
