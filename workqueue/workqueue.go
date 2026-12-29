@@ -34,6 +34,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/bboxsys/platform/logger"
@@ -53,6 +54,10 @@ var (
 	// exists but is not a work queue on file storage. Such a stream cannot
 	// be changed in place.
 	ErrIncompatibleStream = errors.New("workqueue: stream exists with another retention or storage")
+	// ErrStreamNotReady is returned by New with Config.Existing when the
+	// stream is not there, or does not capture a subject of the
+	// configuration yet: whoever makes it has to come first. Try again.
+	ErrStreamNotReady = errors.New("workqueue: the stream is not there yet, or lacks a subject; another process makes it")
 )
 
 // Config describes one work-queue stream. Stream and Subjects are required.
@@ -74,6 +79,11 @@ type Config struct {
 	Replicas int
 	// Domain is the JetStream domain to address; empty for the local one.
 	Domain string
+	// Existing opens a stream that another process makes and changes: New
+	// then sends no create and no update, and answers ErrStreamNotReady
+	// where it finds none. It is for a client that may not change streams
+	// (PublishSubjects). The limits of the stream are whatever they are.
+	Existing bool
 	// Logger defaults to a platform/workqueue logger.
 	Logger *logger.Logger
 }
@@ -99,7 +109,9 @@ type Item struct {
 // It is safe to call on every start: a missing stream is created, one whose
 // subjects, duplicate window or limits changed is updated, and one that
 // already matches is left alone. A stream of that name with another
-// retention or storage gives ErrIncompatibleStream.
+// retention or storage gives ErrIncompatibleStream. With Config.Existing it
+// changes nothing on the server. New starts nothing: a process that only
+// makes the stream for others may drop the Queue.
 func New(ctx context.Context, nc *nats.Conn, cfg Config) (*Queue, error) {
 	if nc == nil {
 		return nil, errors.New("workqueue: no NATS connection")
@@ -123,7 +135,11 @@ func New(ctx context.Context, nc *nats.Conn, cfg Config) (*Queue, error) {
 	if log == nil {
 		log = logger.NewLogger("platform", "workqueue")
 	}
-	stream, err := ensureStream(ctx, js, streamConfig(cfg))
+	open := ensureStream
+	if cfg.Existing {
+		open = existingStream
+	}
+	stream, err := open(ctx, js, streamConfig(cfg))
 	if err != nil {
 		return nil, err
 	}
@@ -220,6 +236,87 @@ func ensureStream(ctx context.Context, js jetstream.JetStream, want jetstream.St
 		return s, nil
 	}
 	return nil, fmt.Errorf("workqueue: stream %s: created and not found", want.Name)
+}
+
+// existingStream opens the stream as it is.
+func existingStream(ctx context.Context, js jetstream.JetStream, want jetstream.StreamConfig) (jetstream.Stream, error) {
+	s, err := js.Stream(ctx, want.Name)
+	if errors.Is(err, jetstream.ErrStreamNotFound) {
+		return nil, fmt.Errorf("%w: %s", ErrStreamNotReady, want.Name)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("workqueue: stream %s: %w", want.Name, err)
+	}
+	have := s.CachedInfo().Config
+	if have.Retention != want.Retention || have.Storage != want.Storage {
+		return nil, fmt.Errorf("%w: %s", ErrIncompatibleStream, want.Name)
+	}
+	for _, subject := range want.Subjects {
+		if !slices.ContainsFunc(have.Subjects, func(h string) bool { return covers(h, subject) }) {
+			return nil, fmt.Errorf("%w: %s", ErrStreamNotReady, want.Name)
+		}
+	}
+	return s, nil
+}
+
+// covers reports whether every subject that matches b matches a.
+func covers(a, b string) bool {
+	as, bs := strings.Split(a, "."), strings.Split(b, ".")
+	for i, t := range as {
+		if t == ">" {
+			return len(bs) > i
+		}
+		if i >= len(bs) || bs[i] == ">" || t != "*" && t != bs[i] {
+			return false
+		}
+	}
+	return len(as) == len(bs)
+}
+
+// PublishSubjects are what a client that opens the queue of cfg with
+// Config.Existing publishes to JetStream, and all it needs besides its own
+// inbox to hear the answers: the subjects of the work, the stream's info,
+// and the consumers of those subjects on that stream with their fetches and
+// acknowledgements. With a Domain each subject of the API is there twice:
+// the client asks under the domain's prefix, which the server maps onto its
+// own.
+//
+// They leave out every call that makes or changes a stream, on purpose. The
+// server holds no stream's configuration to the lists of the client that
+// writes it: whoever may update one stream can have it capture any subject
+// of the account. DIRECT.GET is left out for the same reason: its answer is
+// a stored message as it was written, sent wherever the asker says, the
+// JetStream API included. Add neither.
+//
+// What the subjects do not hold: an answer goes to the reply subject the
+// client names. So a client with them can have one of its own messages, or
+// an empty one, delivered to any subject of its account, and an empty one
+// is how JetStream is asked to delete or purge a stream. Clients that must
+// not be able to belong in another account.
+func PublishSubjects(cfg Config) []string {
+	out := slices.Clone(cfg.Subjects)
+	ends := []string{"STREAM.INFO." + cfg.Stream, "CONSUMER.INFO." + cfg.Stream + ".*", "CONSUMER.MSG.NEXT." + cfg.Stream + ".*"}
+	for _, subject := range cfg.Subjects {
+		ends = append(ends, "CONSUMER.CREATE."+cfg.Stream+".*."+subject)
+	}
+	out = append(out, APISubjects(cfg.Domain, ends...)...)
+	return append(out, "$JS.ACK."+cfg.Stream+".>")
+}
+
+// APISubjects answers the subjects of the JetStream API with the given
+// ends, and with a domain those under its prefix too.
+func APISubjects(domain string, ends ...string) []string {
+	prefixes := []string{"$JS.API."}
+	if domain != "" {
+		prefixes = append(prefixes, "$JS."+domain+".API.")
+	}
+	var out []string
+	for _, p := range prefixes {
+		for _, end := range ends {
+			out = append(out, p+end)
+		}
+	}
+	return out
 }
 
 // storeFailed is the JetStream API's code for "error creating store for
