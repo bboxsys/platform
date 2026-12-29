@@ -11995,7 +11995,7 @@
           "Agents"
         ],
         "summary": "List managed agents",
-        "description": "Account administrators: their account's; super admins: every account's. Without limit or offset the complete collection is returned; with either, one page (Page).",
+        "description": "Account administrators: their account's; super admins: every account's. Without limit or offset the complete collection is returned; with either, one page (Page). A service that holds the capability agents.manage gets every account's, whole: limit and offset are a 400.",
         "security": [
           {
             "bearerAuth": []
@@ -12019,6 +12019,16 @@
           },
           {
             "$ref": "#/components/parameters/Offset"
+          },
+          {
+            "name": "sections",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true
+            },
+            "description": "false leaves config out and keeps config_version and config_generation."
           }
         ],
         "responses": {
@@ -12068,7 +12078,27 @@
             }
           },
           "403": {
-            "description": "Forbidden: an account administrator is required",
+            "description": "Forbidden: an account administrator, or a service that holds agents.manage, is required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "It cannot be told now who calls. Ask again after Retry-After",
             "content": {
               "application/json": {
                 "schema": {

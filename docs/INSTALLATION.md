@@ -47,6 +47,10 @@ agent has grants, a service process has capabilities.
 | `gateway.keys` | `GET` and `PUT /api/v1/ai/upstream-keys/{name}` |
 | `gateway.read` | The gateway's `GET /api/v1/gateway/upstreams`, `/aliases` and `/spend`, whole |
 
+Give each identity the ones its work needs and no more. `agents.manage` is
+the widest: who applies a managed agent decides its NATS permissions and
+which secrets of its account it reads. `gateway.keys` reads providers' keys.
+
 A product may name its own (`^[a-z][a-z0-9]*(\.[a-z][a-z0-9_]*)+$`, at
 most 64 characters) and check them in its services.
 
@@ -294,7 +298,7 @@ three questions:
 ```json
 {"account_id": "A...", "public_keys": ["U...", "U..."]}
 {"api_key": "bbk_..."}
-{"account_id": "A...", "services": ["knowledge_server"]}
+{"account_id": "A...", "services": ["search_server"]}
 ```
 
 200, whatever was found:
@@ -466,9 +470,9 @@ The admin server keeps the time and the version of each process's last
 report in memory. `GET /api/v1/services/processes` (super administrators):
 
 ```json
-[{"process": "knowledge", "kind": "host",
-  "services": [{"service": "knowledge_server", "account_id": "A...",
-                "public_key": "U...", "capabilities": ["agents.manage"]}],
+[{"process": "search", "kind": "host",
+  "services": [{"service": "search_server", "account_id": "A...",
+                "public_key": "U...", "capabilities": ["jobs.run"]}],
   "joined_at": "...", "hostname": "...", "version": "...",
   "reported_at": "..."}]
 ```

@@ -13,10 +13,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// capableIdentities is the identity store of a gateway whose services hold
+// holderIdentities is the identity store of a gateway whose services hold
 // capabilities, by public key. away makes every lookup of its kind fail as
 // one that could not be made.
-type capableIdentities struct {
+type holderIdentities struct {
 	*identities
 	held                              map[string][]string
 	keys                              map[string]admin.APIKey
@@ -26,21 +26,21 @@ type capableIdentities struct {
 
 var errAway = fmt.Errorf("asking the admin server: %w", admin.ErrIdentitiesUnavailable)
 
-func (c *capableIdentities) GetUserByPublicKey(accountID, publicKey string) (*user.User, error) {
+func (c *holderIdentities) GetUserByPublicKey(accountID, publicKey string) (*user.User, error) {
 	if c.usersAway {
 		return nil, errAway
 	}
 	return c.identities.GetUserByPublicKey(accountID, publicKey)
 }
 
-func (c *capableIdentities) GetAccountByID(id string) (user.Account, error) {
+func (c *holderIdentities) GetAccountByID(id string) (user.Account, error) {
 	if c.accountsAway {
 		return user.Account{}, errAway
 	}
 	return c.identities.GetAccountByID(id)
 }
 
-func (c *capableIdentities) HasCapability(accountID, publicKey, capability string) (bool, error) {
+func (c *holderIdentities) HasCapability(accountID, publicKey, capability string) (bool, error) {
 	if c.heldAway {
 		return false, errAway
 	}
@@ -56,7 +56,7 @@ func (c *capableIdentities) HasCapability(accountID, publicKey, capability strin
 	return false, nil
 }
 
-func (c *capableIdentities) ResolveAPIKey(secret string) (admin.APIKey, bool, error) {
+func (c *holderIdentities) ResolveAPIKey(secret string) (admin.APIKey, bool, error) {
 	if c.keysAway {
 		return admin.APIKey{}, false, errAway
 	}
@@ -64,9 +64,9 @@ func (c *capableIdentities) ResolveAPIKey(secret string) (admin.APIKey, bool, er
 	return k, ok, nil
 }
 
-func newCapableFixture(t *testing.T, mutate ...func(*Options)) (*fixture, *capableIdentities) {
+func newHoldersFixture(t *testing.T, mutate ...func(*Options)) (*fixture, *holderIdentities) {
 	t.Helper()
-	c := &capableIdentities{held: map[string][]string{}, keys: map[string]admin.APIKey{}}
+	c := &holderIdentities{held: map[string][]string{}, keys: map[string]admin.APIKey{}}
 	f := newFixture(t, append([]func(*Options){func(o *Options) {
 		c.identities = o.IdentityStore.(*identities)
 		o.IdentityStore = c
@@ -78,7 +78,7 @@ func newCapableFixture(t *testing.T, mutate ...func(*Options)) (*fixture, *capab
 // capability let in. The lists and the spend stay open to the gateway's own
 // administrators; the managed grants are the capability's alone.
 func TestTheGatewaysCapabilities(t *testing.T) {
-	f, ids := newCapableFixture(t)
+	f, ids := newHoldersFixture(t)
 	other := account{id: f.tenant.account}
 	reader := mint(t, f.ids, f.home, "reader@example.com", true)
 	manager := mint(t, f.ids, f.home, "manager@example.com", true)
@@ -184,7 +184,7 @@ func (f *fixture) status(t *testing.T, id identity, method, path string) (int, h
 // gateway's own routes and a host's; and an account that could not be read
 // is trusted once it can be.
 func TestAnIdentityStoreThatIsAwayIsNoRefusal(t *testing.T) {
-	f, ids := newCapableFixture(t, func(o *Options) { o.TrustAllAccounts, o.TrustedKeys = true, nil })
+	f, ids := newHoldersFixture(t, func(o *Options) { o.TrustAllAccounts, o.TrustedKeys = true, nil })
 	f.gw.HandleCaller(http.MethodGet, "/export/v1/state", func(w http.ResponseWriter, _ *http.Request, _ Caller) { w.WriteHeader(http.StatusOK) })
 	key := asKey(f.createKey(t, f.user, "exporter", 0).Key)
 	ids.keys["bbk_user"] = admin.APIKey{ID: "k1", AccountID: f.home.id, PublicKey: f.user.key}
