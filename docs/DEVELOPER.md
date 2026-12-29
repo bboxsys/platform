@@ -43,6 +43,10 @@ signature, the lifetime and that the issuing account is trusted. With
 identity of the account on record, and have been issued (`iat`) at or
 after that identity's `TokensValidAfter`; otherwise 401 with the usual
 body. There is no cache: a deletion or a revoke acts on the next request.
+A process without the store takes `installation.Identities`, with the cache
+of [INSTALLATION.md](INSTALLATION.md#5-whose-a-credential-is). A lookup whose
+error wraps `ErrIdentitiesUnavailable` is answered 503 with `Retry-After`,
+never 401.
 A service in another process without `Identities` checks signature,
 issuer, lifetime and trusted account only, with no callback to the admin
 server.
@@ -572,7 +576,7 @@ token. Only these answer an identity's seed or JWT:
 - node pairing
 - the pairing, the sign-in and the renewal of a service process
 - the two credentials routes. A service's file is for super administrators
-  alone when the host named the service in a process
+  alone once the host has named the service in a process
   ([INSTALLATION.md](INSTALLATION.md#1-capabilities)).
 
 `TestIdentityRoutesAnswerNoSecrets` walks the router and fails on any
@@ -1737,7 +1741,11 @@ within a minute or so. `ReconnectForever` never closes the connection:
 after those tries it tries every `ReconnectForeverWait` (30 s), and a
 refused authorization does not end it; a `host.Agent` whose JWT is
 renewed sets it, so a renewal after an outage past the JWT's expiry
-reconnects it.
+reconnects it. A process whose controller is in another one sets it too
+(v0.68.0): `CollectorOptions.ReconnectForever`,
+`ServerOptions.MessengerReconnectForever`, `gateway.Options.ReconnectForever`
+([INSTALLATION.md](INSTALLATION.md#14-connections-to-a-controller-in-another-process)).
+Who opened the connection closes it; nothing else ends the tries.
 
 ---
 
@@ -3215,7 +3223,10 @@ Messages API with streaming, prices, fallbacks and budgets (G2), so
 Claude Code can run through it. The package is product-free: it knows
 aliases, upstreams, identities and grants, never what a text stands for.
 
-**Hosting** (the process that hosts the admin store):
+**Hosting** (the process that hosts the admin store; a gateway in a process
+of its own takes `installation.Identities`, `gateway.NewRemoteKeys` and
+`installation.NewUsage` in the place of the three,
+[INSTALLATION.md](INSTALLATION.md)):
 
 ```go
 cfg, unknown, err := gateway.ParseConfig(c.V.GetStringMap("gateway_server"))

@@ -32,7 +32,8 @@ the admin server or its store.
 | [11](#11-the-step-up) | The step-up |
 | [12](#12-what-the-admin-server-shows) | What the console shows |
 | [13](#13-calls-between-processes) | The rules of every call between two processes |
-| [14](#14-rules-and-their-tests) | The rules and the tests that hold them |
+| [14](#14-connections-to-a-controller-in-another-process) | NATS connections when the controller is in another process |
+| [15](#15-rules-and-their-tests) | The rules and the tests that hold them |
 
 ## 1. Capabilities
 
@@ -75,6 +76,11 @@ most 64 characters) and check them in its services.
   else, a super administrator included, with one answer. Where a route was
   open to people before it named a capability (the gateway's lists and its
   spend, the list of managed agents), it stays open to them.
+- **Not known is not "no".** After a start of the host, and until it has
+  named its processes, a capability asked of an identity that it named at
+  an earlier start is `client.ErrIdentitiesUnavailable`, and the route
+  answers 503 with `Retry-After`. Every other identity is answered as at any
+  time.
 - **Nothing a request carries adds one.** `Auth.HasCapability` reads the
   subject of the token that was checked and the account that signed it, and
   asks the lookup. Roles, tags, headers, parameters and bodies are not read.
@@ -125,10 +131,12 @@ router.Handle("/api/v1/jobs/run", auth.RequireCapability("jobs.run", runJob)).Me
 **The credentials file of such an identity.** Who holds a service's seed is
 that service, with its capabilities, and they reach past the service's own
 account. So `POST /api/v1/services/{id}/credentials` answers 403 to an
-account's administrator for an identity the host named in a process, and
-the file is for super administrators alone. A service keeps its key when it
-is first named in a process. One whose file was given out before then is
-deleted first, which makes a new key at the host's next start.
+account's administrator for an identity the host names in a process, or
+named in one at any start before, and the file is for super administrators
+alone. A service keeps its key when it is first named in a process. One
+whose file was given out before then is deleted first, which makes a new key
+at the host's next start: the log's lines `credentials file` with `outcome`
+`issued` say whose were.
 
 ## 2. Service processes
 
@@ -152,16 +160,18 @@ type ProcessService struct {
     Service      string   // the service user's name in the account
     Capabilities []string
     // Permissions are the NATS lists of its JWT. Its own inbox, log and
-    // usage subjects are added (user.ServiceFilePermissions). Nil gets
-    // that function's defaults. Never the whole account.
+    // usage subjects are added (user.ServiceProcessPermissions). Nil gets
+    // the default lists of a service's credentials file. Never the whole
+    // account.
     Permissions *user.NATSPermissions
 }
 
 // SetServiceProcesses replaces the set, and makes the identity of each
 // service that has none, so that its public key is known before its
 // process first starts. Called by the host once the admin server is
-// ready, at every start. An error names the process and what is wrong
-// with it; the set before stands.
+// ready, at every start, with an empty list when it names processes no
+// more. An error names the process and what is wrong with it; the set
+// before stands.
 func (adminServer *AdminServer) SetServiceProcesses(list []ServiceProcess) error
 
 // SetServiceSignInVerifier sets who judges a service's sign-in. Its
@@ -181,11 +191,29 @@ func (adminServer *AdminServer) SetServiceReports(fn func(process string, produc
 func (adminServer *AdminServer) ServiceProcessStates() []ServiceProcessState
 ```
 
-An identity is in one process alone. One that is in no process of the set
-can neither pair, sign in nor renew: 401. Its report is a 403. Until the
-host has named a set after a start, nothing can be said of either: 503 with
+An identity is in one process alone, and none is of the system account. One
+that is in no process of the set can neither pair, sign in nor renew: 401.
+Its report is a 403. Until the host has named a set after a start, and while
+the admin server closes, nothing can be said of either: 503 with
 `Retry-After`, so that a process does not take a restart of the host for the
-loss of its identity.
+loss of its identity. Of the reports, that 503 is for an identity a set has
+named before; any other service still gets the 403.
+
+A set that names an identity no more takes its capabilities and its renewals
+away at once. Its NATS connection lasts until its JWT expires, 24 hours at
+most; deleting the service ends the connection at once.
+
+**The lists.** A subject that begins with `>` or `*` is an error of
+`SetServiceProcesses`. A subscribe subject that would hear the inboxes of
+others (`_INBOX.>`) is left out of the JWT, since NATS cannot allow it
+without them: the identity hears `_INBOX.{public key}.>`, and its clients
+ask for replies there (`messenger.ClientOptions.InboxPrefix` with
+`user.AgentInboxPrefix`; `server.NewServer` reads it from the JWT). Lists
+that are given with an empty publish list publish the identity's own log and
+usage subjects and nothing else: an empty list is no default.
+
+The store keeps the public keys a set has named, beside when their process
+joined, and nothing of what they may do.
 
 ```go
 err := adminServer.SetServiceProcesses([]admin.ServiceProcess{{
@@ -221,7 +249,9 @@ the route of another.
 
 `POST /api/v1/services/pair` (no bearer): `{"token", "hostname"}`. 200
 with the `ServiceConfiguration`. A wrong, spent or expired token is 401
-`{"error": "pairing token not valid"}`, the same for all.
+`{"error": "pairing token not valid"}`, the same for all. A token is spent by
+the first answer, one that fails with a 500 after that included; a 503
+spends none.
 
 **On Kubernetes: a ServiceAccount token.** `POST
 /api/v1/services/signin` (no bearer): `{"kind": "kubernetes",
@@ -261,7 +291,11 @@ The seed is handed over at pairing and sign-in and in no other answer.
 Pairing a process again hands out the same identities; an administrator
 who means the old host to lose them deletes the services
 (`DELETE /api/v1/services/{id}`), which revokes their tokens, and pairs
-again after the host's next start.
+again after the host's next start. A paired host pairs again too when its
+process gains an identity: the file has the seeds of those it paired with.
+
+Pairing, sign-in and renewal are asked over HTTPS alone: over NATS each is a
+403, and nothing is spent.
 
 One log line per pairing, sign-in and renewal: the process, the services,
 the hostname, the outcome. Never a token, a seed or a JWT.
@@ -296,12 +330,13 @@ Services of either kind renew this way; lifetime `ServiceJWTLifetime`
 ## 5. Whose a credential is
 
 `POST /api/v1/identities/resolve`, capability `identities.resolve`. One of
-three questions:
+four questions, the last for the account itself:
 
 ```json
 {"account_id": "A...", "public_keys": ["U...", "U..."]}
 {"api_key": "bbk_..."}
 {"account_id": "A...", "services": ["search_server"]}
+{"account_id": "A..."}
 ```
 
 200, whatever was found:
@@ -320,11 +355,17 @@ three questions:
   the only way to say it. `account` is null when the account does not
   exist.
 - `kind` is `user`, `agent` or `service`. `key_id` and `read_only` are the
-  API key's and set for that question alone.
+  API key's and set for that question alone, whose `capabilities` are always
+  empty.
+- The route never sees a token, so it cannot say that one was revoked: it
+  answers `tokens_valid_after`, and the bearer check of the service that
+  asked refuses a token issued before it.
 - At most 100 keys or names a request, else 400. A body is at most
   32 KiB.
-- A caller that asks for many API keys nobody has is answered 429 with
-  `Retry-After`.
+- One caller may ask for 300 API keys nobody has, refilled over a minute;
+  past that a key it was not told about in the last ten minutes is a 429
+  with `Retry-After`, whether or not somebody has it. `Identities` answers
+  that key `ErrIdentitiesUnavailable`, and the other questions go on.
 - Never in the answer: a seed, a token, claims, a password, an activity,
   a preference, a list of what the caller did not name.
 - A service checks a JWT's signature itself, against the account that
@@ -365,7 +406,13 @@ func (i *Identities) Available() bool // the last request was answered
 
 `GetUserByPublicKey` answers what the store does: a user, or an agent or a
 service folded into a `user.User` without an e-mail, or an empty user when
-nobody has the key. Seeds and claims are empty.
+nobody has the key. Seeds and claims are empty. `GetAccountByID` answers an
+error that wraps `client.ErrNoAccount` for an account that does not exist.
+
+`Identities` goes into `AuthConfig.Identities`. The wrappers that ask for a
+role (`RequireRole`, `RequireAdmin`, `RequireSuperAdmin`) need an
+`AuthConfig.Store` and answer everybody 403 without one: such a service
+reads the caller's record itself and checks its roles.
 
 **The cache.** Per identity, and per SHA-256 of an API key (never the
 key):
@@ -433,11 +480,24 @@ type JoinOptions struct {
     Log *logger.Logger
 }
 // Join tries until it has it or ctx ends: 2 s, then twice as long each
-// time up to 30 s. A file that is not there yet is a try that failed.
+// time up to 30 s. A file that is not there yet is a try that failed. The
+// identities of a file are each renewed first, so the admin server has
+// answered for every one: one that is refused refuses the whole. It never
+// writes the file.
 func Join(ctx context.Context, o JoinOptions) (*client.ServiceConfiguration, error)
 
 // Pair spends a token and writes the file (0600, atomically).
 func Pair(ctx context.Context, token, hostname, file string, c *http.Client) (*client.ServiceConfiguration, error)
+// PairingTokenProcess is the process a token is for, asked before it is
+// spent.
+func PairingTokenProcess(token string) (string, error)
+// ReadConfiguration and WriteConfiguration read and write that file.
+func ReadConfiguration(file string) (*client.ServiceConfiguration, error)
+func WriteConfiguration(file string, c *client.ServiceConfiguration) error
+
+// ErrRefused is wrapped by what a 401 to a pairing, a sign-in or a renewal
+// gives.
+var ErrRefused error
 
 // Session is a service's renewed credentials in a process without the
 // admin server: the methods of admin.ServiceSession.
@@ -447,9 +507,11 @@ type SessionOptions struct {
     AdminURL    string
     Client      *http.Client
     Credentials client.ServiceCredentials
-    // Renewed, when set, is given each new JWT, to be written back.
+    // Renewed, when set, is given each new JWT, to be written back. It must
+    // not call Close, which waits for it.
     Renewed func(service, accountID, jwt string, expires time.Time)
-    // Refused, when set, is called once when a renewal is answered 401.
+    // Refused, when set, is called once when a renewal is answered 401, in
+    // a goroutine of its own. The session goes on trying.
     Refused func(service string)
     Log     *logger.Logger
 }
@@ -457,11 +519,21 @@ func NewSession(o SessionOptions) *Session
 func (s *Session) Credentials() user.Credentials
 func (s *Session) Token() (string, error)
 func (s *Session) Attach(mc *messenger.Client)
+// RenewCertificate renews now and asks for a new client certificate.
+func (s *Session) RenewCertificate(ctx context.Context) (client.ServiceRenewResponse, error)
 func (s *Session) Close()
 ```
 
 It renews at half the lifetime, a failure again every minute, and at once
 when it is opened on a JWT past half its life or expired.
+
+A process writes what `Join` answered back into its file, and each new JWT
+after it. The certificate is not renewed by itself: ask for one with
+`RenewCertificate` when less than a third of its life is left.
+
+`Join` logs `installation: waiting for the admin server` (`process`, `why`:
+`not paired`, `no answer`, `not now` or `refused`), once for each reason, and
+`installation: joined` (`process`, `services`, `for_seconds`).
 
 ## 7. A process's report
 
@@ -469,7 +541,7 @@ when it is opened on a JWT past half its life or expired.
 process: `{"version": "...", "product": {...}}`, at most 64 KiB, else 413.
 The process is the one the identity belongs to; a body cannot name
 another. 200 `{"product": <the host's answer>}`, at most 256 KiB. Any
-other caller gets 403.
+other caller gets 403, an API key of the service included.
 
 The admin server keeps the time and the version of each process's last
 report in memory. `GET /api/v1/services/processes` (super administrators):
@@ -494,6 +566,7 @@ type ReporterOptions struct {
     Token    func() (string, error)
     Account  string
     Version  string
+    Process  string                               // for the log lines alone
     Every    time.Duration                        // 15 s when zero
     Collect  func() json.RawMessage               // the product's report
     Answered func(answer json.RawMessage, at time.Time)
@@ -504,15 +577,19 @@ func (r *Reporter) Run(ctx context.Context)
 func (r *Reporter) Nudge() // report within a second; never blocks
 ```
 
+It logs `installation: the admin server does not answer` (`process`,
+`since_unix`) once when that begins, and `installation: the admin server
+answers again` (`process`, `for_seconds`) once when it ends.
+
 ## 8. Managed agents and grants from another process
 
 Capability `agents.manage`.
 
 | Route | Body and answer |
 |---|---|
-| `PUT /api/v1/managed-agents/{account}/{name}` | A `ManagedAgent` without `account_id` and `name` (sent, they must match). 200 with the `ManagedAgentState`. It is `ApplyManagedAgent`. 400 for a value refused, 404 for no such account, 409 when an unmanaged agent has the name. A body is at most 128 KiB |
+| `PUT /api/v1/managed-agents/{account}/{name}` | A `ManagedAgent` without `account_id` and `name` (sent, they must match). 200 with the `ManagedAgentState`. It is `ApplyManagedAgent`. 400 for a value refused and for the system's and the nodes' accounts, 404 for no such account, 409 when an unmanaged agent has the name. A body is at most 128 KiB |
 | `DELETE /api/v1/managed-agents/{account}/{name}` | 200 `{"name", "deleted"}`; `deleted` false when there was none. 409 for an agent that is not managed |
-| `GET /api/v1/managed-agents` | For a holder every account's, whole and unpaged: `limit` and `offset` are a 400. `?sections=false` leaves `config` out and keeps `config_version` and `config_generation` |
+| `GET /api/v1/managed-agents` | For a holder every account's, whole and unpaged: `limit`, `offset` and `account_id` are a 400, and a record that cannot be read fails the whole. `?sections=false` leaves `config` out and keeps `config_version` and `config_generation` |
 
 No answer holds an agent's seed or JWT. Administrators keep what they
 have: the list of their account, and no write.
@@ -527,11 +604,14 @@ have: the list of their account, and no write.
 SignIn string `json:"sign_in,omitempty"`
 ```
 
+Two agents that are to exchange theirs are both refused until one of them
+is changed to something else or removed.
+
 ```go
 // AgentBySignIn is the managed agent whose SignIn is subject. known is
 // false while some managed kubernetes agent was stored without one: whose
 // an unmatched subject is cannot be said then, and the verifier answers
-// ErrSignInUnavailable and no refusal.
+// ErrSignInUnavailable and no refusal. It answers that for an error too.
 func (adminServer *AdminServer) AgentBySignIn(subject string) (accountID, name string, known bool, err error)
 ```
 
@@ -545,6 +625,7 @@ The gateway, capability `agents.manage`:
 ```go
 // package installation
 func NewAgents(o ClientOptions) *Agents // ApplyManagedAgent, DeleteManagedAgent, ManagedAgentStates, AccountExists
+func (a *Agents) ManagedAgentStatesWithoutSections() ([]client.ManagedAgentState, error) // ?sections=false
 // package gateway
 func NewRemoteGrants(o RemoteOptions) *RemoteGrants // PutManagedGrant, DeleteManagedGrant
 ```
@@ -552,11 +633,15 @@ func NewRemoteGrants(o RemoteOptions) *RemoteGrants // PutManagedGrant, DeleteMa
 with the signatures of `AdminServer` and `gateway.Server`. An answer
 that is not 200 is an error: the sentinel of the status
 (`client.ErrAgentNameTaken`, `client.ErrAgentNotManaged`,
-`gateway.ErrNotManaged`) or one that wraps `installation.ErrUnavailable`.
+`gateway.ErrNotManaged`), an `*installation.StatusError` for what the other
+service refuses for what it is (400, 404, 413; the same again ends the same,
+and why is in that service's log), or one that wraps
+`installation.ErrUnavailable`.
 `ClientOptions` is `{BaseURL string; Token func() (string, error); Account
 string; Client *http.Client}`, and `gateway.RemoteOptions` is the same type.
-`AccountExists`
-answers true when it could not be asked: the apply that follows says why.
+`AccountExists` asks `POST /api/v1/identities/resolve`, so its identity
+holds `identities.resolve` too, and answers true when it could not be asked:
+the apply that follows says why.
 
 ## 9. A provider's key
 
@@ -570,7 +655,12 @@ Capability `gateway.keys`. They reach the credentials of resource type
 
 Each request is one record of the vault's audit and one log line
 (`upstream key`: `caller`, `credential`, `action` `read` or `import`,
-`outcome`): never the key. There is no list of names and no list of
+`outcome`): never the key. The audit has it under the name
+`upstream-key.{name}` (`GET /api/v1/secrets/upstream-key.{name}/audit`),
+about one record a minute for a key in use, kept 90 days. A key whose read
+cannot be recorded is not answered. Over NATS both routes answer 403. A vault
+that cannot answer now, such as a provider that mints no key at the moment,
+is a 503. There is no list of names and no list of
 values. The key that seals the vault, a sealed value and a refresh token
 are in no answer. Like `getSecretValue`, both operations are marked
 `x-ai-read-only: false` in the document, so that no assistant and no API
@@ -579,7 +669,7 @@ page runs the read as one.
 ```go
 // package gateway
 // NewRemoteKeys is a KeyVault over those routes.
-func NewRemoteKeys(o RemoteKeysOptions) *RemoteKeys // RemoteOptions and Now
+func NewRemoteKeys(o RemoteKeysOptions) *RemoteKeys // RemoteOptions, Now and Log
 ```
 
 It keeps a key in memory for 60 s and never longer than a minute before
@@ -589,17 +679,21 @@ answers an error that wraps `ErrKeysUnavailable`, and the call is 503
 with `Retry-After: 5`. An answer that there is no key, or of another
 kind, empties the entry at once. A key entered in the console is used
 within 60 s; in the process that hosts the admin server at once, as
-before.
+before. A refusal of the gateway itself (401 or 403) counts as no answer: a
+gateway that lost `gateway.keys` uses the keys it has for up to 15 minutes.
 
 ## 10. Usage records with an answer
 
 `POST /api/v1/ai/usage/records`, any machine's own bearer: `{"subject":
 "sys.ai.usage.{instance}.{public key}", "data": {...}}`, what a recorder
-publishes on NATS. 204 once it is stored, or was before: a record's id is
-stored once. The checks are the collector's: the last token must be the
+publishes on NATS, a heartbeat included. 204 once it is stored, or was
+before: a record's id is stored once. The checks are the collector's: the last token must be the
 caller's key; a record refused for what it is is 400 and not worth a
-second try; over the rate is 429 with `Retry-After`; one that
-cannot be taken now is 409, or 503 without a usage store, and is sent again.
+second try, another's subject included; over the rate is 429 with
+`Retry-After`; one that cannot be taken now is 409 (dated ahead of the admin
+server's clock, another sender still online as the instance, or an instance
+name the host's process has), or 503 without a usage store, and is sent
+again.
 
 ```go
 // package installation
@@ -608,6 +702,13 @@ cannot be taken now is 409, or 503 without a usage store, and is sent again.
 // once and is no error.
 func NewUsage(o ClientOptions, publicKey string) *Usage
 ```
+
+`Usage` is a `usage.AnsweringPublisher`: its nil says that the record is
+stored. A `usage.Recorder` with one puts each record into its outbox in the
+commit that stores it and takes it out once it was answered, so a process
+that is killed loses none that it had stored. Set `Usage.Log` before the
+first use for a line when the records stop being taken, when they are again,
+and for those refused.
 
 ## 11. The step-up
 
@@ -620,7 +721,8 @@ type StepUpOptions struct {
     Required bool          // false: nothing asks, and State says so
     Window   time.Duration // 1 minute to 24 hours
 }
-// EnableStepUp turns the two routes on; without it they answer 404.
+// EnableStepUp turns the two routes on; without it they answer 404. Called
+// again it takes the new options and shuts whatever is open.
 func (adminServer *AdminServer) EnableStepUp(o StepUpOptions) error
 func (adminServer *AdminServer) StepUpState(accountID, userID string) (client.StepUpState, error)
 func (adminServer *AdminServer) OpenStepUp(accountID, userID, code string) (client.StepUpState, error)
@@ -629,7 +731,7 @@ func (adminServer *AdminServer) OpenStepUp(accountID, userID, code string) (clie
 | Route | Body and answer |
 |---|---|
 | `GET /api/v1/users/me/step-up` | 200 `{"required", "enrolled", "until"}`; `until` left out while it is shut |
-| `POST /api/v1/users/me/step-up` | `{"code"}`. 200 with the state. 403 `{"error", "reason": "not_enrolled"}` or `"invalid"`, 429 with reason `rate_limited`, 400 without a code. With `required` false the code is not looked at |
+| `POST /api/v1/users/me/step-up` | `{"code"}`. 200 with the state. 403 `{"error", "reason": "not_enrolled"}` or `"invalid"`, 429 with reason `rate_limited`, 400 without a code, which counts towards no lockout. With `required` false the code is not looked at |
 
 Both take the user's own sign-in (`BearerSession`): no API key, no
 service, no agent, and no field that names a user. A service that asks
@@ -686,7 +788,8 @@ a, err := installation.Send(ctx, o, installation.Call{
 - **Silence is silence.** No connection, a timeout, a 5xx and an answer that
   does not decode (`Answer.Decode`) wrap `ErrUnavailable`. It never means
   "no", "not found" or "empty", and a route that rests on such a call
-  answers 503 with `Retry-After: 5`.
+  answers 503 with `Retry-After: 5`. A 5xx is an `*UnansweredError` with its
+  status, for who waits and for a log line.
 - **A refusal of the process itself** is `*RefusedError` for a 401 or 403 to
   the process's own token. It wraps `ErrUnavailable` too: it is about this
   process, and never reaches a person as a 401, which would end their
@@ -697,7 +800,28 @@ a, err := installation.Send(ctx, o, installation.Call{
   query, a body or a token. A client writes one line when the other side
   stops answering and one when it answers again, not one per call.
 
-## 14. Rules and their tests
+## 14. Connections to a controller in another process
+
+A NATS connection of the platform gives up for good after ten minutes
+without the controller. In one process that never tells: the controller goes
+and comes with what connects to it. Where it runs in another process, set the
+option that keeps a connection trying for as long as it is open, every
+second for ten minutes and then every 30 s, a refused authorization
+included:
+
+| Who connects | Option |
+|---|---|
+| A client of the product's own | `messenger.ClientOptions.ReconnectForever` |
+| The collectors of the admin server, and its claims push | `admin.CollectorOptions.ReconnectForever` |
+| A `server.Server` with `Messenger`, and the account connections of `FollowAccounts` | `server.ServerOptions.MessengerReconnectForever` |
+| The gateway | `gateway.Options.ReconnectForever` |
+
+Whoever makes such a connection closes it, and nothing else ends its tries:
+the client's `Close`, `Collectors.Close` or the admin server's `Close`, the
+gateway's `Close`. `server.NewServer` and `gateway.NewServer` close the one
+they opened when they answer an error.
+
+## 15. Rules and their tests
 
 | Rule | Test |
 |---|---|
@@ -707,6 +831,13 @@ a, err := installation.Send(ctx, o, installation.Call{
 | Only a service on record holds one | `TestOnlyAServiceHoldsACapability` |
 | `UserToken` is the host's method and no route: no answer carries another user's token | `TestNoRouteAnswersATokenForAnother` |
 | What cannot be told now is a 503, never a 401 or a 403 | `TestRequireCapabilityAsksTheLookup`, `TestAnIdentityStoreThatIsAwayIsNoRefusal` |
+| Every route of a service process, called by every kind of caller, at a host that named its processes and at one that never did | `TestTheTableOfEveryServiceRouteAndCaller` |
+| Between a start and the set nobody gains or loses a right | `TestBetweenAStartAndTheSetNobodyGainsOrLosesARight`, `TestBeforeTheHostNamesItsProcessesNobodyIsRefused` |
+| A renewal renews the identity whose key signed, and names no other | `TestARenewalNamesNoOther` |
+| A process's credentials are answered over HTTPS alone | `TestAProcesssCredentialsAreAskedOverHTTPSAlone` |
+| No answer holds the authority's key or the key that seals the store | `TestNoAnswerCarriesTheAuthoritysKeyOrTheSealKey` |
+| Each read of a provider's key is audited, or is not answered | `TestEveryRequestForAnUpstreamsKeyIsAudited`, `TestAKeyWhoseReadCannotBeRecordedIsNotAnswered` |
+| A caller nobody knows is refused by a gateway in another process too | `TestAGatewayApartRefusesWhomNobodyKnows` |
 | The credentials file of an identity in a process is a super administrator's | `TestAProcessIdentitysFileIsASuperAdministrators` |
 | A call between two processes keeps section 13 | the tests of `installation/client_test.go` |
 | A process beside the admin server does not link it | `TestTheClientLinksNoAdminServer` |

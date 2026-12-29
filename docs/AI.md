@@ -1076,7 +1076,10 @@ Every instance reports what it spends; nothing has to be turned on.
   records wait in the outbox) without blocking the request; a record that
   cannot be published waits in the `ai_usage_outbox:` prefix and is retried
   (up to 500 per beat) on the next heartbeat. The collector stores by
-  record id, so a retry never counts twice.
+  record id, so a retry never counts twice. With a publisher whose nil says
+  that the record is stored (`usage.AnsweringPublisher`,
+  `installation.Usage`), a record is in the outbox from the commit that
+  stores it until that answer.
 - **Heartbeat.** Every 60 s (`HeartbeatInterval`) and once on start and
   close, a `usage.Heartbeat` with the version, default provider and model,
   start time, interval, and running totals over the retained records (kept per UTC hour as records are made, in memory and in the instance's store under `ai_usage_hour:`; the heartbeat reads no record, and Start reads the hour totals, counting the records of a store from before v0.41.0 once, and those an older version stored after a downgrade at the next start) goes

@@ -49,35 +49,143 @@ Contents:
 
 ## v0.68.0
 
-Additive. Nothing to change in a product that runs its services in one
-process.
+Additive. A product that runs its services in one process changes nothing:
+every route answers every caller as v0.67.0 does, but for a log level
+without a name ([below](#small-changes)). Without `SetServiceProcesses`
+nobody holds a capability and nobody pairs.
 
-- **A product in more than one process**
-  ([INSTALLATION.md](INSTALLATION.md)). The host names its service processes
-  with `AdminServer.SetServiceProcesses`; each pairs or signs in, renews its
-  own credentials, and asks the admin server whose a bearer is. The clients
-  are in the new package `installation`, which does not link the admin
-  server.
-- **Capabilities.** A service identity may hold a named right on a route
-  (`Auth.RequireCapability`, `Auth.HasCapability`,
-  `AuthConfig.Capabilities`). The host gives it at its start, and it is kept
-  in memory alone. The gateway's `GET /api/v1/gateway/upstreams`,
-  `/aliases` and `/spend` take a holder of `gateway.read` beside the
-  administrators. `GET /api/v1/services` answers `process` and
-  `capabilities` for a service that has them.
-- **A 503 where a bearer cannot be judged.** A lookup of identities, keys or
-  capabilities that wraps `client.ErrIdentitiesUnavailable` is answered with
-  503 and `Retry-After: 5`, never with 401. `*admin.Store` never answers
-  it to a bearer check, so nothing changes in the process that hosts it.
-- **`Retry-After` on a vault error.** A model call whose upstream's key could
-  not be read (`vault_error`) answers 503 with `Retry-After: 5`.
-- **Credentials files.** `POST /api/v1/services/{id}/credentials` is for
-  super administrators alone for a service the host named in a process.
-- **Moved types.** `ManagedAgent`, `ManagedAgentState`, `AgentReport`,
-  `IdentityName`, the `IdentityKind*` constants, `RenewProof`,
-  `RenewProofMessage`, `ErrAgentNameTaken`, `ErrAgentNotManaged` and
-  `ErrSignInUnavailable` are in `admin/client`. The root package `admin`
-  keeps every name as an alias.
+Upgrade the process that hosts the admin server before anything else that
+is to use what is new.
+
+### A product in more than one process
+
+[INSTALLATION.md](INSTALLATION.md) has it whole. The host names its service
+processes with `AdminServer.SetServiceProcesses`; each pairs or signs in,
+renews its own credentials by proving its key, asks the admin server whose
+a bearer is, and reports. The other processes import the new package
+`installation`, which links neither the admin server nor its store.
+
+What a product does to split:
+
+1. **At every start of the host**, once the admin server is ready:
+   `SetServiceProcesses` with each process, its service identities, their
+   capabilities and their NATS lists; then `SetServiceSignInVerifier` when a
+   process signs in from Kubernetes, `SetServiceReports` for the product's
+   half of the reports, and `EnableStepUp` when several processes ask for
+   the authenticator code. Until then a process is told to come again (503
+   with `Retry-After`) and not that it is nobody. A host that goes back to
+   one process calls it with an empty list.
+2. **Before a service is named for the first time**, make sure that nobody
+   holds its credentials file (`POST /api/v1/services/{id}/credentials`): who
+   has the seed has what the host gives the identity, past the service's own
+   account. The admin's log says who was given one (`credentials file`,
+   `outcome` `issued`). Delete such a service: the host's next start makes it
+   again with a new key, and what was granted to the old key is granted
+   again. A service that was never given out keeps its key and its grants.
+3. **In each other process**: `installation.Join`, then
+   `installation.NewSession` for each identity, `NewIdentities` as
+   `AuthConfig.Identities`, and the clients of the routes it needs
+   (`NewAgents`, `NewUsage`, `NewStepUp`, `NewReporter`, and
+   `gateway.NewRemoteKeys` and `NewRemoteGrants`).
+4. **A lookup that cannot be made is a 503.** Where the product itself asks
+   an identity lookup, it tells an error that wraps
+   `client.ErrIdentitiesUnavailable` from "nobody" and answers 503 with
+   `Retry-After`, never 401 or 403. `RequireRole`, `RequireAdmin` and
+   `RequireSuperAdmin` need a store and answer everybody 403 without one: a
+   process without it checks the caller's roles itself.
+5. **Connections to the controller** in a process without it take
+   `ReconnectForever` ([below](#connections-that-do-not-give-up)).
+
+### Capabilities
+
+A service identity may hold a named right on a route
+(`Auth.RequireCapability`, `Auth.HasCapability`, `AuthConfig.Capabilities`,
+`client.ValidCapability`). The host gives it at its start and it is kept in
+memory alone. A person, an agent and an API key never hold one, and a
+service that holds every one is still no administrator.
+
+| Capability | New routes | Routes that also take its holder |
+|---|---|---|
+| `identities.resolve` | `POST /api/v1/identities/resolve` | |
+| `agents.manage` | `PUT` and `DELETE /api/v1/managed-agents/{account}/{name}`, and on the gateway `/api/v1/gateway/managed-grants/{identity}` | `GET /api/v1/managed-agents`, whole |
+| `gateway.keys` | `GET` and `PUT /api/v1/ai/upstream-keys/{name}` | |
+| `gateway.read` | | the gateway's `GET /api/v1/gateway/upstreams`, `/aliases` and `/spend` |
+
+`agents.manage` and `gateway.keys` are wide: the first decides which secrets
+an agent reads, the second reads the providers' keys. Give each to the one
+service that needs it.
+
+The other new routes: `/api/v1/services/processes`,
+`/api/v1/services/pairing-tokens` (super administrators),
+`/api/v1/services/pair`, `/signin` and `/renew` (no bearer: the body is the
+proof), `/api/v1/services/me/status` (a process's own identities),
+`/api/v1/ai/usage/records` (any agent or service), and
+`/api/v1/users/me/step-up` (a person's own sign-in; 404 until
+`EnableStepUp`). A product that keeps lists of the admin's routes, such as
+those an assistant or a bot may call, places them.
+
+### A 503 where a bearer cannot be judged
+
+A lookup of identities, keys or capabilities that wraps
+`client.ErrIdentitiesUnavailable` is answered with 503, `Retry-After: 5` and
+`client.UnavailableBody`, never with 401 or 403. `*admin.Store` never
+answers it to a bearer check, so nothing changes in the process that hosts
+it. `client.KeyResolver` is a lookup of API keys that can say so, and
+`client.ErrNoAccount` what a lookup that is not the store answers for an
+account that does not exist: an `IdentityStore` of your own for the gateway
+answers that or `badger.ErrKeyNotFound`, and any other error for a fault.
+
+A model call whose upstream's key could not be read (`vault_error`) answers
+503 with `Retry-After: 5`, in one process too.
+
+### Connections that do not give up
+
+`admin.CollectorOptions`, `gateway.Options` and `server.ServerOptions`
+(`MessengerReconnectForever`) take what `messenger.ClientOptions` has:
+`ReconnectForever`. Set it where the controller runs in another process;
+without it a connection closes for good after ten minutes without the
+controller, as before. Who opened it closes it. `server.NewServer` and
+`gateway.NewServer` close the connection they opened when they answer an
+error.
+
+### Usage records with an answer
+
+`installation.NewUsage` is a `usage.Publisher` over `POST
+/api/v1/ai/usage/records`. It is a `usage.AnsweringPublisher`: a recorder
+with one keeps each record in its outbox from the commit that stores it
+until the admin has it. A recorder with any other publisher, or a `Local`,
+works as before.
+
+### Small changes
+
+- `PUT /api/v1/config/loglevel` without a level is a 400. It was a 200 that
+  silenced the log.
+- `POST /api/v1/services/{id}/credentials` is for super administrators alone
+  for a service the host names in a process, or has ever named.
+- `GET /api/v1/services` answers `process` and `capabilities` for a service
+  that has them. `GET /api/v1/managed-agents` answers `sign_in` for a managed
+  agent that has one, and takes `?sections=false`; another value of it is a
+  400.
+- `ManagedAgent.SignIn` is new: the subject an agent of kind kubernetes signs
+  in as, which `AdminServer.AgentBySignIn` finds it by. Two managed agents
+  never have the same. Leave it empty and nothing asks for it.
+- `ManagedAgent`, `ManagedAgentState`, `AgentReport`, `IdentityName`, the
+  `IdentityKind*` constants, `RenewProof`, `RenewProofMessage`,
+  `ErrAgentNameTaken`, `ErrAgentNotManaged` and `ErrSignInUnavailable` are in
+  `admin/client`. The root package `admin` keeps every name as an alias.
+- `APITokenResolver.BearerUntil` and `GatewayKeyVault.KeyUntil` answer the
+  expiry of a minted bearer too.
+- The kit's `Service` type has `process` and `capabilities`.
+
+### Going back from v0.68.0
+
+An earlier version opens the stores. It ignores what is new in the admin's
+(which identities were named, when a process joined, the pairing tokens) and
+knows no service process: a product goes back to one
+process first. It drops `sign_in` from an agent it writes, so after a later
+upgrade the host applies its managed agents once before a sign-in can be
+judged by it. A pairing of a service process outlives the way back and
+forth.
 
 ## v0.67.0
 
