@@ -920,7 +920,8 @@ admin.AuthConfig{Audience: "library_service", RequireBound: false, Unbound: nil,
   that is its own `Audience`. The admin server has none, and refuses every
   one but at the caller's step-up. `AlsoFor` lets a route take the tokens
   of other services: for one a service asks on behalf of the person whose
-  request it has, that answers that person's own state and opens nothing.
+  request it has, that reaches what is that person's own and nothing else.
+  Whoever has that service has those tokens too, and can ask the route.
   `user.ValidateUserToken` refuses such a token, so code that checks tokens
   itself takes none by accident; `ValidateBoundToken` takes one and leaves
   the audience to the caller.

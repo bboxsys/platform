@@ -53,8 +53,9 @@ type audienceContextKey struct{}
 // AlsoFor lets a route take the tokens made for the services audiences
 // names, besides those its service takes. h is the route with its wrapper
 // (Bearer, BearerSession). It is for the few routes a service asks on behalf
-// of the person whose request it has: one that answers that person's own
-// state and opens nothing.
+// of the person whose request it has, and that reach what is that person's own
+// and nothing else: whoever has the service has those tokens, and can ask the
+// route too.
 func AlsoFor(audiences func() []string, h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		h(w, r.WithContext(context.WithValue(r.Context(), audienceContextKey{}, audiences())))

@@ -51,8 +51,8 @@ wiring a new service or changing any exported surface.
 - A bearer may name one service (`aud`, `user.MintBoundToken`; section 15 of
   `docs/INSTALLATION.md`). `Auth` takes it at the service of that name alone
   (`AuthConfig.Audience`), and the admin server at the caller's own step-up
-  alone: never add `AlsoFor` to a route that opens anything or answers more
-  than the caller's own state
+  alone: never add `AlsoFor` to another route of the admin server, and in a
+  product only to one that reaches what is the caller's own and nothing else
   (`TestATokenForOneServiceIsRefusedByTheAdminServer`). What one process
   sends another goes through a `client.TokenBinder`. A host that names no
   service has none of it.
