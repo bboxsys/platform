@@ -7,7 +7,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/bboxsys/platform/admin/client"
 	"github.com/bboxsys/platform/natsapi"
@@ -135,4 +137,38 @@ func TestAProcesssCredentialsAreAskedOverHTTPSAlone(t *testing.T) {
 	}
 	assert.Equal(t, http.StatusOK, f.do(t, "", "", "POST", servicePairPath, client.ServicePairRequest{Token: token}).status, "the token is not spent")
 	assert.Equal(t, http.StatusOK, f.renew(t, library, false).status)
+}
+
+// TestTheFileOfAServiceBeingNamedWaits: the identity a set makes is on
+// record before the set is there, and its file is not given out meanwhile.
+func TestTheFileOfAServiceBeingNamedWaits(t *testing.T) {
+	f := newProcessFixture(t)
+	f.service(t, f.tenant, "newcomer")
+	set := append(slices.Clone(f.set), ServiceProcess{Name: "newcomer", Kind: AgentKindHost,
+		Services: []ProcessService{{AccountID: f.tenant, Service: "newcomer", Capabilities: []string{CapabilityAgentsManage}}}})
+	path := "/api/v1/services/" + f.tenant + ":newcomer/credentials"
+	f.as.processes.setting.Lock() // as SetServiceProcesses holds it
+	answered := make(chan int, 1)
+	go func() {
+		answered <- f.do(t, f.tenantAdmin.bearer, f.tenant, http.MethodPost, path, nil).status
+	}()
+	select {
+	case status := <-answered:
+		t.Errorf("answered %d while the set was being named", status)
+	case <-time.After(100 * time.Millisecond):
+	}
+	assert.Equal(t, http.StatusOK, f.do(t, f.super.bearer, f.adminAccount, http.MethodPost, path+"?account_id="+f.tenant, nil).status, "a super administrator waits for nothing")
+	// What the rest of SetServiceProcesses does, under the lock it holds.
+	svc, err := f.as.Store().GetServiceByID(f.tenant, f.tenant+":newcomer")
+	require.NoError(t, err)
+	require.NoError(t, f.as.recordNamed([]namedProcess{{name: "newcomer", kind: AgentKindHost, keys: []identityKey{{f.tenant, svc.PublicKey}}}}))
+	f.as.processes.setting.Unlock()
+	select {
+	case status := <-answered:
+		assert.Equal(t, http.StatusForbidden, status)
+	case <-time.After(10 * time.Second):
+		t.Fatal("not answered")
+	}
+	require.NoError(t, f.as.SetServiceProcesses(set))
+	assert.Equal(t, http.StatusForbidden, f.do(t, f.tenantAdmin.bearer, f.tenant, http.MethodPost, path, nil).status)
 }

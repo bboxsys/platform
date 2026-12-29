@@ -59,7 +59,7 @@ func (adminServer *AdminServer) ServiceCredentialsFile(w http.ResponseWriter, r 
 		writeErrorJSON(w, http.StatusNotFound, "service not found")
 		return
 	}
-	if _, named := adminServer.st.processIdentity(account, svc.PublicKey); !c.Super && (named || adminServer.namedBefore(svc.PublicKey)) {
+	if !c.Super && adminServer.everNamed(account, svc.PublicKey) {
 		adminServer.logCredentials(c, id, "refused: a service process's identity")
 		writeErrorJSON(w, http.StatusForbidden, "a super administrator is required for the credentials of a service process")
 		return

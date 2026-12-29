@@ -473,6 +473,16 @@ func (adminServer *AdminServer) namedBefore(publicKey string) bool {
 	return slices.ContainsFunc(recs, func(j joinedProcess) bool { return slices.Contains(j.PublicKeys, publicKey) })
 }
 
+// everNamed reports whether the host names the identity in a process, or has
+// at any start. It waits for a set that is being named: an identity made for
+// it is on record a moment before it is known whose it is.
+func (adminServer *AdminServer) everNamed(accountID, publicKey string) bool {
+	adminServer.processes.setting.Lock()
+	defer adminServer.processes.setting.Unlock()
+	_, now := adminServer.st.processIdentity(accountID, publicKey)
+	return now || adminServer.namedBefore(publicKey)
+}
+
 // ServiceProcessStates is what GET services/processes answers, in the order
 // the host named the processes.
 func (adminServer *AdminServer) ServiceProcessStates() []ServiceProcessState {
