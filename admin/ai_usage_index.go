@@ -356,10 +356,12 @@ func (s *AIUsageStore) fillIndex(ctx context.Context) {
 	s.mu.Lock()
 	txn := s.Store.DB.NewTransaction(false)
 	s.index.filling = true
+	from := s.index.hours.prunedBefore
 	s.mu.Unlock()
 	defer txn.Discard()
 
 	counts, hours := newRunCounts(), newUsageHours()
+	hours.prune(from)
 	keys, err := loadIndexes(ctx, txn, counts, hours)
 	if err == nil {
 		s.mu.Lock()
@@ -423,7 +425,8 @@ func (s *AIUsageStore) exactFrom(now time.Time) int64 { return s.epochs.exactFro
 
 // indexedSummary adds to groups the index's totals of the hours from
 // fromHour on and before toHour (0: no end); false while the index is not
-// ready.
+// ready, and when it has dropped an hour asked for: the first hour it
+// holds moves on by many at once when a shorter retention begins to tell.
 func (s *AIUsageStore) indexedSummary(fromHour, toHour int64, fields []string, groups map[string]*AIUsageGroup) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -431,6 +434,9 @@ func (s *AIUsageStore) indexedSummary(fromHour, toHour int64, fields []string, g
 		return false
 	}
 	s.dropExpired(s.now())
+	if fromHour < s.index.hours.prunedBefore {
+		return false
+	}
 	values := make([]string, len(fields))
 	for hr, m := range s.index.hours.hours {
 		if hr < fromHour || (toHour != 0 && hr >= toHour) {

@@ -208,10 +208,11 @@ const maxQueuedRecords = 4096
 // NewAIUsageStore opens the store at location. A zero retention means
 // DefaultAIUsageRetention. It may differ from the last open's: a record
 // and what the indexes count of it keep the life they were written with,
-// and those stored from now on have the new one. Opening deletes the instance rows dated more
-// than a minute after the open, by last seen or by heartbeat: the
-// instance's next heartbeat writes its row again. It gives a row without
-// a heartbeat that an older version wrote the totals of its records, once.
+// and those stored from now on have the new one. Opening deletes the
+// instance rows dated more than a minute after the open, by last seen or
+// by heartbeat: the instance's next heartbeat writes its row again. It
+// gives a row without a heartbeat that an older version wrote the totals
+// of its records, once.
 func NewAIUsageStore(location string, retention time.Duration, l *logger.Logger) (*AIUsageStore, error) {
 	return newAIUsageStore(location, retention, l, usageIndexMaxBytes)
 }
@@ -279,6 +280,9 @@ func openAIUsageStore(location string, retention time.Duration, l *logger.Logger
 	if l != nil {
 		l.InfoE().Int("removed", removed).Int("counted", counted).Bool("index_current", current).Msg("ai usage store opened")
 	}
+	// The hours the summary no longer reads from the index are not read
+	// from the disk: a longer retention of before leaves many there.
+	s.dropExpired(s.now())
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancelFill, s.fillDone = cancel, make(chan struct{})
 	go func() {
@@ -405,14 +409,41 @@ func (s *AIUsageStore) getInstance(id string) (aiInstanceRow, bool, error) {
 // ignored, so retries never count twice. The instance it came from is
 // created or updated in the same transaction.
 func (s *AIUsageStore) PutRecord(r usage.Record) error {
-	_, err := s.AddRecord(r)
+	_, err := s.addRecord(r)
 	return err
 }
 
-// AddRecord is PutRecord that says whether the record was new: false for
-// one whose ID is already stored. A record is kept the retention from now
-// whatever its time, so an import may bring one older than that.
+// AddRecord stores a record made elsewhere, as an import does, and says
+// whether it was new: false for one whose ID is already stored, which
+// changes nothing. Its ID is a ULID whose time is within a minute of At,
+// since the reads find a record by its ID and count it by its time; an
+// importer makes the same ID of the same source each time (the time, and
+// a digest for the rest). It is kept the retention from now, or from its
+// time when that is later, so an import may bring one older than the
+// retention; one brought again after it has expired is new.
+//
+// The store takes the record's word for who made the call and what it
+// cost, as for a record of the process itself: nothing here grants or
+// charges anything, but the summary shows it. The caller vouches for it.
 func (s *AIUsageStore) AddRecord(r usage.Record) (added bool, err error) {
+	if r.At.IsZero() {
+		r.At = s.now()
+	}
+	id, err := ulid.ParseStrict(r.ID)
+	if err != nil || id.String() != r.ID || !idAgrees(id, r.At) {
+		return false, errors.New("ai usage: an added record's id must be a ULID of its time")
+	}
+	return s.addRecord(r)
+}
+
+// idAgrees reports whether a record's id is of its time: within
+// collectAhead.
+func idAgrees(id ulid.ULID, at time.Time) bool {
+	d := ulid.Time(id.Time()).Sub(at)
+	return d <= collectAhead && d >= -collectAhead
+}
+
+func (s *AIUsageStore) addRecord(r usage.Record) (added bool, err error) {
 	if r.ID == "" || r.Instance == "" {
 		return false, errors.New("ai usage: record needs id and instance")
 	}
@@ -636,11 +667,18 @@ func (s *AIUsageStore) putRecordTx(x *txIndex, r *usage.Record, minute int64, fo
 		return ix, false, true, err
 	}
 	size := s.Store.EntrySize(key, len(value)) + s.Store.EntrySize(rowKey, len(rowValue))
-	ix, fits, err = x.add(r, minute, s.retention, 2, size, force)
+	life := s.retention
+	if ahead := r.At.Sub(x.now); ahead > collectAhead {
+		// One dated ahead lives the retention from its time: the summary
+		// reads its hour from the index until then (exactFrom).
+		life += min(ahead, maxRecordAhead)
+		minute = expiryMinute(uint64(max(x.now.Add(life).Unix(), 1)))
+	}
+	ix, fits, err = x.add(r, minute, life, 2, size, force)
 	if err != nil || !fits {
 		return ix, false, fits, err
 	}
-	if err := tx.PutWithTTL(key, value, s.retention); err != nil {
+	if err := tx.PutWithTTL(key, value, life); err != nil {
 		return ix, false, true, err
 	}
 	if err := tx.Put(rowKey, rowValue); err != nil {
@@ -648,6 +686,10 @@ func (s *AIUsageStore) putRecordTx(x *txIndex, r *usage.Record, minute int64, fo
 	}
 	return ix, true, true, nil
 }
+
+// maxRecordAhead is the most a record's life is prolonged for being dated
+// ahead: far more than a clock is wrong by.
+const maxRecordAhead = 10 * 365 * 24 * time.Hour
 
 // errAIHeartbeatSender is PutHeartbeat's answer to a heartbeat from
 // another sender than the online row's, and errAIRecordSender PutRecord's
@@ -1562,7 +1604,7 @@ func (s *AIUsageStore) handleAIUsageMessage(accountID, subject string, data []by
 	}
 	// The reads find a record by its id and count it by its time: the two
 	// must agree.
-	if d := ulid.Time(id.Time()).Sub(r.At); d > collectAhead || d < -collectAhead {
+	if !idAgrees(id, r.At) {
 		return s.gate.drop(accountID, sender, kind, dropDecode)
 	}
 	r.SourceAccount = accountID

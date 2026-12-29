@@ -1130,15 +1130,20 @@ Every instance reports what it spends; nothing has to be turned on.
   one. The store holds the retentions it was opened with
   (`auv:retention`), so the summary reads from its index the hours of
   which no record can have expired and walks the records of the others: it
-  equals a walk after a change, either way. For as long as the shorter of
-  two retentions after a change, a summary that reaches back before the
-  change may walk more records than it did. The index's bounds are the
+  equals a walk after a change, either way. For as long as the longer of
+  the two retentions after a change, a summary that reaches back before
+  the change may walk more records than it did. The index's bounds are the
   same for any retention: one identity whose calls name whom they were
   made for keeps about 15,000 combinations of an hour, a model and a user
   before the users are counted as `(other)`, so a long retention with many
   of them reaches that. A host that imports records uses `AddRecord`,
-  which says whether each was new; one older than the retention is kept
-  the retention from then.
+  which says whether each was new. It takes a record whose ID is a ULID
+  within a minute of its time and refuses another, since the reads find a
+  record by the one and count it by the other. A record is kept the
+  retention from when it is stored, one older than the retention too, or
+  from its time when it is dated ahead. Whom it names and what it cost are
+  the importer's word: they show in the summary and grant or charge
+  nothing.
 - **Model gateway.** The gateway (`ai/gateway`) is an instance too
   (`gateway`, service `gateway_server`): one record per call it relays,
   with `user_id` the caller's identity (`{accountID}:{email}` for a user,

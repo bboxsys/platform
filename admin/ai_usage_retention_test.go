@@ -1,9 +1,12 @@
 package admin
 
 import (
+	crand "crypto/rand"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +15,7 @@ import (
 	"github.com/bboxsys/platform/logger"
 	"github.com/bboxsys/store"
 	"github.com/dgraph-io/badger/v4"
+	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -323,6 +327,83 @@ func TestAddRecordSaysWhatWasNew(t *testing.T) {
 	added, err = us.AddRecord(usage.Record{Instance: "agent"})
 	assert.Error(t, err)
 	assert.False(t, added)
+
+	// The reads find a record by its id's time: one of another time, or of
+	// none, would be missing from a summary that starts between the two.
+	for name, id := range map[string]string{
+		"another time":  ulid.MustNew(ulid.Timestamp(time.Now().Add(-48*time.Hour)), crand.Reader).String(),
+		"no ULID":       "3f9a-export-7",
+		"in lower case": strings.ToLower(ulid.MustNew(ulid.Timestamp(time.Now()), crand.Reader).String()),
+	} {
+		r := aiTestRecord(time.Now(), "agent", "h1", "acct", "m", 5, "")
+		r.ID = id
+		added, err = us.AddRecord(r)
+		assert.Error(t, err, name)
+		assert.False(t, added, name)
+	}
+	assert.Equal(t, 2, mustCountRuns(t, us))
+}
+
+func mustCountRuns(t *testing.T, us *AIUsageStore) int {
+	t.Helper()
+	n, err := us.CountRuns(AIRunQuery{})
+	require.NoError(t, err)
+	return n
+}
+
+// A record dated ahead, by an exporter whose clock is, is held until its
+// hour is walked, so that the summary never counts one that has expired.
+func TestARecordDatedAheadIsHeldAsLongAsItsHourIsCounted(t *testing.T) {
+	a := newAgedStore(t, time.Date(2026, 1, 5, 8, 20, 0, 0, time.UTC))
+	a.open(48 * time.Hour)
+	a.put(a.now(), 2, false)
+	a.put(a.now().Add(20*time.Hour), 4, false)
+	for step := range 16 {
+		a.pass(5 * time.Hour)
+		a.check(fmt.Sprintf("step %d", step))
+	}
+	assert.Zero(t, a.records())
+	a.close()
+}
+
+// Once a shorter retention begins to tell, the first hour the index holds
+// moves on by all the hours before the change at once. A summary that had
+// taken an earlier one walks the records instead of missing those hours,
+// and an open does not read them from the disk.
+func TestTheHoursBeforeAShorterRetentionAreLeftOut(t *testing.T) {
+	a := newAgedStore(t, time.Date(2026, 1, 5, 8, 20, 0, 0, time.UTC))
+	a.open(96 * time.Hour)
+	for i := range 30 {
+		a.put(a.now().Add(-time.Duration(i)*time.Hour), int64(i), i%3 == 0)
+	}
+	a.close()
+	a.open(24 * time.Hour)
+	a.put(a.now(), 100, false)
+	a.pass(23 * time.Hour)
+	from := a.us.exactFrom(a.now())
+	fields := []string{AIUsageGroupInstance}
+	groups := map[string]*AIUsageGroup{}
+	require.True(t, a.us.indexedSummary(from, 0, fields, groups))
+	require.EqualValues(t, 31, groups["agent@h1"].Totals.Runs)
+	a.pass(3 * time.Hour)
+	assert.False(t, a.us.indexedSummary(from, 0, fields, map[string]*AIUsageGroup{}), "the hours of before the change are gone from the index")
+	a.check("after the change tells")
+	a.close()
+
+	a.open(24 * time.Hour)
+	a.check("opened again")
+	txn := a.us.Store.DB.NewTransaction(false)
+	defer txn.Discard()
+	read := func(from int64) int {
+		hours := newUsageHours()
+		hours.prune(from)
+		n, err := loadIndexes(t.Context(), txn, newRunCounts(), hours)
+		require.NoError(t, err)
+		return n
+	}
+	first := a.us.exactFrom(a.now()) - 1
+	assert.Equal(t, read(math.MinInt64)-read(first), 30, "the hours before are on disk and stay unread")
+	a.close()
 }
 
 // A notional cost is never money spent: every answer of the store keeps

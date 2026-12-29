@@ -519,7 +519,8 @@ func (b *indexBatch) addTo(counts *runCounts, hours *usageHours) {
 }
 
 // loadIndexes reads the persisted indexes of txn into counts and hours,
-// unbounded: they were bounded as they were written. The values are
+// but for the hours that hours has pruned. They are unbounded here: they
+// were bounded as they were written. The values are
 // decoded by a few workers, a batch at a time, and added by one goroutine;
 // the batches go round, so that beside the indexes themselves the load
 // holds the same few buffers however many keys there are. It answers how
@@ -555,7 +556,7 @@ func loadIndexes(ctx context.Context, txn *badger.Txn, counts *runCounts, hours 
 	}()
 
 	n := 0
-	readPrefix := func(prefix string) error {
+	readPrefix := func(prefix, from string) error {
 		opts := badger.DefaultIteratorOptions
 		opts.Prefix = []byte(prefix)
 		// Each value is read once, in place: no copies made ahead.
@@ -566,7 +567,7 @@ func loadIndexes(ctx context.Context, txn *badger.Txn, counts *runCounts, hours 
 		b.reset(prefix == aiUsageHourPrefix)
 		// An iteration that ends early gives its batch away too.
 		defer func() { read <- b }()
-		for it.Rewind(); it.Valid(); it.Next() {
+		for it.Seek([]byte(from)); it.Valid(); it.Next() {
 			if n%1024 == 0 {
 				if err := ctx.Err(); err != nil {
 					return err
@@ -588,9 +589,14 @@ func loadIndexes(ctx context.Context, txn *badger.Txn, counts *runCounts, hours 
 		}
 		return ctx.Err()
 	}
-	err := readPrefix(aiUsageHourPrefix)
+	// The keys of the hours sort by the hour (hourKey).
+	from := aiUsageHourPrefix
+	if hours.prunedBefore > 0 {
+		from += fmt.Sprintf("%016x", uint64(hours.prunedBefore))
+	}
+	err := readPrefix(aiUsageHourPrefix, from)
 	if err == nil {
-		err = readPrefix(aiUsageCountPrefix)
+		err = readPrefix(aiUsageCountPrefix, aiUsageCountPrefix)
 	}
 	close(read)
 	<-added
