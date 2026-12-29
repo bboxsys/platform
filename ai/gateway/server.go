@@ -38,6 +38,10 @@ const (
 	MaxInputs = 1000
 	// MaxDocuments bounds the documents of one rerank call.
 	MaxDocuments = 1000
+
+	// storeBlockCacheSize is the block cache of the gateway's store
+	// (Badger's default is 256 MiB).
+	storeBlockCacheSize = 16 << 20
 )
 
 // AccountHeader is the header the platform's ID middleware reads the
@@ -228,6 +232,10 @@ func NewServer(o Options) (*Server, error) {
 		// Grants, keys and spend are the truth: a commit returns once it is
 		// on disk.
 		SyncWrites: true,
+		// The store is read by key but for the usage records, which a
+		// count or a page walks once: a small block cache keeps such a
+		// walk from filling the heap with them.
+		BlockCacheSize: storeBlockCacheSize,
 	})
 	if err != nil {
 		return nil, err
