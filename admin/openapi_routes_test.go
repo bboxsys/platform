@@ -87,6 +87,13 @@ func TestOpenAPIDocumentsRoutes(t *testing.T) {
 		"PUT /api/v1/secrets/{name}/grants/{identity}", "DELETE /api/v1/secrets/{name}/grants/{identity}",
 		"GET /api/v1/nodes/pairing-tokens", "POST /api/v1/nodes/pairing-tokens", "DELETE /api/v1/nodes/pairing-tokens/{id}",
 		"GET /api/v1/nodes", "GET /api/v1/nodes/{name}", "DELETE /api/v1/nodes/{name}", "POST /api/v1/nodes/pair",
+		// The processes beside the admin server (docs/INSTALLATION.md).
+		"GET /api/v1/services/processes", "GET /api/v1/services/pairing-tokens", "POST /api/v1/services/pairing-tokens",
+		"DELETE /api/v1/services/pairing-tokens/{id}", "POST /api/v1/services/pair", "POST /api/v1/services/signin",
+		"POST /api/v1/services/renew", "POST /api/v1/services/me/status", "POST /api/v1/identities/resolve",
+		"PUT /api/v1/managed-agents/{account}/{name}", "DELETE /api/v1/managed-agents/{account}/{name}",
+		"GET /api/v1/ai/upstream-keys/{name}", "PUT /api/v1/ai/upstream-keys/{name}", "POST /api/v1/ai/usage/records",
+		"GET /api/v1/users/me/step-up", "POST /api/v1/users/me/step-up",
 		// The assistant's routes.
 		"POST /api/v1/ai/credentials/models", "PATCH /api/v1/ai/sessions/{id}", "GET /api/v1/ai/services",
 		// Credentials files and the invitation token in the body.
@@ -112,6 +119,11 @@ func TestAssistantNeverHandlesAgentCredentials(t *testing.T) {
 		{"POST", "/api/v1/nodes/pair"}, {"POST", "/api/v1/nodes/pairing-tokens"},
 		{"GET", "/api/v1/oidc/config"}, {"GET", "/api/v1/oidc/connection"}, {"PUT", "/api/v1/oidc/connection"},
 		{"GET", "/api/v1/servicecredentials/a/b"}, {"POST", "/api/v1/agents/me/status"},
+		{"POST", "/api/v1/services/pair"}, {"POST", "/api/v1/services/signin"}, {"POST", "/api/v1/services/renew"},
+		{"POST", "/api/v1/services/pairing-tokens"}, {"POST", "/api/v1/identities/resolve"},
+		{"PUT", "/api/v1/managed-agents/a/b"}, {"DELETE", "/api/v1/managed-agents/a/b"},
+		{"GET", "/api/v1/ai/upstream-keys/a"}, {"PUT", "/api/v1/ai/upstream-keys/a"}, {"POST", "/api/v1/ai/usage/records"},
+		{"GET", "/api/v1/users/me/step-up"}, {"POST", "/api/v1/users/me/step-up"},
 	} {
 		assert.False(t, include(c.method, c.path), "%s %s", c.method, c.path)
 	}

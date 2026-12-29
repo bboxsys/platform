@@ -83,6 +83,7 @@ config file, self-signed certificates and a development CA.
 |---|---|
 | [Developer guide](docs/DEVELOPER.md) | Every package, with integration recipes: authentication, hosting the admin, configuration, jobs, the API over NATS |
 | [Upgrading](docs/UPGRADING.md) | Moving a product from v0.22.x or later to the current release: what changed and what to change, release by release |
+| [Service processes](docs/INSTALLATION.md) | A product whose services run in processes of their own: capabilities, pairing, renewal, whose a credential is |
 | [AI assistant](docs/AI.md) | Providers, tools, retrieval, memory, MCP, and hosting an assistant in a service |
 | [Documentation sites](docs/DOCSITE.md) | Embedding a Starlight site behind sign-in |
 | [OIDC API tokens](docs/OIDC_API_TOKENS.md) | API tokens that mint and renew their bearer through OIDC |

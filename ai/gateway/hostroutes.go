@@ -35,7 +35,8 @@ import (
 // batch again, and drops one answered 401, 403 or 500. That takes a store
 // that does not answer: nothing a caller sends brings it about. An API
 // key's own record is told apart when the identity store is an
-// admin.KeyReader, as *admin.Store is.
+// admin.KeyReader, as *admin.Store is, or an admin.KeyResolver, as
+// *installation.Identities is.
 //
 // It panics on a path the gateway serves itself, whatever the method, on
 // one registered twice for a method, on one that is no route, and once the
@@ -147,18 +148,9 @@ func (s *Server) hostAuth(r *http.Request, token string, ids IdentityStore) (aut
 		cfg.Identities = ids
 	}
 	if admin.IsAPIKey(token) {
-		var k admin.APIKey
-		var found bool
-		switch keys := s.opts.IdentityStore.(type) {
-		case admin.KeyReader:
-			var err error
-			k, found, err = keys.ReadAPIKey(token)
-			unread = errors.Join(unread, err)
-			cfg.Keys = foundKey{k, found}
-		case admin.KeyLookup:
-			k, found = keys.LookupAPIKey(token)
-			cfg.Keys = foundKey{k, found}
-		}
+		k, found, err := s.lookupAPIKey(token)
+		unread = errors.Join(unread, err)
+		cfg.Keys = foundKey{k, found}
 		trust(k.AccountID)
 	}
 	return admin.NewAuth(cfg), unread

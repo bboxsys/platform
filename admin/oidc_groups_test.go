@@ -322,6 +322,7 @@ func TestNoRouteSetsTheGroups(t *testing.T) {
 		"POST " + users + "/me/totp":                              {body: withGroups(map[string]any{"password": "pw"}), as: member, status: http.StatusCreated},
 		"POST " + users + "/me/totp/confirm":                      {body: withGroups(map[string]any{"code": "x"}), as: member, status: http.StatusBadRequest},
 		"POST " + users + "/me/totp/remove":                       {body: withGroups(map[string]any{"code": "x"}), as: member, status: http.StatusNotFound},
+		"POST " + users + "/me/step-up":                           {body: withGroups(map[string]any{"code": "x"}), as: member, status: http.StatusNotFound},
 		"DELETE " + users + "/{id}/totp":                          {body: withGroups(nil), as: f.tenantAdmin.user, status: http.StatusNoContent},
 		"POST /api/v1/accounts/{accountID}/users/{userID}/unlock": {body: withGroups(nil), as: f.tenantAdmin.user, status: http.StatusOK},
 	}

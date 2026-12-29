@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/bboxsys/platform/logger"
 	"github.com/bboxsys/platform/user"
@@ -30,6 +31,10 @@ type Store struct {
 	// DeleteUser): a write never puts back what another one changed in
 	// between, TokensValidAfter above all.
 	users sync.Mutex
+	// processes are the service identities the host named, with what each
+	// may do (capabilities.go). In memory alone: nothing of it is ever
+	// written.
+	processes atomic.Pointer[processSet]
 }
 
 type AdminStoreOptions struct {
@@ -312,23 +317,6 @@ func (s *Store) GetUserByPublicKey(accountID, publicKey string) (*user.User, err
 	// No identity has the key: an empty user and no error. A lookup that
 	// failed is told, whichever it was: the key may be the one it missed.
 	return &u, cmp.Or(err, aerr, serr)
-}
-
-// Identity kinds: what IdentitiesByPublicKey and GET
-// /api/v1/identity-names say an identity is.
-const (
-	IdentityKindUser    = "user"
-	IdentityKindAgent   = "agent"
-	IdentityKindService = "service"
-	IdentityKindUnknown = "unknown"
-)
-
-// IdentityName is the kind of an identity and the name a person reads
-// for it: a user's UserDisplayName, an agent's hostname, a
-// service's name.
-type IdentityName struct {
-	Kind string
-	Name string
 }
 
 // UserDisplayName is the name a person reads for a user: "First Last"

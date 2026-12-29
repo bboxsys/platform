@@ -30,57 +30,12 @@ const KubernetesJWTLifetime = 60 * time.Minute
 
 var HostJWTLifetime = 24 * time.Hour
 
-// ManagedAgent is an agent defined outside the console, such as a
-// BrianAgent resource. The console shows it read-only.
-type ManagedAgent struct {
-	AccountID string   `json:"account_id"`
-	Name      string   `json:"name"`
-	ManagedBy string   `json:"managed_by"`
-	Kind      string   `json:"kind"`
-	Roles     []string `json:"roles,omitempty"`
-	// Secrets are the names of the secrets of its account it may read.
-	Secrets []string `json:"secrets,omitempty"`
-	// Config is the product section: a JSON object of at most
-	// MaxManagedConfigBytes, opaque to the platform, stored with the agent
-	// and replaced by every apply. Empty or null is no section. The agent
-	// reads it at GET /api/v1/agents/me/config.
-	Config json.RawMessage `json:"config,omitempty"`
-	// Permissions restricts the NATS subjects the agent may use; nil gets
-	// the default allow lists. Every JWT issued to the agent carries them
-	// with the session's subjects added (user.AgentSessionPermissionsFor).
-	// A change takes effect at the agent's next renewal, which an agent
-	// connected over NATS makes at once, on the config notice, and any other
-	// at its next read of the section (AgentConfigResponse.AccessVersion).
-	Permissions *user.NATSPermissions `json:"permissions,omitempty"`
-}
-
 // MaxManagedConfigBytes is the largest product section of a managed agent.
 const MaxManagedConfigBytes = 64 << 10
 
 // SubjectAgentConfig prefixes the notice that an agent's product section
 // changed, published empty in its account as agents.config.{publicKey}.
 const SubjectAgentConfig = user.AgentConfigSubjectPrefix
-
-// ManagedAgentState is a managed agent as the admin holds it.
-type ManagedAgentState struct {
-	ManagedAgent
-	PublicKey string `json:"public_key"`
-	// ConfigVersion is the lowercase hex SHA-256 of the stored section,
-	// "" when there is none.
-	ConfigVersion string `json:"config_version,omitempty"`
-	// ConfigGeneration counts the changes of the stored section
-	// (user.Agent.ManagedConfigGeneration).
-	ConfigGeneration int64     `json:"config_generation,omitempty"`
-	Paired           bool      `json:"paired"`
-	LastSeen         time.Time `json:"last_seen,omitzero"`
-	MissingSecrets   []string  `json:"missing_secrets,omitempty"`
-	// Report is the agent's last report (POST /api/v1/agents/me/status),
-	// nil when none arrived since the admin started.
-	Report *AgentReport `json:"report,omitempty"`
-	// FirstReportAt is when the agent reported for the first time ever,
-	// zero when it never did. Unlike Report it is stored with the agent.
-	FirstReportAt time.Time `json:"first_report_at,omitzero"`
-}
 
 // SignInVerifier checks a credential an agent presents to
 // POST /api/v1/agents/signin and names the managed agent it belongs to. An

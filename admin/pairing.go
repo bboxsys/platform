@@ -503,19 +503,6 @@ func (adminServer *AdminServer) renewWithBearer(w http.ResponseWriter, r *http.R
 	adminServer.renewFor(w, account, agent, "bearer and proof")
 }
 
-// RenewProof is the body of a renewal: the nkey signature of
-// "renew:{public_key}:{at}", base64url.
-type RenewProof struct {
-	PublicKey string `json:"public_key"`
-	At        string `json:"at"`
-	Signature string `json:"signature"`
-}
-
-// RenewProofMessage is what a host signs with its seed to renew.
-func RenewProofMessage(publicKey, at string) []byte {
-	return []byte("renew:" + publicKey + ":" + at)
-}
-
 // readRenewProof decodes the body as a RenewProof; an empty or malformed
 // body is no proof.
 func readRenewProof(w http.ResponseWriter, r *http.Request) (RenewProof, bool) {

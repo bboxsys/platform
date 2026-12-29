@@ -84,7 +84,7 @@ public key. userID from header/var/query, else decoded from the
 Authorization credential (Bearer: token subject; Basic with
 `BasicAuth:true`: store lookup by email, which can also fill accountID).
 
-**Auth** (`NewAuth(AuthConfig{BasicAuth, Store, Identities, Logger, TrustedAccounts})`):
+**Auth** (`NewAuth(AuthConfig{BasicAuth, Store, Identities, Keys, Capabilities, Logger, TrustedAccounts})`):
 
 ```go
 func (auth *Auth) Basic(h http.HandlerFunc) http.HandlerFunc
@@ -96,6 +96,8 @@ func (auth *Auth) IsSuperAdmin(r *http.Request, adminAccountID string) bool  // 
 func (auth *Auth) RequireSuperAdmin(adminAccountID string, h http.HandlerFunc) http.HandlerFunc
 func (auth *Auth) RequireRole(adminAccountID, role string, h http.HandlerFunc) http.HandlerFunc
 func (auth *Auth) RequireAdmin(adminAccountID string, h http.HandlerFunc) http.HandlerFunc  // == RequireRole(..., user.RoleAdministrator, ...)
+func (auth *Auth) RequireCapability(capability string, h http.HandlerFunc) http.HandlerFunc  // a service that holds it, nobody else
+func (auth *Auth) HasCapability(r *http.Request, capability string) (bool, error)  // after Bearer
 func (auth *Auth) AddTrustedAccount(id string)
 func (auth *Auth) SetStore(st IdentityStore)
 func (auth *Auth) IsPublicKeyTrusted(publicKey string) bool
@@ -162,6 +164,14 @@ func BearerCredential(header string) string   // the credential of a Bearer head
   everyone. A service that lets the ADMIN account name another tenant
   (`?account_id=`) asks `IsSuperAdmin` and never compares the account
   alone.
+- `RequireCapability`: a service identity the host gave the capability to
+  ([INSTALLATION.md](INSTALLATION.md#1-capabilities)), and nobody else: 403
+  `forbidden` for a super administrator, an agent, an API key and a service
+  that holds another one alike, 503 with `Retry-After` when it cannot be
+  told now. A route that people may use too asks `HasCapability` in its
+  handler, beside its own check of them. It asks a `CapabilityLookup`:
+  `AuthConfig.Capabilities`, else the Store or the Identities when it is one
+  (`*admin.Store` is), and only together with Identities.
 - Basic paths: a per-address bucket (10, 10 a minute, 429 with
   Retry-After) before any password check; 5 failures within 15 min lock
   password sign-in for 15 min (403 `{"error":"account locked"}` with
@@ -175,6 +185,11 @@ func BearerCredential(header string) string   // the credential of a Bearer head
 **Context accessors**: `AccountIDFromContext`, `UserIDFromContext`,
 `AccountPublicKeyFromContext`, `ValidTokenFromContext`,
 `ClaimsFromContext`, `NoAuthFromContext`, `ValidBasicAuthFromContext`.
+
+A lookup that cannot be made is no answer: it wraps
+`ErrIdentitiesUnavailable`, and the caller gets 503 with `Retry-After`,
+never a 401. That is for a service whose identities are in another process
+(`installation.Identities`).
 
 **IdentityStore** (what Basic/RequireRole need; `*admin.Store` satisfies it)
 and **IdentityLookup** (what the bearer check needs):
@@ -544,7 +559,10 @@ RequireAdmin -- account-local user/invitation/activity management,
 accounts/me/apitokens writes, `GET services`, `GET agents`, `POST
 services/{id}/credentials`;
 RequireSuperAdmin -- accounts, the other services and agents routes,
-identity-names, serviceendpoints, pki, proxy, logs, metrics.
+identity-names, serviceendpoints, pki, proxy, logs, metrics;
+RequireCapability -- identities/resolve, `PUT` and `DELETE
+managed-agents/{account}/{name}`, ai/upstream-keys
+([INSTALLATION.md](INSTALLATION.md)).
 
 Identity answers are views (`OperatorView`, `IdentityView`, `UserView`,
 `ServiceView`, `AgentView` in `admin/server.go`): no seed and no stored
@@ -552,7 +570,10 @@ token. Only these answer an identity's seed or JWT:
 - `GET /api/v1/servicecredentials/...`
 - agent configuration, pairing, sign-in and renewal
 - node pairing
-- the two credentials routes.
+- the pairing, the sign-in and the renewal of a service process
+- the two credentials routes. A service's file is for super administrators
+  alone when the host named the service in a process
+  ([INSTALLATION.md](INSTALLATION.md#1-capabilities)).
 
 `TestIdentityRoutesAnswerNoSecrets` walks the router and fails on any
 other. A credentials file is minted at the call with
@@ -1022,7 +1043,7 @@ for hosts, else (and always for kubernetes) `controller_service` and
 | `POST /api/v1/agents/pair` | no bearer | `{token, hostname, host_id}`: `AgentConfiguration`; every failure the same 401 `pairing token not valid` |
 | `POST /api/v1/agents/signin` | no bearer | `{kind: "kubernetes", credential}` through the verifier; 503 when it answers `ErrSignInUnavailable`; else 401 `sign-in refused` |
 | `POST /api/v1/agents/renew` | the agent's bearer, or a seed proof | `{jwt, jwt_expires_at}`; the account header is required |
-| `GET /api/v1/managed-agents` | account administrators; super admins all accounts, or the one of `?account_id=` | `ManagedAgentState` list (with `config`, `config_version`, `config_generation`, `permissions`, `report`, `first_report_at`) |
+| `GET /api/v1/managed-agents` | account administrators; super admins all accounts, or the one of `?account_id=`; a holder of `agents.manage` all accounts ([INSTALLATION.md](INSTALLATION.md#8-managed-agents-and-grants-from-another-process)) | `ManagedAgentState` list (with `config`, `config_version`, `config_generation`, `permissions`, `report`, `first_report_at`) |
 | `GET /api/v1/agents/me/config` | the agent's bearer (any identity on record) | `{config, version, generation, access_version}`; a managed agent's section, else `{"config": null, "version": "", "generation": 0}`; `access_version` for an agent alone: the version of the access its next JWT carries (`user.AccessVersion`) |
 | `POST /api/v1/agents/me/status` | the agent's bearer (agents alone) | the agent's report of the section it runs, at most 32 KiB; 204. Kept in memory, listed as `report` |
 

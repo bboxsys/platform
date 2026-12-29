@@ -51,6 +51,8 @@ func TestTheConsolesOperationsTable(t *testing.T) {
 			return "superAdministrator"
 		case "RequireAdmin":
 			return "administrator"
+		case "RequireCapability":
+			return "service"
 		case "Bearer":
 			method, _, _ := strings.Cut(operation, " ")
 			if method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions {
@@ -63,8 +65,9 @@ func TestTheConsolesOperationsTable(t *testing.T) {
 		t.Errorf("%s: %q is no wrapper", operation, table.Wrappers[operation])
 		return ""
 	}
-	// "agent" is a route an agent calls for itself: every user is refused.
-	levels := []string{"signedIn", "write", "administrator", "superAdministrator", "agent"}
+	// "agent" is a route an agent calls for itself, "service" one a service
+	// of the installation does: every user is refused.
+	levels := []string{"signedIn", "write", "administrator", "superAdministrator", "agent", "service"}
 	for operation := range table.Handlers {
 		assert.Equal(t, "Bearer", table.Wrappers[operation], operation+": a handler's line is for a Bearer route")
 	}

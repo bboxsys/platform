@@ -29,6 +29,8 @@ var machineBearerRoutes = map[string]bool{
 	"PUT /api/v1/apitokens/{name}":     true,
 	"DELETE /api/v1/apitokens/{name}":  true,
 	"GET /api/v1/roles":                true,
+	// An agent's or a service's own usage record.
+	"POST /api/v1/ai/usage/records": true,
 }
 
 var routeVar = regexp.MustCompile(`\{([^}:]+)(:[^}]+)?\}`)

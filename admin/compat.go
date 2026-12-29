@@ -17,7 +17,18 @@ type (
 	IdentityStore             = client.IdentityStore
 	IdentityLookup            = client.IdentityLookup
 	KeyLookup                 = client.KeyLookup
+	KeyResolver               = client.KeyResolver
 	APIKey                    = client.APIKey
+	CapabilityLookup          = client.CapabilityLookup
+	IdentityName              = client.IdentityName
+	ManagedAgent              = client.ManagedAgent
+	ManagedAgentState         = client.ManagedAgentState
+	AgentReport               = client.AgentReport
+	RenewProof                = client.RenewProof
+	ServiceConfiguration      = client.ServiceConfiguration
+	ServiceCredentials        = client.ServiceCredentials
+	StepUpState               = client.StepUpState
+	StepUpRefusal             = client.StepUpRefusal
 	LockedError               = client.LockedError
 	ServiceEndpoint           = client.ServiceEndpoint
 	ServiceEndpoints          = client.ServiceEndpoints
@@ -32,6 +43,16 @@ const (
 	SubjectTenantCreated = client.SubjectTenantCreated
 	SubjectTenantUpdated = client.SubjectTenantUpdated
 	SubjectTenantDeleted = client.SubjectTenantDeleted
+
+	IdentityKindUser    = client.IdentityKindUser
+	IdentityKindAgent   = client.IdentityKindAgent
+	IdentityKindService = client.IdentityKindService
+	IdentityKindUnknown = client.IdentityKindUnknown
+
+	CapabilityIdentitiesResolve = client.CapabilityIdentitiesResolve
+	CapabilityAgentsManage      = client.CapabilityAgentsManage
+	CapabilityGatewayKeys       = client.CapabilityGatewayKeys
+	CapabilityGatewayRead       = client.CapabilityGatewayRead
 )
 
 var (
@@ -52,4 +73,10 @@ var (
 	InKind                      = client.InKind
 	NewServiceEndpoint          = client.NewServiceEndpoint
 	ENDPOINT_KINDS              = client.ENDPOINT_KINDS
+	ValidCapability             = client.ValidCapability
+	RenewProofMessage           = client.RenewProofMessage
+	ErrAgentNameTaken           = client.ErrAgentNameTaken
+	ErrAgentNotManaged          = client.ErrAgentNotManaged
+	ErrSignInUnavailable        = client.ErrSignInUnavailable
+	ErrIdentitiesUnavailable    = client.ErrIdentitiesUnavailable
 )

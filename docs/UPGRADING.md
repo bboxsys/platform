@@ -1,7 +1,7 @@
 # Upgrading the platform
 
 This guide is for a product built on platform v0.22.x or later that moves
-to a newer release, up to v0.67.0. Read the section of every release after
+to a newer release, up to v0.68.0. Read the section of every release after
 the one the product is built on, the oldest first. One built on v0.22.x,
 with store v0.3.0 and `@bboxsys/ui` 0.22, reads
 [Before you start](#before-you-start) and [v0.39.0](#v0390) first, then
@@ -19,6 +19,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.68.0](#v0680)
 - [v0.67.0](#v0670)
 - [v0.66.0](#v0660)
 - [v0.65.0](#v0650)
@@ -45,6 +46,38 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.68.0
+
+Additive. Nothing to change in a product that runs its services in one
+process.
+
+- **A product in more than one process**
+  ([INSTALLATION.md](INSTALLATION.md)). The host names its service processes
+  with `AdminServer.SetServiceProcesses`; each pairs or signs in, renews its
+  own credentials, and asks the admin server whose a bearer is. The clients
+  are in the new package `installation`, which does not link the admin
+  server.
+- **Capabilities.** A service identity may hold a named right on a route
+  (`Auth.RequireCapability`, `Auth.HasCapability`,
+  `AuthConfig.Capabilities`). The host gives it at its start, and it is kept
+  in memory alone. The gateway's `GET /api/v1/gateway/upstreams`,
+  `/aliases` and `/spend` take a holder of `gateway.read` beside the
+  administrators. `GET /api/v1/services` answers `process` and
+  `capabilities` for a service that has them.
+- **A 503 where a bearer cannot be judged.** A lookup of identities, keys or
+  capabilities that wraps `client.ErrIdentitiesUnavailable` is answered with
+  503 and `Retry-After: 5`, never with 401. `*admin.Store` never answers
+  it to a bearer check, so nothing changes in the process that hosts it.
+- **`Retry-After` on a vault error.** A model call whose upstream's key could
+  not be read (`vault_error`) answers 503 with `Retry-After: 5`.
+- **Credentials files.** `POST /api/v1/services/{id}/credentials` is for
+  super administrators alone for a service the host named in a process.
+- **Moved types.** `ManagedAgent`, `ManagedAgentState`, `AgentReport`,
+  `IdentityName`, the `IdentityKind*` constants, `RenewProof`,
+  `RenewProofMessage`, `ErrAgentNameTaken`, `ErrAgentNotManaged` and
+  `ErrSignInUnavailable` are in `admin/client`. The root package `admin`
+  keeps every name as an alias.
 
 ## v0.67.0
 

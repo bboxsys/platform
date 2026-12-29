@@ -93,6 +93,11 @@ export interface User extends UserBase {
 
 export interface Service extends UserBase {
   name: string
+  // The service process the host named it in and what it may do there
+  // (docs/INSTALLATION.md), both absent when there is none. No route sets
+  // them.
+  process?: string
+  capabilities?: string[]
 }
 
 export interface Agent extends UserBase {

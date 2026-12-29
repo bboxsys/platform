@@ -126,6 +126,7 @@ func newContract() *apicontract.Contract {
 			ResponseSchema: apicontract.Schema[GrantDeleted](),
 		},
 	)
+	ops = append(ops, managedOperations()...)
 	ops = append(ops, keyOperations()...)
 	ops = append(ops, budgetOperations()...)
 	ops = append(ops, overrideOperations()...)

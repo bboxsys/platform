@@ -32,6 +32,26 @@ wiring a new service or changing any exported surface.
   `Bearer`. The wrappers need an `IdentityStore` (AuthConfig.Store, or
   `SetStore` later); without one every caller gets 403. `*admin.Store`
   satisfies the interface.
+- A capability (`docs/INSTALLATION.md`, `admin/capabilities.go`,
+  `admin/client/capability.go`) is what the host gave a service identity,
+  such as `agents.manage`: the one way a machine passes a gate that is not
+  a grant. It opens the routes that name it (`RequireCapability`, or
+  `HasCapability` in a handler that lets people in too) and nothing else.
+  The set is in memory alone, keyed by account and public key.
+  `SetServiceProcesses`, the host's method, is its one way in: never write a
+  capability to the store or into a token, and never add a route that sets
+  one. No agent, no user, no API key and no gateway key has one, whoever
+  holds it. A new route that names one goes into `capabilityRoutes`
+  (`admin/capabilities_test.go`); a new capability also into
+  `admin/ui/src/lib/capabilities.ts`.
+- What cannot be told now is no refusal. A lookup of an identity, a key or a
+  capability whose error wraps `client.ErrIdentitiesUnavailable` is a 503
+  with `Retry-After`, never a 401 (a browser signs its user out on one) and
+  never a pass.
+- A process beside the admin server imports `installation`, never the root
+  `admin` package. Its calls to another process go through
+  `installation.Send` (HTTPS alone, no redirect, bounded, silence is
+  `ErrUnavailable`, no error quotes a URL or a value).
 - A viewer (`user.ReadOnly`: the `viewer` role and neither `user` nor
   `administrator`) reads only: `Auth.Bearer` answers 403 `read only` to
   its requests that are not GET, HEAD or OPTIONS, by the record's roles at
@@ -478,7 +498,7 @@ wiring a new service or changing any exported surface.
 
 ```
 go build ./...
-go test ./admin/ ./admin/client/ ./user/ ./controller/ ./server/ ./config/ ./logger/ ./agent/... ./schedule/ ./job/ ./worker/ ./queue/ ./workqueue/ ./natsapi/ ./search/... ./docsite/ ./ai/...
+go test ./admin/ ./admin/client/ ./installation/ ./user/ ./controller/ ./server/ ./config/ ./logger/ ./agent/... ./schedule/ ./job/ ./worker/ ./queue/ ./workqueue/ ./natsapi/ ./search/... ./docsite/ ./ai/...
 cd ui && npm run typecheck && npm test   # shared Vue kit
 cd admin/ui && npm run build        # admin SPA (needed before -tags adminui)
 go build -tags adminui ./...        # verify the embed

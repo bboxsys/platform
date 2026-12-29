@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode"
 
+	admin "github.com/bboxsys/platform/admin/client"
 	"github.com/bboxsys/platform/apicontract"
 	"github.com/gorilla/mux"
 )
@@ -145,6 +146,59 @@ func (s *Server) requireAdmin(h http.HandlerFunc) http.HandlerFunc {
 		}
 		h(w, r.WithContext(context.WithValue(r.Context(), adminCallerKey{}, c)))
 	}
+}
+
+// requireCapability lets through the service identities that hold the
+// capability (docs/INSTALLATION.md) and nobody else, an administrator
+// included.
+func (s *Server) requireCapability(capability string, h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		held, ok := s.holds(w, r, capability)
+		if !ok {
+			return
+		}
+		if !held {
+			writeError(w, http.StatusForbidden, errPermission, "forbidden")
+			return
+		}
+		h(w, r)
+	}
+}
+
+// requireAdminOr is requireAdmin that also lets through the holders of the
+// capability. Everybody else gets requireAdmin's answer.
+func (s *Server) requireAdminOr(capability string, h http.HandlerFunc) http.HandlerFunc {
+	administrators := s.requireAdmin(h)
+	return func(w http.ResponseWriter, r *http.Request) {
+		held, ok := s.holds(w, r, capability)
+		switch {
+		case !ok:
+		case held:
+			h(w, r)
+		default:
+			administrators(w, r)
+		}
+	}
+}
+
+// holds reports whether the caller holds a capability. ok is false when it
+// cannot be told now and the request has been answered with 503.
+func (s *Server) holds(w http.ResponseWriter, r *http.Request, capability string) (held, ok bool) {
+	held, err := s.auth.HasCapability(r, capability)
+	if err != nil {
+		s.Logger.ErrorE().Err(err).Str("capability", capability).Msg("gateway: the capabilities cannot be read now")
+		writeCallerUnavailable(w)
+		return false, false
+	}
+	return held, true
+}
+
+// writeCallerUnavailable answers a request whose caller cannot be told now:
+// 503 with Retry-After, never a 401 or a 403, which say something of the
+// caller.
+func writeCallerUnavailable(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", admin.UnavailableRetryAfter)
+	writeError(w, http.StatusServiceUnavailable, errInternal, "sign-in cannot be checked now")
 }
 
 // gatewayAdmin reports whether c is an account administrator of the

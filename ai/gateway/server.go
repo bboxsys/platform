@@ -72,6 +72,9 @@ var (
 	// ErrKeyType is wrapped by KeyVault errors for a credential of another
 	// resource type.
 	ErrKeyType = errors.New("gateway: the credential is not an ai_upstream credential")
+	// ErrKeysUnavailable is wrapped by KeyVault errors when the vault does
+	// not answer now: nothing is known of the key, and the call is a 503.
+	ErrKeysUnavailable = errors.New("gateway: the upstreams' keys cannot be read now")
 )
 
 // IdentityStore tells users from agents and services and knows the
@@ -410,11 +413,12 @@ func (s *Server) addRoutes() {
 		handle(http.MethodPost, prefix+"/messages", s.handleMessages)
 		handle(http.MethodPost, prefix+"/messages/count_tokens", s.handleCountTokens)
 	}
-	handle(http.MethodGet, adminBase+"/upstreams", s.requireAdmin(s.handleUpstreams))
-	handle(http.MethodGet, adminBase+"/aliases", s.requireAdmin(s.handleAliases))
+	handle(http.MethodGet, adminBase+"/upstreams", s.requireAdminOr(admin.CapabilityGatewayRead, s.handleUpstreams))
+	handle(http.MethodGet, adminBase+"/aliases", s.requireAdminOr(admin.CapabilityGatewayRead, s.handleAliases))
 	handle(http.MethodGet, adminBase+"/grants", s.requireAdmin(s.handleGrants))
 	handle(http.MethodPut, adminBase+"/grants/{identity}", s.requireAdmin(s.handlePutGrant))
 	handle(http.MethodDelete, adminBase+"/grants/{identity}", s.requireAdmin(s.handleDeleteGrant))
+	s.addManagedRoutes(handle)
 	s.addKeyRoutes(handle)
 	s.addBudgetRoutes(handle)
 	s.addOverrideRoutes(handle)
@@ -427,7 +431,8 @@ type routeHandle func(method, path string, h http.HandlerFunc)
 
 // authenticate lets a request through with a gateway key (keys.go) or a
 // platform token (Auth.BearerViewer). A gateway key is recognised by its
-// prefix; one that is unknown, revoked or expired answers 401.
+// prefix; one that is unknown, revoked or expired answers 401, and one whose
+// holder cannot be told now 503.
 func (s *Server) authenticate(h http.HandlerFunc) http.HandlerFunc {
 	// BearerViewer: a model call is a POST that writes nothing of the
 	// account's, and the grant decides who may make it, a viewer included.
@@ -438,7 +443,11 @@ func (s *Server) authenticate(h http.HandlerFunc) http.HandlerFunc {
 			bearer(w, r)
 			return
 		}
-		c, ok := s.keyCaller(r.Context(), token)
+		c, ok, away := s.keyCaller(r.Context(), token)
+		if away {
+			writeCallerUnavailable(w)
+			return
+		}
 		if !ok {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
@@ -486,8 +495,13 @@ func (s *Server) credentialsMiddleware(next http.Handler) http.Handler {
 			if admin.IsAPIKey(token) {
 				// The key names its account; the bearer check resolves it
 				// again and takes it only in a trusted account.
-				if keys, ok := s.opts.IdentityStore.(admin.KeyLookup); ok && s.opts.TrustAllAccounts {
-					if k, ok := keys.LookupAPIKey(token); ok {
+				if s.opts.TrustAllAccounts {
+					k, ok, err := s.lookupAPIKey(token)
+					if errors.Is(err, admin.ErrIdentitiesUnavailable) {
+						writeCallerUnavailable(w)
+						return
+					}
+					if ok {
 						account = k.AccountID
 					}
 				}
@@ -499,9 +513,27 @@ func (s *Server) credentialsMiddleware(next http.Handler) http.Handler {
 				}
 			}
 		}
-		_ = s.trustAccount(account) // an account not trusted is refused by the bearer check
+		if err := s.trustAccount(account); errors.Is(err, admin.ErrIdentitiesUnavailable) {
+			writeCallerUnavailable(w)
+			return
+		} // an account not trusted is refused by the bearer check
 		next.ServeHTTP(w, r)
 	})
+}
+
+// lookupAPIKey resolves an API key with the identity store. An error says
+// nothing of the key; without a store that knows keys there is none.
+func (s *Server) lookupAPIKey(token string) (admin.APIKey, bool, error) {
+	switch keys := s.opts.IdentityStore.(type) {
+	case admin.KeyResolver:
+		return keys.ResolveAPIKey(token)
+	case admin.KeyReader:
+		return keys.ReadAPIKey(token)
+	case admin.KeyLookup:
+		k, ok := keys.LookupAPIKey(token)
+		return k, ok, nil
+	}
+	return admin.APIKey{}, false, nil
 }
 
 // trustAccount adds an account the identity store knows to the trusted

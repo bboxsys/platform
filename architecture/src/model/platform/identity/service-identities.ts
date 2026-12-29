@@ -30,6 +30,25 @@ export const serviceIdentitiesModule: Module = {
       ],
     },
     {
+      type: 'graph',
+      id: 'processes',
+      title: 'A service in a process of its own',
+      summary: 'A product may run a service beside the process that hosts the admin server. The host says at its start which processes there are and what each of their identities may do; nothing a process sends adds to it.',
+      zones: [{ id: 'z-product' }, { id: 'z-id-process' }],
+      nodes: [
+        ...inZone('z-product', 'admin', 'id-capabilities'),
+        ...inZone('z-id-process', 'id-installation', 'id-auth'),
+        ...nodes('user'),
+      ],
+      relations: [
+        rel('named', 'admin', 'id-capabilities', 'SetServiceProcesses', 'The host\'s method and no route: the processes, their service identities, and the capabilities of each. The next call replaces them whole.'),
+        rel('asks', 'id-installation', 'admin', 'its own bearer', 'Over HTTPS. A route that names a capability asks whether the identity of the bearer holds it, and answers everybody else 403.'),
+        rel('held', 'id-capabilities', 'admin', 'held or not', 'By the account that signed the token and the key it names. The service must be on record at the request.'),
+        rel('request', 'user', 'id-auth', 'JWT', 'A person calls the service directly. The service checks the signature itself.'),
+        rel('whose', 'id-auth', 'id-installation', 'whose is it?', 'By the public key; the token stays where it is. When the admin server does not answer, the request is a 503 and never a 401.'),
+      ],
+    },
+    {
       type: 'sequence',
       id: 'renewal',
       title: 'A session renews itself',
@@ -61,7 +80,7 @@ export const serviceIdentitiesModule: Module = {
       rows: [
         { id: 'session', element: 'id-service-session', cells: { way: 'NewServiceSession', who: 'code in the admin server\'s process', gets: 'a renewing JWT with the service\'s permissions as written' }, summary: 'With no permissions on record it is not restricted within its account.', sources: ['admin/sessions.go', 'user/permissions.go'] },
         { id: 'route', element: 'id-service', cells: { way: 'GET /api/v1/servicecredentials/{accountName}/{serviceName}', who: 'a super administrator', gets: 'the same, for a service in another process' }, summary: 'It never makes an account: an unknown name is 404. An API key is refused.', facts: [fact('Marked', 'x-ai-read-only: false', true)], notes: ['It is a GET that hands out a credential, so a read-only browser of the API does not run it.'], sources: ['admin/server.go'] },
-        { id: 'file', element: 'id-credentials-file', cells: { way: 'POST /api/v1/services/{id}/credentials', who: 'an administrator of the account', gets: 'a file with both allow lists' }, summary: 'For a program elsewhere that needs NATS.', sources: ['admin/credentials_file.go'] },
+        { id: 'file', element: 'id-credentials-file', cells: { way: 'POST /api/v1/services/{id}/credentials', who: 'an administrator of the account', gets: 'a file with both allow lists' }, summary: 'For a program elsewhere that needs NATS. For a service the host named in a process, a super administrator alone.', sources: ['admin/credentials_file.go'] },
         { id: 'own', element: 'id-credentials-file', cells: { way: 'POST /api/v1/users/me/credentials', who: 'a signed-in user', gets: 'their own file' }, summary: 'For a person who uses NATS from a terminal. It has what their session has.', sources: ['admin/credentials_file.go'] },
         { id: 'key', element: 'id-apikey', cells: { way: 'POST /api/v1/services/{id}/apikeys', who: 'an administrator of the account', gets: 'an API key, once' }, summary: 'For a program that only calls the API.', sources: ['admin/apikeys.go'] },
       ],

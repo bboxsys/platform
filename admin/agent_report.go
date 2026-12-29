@@ -43,20 +43,6 @@ type AgentStatusReport struct {
 	Product json.RawMessage `json:"product"`
 }
 
-// AgentReport is an agent's last report as the admin keeps it, in memory
-// alone: after a start of the admin there is none until the agent reports
-// again.
-type AgentReport struct {
-	Version      string          `json:"version"`
-	Generation   int64           `json:"generation"`
-	Source       string          `json:"source"`
-	AgentVersion string          `json:"agent_version"`
-	Transport    string          `json:"transport"`
-	Product      json.RawMessage `json:"product"`
-	// ReportedAt is when the report arrived, by the admin's clock.
-	ReportedAt time.Time `json:"reported_at"`
-}
-
 // agentReports are the last reports, by account and public key.
 type agentReports struct {
 	mu   sync.Mutex

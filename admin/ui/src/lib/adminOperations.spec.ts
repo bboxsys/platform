@@ -3,7 +3,7 @@ import document from '../../../openapi.json'
 import table from './adminOperations.json'
 
 const METHODS = ['get', 'head', 'options', 'post', 'put', 'patch', 'delete']
-const WRAPPERS = ['open', 'Basic', 'BasicOrBearer', 'Bearer', 'BearerViewer', 'BearerSession', 'RequireAdmin', 'RequireSuperAdmin']
+const WRAPPERS = ['open', 'Basic', 'BasicOrBearer', 'Bearer', 'BearerViewer', 'BearerSession', 'RequireAdmin', 'RequireSuperAdmin', 'RequireCapability']
 
 const documented = Object.entries(document.paths).flatMap(([path, item]) =>
   Object.keys(item).filter(m => METHODS.includes(m)).map(m => `${m.toUpperCase()} ${path}`))
@@ -26,7 +26,7 @@ describe('adminOperations.json', () => {
     const wrappers = table.wrappers as Record<string, string>
     for (const [operation, need] of Object.entries(table.handlers)) {
       expect(wrappers[operation], operation).toBe('Bearer')
-      expect(['administrator', 'superAdministrator', 'agent'], operation).toContain(need)
+      expect(['administrator', 'superAdministrator', 'agent', 'service'], operation).toContain(need)
     }
   })
 

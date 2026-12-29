@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	admin "github.com/bboxsys/platform/admin/client"
 	"github.com/bboxsys/platform/apicontract"
 	"github.com/bboxsys/store"
 	"github.com/dgraph-io/badger/v4"
@@ -298,8 +299,9 @@ func (s *Server) spendInfos(identities []string, now time.Time) ([]SpendInfo, er
 }
 
 // handleSpend serves GET /api/v1/gateway/spend: for an administrator of
-// the gateway's account every identity with spend this month or a budget
-// on its grant (Spend), for anyone else their own.
+// the gateway's account and a holder of gateway.read every identity with
+// spend this month or a budget on its grant (Spend), for anyone else their
+// own.
 func (s *Server) handleSpend(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.callerFromRequest(w, r)
 	if !ok {
@@ -310,7 +312,13 @@ func (s *Server) handleSpend(w http.ResponseWriter, r *http.Request) {
 		out []SpendInfo
 		err error
 	)
-	if s.gatewayAdmin(c) {
+	whole := s.gatewayAdmin(c)
+	if !whole {
+		if whole, ok = s.holds(w, r, admin.CapabilityGatewayRead); !ok {
+			return
+		}
+	}
+	if whole {
 		out, err = s.Spend(now)
 	} else {
 		out, err = s.spendInfos([]string{c.Identity}, now)
@@ -329,7 +337,7 @@ func budgetOperations() []apicontract.Operation {
 		{
 			Path: adminBase + "/spend", ID: "listGatewaySpend",
 			Summary: "List spend against budgets",
-			Description: "Administrators of the gateway's account see every identity with spend this month or a budget on its " +
+			Description: "Administrators of the gateway's account, and a service that holds gateway.read, see every identity with spend this month or a budget on its " +
 				"grant, stored or static; anyone else sees their own. Spend is in millionths of a US dollar for the current UTC " +
 				"day and month; budget is the identity's override (budget_source override), else its stored grant budget, a " +
 				"managed agent's included (grant), else the budget the host gave its static grant (static), else the default, " +
