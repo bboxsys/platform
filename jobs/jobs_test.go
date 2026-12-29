@@ -481,7 +481,7 @@ func TestARedactedJobKeepsNoPayloadOnceItEnds(t *testing.T) {
 			t.Fatalf("after %s: payload %s, summary %q", out.State, out.Payload, out.Summary)
 		}
 		// The bucket keeps no earlier revision that holds it.
-		hist, err := s.kv.History(ctx(t), recordKey(rec.ID))
+		hist, err := s.kv.kv.History(ctx(t), recordKey(rec.ID))
 		if err != nil {
 			t.Fatal(err)
 		}

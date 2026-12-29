@@ -237,7 +237,13 @@ type Config struct {
 	// ReconcileEvery is how often queued jobs are published again; zero
 	// means 5 min.
 	ReconcileEvery time.Duration
-	Logger         *logger.Logger
+	// Existing opens the stream and the bucket that another process makes
+	// and changes (Ensure): New then sends no create and no update, and
+	// answers workqueue.ErrStreamNotReady while either is not there. It is
+	// for a client that may not change streams (PublishSubjects). MaxAge is
+	// the maker's.
+	Existing bool
+	Logger   *logger.Logger
 	// Now is the clock; nil means time.Now. For tests.
 	Now func() time.Time
 }
@@ -245,7 +251,7 @@ type Config struct {
 // Service submits, decides, cancels and lists jobs, and runs workers.
 type Service struct {
 	nc     *nats.Conn
-	kv     jetstream.KeyValue
+	kv     *bucket
 	queue  *workqueue.Queue
 	log    *logger.Logger
 	now    func() time.Time
@@ -258,19 +264,14 @@ type Service struct {
 }
 
 // New opens (or creates) the stream and the bucket on nc's account and
-// starts the sweeper and the reconciler. Close stops them.
+// starts the sweeper and the reconciler. Close stops them. With
+// Config.Existing it creates and changes neither.
 func New(ctx context.Context, nc *nats.Conn, cfg Config) (*Service, error) {
-	if nc == nil {
-		return nil, errors.New("jobs: no NATS connection")
-	}
 	if cfg.Logger == nil {
 		cfg.Logger = logger.NewLogger("platform", "jobs")
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
-	}
-	if cfg.MaxAge <= 0 {
-		cfg.MaxAge = DefaultMaxAge
 	}
 	if cfg.SweepEvery <= 0 {
 		cfg.SweepEvery = 30 * time.Second
@@ -278,28 +279,9 @@ func New(ctx context.Context, nc *nats.Conn, cfg Config) (*Service, error) {
 	if cfg.ReconcileEvery <= 0 {
 		cfg.ReconcileEvery = 5 * time.Minute
 	}
-	q, err := workqueue.New(ctx, nc, workqueue.Config{
-		Stream: StreamName, Subjects: []string{RunPrefix + ">"}, Domain: cfg.Domain, Logger: cfg.Logger,
-		MaxBytes: 256 << 20,
-	})
+	q, kv, err := open(ctx, nc, cfg)
 	if err != nil {
 		return nil, err
-	}
-	var js jetstream.JetStream
-	if cfg.Domain != "" {
-		js, err = jetstream.NewWithDomain(nc, cfg.Domain)
-	} else {
-		js, err = jetstream.New(nc)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("jobs: jetstream: %w", err)
-	}
-	kv, err := js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{
-		Bucket: BucketName, History: History, TTL: cfg.MaxAge, Storage: jetstream.FileStorage,
-		MaxValueSize: 4 * MaxPayload, Description: "job records",
-	})
-	if err != nil {
-		return nil, fmt.Errorf("jobs: bucket: %w", err)
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
 	s := &Service{
@@ -406,15 +388,15 @@ func (s *Service) Submit(ctx context.Context, r Request) (*Record, error) {
 	id := ulid.MustNew(ulid.Timestamp(now), rand.Reader).String()
 	if r.Key != "" {
 		ik := idemKey(r.Requester, r.Kind, r.Key)
-		if _, err := s.kv.Create(ctx, ik, []byte(id)); err != nil {
-			if !errors.Is(err, jetstream.ErrKeyExists) {
+		if _, err := s.kv.create(ctx, ik, []byte(id)); err != nil {
+			if !isRevisionMismatch(err) {
 				return nil, fmt.Errorf("jobs: key: %w", err)
 			}
-			e, gerr := s.kv.Get(ctx, ik)
+			first, _, gerr := s.kv.get(ctx, ik)
 			if gerr != nil {
 				return nil, fmt.Errorf("jobs: key: %w", gerr)
 			}
-			return s.Get(ctx, string(e.Value()))
+			return s.Get(ctx, string(first))
 		}
 	}
 	rec := &Record{
@@ -434,7 +416,7 @@ func (s *Service) Submit(ctx context.Context, r Request) (*Record, error) {
 	if err != nil {
 		return nil, err
 	}
-	rev, err := s.kv.Create(ctx, recordKey(id), b)
+	rev, err := s.kv.create(ctx, recordKey(id), b)
 	if err != nil {
 		return nil, fmt.Errorf("jobs: record: %w", err)
 	}
@@ -467,7 +449,7 @@ func (s *Service) Get(ctx context.Context, id string) (*Record, error) {
 	if !validID(id) {
 		return nil, ErrNotFound
 	}
-	e, err := s.kv.Get(ctx, recordKey(id))
+	b, revision, err := s.kv.get(ctx, recordKey(id))
 	if errors.Is(err, jetstream.ErrKeyNotFound) {
 		return nil, ErrNotFound
 	}
@@ -475,10 +457,10 @@ func (s *Service) Get(ctx context.Context, id string) (*Record, error) {
 		return nil, fmt.Errorf("jobs: get: %w", err)
 	}
 	var rec Record
-	if err := json.Unmarshal(e.Value(), &rec); err != nil {
+	if err := json.Unmarshal(b, &rec); err != nil {
 		return nil, fmt.Errorf("jobs: record %s does not decode: %w", id, err)
 	}
-	rec.Revision = e.Revision()
+	rec.Revision = revision
 	return &rec, nil
 }
 
@@ -504,8 +486,8 @@ func (s *Service) update(ctx context.Context, id string, change func(r *Record) 
 		if err != nil {
 			return nil, err
 		}
-		rev, err := s.kv.Update(ctx, recordKey(id), b, rec.Revision)
-		if errors.Is(err, jetstream.ErrKeyExists) || isRevisionMismatch(err) {
+		rev, err := s.kv.update(ctx, recordKey(id), b, rec.Revision)
+		if isRevisionMismatch(err) {
 			continue
 		}
 		if err != nil {
@@ -686,15 +668,12 @@ func (s *Service) List(ctx context.Context, f Filter) (*Page, error) {
 
 // ids answers the id of every record the bucket holds.
 func (s *Service) ids(ctx context.Context) ([]string, error) {
-	lister, err := s.kv.ListKeysFiltered(ctx, "j.*")
-	if errors.Is(err, jetstream.ErrNoKeysFound) {
-		return nil, nil
-	}
+	keys, err := s.kv.keys(ctx, "j.*")
 	if err != nil {
 		return nil, fmt.Errorf("jobs: keys: %w", err)
 	}
-	var out []string
-	for k := range lister.Keys() {
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
 		out = append(out, strings.TrimPrefix(k, "j."))
 	}
 	return out, nil
