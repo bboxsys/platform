@@ -363,10 +363,13 @@ func (s *AIUsageStore) fillIndex(ctx context.Context) {
 	if err == nil {
 		s.mu.Lock()
 		// What has expired goes at the next write or read. What PutRecord
-		// added during the read was bounded on its own; the two together
-		// may pass the limit by that much.
-		s.index.counts.merge(counts)
-		s.index.hours.merge(hours)
+		// added during the read, little beside it, goes into what was read,
+		// which becomes the index: nothing is held twice. It was bounded on
+		// its own; the two together may pass the limit by that much.
+		hours.prune(s.index.hours.prunedBefore)
+		counts.merge(s.index.counts)
+		hours.merge(s.index.hours)
+		s.index.counts, s.index.hours = counts, hours
 		s.mu.Unlock()
 	}
 	read, counted := 0, 0

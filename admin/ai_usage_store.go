@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -39,6 +42,11 @@ const (
 	// aiUsageBlockCacheSize is the store's block cache (Badger's default
 	// is 256 MiB).
 	aiUsageBlockCacheSize = 16 << 20
+	// aiUsageMemTableSize is the size of one of the store's memory tables
+	// (Badger's default is 64 MiB). Badger allocates a table whole, about
+	// a third more than its size, at the open and again each time one is
+	// full.
+	aiUsageMemTableSize = 16 << 20
 )
 
 // AI usage summary groupings.
@@ -205,6 +213,10 @@ func NewAIUsageStore(location string, retention time.Duration, l *logger.Logger)
 
 // newAIUsageStore is NewAIUsageStore with the limit of its indexes.
 func newAIUsageStore(location string, retention time.Duration, l *logger.Logger, indexLimit int64) (*AIUsageStore, error) {
+	memTableSize, err := usageMemTableSize(location)
+	if err != nil {
+		return nil, err
+	}
 	st, err := store.NewStore(&store.Options{
 		Location:    location,
 		Application: "blackbox",
@@ -215,6 +227,7 @@ func newAIUsageStore(location string, retention time.Duration, l *logger.Logger,
 		// small block cache keeps a walk of a large store from filling
 		// the heap.
 		BlockCacheSize: aiUsageBlockCacheSize,
+		MemTableSize:   memTableSize,
 	})
 	if err != nil {
 		return nil, err
@@ -259,6 +272,28 @@ func newAIUsageStore(location string, retention time.Duration, l *logger.Logger,
 		s.fillIndex(ctx)
 	}()
 	return s, nil
+}
+
+// usageMemTableSize is the size of the memory tables to open the store at
+// location with: aiUsageMemTableSize, but 0, Badger's default, when a
+// process that did not close the store left the log of a memory table
+// there. Badger reads such a log back into one table of the size it is
+// opened with, and ends the process when the log, which a version with
+// larger tables may have written, does not fit.
+func usageMemTableSize(location string) (int64, error) {
+	files, err := os.ReadDir(location)
+	if errors.Is(err, fs.ErrNotExist) {
+		return aiUsageMemTableSize, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	for _, f := range files {
+		if filepath.Ext(f.Name()) == ".mem" {
+			return 0, nil
+		}
+	}
+	return aiUsageMemTableSize, nil
 }
 
 // Close stops the fill of the index, stores the records queued, and
@@ -472,7 +507,7 @@ func (s *AIUsageStore) storeRecords(recs []usage.Record) []error {
 			stored, end = stored[:0], start
 			x := s.newTxIndex(tx)
 			for end < len(recs) {
-				ix, ok, fits, err := s.putRecordTx(x, recs[end], minute, len(stored) == 0)
+				ix, ok, fits, err := s.putRecordTx(x, &recs[end], minute, len(stored) == 0)
 				if !fits {
 					break
 				}
@@ -508,7 +543,7 @@ func (s *AIUsageStore) storeRecords(recs []usage.Record) []error {
 // in minute), unless r is already stored (ok false) or its row refuses its
 // sender (errAIRecordSender). Unless force, it writes nothing and answers
 // fits false when the writes would not fit in the transaction.
-func (s *AIUsageStore) putRecordTx(x *txIndex, r usage.Record, minute int64, force bool) (ix indexedRecord, ok, fits bool, err error) {
+func (s *AIUsageStore) putRecordTx(x *txIndex, r *usage.Record, minute int64, force bool) (ix indexedRecord, ok, fits bool, err error) {
 	tx := x.tx
 	key := aiUsageRecordPrefix + r.ID
 	found, err := tx.Has(key)
@@ -558,7 +593,7 @@ func (s *AIUsageStore) putRecordTx(x *txIndex, r usage.Record, minute int64, for
 	// row without a heartbeat (HeartbeatAt zero) keeps the totals of its
 	// records, so Instances reads the rows alone.
 	if r.At.After(row.HeartbeatAt) {
-		row.Totals.Add(r)
+		row.Totals.Add(*r)
 	}
 	value, err := json.Marshal(r)
 	if err != nil {

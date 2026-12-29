@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"runtime"
 	"sync"
 	"time"
@@ -60,13 +59,14 @@ const (
 // usageDigest is the hex of the first 16 bytes of a SHA-256 of parts, each
 // preceded by its length.
 func usageDigest(parts ...string) string {
-	h := sha256.New()
-	var n [binary.MaxVarintLen64]byte
+	var room [512]byte // enough for most combinations: no allocation
+	b := room[:0]
 	for _, p := range parts {
-		_, _ = h.Write(n[:binary.PutUvarint(n[:], uint64(len(p)))])
-		_, _ = io.WriteString(h, p)
+		b = binary.AppendUvarint(b, uint64(len(p)))
+		b = append(b, p...)
 	}
-	return hex.EncodeToString(h.Sum(nil)[:16])
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:16])
 }
 
 // instanceRange is the prefix of the aux keys of an instance's records.
@@ -158,7 +158,7 @@ func (p usagePut) put(tx *store.Tx) error {
 // wrote to the persisted indexes, and what indexStored adds to the indexes
 // in memory once it has committed.
 type indexedRecord struct {
-	r         usage.Record
+	r         *usage.Record
 	inHours   bool
 	hour      int64
 	hourCombo usageCombo
@@ -251,7 +251,7 @@ const (
 // transaction nor the indexes in memory hold is counted under the
 // overflow (usageCombo.overBound) when the indexes' bounds refuse it,
 // with the combinations this transaction adds counted against them.
-func (x *txIndex) add(r usage.Record, minute int64, recordTTL time.Duration, extraEntries int, extraBytes int64, force bool) (ix indexedRecord, fits bool, err error) {
+func (x *txIndex) add(r *usage.Record, minute int64, recordTTL time.Duration, extraEntries int, extraBytes int64, force bool) (ix indexedRecord, fits bool, err error) {
 	s := x.s
 	full := s.index.counts.size()+s.index.hours.size()+x.cost >= s.indexLimit
 	share := int64(0)
@@ -268,7 +268,7 @@ func (x *txIndex) add(r usage.Record, minute int64, recordTTL time.Duration, ext
 	if hr := hourOf(r.At); hr >= s.index.hours.prunedBefore {
 		ttl := time.Unix((hr+2)*3600, 0).Add(s.retention).Sub(x.now)
 		if ttl >= time.Second {
-			hs = hourSlot{hr, comboOf(r)}
+			hs = hourSlot{hr, comboOf(*r)}
 			for x.hours[hs] == nil {
 				if newHour, err = x.loadHour(hs, ttl); err != nil {
 					return ix, false, err
@@ -362,7 +362,7 @@ func (x *txIndex) add(r usage.Record, minute int64, recordTTL time.Duration, ext
 			h = newHour
 			x.hours[hs] = h
 		}
-		h.p.Totals.Add(r)
+		h.p.Totals.Add(*r)
 		if r.At.Before(h.p.First) {
 			h.p.First = r.At
 		}
@@ -441,109 +441,157 @@ func (s *AIUsageStore) indexStored(ix indexedRecord) {
 	}
 	s.dropExpired(s.now())
 	if ix.inHours {
-		s.index.hours.addTo(ix.hour, ix.hourCombo, ix.r)
+		s.index.hours.addTo(ix.hour, ix.hourCombo, *ix.r)
 	}
 	s.index.counts.add(ix.runCombo, ix.sender, ix.minute, 1, false, 0)
 	s.noteOverflow()
 }
 
+// indexBatch is a batch of values of one persisted index on its way
+// through loadIndexes, and the room they are decoded in. A load has a few
+// and uses them again and again.
+type indexBatch struct {
+	hour bool   // of auh:, else of auc:
+	vals []byte // the values, one after the other
+	ends []int  // where each ends in vals
+	// hours or counts are the decoded values, ok those that decoded.
+	hours  []persistedHour
+	counts []persistedCount
+	ok     []bool
+}
+
+const (
+	// indexBatchValues is how many values an indexBatch holds,
+	// indexLoadWorkers the most goroutines that decode them.
+	indexBatchValues = 128
+	indexLoadWorkers = 8
+)
+
+func (b *indexBatch) reset(hour bool) {
+	b.hour, b.vals, b.ends = hour, b.vals[:0], b.ends[:0]
+}
+
+func (b *indexBatch) decode() {
+	if b.ok == nil {
+		b.ok = make([]bool, indexBatchValues)
+	}
+	if b.hour && b.hours == nil {
+		b.hours = make([]persistedHour, indexBatchValues)
+	}
+	if !b.hour && b.counts == nil {
+		b.counts = make([]persistedCount, indexBatchValues)
+	}
+	start := 0
+	for i, end := range b.ends {
+		v := b.vals[start:end]
+		start = end
+		if b.hour {
+			b.hours[i] = persistedHour{}
+			b.ok[i] = json.Unmarshal(v, &b.hours[i]) == nil
+		} else {
+			b.counts[i] = persistedCount{Minutes: b.counts[i].Minutes[:0]}
+			b.ok[i] = json.Unmarshal(v, &b.counts[i]) == nil
+		}
+	}
+}
+
+// addTo adds the decoded values to the indexes.
+func (b *indexBatch) addTo(counts *runCounts, hours *usageHours) {
+	for i := range b.ends {
+		if !b.ok[i] {
+			continue
+		}
+		if b.hour {
+			p := &b.hours[i]
+			hours.addAgg(p.Hour, comboFromFields(p.Combo), &usageAgg{totals: p.Totals, first: p.First, last: p.Last})
+			continue
+		}
+		p := &b.counts[i]
+		c := runCombo{p.Combo[0], p.Combo[1], p.Combo[2], p.Combo[3]}
+		for _, m := range p.Minutes {
+			if m[1] > 0 {
+				counts.add(c, p.Sender, m[0], int(m[1]), false, 0)
+			}
+		}
+	}
+}
+
 // loadIndexes reads the persisted indexes of txn into counts and hours,
 // unbounded: they were bounded as they were written. The values are
-// decoded by GOMAXPROCS workers, a batch at a time, and added in this
-// goroutine. It answers how many keys it read.
+// decoded by a few workers, a batch at a time, and added by one goroutine;
+// the batches go round, so that beside the indexes themselves the load
+// holds the same few buffers however many keys there are. It answers how
+// many keys it read.
 func loadIndexes(ctx context.Context, txn *badger.Txn, counts *runCounts, hours *usageHours) (int, error) {
-	type decoded struct {
-		hours  []persistedHour
-		counts []persistedCount
+	workers := min(runtime.GOMAXPROCS(0), indexLoadWorkers)
+	free := make(chan *indexBatch, workers+2)
+	for range cap(free) {
+		free <- &indexBatch{}
 	}
-	type value struct {
-		hour bool
-		v    []byte
-	}
-	const batchSize = 512
-	batches := make(chan []value)
-	results := make(chan decoded)
-	workers := runtime.GOMAXPROCS(0)
+	read := make(chan *indexBatch)
+	decoded := make(chan *indexBatch)
 	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for b := range batches {
-				var d decoded
-				for _, v := range b {
-					if v.hour {
-						var p persistedHour
-						if json.Unmarshal(v.v, &p) == nil {
-							d.hours = append(d.hours, p)
-						}
-					} else {
-						var p persistedCount
-						if json.Unmarshal(v.v, &p) == nil {
-							d.counts = append(d.counts, p)
-						}
-					}
-				}
-				results <- d
+	for range workers {
+		wg.Go(func() {
+			for b := range read {
+				b.decode()
+				decoded <- b
 			}
-		}()
+		})
 	}
 	go func() {
 		wg.Wait()
-		close(results)
+		close(decoded)
 	}()
-	merged := make(chan struct{})
+	added := make(chan struct{})
 	go func() {
-		defer close(merged)
-		for d := range results {
-			for _, p := range d.hours {
-				hours.addAgg(p.Hour, comboFromFields(p.Combo), &usageAgg{totals: p.Totals, first: p.First, last: p.Last})
-			}
-			for _, p := range d.counts {
-				c := runCombo{p.Combo[0], p.Combo[1], p.Combo[2], p.Combo[3]}
-				for _, m := range p.Minutes {
-					if m[1] > 0 {
-						counts.add(c, p.Sender, m[0], int(m[1]), false, 0)
-					}
-				}
-			}
+		defer close(added)
+		for b := range decoded {
+			b.addTo(counts, hours)
+			free <- b
 		}
 	}()
 
 	n := 0
-	var err error
-	batch := make([]value, 0, batchSize)
-	for _, prefix := range []string{aiUsageHourPrefix, aiUsageCountPrefix} {
+	readPrefix := func(prefix string) error {
 		opts := badger.DefaultIteratorOptions
 		opts.Prefix = []byte(prefix)
+		// Each value is read once, in place: no copies made ahead.
+		opts.PrefetchValues = false
 		it := txn.NewIterator(opts)
-		for it.Rewind(); it.Valid() && err == nil; it.Next() {
+		defer it.Close()
+		b := <-free
+		b.reset(prefix == aiUsageHourPrefix)
+		// An iteration that ends early gives its batch away too.
+		defer func() { read <- b }()
+		for it.Rewind(); it.Valid(); it.Next() {
 			if n%1024 == 0 {
-				if err = ctx.Err(); err != nil {
-					break
+				if err := ctx.Err(); err != nil {
+					return err
 				}
 			}
 			n++
-			var v []byte
-			if v, err = it.Item().ValueCopy(nil); err != nil {
-				break
+			if err := it.Item().Value(func(v []byte) error {
+				b.vals = append(b.vals, v...)
+				b.ends = append(b.ends, len(b.vals))
+				return nil
+			}); err != nil {
+				return err
 			}
-			batch = append(batch, value{prefix == aiUsageHourPrefix, v})
-			if len(batch) == batchSize {
-				batches <- batch
-				batch = make([]value, 0, batchSize)
+			if len(b.ends) == indexBatchValues {
+				read <- b
+				b = <-free
+				b.reset(prefix == aiUsageHourPrefix)
 			}
 		}
-		it.Close()
+		return ctx.Err()
 	}
+	err := readPrefix(aiUsageHourPrefix)
 	if err == nil {
-		err = ctx.Err()
+		err = readPrefix(aiUsageCountPrefix)
 	}
-	if len(batch) > 0 && err == nil {
-		batches <- batch
-	}
-	close(batches)
-	<-merged
+	close(read)
+	<-added
 	return n, err
 }
 
@@ -640,12 +688,14 @@ func (s *AIUsageStore) countStoredRecords(ctx context.Context, txn *badger.Txn, 
 			return read, counted, err
 		}
 		item := it.Item()
-		var r usage.Record
-		if item.Value(func(v []byte) error { return json.Unmarshal(v, &r) }) != nil || r.ID == "" || r.Instance == "" {
+		// Decoded in the batch's own room, which every batch uses again.
+		batch = append(batch, storedRecord{expiresAt: item.ExpiresAt()})
+		r := &batch[len(batch)-1].r
+		if item.Value(func(v []byte) error { return json.Unmarshal(v, r) }) != nil || r.ID == "" || r.Instance == "" {
+			batch = batch[:len(batch)-1]
 			continue
 		}
 		read++
-		batch = append(batch, storedRecord{r: r, expiresAt: item.ExpiresAt()})
 		if len(batch) == aiUsageCountBatch {
 			if err := flush(); err != nil {
 				return read, counted, err
@@ -669,14 +719,15 @@ func (s *AIUsageStore) countBatch(batch []storedRecord) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	counted := 0
+	done := make([]indexedRecord, 0, len(batch))
 	for start := 0; start < len(batch); {
-		var done []indexedRecord
+		done = done[:0]
 		end := start
 		err := s.Store.Update(func(tx *store.Tx) error {
 			done, end = done[:0], start
 			x := s.newTxIndex(tx)
 			for end < len(batch) {
-				sr := batch[end]
+				sr := &batch[end]
 				has, err := tx.Has(instanceRange(sr.r.Instance) + sr.r.ID)
 				if err != nil {
 					return err
@@ -689,7 +740,7 @@ func (s *AIUsageStore) countBatch(batch []storedRecord) (int, error) {
 					end++
 					continue
 				}
-				ix, fits, err := x.add(sr.r, expiryMinute(sr.expiresAt), recordTTL, 0, 0, len(done) == 0)
+				ix, fits, err := x.add(&sr.r, expiryMinute(sr.expiresAt), recordTTL, 0, 0, len(done) == 0)
 				if err != nil {
 					return err
 				}
