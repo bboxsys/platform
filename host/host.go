@@ -2,6 +2,7 @@ package host
 
 import (
 	"errors"
+	"time"
 
 	"github.com/Showmax/go-fqdn"
 )
@@ -23,13 +24,46 @@ type Host struct {
 	Pfs           Pfs    `json:"pfs"`
 }
 
+// ErrHostnameTimeout is GetHostname's error when the resolver did not answer
+// in time. os.Hostname needs no resolver, for a caller that can do with the
+// name the host has of itself.
+var ErrHostnameTimeout = errors.New("the resolver did not answer for the host's own name in time")
+
+// hostnameTimeout bounds the lookup of GetHostname. A resolver that does not
+// answer otherwise holds the caller for its own timeouts, minutes in all.
+var hostnameTimeout = 2 * time.Second
+
+// lookupFQDN reads the hosts file, then asks the resolver, with no limit of
+// its own. A variable for the tests.
+var lookupFQDN = fqdn.FqdnHostname
+
+// GetHostname is the host's fully qualified name, from the hosts file or the
+// resolver, or ErrHostnameTimeout after two seconds without an answer.
 func GetHostname() (string, error) {
-	name, err := fqdn.FqdnHostname()
-	if err != nil {
-		return "", err
+	type answer struct {
+		name string
+		err  error
 	}
-	if name == "" {
-		return "", errors.New("got an empty fqdn")
+	// The lookup takes no context: one that is given up ends by itself, at
+	// the resolver's own timeouts.
+	answered := make(chan answer, 1)
+	lookup := lookupFQDN
+	go func() {
+		name, err := lookup()
+		answered <- answer{name, err}
+	}()
+	timeout := time.NewTimer(hostnameTimeout)
+	defer timeout.Stop()
+	select {
+	case a := <-answered:
+		if a.err != nil {
+			return "", a.err
+		}
+		if a.name == "" {
+			return "", errors.New("got an empty fqdn")
+		}
+		return a.name, nil
+	case <-timeout.C:
+		return "", ErrHostnameTimeout
 	}
-	return name, nil
 }

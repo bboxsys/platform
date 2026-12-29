@@ -85,7 +85,10 @@ A pairing token lets one host become one agent, once.
   `AgentConfiguration` JSON. The token is spent by the first answer. A
   wrong, spent or expired token is 401 `{"error": "pairing token not
   valid"}`, the same for all three. One audit line: account, agent name,
-  hostname, outcome; never the token.
+  hostname, outcome; never the token. `hostname` is the host's fully
+  qualified name; when the resolver does not answer for it within 2 s
+  (`host.ErrHostnameTimeout`), the agent says so and sends the name the
+  host has of itself.
 - A token for a name no agent has creates an unmanaged agent of kind
   `host`, keyed by `host_id` when it is free. A token for an existing host
   agent (managed, or unmanaged and pairing again) hands that agent, with

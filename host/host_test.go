@@ -1,8 +1,10 @@
 package host
 
 import (
+	"errors"
 	"fmt"
 	"testing"
+	"time"
 )
 
 func TestGetHost(t *testing.T) {
@@ -11,4 +13,47 @@ func TestGetHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	fmt.Printf("host: %#v\n", host)
+}
+
+// A resolver that does not answer holds nobody: the name is given up with an
+// error a caller can tell from a name that does not exist.
+func TestGetHostnameGivesUpOnAResolverThatDoesNotAnswer(t *testing.T) {
+	oldLookup, oldTimeout := lookupFQDN, hostnameTimeout
+	t.Cleanup(func() { lookupFQDN, hostnameTimeout = oldLookup, oldTimeout })
+
+	hostnameTimeout = 20 * time.Millisecond
+	silent := make(chan struct{})
+	t.Cleanup(func() { close(silent) })
+	lookupFQDN = func() (string, error) { <-silent; return "late.example.com", nil }
+	got := make(chan error, 1)
+	go func() {
+		name, err := GetHostname()
+		if name != "" {
+			t.Errorf("name %q without an answer", name)
+		}
+		got <- err
+	}()
+	select {
+	case err := <-got:
+		if !errors.Is(err, ErrHostnameTimeout) {
+			t.Errorf("err = %v, want ErrHostnameTimeout", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("GetHostname waits for the resolver")
+	}
+
+	hostnameTimeout = time.Minute
+	lookupFQDN = func() (string, error) { return "host.example.com", nil }
+	if name, err := GetHostname(); err != nil || name != "host.example.com" {
+		t.Errorf("an answer: %q, %v", name, err)
+	}
+	unknown := errors.New("no such host")
+	lookupFQDN = func() (string, error) { return "", unknown }
+	if _, err := GetHostname(); !errors.Is(err, unknown) {
+		t.Errorf("a lookup that fails: %v", err)
+	}
+	lookupFQDN = func() (string, error) { return "", nil }
+	if _, err := GetHostname(); err == nil {
+		t.Error("an empty name is no error")
+	}
 }

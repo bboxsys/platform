@@ -3,9 +3,11 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 
 	"github.com/bboxsys/platform/host"
 	"github.com/spf13/cobra"
@@ -34,10 +36,27 @@ a pairing token.`,
 	return cmd
 }
 
+// lookupHostname is the host's fully qualified name, bounded in time. A
+// variable for the tests.
+var lookupHostname = host.GetHostname
+
+// hostname is the name this host gives the admin server: its fully qualified
+// name or, when the resolver does not answer for it in time, the name the
+// host has of itself. A resolver that is silent for the host's own name may
+// answer for the admin server's.
+func (a *app) hostname() (string, error) {
+	name, err := lookupHostname()
+	if !errors.Is(err, host.ErrHostnameTimeout) {
+		return name, err
+	}
+	a.l.Warn("the resolver did not answer for this host's full name in time; using its own name for itself")
+	return os.Hostname()
+}
+
 // register sends the host's name and ID to the admin server and writes the
 // agent configuration it returns to the default agent config path.
 func (a *app) register(accountID, adminServerURL, authToken string) error {
-	hostname, err := host.GetHostname()
+	hostname, err := a.hostname()
 	if err != nil {
 		return fmt.Errorf("error getting hostname: %w", err)
 	}

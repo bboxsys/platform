@@ -83,6 +83,36 @@ func TestPair(t *testing.T) {
 	}
 }
 
+// A resolver that does not answer for the host's own name does not keep the
+// host from pairing: it gives the name it has of itself, and says so.
+func TestPairWithoutAnAnswerForTheHostsName(t *testing.T) {
+	old := lookupHostname
+	t.Cleanup(func() { lookupHostname = old })
+	own, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pki := newTestPKI(t)
+	f := newFakeAdmin(t, pki)
+	token := pairingTokenFor(f, f.httpsURL())
+	f.pairToken = token
+
+	// Any other failure of the lookup ends the pairing, the token unspent.
+	lookupHostname = func() (string, error) { return "", errors.New("no such host") }
+	if res := execAgent(t, context.Background(), nil, "--config-dir", t.TempDir(), "--ca-file", pki.caFile, "pair", token); res.err == nil || !strings.Contains(res.err.Error(), "error getting hostname") {
+		t.Fatalf("a lookup that fails: %v", res.err)
+	}
+	lookupHostname = func() (string, error) { return "", host.ErrHostnameTimeout }
+	if res := execAgent(t, context.Background(), nil, "--config-dir", t.TempDir(), "--ca-file", pki.caFile, "pair", token); res.err != nil {
+		t.Fatalf("pair: %v", res.err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.pairHostname != own {
+		t.Errorf("paired as host %q, want the host's own name", f.pairHostname)
+	}
+}
+
 // TestRunOverNATS runs a paired agent over NATS: it writes the granted
 // secrets, follows a rotation, renews its JWT before expiry and writes it
 // back, and reports itself in status.

@@ -134,14 +134,16 @@ type fakeAdmin struct {
 	https *httptest.Server
 	nats  *natsd.Server
 
-	mu         sync.Mutex
-	calls      []call
-	issued     map[string]bool // JWTs this admin issued
-	pairToken  string
-	credential string // the ServiceAccount token it accepts
-	signIns    int
-	renewals   int
-	proofs     int
+	mu        sync.Mutex
+	calls     []call
+	issued    map[string]bool // JWTs this admin issued
+	pairToken string
+	// pairHostname is the name the last host that paired gave.
+	pairHostname string
+	credential   string // the ServiceAccount token it accepts
+	signIns      int
+	renewals     int
+	proofs       int
 	// bearerProofs counts renewals by bearer that carried a valid proof;
 	// requireProof refuses one without, and a proof seen before, as the
 	// admin does from v0.40.0.
@@ -427,7 +429,7 @@ func (f *fakeAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "pairing token not valid"})
 			return
 		}
-		f.pairToken = ""
+		f.pairToken, f.pairHostname = "", body["hostname"]
 		writeJSON(w, http.StatusOK, f.configuration("host"))
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/agents/signin" && f.signInCode != 0:
 		w.WriteHeader(f.signInCode)

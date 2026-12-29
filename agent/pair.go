@@ -75,7 +75,7 @@ func (a *app) pair(ctx context.Context, out io.Writer, token string) error {
 	if err != nil {
 		return err
 	}
-	hostname, err := host.GetHostname()
+	hostname, err := a.hostname()
 	if err != nil {
 		return fmt.Errorf("error getting hostname: %w", err)
 	}
