@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,6 +57,7 @@ func (adminServer *AdminServer) PutManagedAgent(w http.ResponseWriter, r *http.R
 		return
 	}
 	m.AccountID, m.Name = account, name
+	m.Config = unescapeSection(m.Config)
 	c := adminServer.callerOf(r)
 	if a, err := adminServer.st.GetAccountByID(account); err == nil && (a.Name == systemAccountName || a.Name == NodesAccountName) {
 		adminServer.logManagedRefusal(c, account, name, errors.New("the platform's own accounts take no agent"))
@@ -79,6 +81,39 @@ func (adminServer *AdminServer) PutManagedAgent(w http.ResponseWriter, r *http.R
 		adminServer.Logger.ErrorE().Err(err).Str("accountID", account).Str("agent", name).Msg("managed agent: apply failed")
 		writeErrorJSON(w, http.StatusInternalServerError, "the agent could not be stored")
 	}
+}
+
+// sectionEscapes are what json.Marshal writes for the characters it does not
+// leave as they are inside a json.RawMessage.
+var sectionEscapes = map[string]string{`\u003c`: "<", `\u003e`: ">", `\u0026`: "&", `\u2028`: "\u2028", `\u2029`: "\u2029"}
+
+// unescapeSection takes back the escapes a client's encoder put into a
+// section on its way: its size is measured as the host's own call would
+// have it, and what is stored is the same either way.
+func unescapeSection(raw json.RawMessage) json.RawMessage {
+	if !bytes.Contains(raw, []byte(`\u`)) {
+		return raw
+	}
+	out := make([]byte, 0, len(raw))
+	for i := 0; i < len(raw); {
+		if raw[i] != '\\' || i+1 == len(raw) {
+			out = append(out, raw[i])
+			i++
+			continue
+		}
+		if i+6 <= len(raw) {
+			if c, ok := sectionEscapes[string(raw[i:i+6])]; ok {
+				out = append(out, c...)
+				i += 6
+				continue
+			}
+		}
+		// Another escape: both bytes, so that a backslash of the text itself
+		// (\\) never begins one.
+		out = append(out, raw[i], raw[i+1])
+		i += 2
+	}
+	return out
 }
 
 // logManagedRefusal says why a write was refused, once per request: the

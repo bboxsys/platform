@@ -40,10 +40,11 @@ const (
 // SecretActionRead, and what came of it, beside SecretOutcomeOK,
 // SecretOutcomeDenied and SecretOutcomeNotFound.
 const (
-	upstreamKeyActionImport  = "import"
-	upstreamKeyOutcomeType   = "not_an_upstream_key"
-	upstreamKeyOutcomeFailed = "failed"
-	upstreamKeyOutcomeValue  = "refused"
+	upstreamKeyActionImport      = "import"
+	upstreamKeyOutcomeType       = "not_an_upstream_key"
+	upstreamKeyOutcomeFailed     = "failed"
+	upstreamKeyOutcomeValue      = "refused"
+	upstreamKeyOutcomeUnrecorded = "not_recorded"
 )
 
 // upstreamKeys is what the routes of the upstreams' keys keep between two
@@ -166,10 +167,15 @@ func (adminServer *AdminServer) upstreamKeyAnswer(w http.ResponseWriter, r *http
 }
 
 // auditUpstreamKey writes the audit record and the log line of one request.
+// The line of one that could not be recorded says so in place of its outcome.
 func (adminServer *AdminServer) auditUpstreamKey(c idCaller, name, action, outcome, transport string) error {
 	at := time.Now().UTC()
 	a := AuditRecord{At: at, Identity: c.ID, IdentityName: c.Name, Action: action, Secret: upstreamKeyAuditPrefix + name, Transport: transport, Outcome: outcome}
-	adminServer.Logger.InfoE().Str("caller", c.ID).Str("credential", name).Str("action", action).Str("outcome", outcome).Msg("upstream key")
 	key := fmt.Sprintf("%s:%019d:%s", a.Secret, math.MaxInt64-at.UnixNano(), randomHex(4))
-	return adminServer.st.PutScopedWithTTL(adminServer.AdminAccountID(), secretAuditPrefix, key, a, SecretAuditRetention)
+	err := adminServer.st.PutScopedWithTTL(adminServer.AdminAccountID(), secretAuditPrefix, key, a, SecretAuditRetention)
+	if err != nil {
+		outcome = upstreamKeyOutcomeUnrecorded
+	}
+	adminServer.Logger.InfoE().Str("caller", c.ID).Str("credential", name).Str("action", action).Str("outcome", outcome).Msg("upstream key")
+	return err
 }

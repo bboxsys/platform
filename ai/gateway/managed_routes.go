@@ -65,7 +65,7 @@ func (s *Server) refusedManagedGrant(in ManagedGrantInput) string {
 	aliases := s.catalog().cfg.Aliases
 	for _, a := range cleanAliases(in.Aliases) {
 		if _, ok := aliases[a]; !ok && a != AllAliases {
-			return "aliases names an alias the gateway does not have"
+			return "aliases names an alias the gateway does not have: " + a
 		}
 	}
 	if _, field, err := cleanBudget(in.Budget); err != nil {

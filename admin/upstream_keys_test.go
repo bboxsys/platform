@@ -159,6 +159,8 @@ func TestAKeyWhoseReadCannotBeRecordedIsNotAnswered(t *testing.T) {
 	f.as.st.Close()
 	assert.False(t, answer(nil), "no answer may follow")
 	assert.Equal(t, http.StatusInternalServerError, rr.Code)
+	require.Eventually(t, func() bool { return strings.Count(f.logs.all(), upstreamKeyOutcomeUnrecorded) == 2 }, 5*time.Second, 5*time.Millisecond)
+	assert.NotContains(t, f.logs.all(), `"outcome":"ok"`, "no line says a key was answered")
 }
 
 // mintedCredential is an ai_upstream credential whose key an OIDC provider

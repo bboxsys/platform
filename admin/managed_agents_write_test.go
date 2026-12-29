@@ -223,6 +223,30 @@ func TestAManagedAgentIsAppliedAlikeInTheProcessAndOverTheNetwork(t *testing.T) 
 	})
 }
 
+// An encoder writes "<" as six bytes: a section that is nearly the largest
+// is as large over the network as in the process.
+func TestASectionIsMeasuredAlikeInTheProcessAndOverTheNetwork(t *testing.T) {
+	versions := map[string]bool{}
+	bothManagedAgents(t, func(t *testing.T, f *remoteFixture, agents managedAgents) {
+		section := func(size int) ManagedAgent {
+			text := strings.Repeat(`<&>`, 1000) + `\\u003c \"\n\u00e9`
+			text += strings.Repeat("v", size-len(text)-len(`{"p":""}`))
+			return ManagedAgent{AccountID: f.tenant, Name: "reader", ManagedBy: "test", Kind: AgentKindHost, Config: json.RawMessage(`{"p":"` + text + `"}`)}
+		}
+		state, err := agents.ApplyManagedAgent(section(MaxManagedConfigBytes))
+		require.NoError(t, err)
+		versions[state.ConfigVersion] = true
+		var got struct{ P string }
+		stored, err := f.as.st.GetAgentByName(f.tenant, "reader")
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(stored.ManagedConfig, &got))
+		assert.Contains(t, got.P, `<&>\u003c "`+"\n\u00e9v", "the text is what it was")
+		_, err = agents.ApplyManagedAgent(section(MaxManagedConfigBytes + 1))
+		assert.Error(t, err)
+	})
+	assert.Len(t, versions, 1, "one section, one version")
+}
+
 func TestAnApplyThatChangesNothingWritesAndAnnouncesNothing(t *testing.T) {
 	bothManagedAgents(t, func(t *testing.T, f *remoteFixture, agents managedAgents) {
 		srv := startTestNATS(t)
