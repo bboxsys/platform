@@ -34,6 +34,14 @@ async function shown() {
   await flushPromises()
   return w
 }
+// What is looked for in a dialog, once it is there and a moment later: Vue
+// passes over an event of the millisecond its listener was attached in, which
+// a person never sends and a test does.
+async function there<T>(find: () => T | null | undefined): Promise<T> {
+  await vi.waitFor(() => expect(find()).toBeTruthy())
+  await new Promise(r => setTimeout(r, 5))
+  return find()!
+}
 const button = (text: string) => [...document.body.querySelectorAll('button')].find(b => b.textContent?.trim() === text)
 
 it('shows each process with its state, and nothing where there is one process', async () => {
@@ -60,15 +68,13 @@ it('mints a token for a process of a host alone, and forgets it with the dialog'
 
   await w.findAll('tbody tr').find(r => r.text().includes('library'))!.trigger('click')
   await flushPromises()
-  button('Pairing token')!.click()
-  await flushPromises()
-  document.body.querySelector<HTMLFormElement>('#sp-mint-form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+  ;(await there(() => button('Pairing token'))).click()
+  ;(await there(() => document.body.querySelector<HTMLFormElement>('#sp-mint-form'))).dispatchEvent(new Event('submit', { cancelable: true }))
   await flushPromises()
   expect(api.mint).toHaveBeenCalledWith({ process: 'library', ttl_minutes: 60 })
-  expect(document.body.querySelector<HTMLInputElement>('#sptoken')!.value).toBe('bbs1.shown-once')
+  expect((await there(() => document.body.querySelector<HTMLInputElement>('#sptoken'))).value).toBe('bbs1.shown-once')
   expect(document.body.querySelector<HTMLInputElement>('#spcommand')!.value).toMatch(/ service pair bbs1\.shown-once$/)
-  button('Done')!.click()
-  await flushPromises()
-  expect(document.body.innerHTML).not.toContain('shown-once')
+  ;(await there(() => button('Done'))).click()
+  await vi.waitFor(() => expect(document.body.innerHTML).not.toContain('shown-once'))
   w.unmount()
 })
