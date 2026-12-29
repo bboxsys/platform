@@ -56,7 +56,8 @@ type RemoteKeysOptions struct {
 // key in hand is used until it is 15 minutes old; after that, and for a key
 // it never had, Key answers ErrKeysUnavailable. An answer that there is no
 // key, or that the credential is of another kind, takes the key out of the
-// memory at once.
+// memory at once, and so does the age at which it may be used no more,
+// whether or not anybody asks for it again.
 type RemoteKeys struct {
 	o RemoteKeysOptions
 
@@ -78,6 +79,8 @@ type remoteKey struct {
 	failed time.Time
 	// fetch is the request in flight, nil without one.
 	fetch *keyFetch
+	// forget takes the key out of the memory at the end of its use.
+	forget *time.Timer
 }
 
 // keyFetch is one request for a key, and what it gave to those who wait.
@@ -185,6 +188,32 @@ func (k *RemoteKeys) fetch(ctx context.Context, name string, e *remoteKey, f *ke
 		// kept.
 		e.key = ""
 	}
+	k.forgetLocked(e)
+}
+
+// forgetLocked has the key in hand leave the memory when it may be used no
+// more: a credential nobody asks for again has no other end.
+func (k *RemoteKeys) forgetLocked(e *remoteKey) {
+	if e.forget != nil {
+		e.forget.Stop()
+		e.forget = nil
+	}
+	if e.key == "" {
+		return
+	}
+	now := k.o.Now()
+	left := remoteKeyStale - now.Sub(e.asked)
+	if !e.expires.IsZero() {
+		left = min(left, e.expires.Add(-remoteKeyBeforeExpiry).Sub(now))
+	}
+	asked := e.asked
+	e.forget = time.AfterFunc(left, func() {
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		if e.asked.Equal(asked) { // not a newer one
+			e.key = ""
+		}
+	})
 }
 
 // ask sends the request. Its errors wrap ErrNoKey, ErrKeyType or
@@ -259,6 +288,8 @@ func (k *RemoteKeys) Import(ctx context.Context, name, value string) error {
 		if e.fetch != nil {
 			e.fetch.stale = true
 		}
+		e.key = ""
+		k.forgetLocked(e)
 		delete(k.entries, name)
 	}
 	return nil

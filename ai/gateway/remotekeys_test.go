@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	admin "github.com/bboxsys/platform/admin/client"
@@ -259,4 +260,47 @@ func TestAGatewayCallsWithAKeyFromTheNetwork(t *testing.T) {
 	_, auth := f.up.last()
 	assert.Equal(t, "Bearer "+upstreamKey, auth)
 	f.noLeak(t, r.body)
+}
+
+type answerWith func(*http.Request) *http.Response
+
+func (f answerWith) RoundTrip(r *http.Request) (*http.Response, error) { return f(r), nil }
+
+// TestAKeyNobodyAsksForAgainLeavesTheMemory: a key is in the memory of the
+// process no longer than it may be used, though no call ever comes for it.
+func TestAKeyNobodyAsksForAgainLeavesTheMemory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		expires := map[string]time.Time{"minted": time.Now().Add(5 * time.Minute)}
+		k := NewRemoteKeys(RemoteKeysOptions{RemoteOptions: RemoteOptions{
+			BaseURL: "https://admin.example.com", Account: "A", Token: func() (string, error) { return "bearer", nil },
+			Client: &http.Client{Transport: answerWith(func(r *http.Request) *http.Response {
+				name := strings.TrimPrefix(r.URL.Path, "/api/v1/ai/upstream-keys/")
+				raw, _ := json.Marshal(admin.UpstreamKey{Name: name, Key: "sk-" + name, ExpiresAt: expires[name]})
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(string(raw)))}
+			})},
+		}})
+		inMemory := func(name string) string {
+			k.mu.Lock()
+			defer k.mu.Unlock()
+			return k.entries[name].key
+		}
+		ask := func(name string) {
+			t.Helper()
+			key, err := k.Key(context.Background(), name)
+			require.NoError(t, err)
+			assert.Equal(t, "sk-"+name, key)
+		}
+		ask("stored")
+		ask("minted")
+		time.Sleep(4*time.Minute - time.Second)
+		assert.Equal(t, "sk-minted", inMemory("minted"))
+		time.Sleep(2 * time.Second)
+		assert.Empty(t, inMemory("minted"), "gone with the last minute of its life")
+		ask("stored") // asked again: its time begins anew
+		time.Sleep(remoteKeyStale - time.Second)
+		assert.Equal(t, "sk-stored", inMemory("stored"))
+		time.Sleep(2 * time.Second)
+		assert.Empty(t, inMemory("stored"))
+		ask("stored")
+	})
 }

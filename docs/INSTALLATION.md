@@ -672,9 +672,10 @@ page runs the read as one.
 func NewRemoteKeys(o RemoteKeysOptions) *RemoteKeys // RemoteOptions, Now and Log
 ```
 
-It keeps a key in memory for 60 s and never longer than a minute before
-its `expires_at`. When the admin server does not answer, a key in hand is
-used until it is 15 minutes old; then, and for a key it never had, `Key`
+It uses a key for 60 s without asking again and never in the last minute
+before its `expires_at`. When the admin server does not answer, a key in
+hand is used until it is 15 minutes old, when it leaves the memory whether
+or not anybody asks for it; then, and for a key it never had, `Key`
 answers an error that wraps `ErrKeysUnavailable`, and the call is 503
 with `Retry-After: 5`. An answer that there is no key, or of another
 kind, empties the entry at once. A key entered in the console is used
