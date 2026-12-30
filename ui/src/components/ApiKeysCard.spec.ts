@@ -30,17 +30,20 @@ let rows: APIKeyView[]
 let calls: string[]
 let onCreate: () => Promise<Response>
 let onDelete: () => Response
+let onServices: () => Response
 
 beforeEach(() => {
   rows = [key()]
   calls = []
   onCreate = async () => new Response(JSON.stringify({ ...key({ id: 'ff', name: 'new' }), key: SECRET }), { status: 201 })
   onDelete = () => new Response(JSON.stringify({ id: rows[0]?.id, deleted: true }))
+  onServices = () => new Response('404 page not found', { status: 404 })
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
     const method = init.method ?? 'GET'
     calls.push(`${method} ${url.replace('https://admin.example.com', '')} ${init.body ?? ''}`.trim())
     if (method === 'POST') return onCreate()
     if (method === 'DELETE') return onDelete()
+    if (url.endsWith('/apikeys/services')) return onServices()
     return new Response(JSON.stringify(rows))
   }))
 })
@@ -221,6 +224,62 @@ describe('ApiKeysCard', () => {
     const readOnly = slot<HTMLButtonElement>('api-key-read-only')!
     expect(readOnly.getAttribute('aria-checked')).toBe('true')
     expect(readOnly.disabled).toBe(false)
+    w.unmount()
+  })
+
+  it('makes a key for the services chosen, the proposed one first', async () => {
+    onServices = () => new Response('{"services":["admin_service","knowledge_service","model_gateway"],"proposed":"knowledge_service"}')
+    const w = await mountCard()
+    await openCreate(w)
+    const box = (name: string) => inBody<HTMLButtonElement>(`[data-service="${name}"]`)!
+    expect(box('knowledge_service').getAttribute('aria-checked')).toBe('true')
+    expect(box('admin_service').getAttribute('aria-checked')).toBe('false')
+    expect(slot('api-key-services')!.textContent).toContain('Model gateway')
+    expect(slot('api-key-services')!.textContent).not.toContain('Every service')
+    box('model_gateway').click()
+    await flushPromises()
+    await type('api-key-name', 'new')
+    await submit()
+    expect(calls).toContain('POST /api/v1/apikeys {"name":"new","services":["knowledge_service","model_gateway"]}')
+    slot<HTMLButtonElement>('api-key-done')!.click()
+    await flushPromises()
+
+    // None chosen is every service, and the dialog says so.
+    await openCreate(w)
+    box('knowledge_service').click()
+    await flushPromises()
+    expect(slot('api-key-services')!.textContent).toContain('Every service')
+    await type('api-key-name', 'all')
+    await submit()
+    expect(calls).toContain('POST /api/v1/apikeys {"name":"all"}')
+    w.unmount()
+  })
+
+  it('offers no choice where there is none, and makes no key while that is not known', async () => {
+    const w = await mountCard()
+    await openCreate(w)
+    expect(slot('api-key-services')).toBeNull()
+    expect(slot<HTMLButtonElement>('api-key-create')!.disabled).toBe(false)
+    w.unmount()
+
+    onServices = () => new Response('{"error":"the services could not be read"}', { status: 500 })
+    const failed = await mountCard()
+    await openCreate(failed)
+    await type('api-key-name', 'new')
+    await submit()
+    expect(calls.filter(c => c.startsWith('POST'))).toEqual([])
+    expect(slot('app-notice')!.textContent).toContain('the services could not be read')
+    failed.unmount()
+  })
+
+  it('shows where a key is good once one names a service', async () => {
+    const plain = await mountCard()
+    expect(plain.text()).not.toContain('Every service')
+    plain.unmount()
+    rows = [key(), key({ id: '2', services: ['knowledge_service'] })]
+    const w = await mountCard()
+    expect(w.text()).toContain('Every service')
+    expect(w.findAll('td').some(c => c.text() === 'Knowledge')).toBe(true)
     w.unmount()
   })
 

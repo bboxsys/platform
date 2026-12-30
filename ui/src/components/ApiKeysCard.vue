@@ -8,13 +8,14 @@ import ToneLabel from './ToneLabel.vue'
 import type { Column } from './DataTable.vue'
 import { errorMessage, useAsync } from '../composables/useAsync'
 import {
-  apiKeyAccess, apiKeyExpiry, apiKeyInput, emptyAPIKeyForm, validateAPIKeyDays, validateAPIKeyName, type APIKeyOwner,
+  API_KEY_EVERY_SERVICE, apiKeyAccess, apiKeyExpiry, apiKeyInput, apiKeyServiceLabel, apiKeyServices, emptyAPIKeyForm, validateAPIKeyDays, validateAPIKeyName, type APIKeyOwner,
 } from '../lib/apiKeys'
 import { createAPIKeysClient } from '../lib/apiKeysApi'
 import { fmtDateTime, fmtRelative, shortUserId } from '../lib/format'
 import type { SessionStore } from '../session/createSessionStore'
 import type { APIKeyView } from '../types/admin'
 import { Button } from '../ui/button'
+import { Checkbox } from '../ui/checkbox'
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog'
 import { Input } from '../ui/input'
@@ -89,6 +90,9 @@ const columns = computed<Column<APIKeyView>[]>(() => [
       ]
     : []),
   { key: 'read_only', label: 'Access', title: 'A key never does more than its identity may', sortable: true, value: k => apiKeyAccess(k).label },
+  ...(keys.value.some(k => k.services?.length)
+    ? [{ key: 'services', label: 'Services', title: 'Where the key is good: every other service refuses it', sortable: true, value: apiKeyServices }]
+    : []),
   { key: 'created_at', label: 'Created', sortable: true },
   { key: 'expires_at', label: 'Expires', sortable: true, value: k => k.expires_at ?? '' },
   { key: 'last_used_at', label: 'Last used', sortable: true, value: k => k.last_used_at ?? '' },
@@ -109,6 +113,10 @@ const form = ref(emptyAPIKeyForm())
 const submitted = ref(false)
 const busy = ref(false)
 const createError = ref('')
+// The services a key may name, read when the dialog opens. No key is made
+// until they are known: one without a choice is good everywhere.
+const services = ref<string[]>([])
+const known = ref(false)
 // The key just made, without its secret: the dialog shows the secret step
 // while it is set. The secret is a ref of its own, cleared on close.
 const made = ref<APIKeyView | null>(null)
@@ -138,6 +146,27 @@ function openCreate() {
   made.value = null
   dropSecret()
   dialogOpen.value = true
+  void readServices()
+}
+
+async function readServices() {
+  const g = generation
+  const of = form.value
+  known.value = false
+  try {
+    const got = await api.services()
+    if (g !== generation || of !== form.value) return
+    services.value = got.services
+    if (got.proposed && got.services.includes(got.proposed)) of.services = [got.proposed]
+    known.value = true
+  } catch (e) {
+    if (g === generation && of === form.value) createError.value = errorMessage(e)
+  }
+}
+
+function choose(service: string, on: boolean) {
+  const chosen = form.value.services.filter(s => s !== service)
+  form.value.services = on ? [...chosen, service] : chosen
 }
 
 // A create in flight keeps the dialog open: closing it would leave a key
@@ -155,7 +184,7 @@ async function focusOn(slot: string) {
 }
 
 async function create() {
-  if (busy.value) return
+  if (busy.value || !known.value) return
   submitted.value = true
   if (nameError.value || daysError.value) {
     void focusOn(nameError.value ? 'api-key-name' : 'api-key-days')
@@ -275,6 +304,7 @@ defineExpose({ reload: load })
         <template #cell-name="{ row }"><span class="font-medium" :title="row.id">{{ row.name }}</span></template>
         <template #cell-identity="{ row }"><span :title="row.identity">{{ identityOf(row) }}</span></template>
         <template #cell-read_only="{ row }"><ToneLabel v-bind="apiKeyAccess(row)" /></template>
+        <template #cell-services="{ row }"><span class="text-muted-foreground">{{ apiKeyServices(row) }}</span></template>
         <template #cell-created_at="{ row }">
           <span class="text-muted-foreground" :title="`${fmtDateTime(row.created_at)} by ${shortUserId(row.created_by)}`">{{ fmtRelative(row.created_at) }}</span>
         </template>
@@ -373,11 +403,27 @@ defineExpose({ reload: load })
               <Label :for="`${uid}-read-only`">Read only</Label>
               <Switch :id="`${uid}-read-only`" v-model="form.readOnly" :disabled="busy || viewerOnly" data-slot="api-key-read-only" />
             </div>
+            <fieldset v-if="services.length" class="grid gap-2" :disabled="busy" data-slot="api-key-services" title="The key is refused at every service that is not chosen">
+              <legend class="flex w-full items-center justify-between gap-4 text-sm font-medium">
+                Services
+                <span v-if="!form.services.length" class="font-normal text-muted-foreground">{{ API_KEY_EVERY_SERVICE }}</span>
+              </legend>
+              <div v-for="s in services" :key="s" class="flex items-center gap-2">
+                <Checkbox
+                  :id="`${uid}-service-${s}`"
+                  :model-value="form.services.includes(s)"
+                  :disabled="busy"
+                  :data-service="s"
+                  @update:model-value="v => choose(s, v === true)"
+                />
+                <Label :for="`${uid}-service-${s}`" class="font-normal">{{ apiKeyServiceLabel(s) }}</Label>
+              </div>
+            </fieldset>
           </form>
           <div role="alert"><AppNotice v-if="createError" tone="bad" inline>{{ createError }}</AppNotice></div>
           <DialogFooter>
             <Button type="button" variant="outline" :disabled="busy" @click="setOpen(false)">Cancel</Button>
-            <Button type="submit" :form="`${uid}-form`" :disabled="busy" data-slot="api-key-create">{{ busy ? 'Creating' : 'Create' }}</Button>
+            <Button type="submit" :form="`${uid}-form`" :disabled="busy || !known" data-slot="api-key-create">{{ busy ? 'Creating' : 'Create' }}</Button>
           </DialogFooter>
         </div>
       </DialogContent>

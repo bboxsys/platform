@@ -33,6 +33,16 @@ describe('createAPIKeysClient', () => {
     expect(headers.get('X-Blackbox-AccountID')).toBe('acct')
   })
 
+  it('reads the services a key may name, and none from a server without them', async () => {
+    fetchMock.mockResolvedValue(new Response('{"services":["knowledge_service"],"proposed":"knowledge_service"}'))
+    expect(await client.services()).toEqual({ services: ['knowledge_service'], proposed: 'knowledge_service' })
+    expect(sent()).toBe('GET /api/v1/apikeys/services')
+    fetchMock.mockResolvedValue(new Response('404 page not found', { status: 404 }))
+    expect(await client.services()).toEqual({ services: [] })
+    fetchMock.mockResolvedValue(new Response('{"error":"x"}', { status: 500 }))
+    await expect(client.services()).rejects.toThrow()
+  })
+
   it('reads a null list as none', async () => {
     fetchMock.mockResolvedValue(new Response('null'))
     expect(await client.mine()).toEqual([])

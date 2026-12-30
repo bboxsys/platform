@@ -23,10 +23,12 @@ export interface APIKeyForm {
   name: string
   days: string
   readOnly: boolean
+  // The services the key is good at; none is every service.
+  services?: string[]
 }
 
-export function emptyAPIKeyForm(readOnly = false): APIKeyForm {
-  return { name: '', days: '', readOnly }
+export function emptyAPIKeyForm(readOnly = false): APIKeyForm & { services: string[] } {
+  return { name: '', days: '', readOnly, services: [] }
 }
 
 // The printable characters the server takes: letters, marks, numbers,
@@ -62,6 +64,7 @@ export function apiKeyInput(form: APIKeyForm): APIKeyInput {
     name: form.name.trim(),
     ...(days > 0 ? { expires_in_days: days } : {}),
     ...(form.readOnly ? { read_only: true } : {}),
+    ...(form.services?.length ? { services: [...form.services] } : {}),
   }
 }
 
@@ -85,6 +88,19 @@ export function apiKeyExpiry(key: Pick<APIKeyView, 'expires_at'>, now: number = 
   if (at <= now) return { state: 'expired', tone: 'bad', label: 'Expired', day }
   if (at - now <= API_KEY_SOON_DAYS * 86_400_000) return { state: 'soon', tone: 'warn', label: 'Expires soon', day }
   return { state: 'active', tone: 'good', label: '', day }
+}
+
+// apiKeyServiceLabel is a service's name in words: knowledge_service is
+// Knowledge, model_gateway is Model gateway.
+export function apiKeyServiceLabel(name: string): string {
+  const words = name.replace(/_service$/, '').replace(/_/g, ' ')
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+export const API_KEY_EVERY_SERVICE = 'Every service'
+
+export function apiKeyServices(key: Pick<APIKeyView, 'services'>): string {
+  return key.services?.length ? key.services.map(apiKeyServiceLabel).join(', ') : API_KEY_EVERY_SERVICE
 }
 
 export function apiKeyAccess(key: Pick<APIKeyView, 'read_only'>): { tone: Tone; label: string } {

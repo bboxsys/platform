@@ -1,5 +1,5 @@
-import { request, type RequestAuth, type RequestOptions } from './http'
-import type { APIKeyCreated, APIKeyDeleted, APIKeyInput, APIKeyView } from '../types/admin'
+import { HttpError, request, type RequestAuth, type RequestOptions } from './http'
+import type { APIKeyCreated, APIKeyDeleted, APIKeyInput, APIKeyServices, APIKeyView } from '../types/admin'
 
 // The browser half of the admin server's API key routes (platform
 // docs/DEVELOPER.md, "API keys"), for any SPA that signs in with the session
@@ -23,6 +23,9 @@ export interface APIKeysAccountOptions {
 export interface APIKeysClient {
   // The caller's own keys, oldest first.
   mine: () => Promise<APIKeyView[]>
+  // The services a key may be made for; none where the host named none, and
+  // from an admin server without the route.
+  services: () => Promise<APIKeyServices>
   // A key for the caller's own identity. 409 when it holds 20 already.
   createMine: (input: APIKeyInput) => Promise<APIKeyCreated>
   // Every key of the account, its services' included (administrators).
@@ -43,6 +46,12 @@ export function createAPIKeysClient(opts: APIKeysClientOptions): APIKeysClient {
   const servicePath = (id: string) => `/api/v1/services/${encodeURIComponent(id)}/apikeys`
   return {
     mine: () => list('/api/v1/apikeys'),
+    services: () => call<APIKeyServices>('/api/v1/apikeys/services').then(
+      a => ({ services: Array.isArray(a?.services) ? a.services : [], proposed: a?.proposed }),
+      (e) => {
+        if (e instanceof HttpError && e.status === 404) return { services: [] }
+        throw e
+      }),
     createMine: input => call<APIKeyCreated>('/api/v1/apikeys', { method: 'POST', json: input }),
     ofAccount: o => list('/api/v1/accounts/me/apikeys', o),
     ofService: (id, o) => list(servicePath(id), o),

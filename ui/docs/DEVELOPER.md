@@ -777,6 +777,11 @@ a create in its dialog, a revocation in the confirmation.
   first field that is wrong; back to the name after a refusal. The copy
   button keeps its name and "Copied" is said in a live region.
 - **Revoking** is `ObjectTable`'s delete: select, then type what is deleted.
+- **Services.** Where the host named services
+  (`AdminServer.SetAPIKeyServices`), the dialog offers them, with the
+  proposed one chosen; none chosen is every service. They are read when the
+  dialog opens, and no key is made until they are known. The list has a
+  Services column once a key names one.
 - **A viewer** may make keys of its own; they read only, so the switch is on
   and cannot be turned off.
 - The service and account forms need an administrator. The card does not
@@ -787,6 +792,7 @@ client behind it, for a view of its own:
 
 ```ts
 mine(): Promise<APIKeyView[]>
+services(): Promise<APIKeyServices> // none from a server without the route
 createMine(input: APIKeyInput): Promise<APIKeyCreated>
 ofAccount(opts?: { accountId?: string }): Promise<APIKeyView[]>
 ofService(serviceId, opts?): Promise<APIKeyView[]>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { apiKeyAccess, apiKeyExpiry, apiKeyInput, emptyAPIKeyForm, validateAPIKeyDays, validateAPIKeyName } from './apiKeys'
+import { apiKeyAccess, apiKeyExpiry, apiKeyInput, apiKeyServices, emptyAPIKeyForm, validateAPIKeyDays, validateAPIKeyName } from './apiKeys'
 import { fmtDay } from './format'
 
 describe('validateAPIKeyName', () => {
@@ -34,6 +34,16 @@ describe('apiKeyInput', () => {
     expect(apiKeyInput({ ...emptyAPIKeyForm(), name: ' ci ' })).toEqual({ name: 'ci' })
     expect(apiKeyInput({ name: 'ci', days: '0', readOnly: false })).toEqual({ name: 'ci' })
     expect(apiKeyInput({ name: 'ci', days: ' 90 ', readOnly: true })).toEqual({ name: 'ci', expires_in_days: 90, read_only: true })
+  })
+})
+
+describe('the services of a key', () => {
+  it('are sent when some are chosen', () => {
+    expect(apiKeyInput({ ...emptyAPIKeyForm(), name: 'ci', services: ['knowledge_service'] })).toEqual({ name: 'ci', services: ['knowledge_service'] })
+  })
+  it('read as words, and none as every service', () => {
+    expect(apiKeyServices({ services: ['knowledge_service', 'model_gateway'] })).toBe('Knowledge, Model gateway')
+    for (const services of [undefined, []]) expect(apiKeyServices({ services })).toBe('Every service')
   })
 })
 

@@ -457,6 +457,9 @@ export interface APIKeyView {
   kind: 'user' | 'service'
   // The key reads and writes nothing.
   read_only: boolean
+  // The services the key is good at (APIKeyServices); absent for a key that
+  // is good at every service.
+  services?: string[]
   // The store id of the user who made the key.
   created_by: string
   created_at: string
@@ -472,6 +475,15 @@ export interface APIKeyInput {
   name: string
   expires_in_days?: number
   read_only?: boolean
+  // Absent or empty is every service.
+  services?: string[]
+}
+
+// The answer of GET /api/v1/apikeys/services: what a key may name, and the
+// one to offer first. None where every key is good at every service.
+export interface APIKeyServices {
+  services: string[]
+  proposed?: string
 }
 
 // The answer of the two routes that make a key: the one time key, the
