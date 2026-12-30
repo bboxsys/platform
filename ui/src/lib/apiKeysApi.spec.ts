@@ -39,6 +39,9 @@ describe('createAPIKeysClient', () => {
     expect(sent()).toBe('GET /api/v1/apikeys/services')
     fetchMock.mockResolvedValue(new Response('404 page not found', { status: 404 }))
     expect(await client.services()).toEqual({ services: [] })
+    // One from before the route takes the path for a key's, which is deleted alone.
+    fetchMock.mockResolvedValue(new Response('', { status: 405 }))
+    expect(await client.services()).toEqual({ services: [] })
     fetchMock.mockResolvedValue(new Response('{"error":"x"}', { status: 500 }))
     await expect(client.services()).rejects.toThrow()
   })

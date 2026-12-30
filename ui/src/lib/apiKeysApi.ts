@@ -24,7 +24,7 @@ export interface APIKeysClient {
   // The caller's own keys, oldest first.
   mine: () => Promise<APIKeyView[]>
   // The services a key may be made for; none where the host named none, and
-  // from an admin server without the route.
+  // from an admin server without the route (405: it has DELETE there).
   services: () => Promise<APIKeyServices>
   // A key for the caller's own identity. 409 when it holds 20 already.
   createMine: (input: APIKeyInput) => Promise<APIKeyCreated>
@@ -49,7 +49,7 @@ export function createAPIKeysClient(opts: APIKeysClientOptions): APIKeysClient {
     services: () => call<APIKeyServices>('/api/v1/apikeys/services').then(
       a => ({ services: Array.isArray(a?.services) ? a.services : [], proposed: a?.proposed }),
       (e) => {
-        if (e instanceof HttpError && e.status === 404) return { services: [] }
+        if (e instanceof HttpError && (e.status === 404 || e.status === 405)) return { services: [] }
         throw e
       }),
     createMine: input => call<APIKeyCreated>('/api/v1/apikeys', { method: 'POST', json: input }),
