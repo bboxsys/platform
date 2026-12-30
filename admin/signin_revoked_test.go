@@ -328,3 +328,41 @@ func TestNoFederatedSignInOutlivesARevocation(t *testing.T) {
 	_, err = f.as.issueSession(second, request, false, "")
 	assert.NoError(t, err)
 }
+
+// TestTheGoogleCallbackAnswers401ForAnEndedSignIn: the callback that answers
+// the session itself, and not by a redirect, says so with 401 when the
+// sessions were revoked while Google was asked, and signs in the next time.
+func TestTheGoogleCallbackAnswers401ForAnEndedSignIn(t *testing.T) {
+	f := newVaultFixture(t)
+	f.as.oauthConfig = &OAuthConfig{Enabled: true, GoogleClientID: "google-client", GoogleClientSecret: "google-secret", RedirectURI: "https://console.example.com/oauth/callback"}
+	google := newSigningIdP(t, f.as, user.GoogleIssuerURL)
+	u := makeTokenTestUser(t, f.as, f.adminAccount, "sam@example.com", []string{user.RoleUser}).user
+	post := func(path, body string) *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		f.as.Srv.Handler.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
+		return rr
+	}
+	signIn := func() *httptest.ResponseRecorder {
+		t.Helper()
+		rr := post("/api/v1/oauth/google/authorize", `{}`)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		var out struct{ URL string }
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &out))
+		at, err := url.Parse(out.URL)
+		require.NoError(t, err)
+		google.assert("google-client", "sam", u.Email, true, at.Query().Get("nonce"))
+		return post("/api/v1/oauth/google/callback", `{"code":"c","state":"`+at.Query().Get("state")+`"}`)
+	}
+	revoked := false
+	google.meanwhile(func() {
+		theNextSecond()
+		_, err := f.as.revokeUserSessions(f.adminAccount, u)
+		revoked = assert.NoError(t, err)
+	})
+	rr := signIn()
+	require.True(t, revoked)
+	assert.Equal(t, http.StatusUnauthorized, rr.Code, rr.Body.String())
+	assert.NotContains(t, rr.Body.String(), "eyJ")
+	theNextSecond()
+	assert.Equal(t, http.StatusOK, signIn().Code, "signed in again")
+}
