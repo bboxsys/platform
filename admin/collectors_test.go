@@ -1,10 +1,11 @@
 package admin
 
 import (
-	"net"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/bboxsys/platform/internal/testports"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -13,10 +14,7 @@ import (
 // nobodyThere is a NATS address where nothing listens.
 func nobodyThere(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer l.Close()
-	return "nats://" + l.Addr().String()
+	return fmt.Sprintf("nats://127.0.0.1:%d", testports.Reserve(t))
 }
 
 // TestCollectorsReconnectForever: with ReconnectForever each connection of

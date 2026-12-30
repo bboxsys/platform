@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bboxsys/platform/internal/testports"
 	"github.com/bboxsys/platform/user"
 	"github.com/rs/zerolog"
 )
@@ -52,13 +53,21 @@ type natsAgent struct {
 func newNATSAgent(t *testing.T, up bool) *natsAgent {
 	t.Helper()
 	f := newFakeAdmin(t, newTestPKI(t))
-	n := &natsAgent{fakeAdmin: f, port: freePort(t), dir: t.TempDir()}
+	n := &natsAgent{fakeAdmin: f, port: testports.Reserve(t), dir: t.TempDir()}
 	f.transports = []user.Transport{{Kind: user.TransportNATS, URL: fmt.Sprintf("tls://localhost:%d", n.port)}}
 	f.writeConfig(filepath.Join(n.dir, "blackbox-agent.json"))
 	if up {
 		f.startNATS(n.port, 0)
 	}
 	return n
+}
+
+// TestTheAgentsNATSPortIsReserved: the port a test takes its NATS server
+// down on and brings it back on is given to no connection meanwhile.
+func TestTheAgentsNATSPortIsReserved(t *testing.T) {
+	if n := newNATSAgent(t, false); !testports.Reserved(n.port) {
+		t.Fatalf("a connection can take the port %d while the server is down", n.port)
+	}
 }
 
 // notice tells the agent that its section changed.

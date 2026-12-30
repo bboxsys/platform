@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,14 +20,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func freePort(t *testing.T) int {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
-}
 
 // TestNodeLeafLink runs a hub in operator mode with the admin as its
 // account resolver and a node server whose leaf remote signs in with what
@@ -50,12 +41,12 @@ func TestNodeLeafLink(t *testing.T) {
 	require.NoError(t, err)
 	acc, err := natsd.NewURLAccResolver(resolver.URL + "/jwt/v1/accounts/")
 	require.NoError(t, err)
-	leafPort := freePort(t)
-	hub, err := natsd.NewServer(&natsd.Options{
+	hubOptions := &natsd.Options{
 		Host: "127.0.0.1", Port: -1, NoSigs: true, NoLog: true,
 		TrustedOperators: []*jwt.OperatorClaims{op}, SystemAccount: sys, AccountResolver: acc,
-		LeafNode: natsd.LeafNodeOpts{Host: "127.0.0.1", Port: leafPort},
-	})
+		LeafNode: natsd.LeafNodeOpts{Host: "127.0.0.1", Port: natsd.RANDOM_PORT},
+	}
+	hub, err := natsd.NewServer(hubOptions)
 	require.NoError(t, err)
 	go hub.Start()
 	require.True(t, hub.ReadyForConnections(5*time.Second))
@@ -83,7 +74,7 @@ func TestNodeLeafLink(t *testing.T) {
 	require.NoError(t, nodesConn.Flush())
 
 	require.NoError(t, f.as.PutServiceEndpointsMap(map[string]ServiceEndpoint{
-		EndpointNodeLeaf: {Kind: EndpointNodeLeaf, URL: fmt.Sprintf("nats-leaf://127.0.0.1:%d", leafPort)},
+		EndpointNodeLeaf: {Kind: EndpointNodeLeaf, URL: fmt.Sprintf("nats-leaf://127.0.0.1:%d", hubOptions.LeafNode.Port)},
 	}))
 	cfg := f.pairNode(t, f.nodeToken(t, "edge-1").Token, "edge-1.example.com")
 

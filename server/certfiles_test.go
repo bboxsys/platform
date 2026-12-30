@@ -2,14 +2,17 @@ package server
 
 import (
 	"crypto/tls"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bboxsys/platform/internal/testports"
 	"github.com/bboxsys/platform/letsencrypt"
 	"github.com/bboxsys/platform/pki"
 )
@@ -74,17 +77,12 @@ func eventually(t *testing.T, what string, ok func() bool) {
 	}
 }
 
-// serve runs Serve on a free loopback port and returns the address and a
+// serve runs Serve on a loopback port of its own and returns the address and a
 // channel that closes when Serve returns. The server is closed with the
 // test.
 func serve(t *testing.T, s *Server) (addr string, served chan struct{}) {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr = l.Addr().String()
-	l.Close()
+	addr = fmt.Sprintf("127.0.0.1:%d", testports.Reserve(t))
 	s.Srv.Addr = addr
 	served = make(chan struct{})
 	go func() {
@@ -104,6 +102,24 @@ func serve(t *testing.T, s *Server) (addr string, served chan struct{}) {
 		return true
 	})
 	return addr, served
+}
+
+// TestTheServersPortIsReserved: no connection is given the port serve
+// chooses before the server binds it.
+func TestTheServersPortIsReserved(t *testing.T) {
+	dir := t.TempDir()
+	certFile, keyFile := filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
+	certPEM, keyPEM := namedPair(t, "port")
+	writePairFiles(t, certFile, keyFile, certPEM, keyPEM)
+	s, err := NewServer(fileOptions(certFile, keyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, _ := serve(t, s)
+	_, port, _ := net.SplitHostPort(addr)
+	if n, err := strconv.Atoi(port); err != nil || !testports.Reserved(n) {
+		t.Fatalf("a connection can take the port of %s before the server does", addr)
+	}
 }
 
 // handshakeName is the common name of the certificate a new handshake gets.

@@ -3,12 +3,13 @@ package telegram_test
 import (
 	"context"
 	"errors"
-	"net"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/bboxsys/platform/internal/testports"
 	"github.com/bboxsys/platform/notify/telegram"
 	"github.com/bboxsys/platform/notify/telegram/telegramtest"
 )
@@ -126,10 +127,7 @@ func TestErrorsNeverCarryTheToken(t *testing.T) {
 	}
 
 	// A transport error names the URL in net/http; the client drops it.
-	l, _ := net.Listen("tcp", "127.0.0.1:0")
-	addr := l.Addr().String()
-	l.Close()
-	c = telegram.New("http://"+addr, token)
+	c = telegram.New(fmt.Sprintf("http://127.0.0.1:%d", testports.Reserve(t)), token)
 	_, err = c.GetMe(context.Background())
 	if err == nil || strings.Contains(err.Error(), token) || strings.Contains(err.Error(), "/bot") {
 		t.Errorf("transport error = %v", err)

@@ -18,9 +18,11 @@ import (
 
 	"github.com/bboxsys/platform/agent/secrets"
 	"github.com/bboxsys/platform/host"
+	"github.com/bboxsys/platform/internal/testports"
 	"github.com/bboxsys/platform/messenger"
 	"github.com/bboxsys/platform/user"
 	"github.com/nats-io/jwt/v2"
+	natsd "github.com/nats-io/nats-server/v2/server"
 )
 
 func pairingTokenFor(f *fakeAdmin, url string) string {
@@ -233,7 +235,7 @@ func TestRunOverNATS(t *testing.T) {
 func TestRunFallsBack(t *testing.T) {
 	pki := newTestPKI(t)
 	f := newFakeAdmin(t, pki)
-	natsPort, wsPort := freePort(t), freePort(t)
+	natsPort, wsPort := testports.Reserve(t), testports.Reserve(t)
 	f.transports = []user.Transport{
 		{Kind: user.TransportNATS, URL: fmt.Sprintf("tls://localhost:%d", natsPort)},
 		{Kind: user.TransportWebsocket, URL: fmt.Sprintf("wss://localhost:%d", wsPort)},
@@ -299,11 +301,10 @@ func TestRunFallsBack(t *testing.T) {
 func TestRunWebsocket(t *testing.T) {
 	pki := newTestPKI(t)
 	f := newFakeAdmin(t, pki)
-	wsPort := freePort(t)
-	f.startNATS(0, wsPort)
+	f.startNATS(0, natsd.RANDOM_PORT)
 	f.transports = []user.Transport{
-		{Kind: user.TransportNATS, URL: fmt.Sprintf("tls://localhost:%d", freePort(t)), HandshakeFirst: true},
-		{Kind: user.TransportWebsocket, URL: fmt.Sprintf("wss://localhost:%d", wsPort)},
+		{Kind: user.TransportNATS, URL: fmt.Sprintf("tls://localhost:%d", testports.Reserve(t)), HandshakeFirst: true},
+		{Kind: user.TransportWebsocket, URL: f.websocketURL()},
 		{Kind: user.TransportHTTPS, URL: f.httpsURL()},
 	}
 	f.put("token", map[string]string{"value": "ws"})

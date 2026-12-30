@@ -279,8 +279,9 @@ func (f *fakeAdmin) httpsURL() string {
 	return strings.Replace(f.https.URL, "127.0.0.1", "localhost", 1)
 }
 
-// startNATS runs an embedded NATS server with TLS (and WebSocket) on the
-// given ports (0 for any) and serves the admin API over it.
+// startNATS runs an embedded NATS server with TLS on port (0 for any), and
+// with WebSocket on wsPort (0 for none, natsd.RANDOM_PORT for any), and
+// serves the admin API over it.
 func (f *fakeAdmin) startNATS(port, wsPort int) {
 	f.t.Helper()
 	f.startNATSServer(port, wsPort)
@@ -329,6 +330,11 @@ func (f *fakeAdmin) serveNATS() {
 
 func (f *fakeAdmin) natsURL() string {
 	return fmt.Sprintf("tls://localhost:%d", f.nats.Addr().(*net.TCPAddr).Port)
+}
+
+// websocketURL is the WebSocket listener's, with the certificate's name.
+func (f *fakeAdmin) websocketURL() string {
+	return strings.Replace(f.nats.WebsocketURL(), "127.0.0.1", "localhost", 1)
 }
 
 // serverConn is a connection of the admin's to its NATS server.
@@ -698,14 +704,4 @@ func readStatusFile(t *testing.T, dir string) status {
 	}
 	json.Unmarshal(data, &st)
 	return st
-}
-
-func freePort(t *testing.T) int {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
 }

@@ -3,8 +3,11 @@ package server
 import (
 	"net"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
+
+	"github.com/bboxsys/platform/internal/testports"
 )
 
 // TestTheListenerAddress: HTTPHost names the address the server binds, and
@@ -61,15 +64,10 @@ func TestAServerOnLoopbackIsNotReachedFromOutside(t *testing.T) {
 		}
 	}
 	for _, host := range []string{"127.0.0.1", ""} {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, port, _ := net.SplitHostPort(l.Addr().String())
-		l.Close()
 		options := fileOptions(certFile, keyFile)
 		options.HTTPHost = host
-		options.HTTPPort, _ = net.LookupPort("tcp", port)
+		options.HTTPPort = testports.Reserve(t)
+		port := strconv.Itoa(options.HTTPPort)
 		s, err := NewServer(options)
 		if err != nil {
 			t.Fatal(err)
