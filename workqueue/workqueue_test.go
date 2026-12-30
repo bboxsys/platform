@@ -229,15 +229,24 @@ func TestLastAttemptWithoutAnswer(t *testing.T) {
 	cfg := fast("lost")
 	cfg.MaxDeliveries = 1
 	cfg.AckWait = 300 * time.Millisecond
+	// The message comes back well inside one fetch: the delivery that
+	// reports it is its last, and must not meet a fetch that just ran out.
+	cfg.FetchWait = 5 * time.Second
 	cfg.OnFailed = r.onFailed
 	handler := func(_ context.Context, m Message) error { r.add(m); return nil }
 
-	// Create the durable, then stop it.
+	// Create the durable, then stop it. Its last fetch leaves its inbox a
+	// moment after Stop returns, and until then the server would deliver
+	// the message there. What this connection publishes once the
+	// subscription is gone reaches the server after the UNSUB.
+	nc := q.js.Conn()
+	subs := nc.NumSubscriptions()
 	c, err := q.Consume(ctx, cfg, handler)
 	if err != nil {
 		t.Fatalf("Consume: %v", err)
 	}
 	stopConsumer(t, c)
+	eventually(t, 5*time.Second, "the end of the stopped fetch", func() bool { return nc.NumSubscriptions() == subs })
 
 	// A worker takes the only allowed attempt and dies without answering.
 	publish(t, q, "work.lost", "l-1", "x")
@@ -267,9 +276,8 @@ func TestLastAttemptWithoutAnswer(t *testing.T) {
 	if f := failures[0]; !errors.Is(f.Err, ErrExhausted) || f.Attempt != 2 || f.MsgID != "l-1" {
 		t.Fatalf("failure = %+v", f)
 	}
-	if n := streamMsgs(t, q); n != 0 {
-		t.Fatalf("stream holds %d messages, want 0", n)
-	}
+	// OnFailed runs before the message is removed.
+	eventually(t, 5*time.Second, "an empty stream", func() bool { return streamMsgs(t, q) == 0 })
 }
 
 func TestHeartbeatKeepsLongWork(t *testing.T) {

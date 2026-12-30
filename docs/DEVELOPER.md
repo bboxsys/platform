@@ -2047,7 +2047,10 @@ r.Stop()
   cancellation; if `Stop`'s own context ends first, the handlers' context
   is cancelled, `Stop` returns its error, and their items go back to the
   stream at once. Anything else not acknowledged is delivered again after
-  `AckWait`. `Done()` closes when every handler has returned.
+  `AckWait`, a message the server was sending as `Stop` ended the last fetch
+  included; that delivery counts as an attempt although no handler ran, so
+  leave `MaxDeliveries` above 1 where a stop must not fail an item. `Done()`
+  closes when every handler has returned.
 - The reconciler covers what a publish cannot: being in the same
   transaction as the product's write. `Outstanding(ctx)` returns what the
   product's own store says is still owed, and the reconciler publishes it

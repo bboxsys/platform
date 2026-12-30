@@ -227,7 +227,9 @@ func (c *Consumer) Done() <-chan struct{} { return c.done }
 // ends first, the handlers' context is cancelled and Stop returns ctx's
 // error; their items are delivered again. Messages fetched but not yet
 // handled are released at once; anything else not acknowledged is
-// delivered again after AckWait.
+// delivered again after AckWait, a message the server was sending to the
+// last fetch as Stop ended it included. Either way the delivery counts as
+// an attempt, although no handler ran.
 func (c *Consumer) Stop(ctx context.Context) error {
 	c.signalStop()
 	select {
