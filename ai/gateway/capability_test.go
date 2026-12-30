@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	admin "github.com/bboxsys/platform/admin/client"
@@ -22,6 +23,7 @@ type holderIdentities struct {
 	keys                              map[string]admin.APIKey
 	usersAway, accountsAway, heldAway bool
 	keysAway                          bool
+	told                              atomic.Int64
 }
 
 var errAway = fmt.Errorf("asking the admin server: %w", admin.ErrIdentitiesUnavailable)
@@ -62,6 +64,14 @@ func (c *holderIdentities) ResolveAPIKey(secret string) (admin.APIKey, bool, err
 	}
 	k, ok := c.keys[secret]
 	return k, ok, nil
+}
+
+// ResolveRequestAPIKey counts the keys that came with a request.
+func (c *holderIdentities) ResolveRequestAPIKey(r *http.Request, secret string) (admin.APIKey, bool, error) {
+	if r.RemoteAddr != "" {
+		c.told.Add(1)
+	}
+	return c.ResolveAPIKey(secret)
 }
 
 func newHoldersFixture(t *testing.T, mutate ...func(*Options)) (*fixture, *holderIdentities) {
@@ -218,6 +228,21 @@ func TestAnIdentityStoreThatIsAwayIsNoRefusal(t *testing.T) {
 	ids.accountsAway = false
 	check("an account's first request", f.tenant, models, http.StatusOK)
 	check("an account nobody knows", f.stranger, models, http.StatusUnauthorized)
+}
+
+// TestTheGatewayTellsWhichRequestAKeyCameWith: wherever the gateway asks whose
+// an API key is, the identity store is told the request.
+func TestTheGatewayTellsWhichRequestAKeyCameWith(t *testing.T) {
+	f, ids := newHoldersFixture(t, func(o *Options) { o.TrustAllAccounts, o.TrustedKeys = true, nil })
+	f.gw.HandleCaller(http.MethodGet, "/export/v1/state", func(w http.ResponseWriter, _ *http.Request, _ Caller) { w.WriteHeader(http.StatusOK) })
+	ids.keys["bbk_user"] = admin.APIKey{ID: "k1", AccountID: f.home.id, PublicKey: f.user.key}
+	for _, path := range []string{"/v1/models", "/export/v1/state"} {
+		ids.told.Store(0)
+		status, _ := f.status(t, identity{token: "bbk_user"}, http.MethodGet, path)
+		assert.Equal(t, http.StatusOK, status, path)
+		// Once for the account to trust, and once for the caller.
+		assert.EqualValues(t, 2, ids.told.Load(), path)
+	}
 }
 
 // awayVault is a vault in another process that does not answer.

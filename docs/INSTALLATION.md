@@ -448,8 +448,16 @@ four questions, the last for the account itself:
   minute has a line of its own (`identities: many unknown API keys asked`:
   `caller`, `unknown`). `Identities` keeps "nobody" for two seconds, and
   drops those answers first when its cache is full. It has 32 questions of
-  API keys out at once, and the others wait their turn; a question of a token
-  waits for none of them.
+  API keys out at once, and the others wait their turn, in rotation of the
+  client addresses that have one waiting: many keys of one address wait behind
+  each other, and a key of another address has one of the next turns. Nobody is
+  refused for it, and one address alone has every turn. A question whose
+  request has ended keeps its place and is asked: a service that let go of it
+  would take in, answer and log the requests of a sender that does not wait as
+  fast as they come. A question of a token waits for none of them. The address is `clientip.FromRequest`'s: behind a proxy
+  that `clientip.SetTrustedProxies` does not name every caller has the proxy's,
+  and they wait together. An IPv6 address counts by its /64, and requests over
+  NATS, which have none, count as one.
 - Never in the answer: a seed, a token, claims, a password, an activity,
   a preference, a list of what the caller did not name.
 - A service checks a JWT's signature itself, against the account that
@@ -481,6 +489,7 @@ type IdentitiesOptions struct {
 func NewIdentities(o IdentitiesOptions) (*Identities, error) // an error without AdminURL or Token
 func (i *Identities) GetUserByPublicKey(accountID, publicKey string) (*user.User, error)
 func (i *Identities) ResolveAPIKey(secret string) (client.APIKey, bool, error)
+func (i *Identities) ResolveRequestAPIKey(r *http.Request, secret string) (client.APIKey, bool, error)
 func (i *Identities) HasCapability(accountID, publicKey, capability string) (bool, error)
 func (i *Identities) IdentitiesByPublicKey(accountID string, keys []string) (map[string]client.IdentityName, error)
 func (i *Identities) GetAccountByID(id string) (user.Account, error)
@@ -528,6 +537,14 @@ var ErrIdentitiesUnavailable = errors.New("the identities cannot be read now")
 // prefers it.
 type KeyResolver interface {
     ResolveAPIKey(secret string) (APIKey, bool, error)
+}
+
+// RequestKeyResolver is a KeyResolver that is told the request a key came
+// with. keyBearer prefers it, and so does ResolveRequestAPIKey, which a
+// service that asks whose a key is before the bearer check calls.
+type RequestKeyResolver interface {
+    KeyResolver
+    ResolveRequestAPIKey(r *http.Request, secret string) (APIKey, bool, error)
 }
 
 // UnavailableBody is the body of that 503, sent with Retry-After: 5.
@@ -1047,6 +1064,7 @@ service: give the endpoint of neither an `Audience`.
 | An API key that names services is refused at every other, the admin server and a gateway included | `TestAKeyThatNamesServicesIsGoodAtThoseAlone`, `TestAnAPIKeyIsTakenAtTheServicesItNames`, `TestTheGatewayTakesTheAPIKeysThatNameIt` |
 | An agent sends a service with an audience the token made for it, and without one nothing | `TestAServiceWithAnAudienceIsSentATokenMadeForIt`, `TestTheAgentTakesNoAnswerThatIsNoTokenForTheService` |
 | The clock of an agent's host, ahead or set back, or the host asleep, keeps no token from it and none for too long | `TestTheClockOfAnAgentsHostIsItsOwn` |
+| The keys of one address wait behind each other | `TestTheKeysOfOneAddressWaitBehindEachOther`, `TestTheAddressAQuestionCountsUnder` |
 | A process sends on nothing but what it asked for | `TestAnAnswerThatIsNoTokenForTheServiceIsNone`, `TestTheProxySendsAServiceApartATokenForIt` |
 | A console sends a person's whole token to no address that the endpoint map read on that page does not give as the core's | `ui/src/session/serviceTokens.spec.ts` |
 | A page that stays open asks for a token for a service that moved before its next request, once it is back in view or some minutes later | `ui/src/session/serviceTokens.spec.ts` (`a page that stays open`) |

@@ -38,9 +38,10 @@ const (
 	// identityBatch is the most keys or names of one request.
 	identityBatch = 100
 	// askingAPIKeys is how many questions of an API key are out at once; the
-	// others wait their turn. Anybody can send as many made-up keys as it
-	// likes, and each is a request to the admin server: they share a few
-	// connections, and no question of a token waits for them.
+	// others wait their turn, which the addresses have one after the other
+	// (turns). Anybody can send as many made-up keys as it likes, and each is
+	// a request to the admin server: they share a few connections, and no
+	// question of a token waits for them.
 	askingAPIKeys = 32
 
 	// maxAPIKeyLength bounds a credential that is sent as an API key.
@@ -69,8 +70,8 @@ type Identities struct {
 	entries map[cacheKey]*list.Element // of *cacheEntry
 	used    *list.List                 // the last used first
 	flights map[cacheKey]*flight
-	// keySlots holds a token for each question of an API key that is out.
-	keySlots chan struct{}
+	// keyTurns are those of the questions of an API key.
+	keyTurns *turns
 	// failedAt is when the last request that failed ended.
 	failedAt time.Time
 	// available is false once a request was not answered, until one is.
@@ -83,6 +84,8 @@ var (
 	_ client.IdentityLookup   = (*Identities)(nil)
 	_ client.KeyResolver      = (*Identities)(nil)
 	_ client.CapabilityLookup = (*Identities)(nil)
+
+	_ client.RequestKeyResolver = (*Identities)(nil)
 )
 
 // IdentitiesOptions configure NewIdentities.
@@ -148,7 +151,7 @@ func NewIdentities(o IdentitiesOptions) (*Identities, error) {
 		entries:   map[cacheKey]*list.Element{},
 		used:      list.New(),
 		flights:   map[cacheKey]*flight{},
-		keySlots:  make(chan struct{}, askingAPIKeys),
+		keyTurns:  newTurns(askingAPIKeys),
 		available: true,
 	}, nil
 }
@@ -178,13 +181,24 @@ func (i *Identities) GetUserByPublicKey(accountID, publicKey string) (*user.User
 // unknown, revoked, expired, or whose identity is gone. The key is kept
 // nowhere and is in no error.
 func (i *Identities) ResolveAPIKey(secret string) (client.APIKey, bool, error) {
+	return i.resolveAPIKey("", secret)
+}
+
+// ResolveRequestAPIKey is ResolveAPIKey for the key that came with r. Where
+// questions wait, those of one address (addressOf) wait behind each other and
+// not in front of another's.
+func (i *Identities) ResolveRequestAPIKey(r *http.Request, secret string) (client.APIKey, bool, error) {
+	return i.resolveAPIKey(addressOf(r), secret)
+}
+
+func (i *Identities) resolveAPIKey(address, secret string) (client.APIKey, bool, error) {
 	if !sendableAPIKey(secret) {
 		return client.APIKey{}, false, nil
 	}
 	sum := sha256.Sum256([]byte(secret))
 	key := cacheKey{of: ofAPIKey, key: string(sum[:])}
 	got, err := i.get([]cacheKey{key}, func([]cacheKey) (map[cacheKey]cacheEntry, error) {
-		a, err := i.askAPIKey(secret)
+		a, err := i.askAPIKey(address, secret)
 		if err != nil || len(a.Identities) == 0 {
 			return nil, err
 		}
@@ -519,9 +533,9 @@ func (i *Identities) ask(q client.ResolveRequest) (client.ResolveAnswer, error) 
 // askAPIKey is ask for an API key, once it is this question's turn. One whose
 // turn comes while nothing is sent is not sent either: those that wait would
 // each wait for an admin server that does not answer.
-func (i *Identities) askAPIKey(secret string) (client.ResolveAnswer, error) {
-	i.keySlots <- struct{}{}
-	defer func() { <-i.keySlots }()
+func (i *Identities) askAPIKey(address, secret string) (client.ResolveAnswer, error) {
+	i.keyTurns.take(address)
+	defer i.keyTurns.give()
 	i.mu.Lock()
 	held := i.holdsOff(i.now())
 	i.mu.Unlock()

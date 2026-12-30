@@ -3,6 +3,7 @@ package client
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/bboxsys/platform/user"
@@ -59,6 +60,14 @@ const UnavailableRetryAfter = "5"
 // ErrIdentitiesUnavailable. The bearer check prefers it.
 type KeyResolver interface {
 	ResolveAPIKey(secret string) (APIKey, bool, error)
+}
+
+// RequestKeyResolver is a KeyResolver that is told the request a key came
+// with, for one that asks somebody else and tells the callers apart by their
+// addresses. The bearer check prefers it.
+type RequestKeyResolver interface {
+	KeyResolver
+	ResolveRequestAPIKey(r *http.Request, secret string) (APIKey, bool, error)
 }
 
 // ManagedAgent is an agent defined outside the console, such as a

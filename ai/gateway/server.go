@@ -523,7 +523,7 @@ func (s *Server) credentialsMiddleware(next http.Handler) http.Handler {
 				// The key names its account; the bearer check resolves it
 				// again and takes it only in a trusted account.
 				if s.opts.TrustAllAccounts {
-					k, ok, err := s.lookupAPIKey(token)
+					k, ok, err := s.lookupAPIKey(r, token)
 					if errors.Is(err, admin.ErrIdentitiesUnavailable) {
 						writeCallerUnavailable(w)
 						return
@@ -548,12 +548,12 @@ func (s *Server) credentialsMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// lookupAPIKey resolves an API key with the identity store. An error says
+// lookupAPIKey resolves the API key of a request with the identity store. An error says
 // nothing of the key; without a store that knows keys there is none.
-func (s *Server) lookupAPIKey(token string) (admin.APIKey, bool, error) {
+func (s *Server) lookupAPIKey(r *http.Request, token string) (admin.APIKey, bool, error) {
 	switch keys := s.opts.IdentityStore.(type) {
 	case admin.KeyResolver:
-		return keys.ResolveAPIKey(token)
+		return admin.ResolveRequestAPIKey(keys, r, token)
 	case admin.KeyReader:
 		return keys.ReadAPIKey(token)
 	case admin.KeyLookup:

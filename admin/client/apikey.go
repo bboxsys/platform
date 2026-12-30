@@ -92,6 +92,15 @@ func keyResolver(v any) KeyResolver {
 	return nil
 }
 
+// ResolveRequestAPIKey asks keys whose the API key that came with r is, with
+// the request when keys is a RequestKeyResolver.
+func ResolveRequestAPIKey(keys KeyResolver, r *http.Request, secret string) (APIKey, bool, error) {
+	if k, ok := keys.(RequestKeyResolver); ok {
+		return k.ResolveRequestAPIKey(r, secret)
+	}
+	return keys.ResolveAPIKey(secret)
+}
+
 // keyLookup returns the key lookup, nil when the Auth has none.
 func (auth *Auth) keyLookup() KeyResolver {
 	auth.mu.RLock()
@@ -118,7 +127,7 @@ func (auth *Auth) keyBearer(w http.ResponseWriter, r *http.Request, credential s
 	if keys == nil || ids == nil {
 		return refuse("api keys are not taken here")
 	}
-	key, ok, err := keys.ResolveAPIKey(credential)
+	key, ok, err := ResolveRequestAPIKey(keys, r, credential)
 	if auth.refuseUnavailable(w, err) {
 		return nil, false
 	}

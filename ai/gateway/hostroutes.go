@@ -149,7 +149,7 @@ func (s *Server) hostAuth(r *http.Request, token string, ids IdentityStore) (aut
 		cfg.Identities = ids
 	}
 	if admin.IsAPIKey(token) {
-		k, found, err := s.lookupAPIKey(token)
+		k, found, err := s.lookupAPIKey(r, token)
 		unread = errors.Join(unread, err)
 		cfg.Keys = foundKey{k, found}
 		trust(k.AccountID)

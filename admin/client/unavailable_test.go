@@ -206,3 +206,30 @@ func TestIdentitiesThatAreAKeyResolverTakeAPIKeys(t *testing.T) {
 	auth.Bearer(okHandler(&called))(rr, bearerReq("", APIKeyPrefix+"known"))
 	require.Equal(t, http.StatusServiceUnavailable, rr.Code)
 }
+
+// requestIdentities is remoteIdentities that is told the request.
+type requestIdentities struct {
+	remoteIdentities
+	told *[]string
+}
+
+func (r requestIdentities) ResolveRequestAPIKey(req *http.Request, secret string) (APIKey, bool, error) {
+	*r.told = append(*r.told, req.RemoteAddr)
+	return r.ResolveAPIKey(secret)
+}
+
+func TestTheBearerCheckTellsWhichRequestAKeyCameWith(t *testing.T) {
+	f := newViewerFixture(t)
+	u := f.users["user"]
+	var told []string
+	ids := requestIdentities{remoteIdentities{lookupOnly: lookupOnly{ids: map[string]*user.User{key(f.accountPK, u.PublicKey): u}},
+		key: APIKey{ID: "k1", AccountID: f.accountPK, PublicKey: u.PublicKey}}, &told}
+	auth := NewAuth(AuthConfig{Logger: testLogger(), Identities: ids, TrustedAccounts: []string{f.accountPK}})
+	called := false
+	rr := httptest.NewRecorder()
+	r := bearerReq("", APIKeyPrefix+"known")
+	r.RemoteAddr = "192.0.2.7:1000"
+	auth.Bearer(okHandler(&called))(rr, r)
+	assert.Equal(t, http.StatusOK, rr.Code)
+	assert.Equal(t, []string{"192.0.2.7:1000"}, told)
+}
