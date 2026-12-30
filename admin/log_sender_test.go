@@ -227,6 +227,50 @@ func TestAFloodOfForgedLinesIsBounded(t *testing.T) {
 	assert.Equal(t, dropRate, collect(other, forgers), "over the sender's own rate no signature is checked")
 }
 
+// TestLookUpsOfUnknownSignersAreBounded: whose key it is is asked for a signed
+// line of a key that no identity has as often as a failed check is allowed.
+func TestLookUpsOfUnknownSignersAreBounded(t *testing.T) {
+	ls := openLogStore(t, t.TempDir(), LogStoreOptions{})
+	defer ls.Close()
+	clock := &fakeClock{t: time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)}
+	ls.now = clock.now
+	asked := 0
+	ls.senders = nobodyKnown{&asked}
+	kp, err := nkeys.CreateUser()
+	require.NoError(t, err)
+	seed, err := kp.Seed()
+	require.NoError(t, err)
+	key, err := kp.PublicKey()
+	require.NoError(t, err)
+	line := signedBy(t, string(seed), logentry.NATSSubjectFor("worker", key), logLine(t, "x"))
+	for range 600 {
+		_ = ls.collectMsg("ACCT", line)
+	}
+	assert.Equal(t, 500, asked)
+}
+
+// TestBothLogStoresKnowTheIdentities: a log store asks the admin's Store whose
+// a key is, whichever way the host opens it. Without, no identity would be
+// remembered to sign its lines.
+func TestBothLogStoresKnowTheIdentities(t *testing.T) {
+	for name, open := range map[string]func(*AdminServer, string) error{
+		"InitLogStore":            func(as *AdminServer, dir string) error { return as.InitLogStore(dir, 10) },
+		"InitLogStoreWithOptions": func(as *AdminServer, dir string) error { return as.InitLogStoreWithOptions(dir, LogStoreOptions{}) },
+	} {
+		as := newTestAdminServer(t, t.TempDir()+"/admin.db")
+		require.NoError(t, open(as, t.TempDir()+"/logs.db"), name)
+		assert.True(t, as.LogStore().senders == identityLookup(as.st), name)
+	}
+}
+
+// nobodyKnown is an identityLookup that knows no key and counts the questions.
+type nobodyKnown struct{ asked *int }
+
+func (n nobodyKnown) hasIdentity(string, string, ...string) (bool, error) {
+	*n.asked++
+	return false, nil
+}
+
 // everybody is an identityLookup that knows every key.
 type everybody struct{}
 
