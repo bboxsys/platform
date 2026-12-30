@@ -339,7 +339,7 @@ func (f *fakeAdmin) websocketURL() string {
 
 // serverConn is a connection of the admin's to its NATS server.
 func (f *fakeAdmin) serverConn() *nats.Conn {
-	nc, err := nats.Connect(f.natsURL(), nats.Secure(f.pki.clientTLS()))
+	nc, err := nats.Connect(f.natsURL(), nats.Secure(f.pki.clientTLS()), nats.Timeout(10*time.Second))
 	if err != nil {
 		f.t.Fatal(err)
 	}

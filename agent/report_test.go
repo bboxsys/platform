@@ -91,7 +91,9 @@ func TestAProductThatSaysNothingIsReportedAsCalled(t *testing.T) {
 	n.start(t, rec, func(a *app) { a.statusEvery = time.Hour })
 	want := func(section string) {
 		t.Helper()
-		eventually(t, "report "+section, func() bool {
+		// A report that a renewal's reconnect cuts off is tried again after
+		// its timeout.
+		eventuallyWithin(t, statusTimeout+10*time.Second, "report "+section, func() bool {
 			r := lastReport(n.fakeAdmin)
 			return r != nil && r.section() == section
 		})

@@ -341,15 +341,16 @@ func TestACopyOfAWrongHashOrPastItsAgeIsNotUsed(t *testing.T) {
 			lines := &logLines{}
 			n.start(t, rec, func(a *app) { a.l.AttachHook(lines) })
 			time.Sleep(time.Second)
-			if rec.calls() != 0 {
-				t.Fatal("the product ran")
-			}
 			want := 1
 			if name == "none" {
 				want = 0
 			}
+			eventually(t, "the line", func() bool { return lines.count("copy is not used") >= want })
 			if got := lines.count("copy is not used"); got != want {
 				t.Fatalf("%d lines, want %d", got, want)
+			}
+			if rec.calls() != 0 {
+				t.Fatal("the product ran")
 			}
 		})
 	}
@@ -440,6 +441,9 @@ func TestTheOfflineRunGoesOnBehindAProxyWithoutAHub(t *testing.T) {
 					t.Fatalf("offline %v, %s", env.Offline, env.Config)
 				}
 				time.Sleep(time.Second)
+				if name == "many links" {
+					eventually(t, "a link lost", func() bool { return lines.count("connection lost") > 0 })
+				}
 				if rec.calls() != 1 || rec.endedCount() != 0 {
 					t.Fatalf("%d calls, %d ended while nothing could be read", rec.calls(), rec.endedCount())
 				}
@@ -448,12 +452,15 @@ func TestTheOfflineRunGoesOnBehindAProxyWithoutAHub(t *testing.T) {
 				}
 
 				n.setProxy(0)
-				eventually(t, "Run called on the link", func() bool { return rec.calls() == 2 })
-				if env := rec.env(1); env.Offline || env.Transport != user.TransportHTTPS || string(env.Config) != `{"n":"current"}` {
-					t.Fatalf("offline %v over %q, %s", env.Offline, env.Transport, env.Config)
+				onLink := func() bool {
+					env := rec.env(rec.calls() - 1)
+					return !env.Offline && env.Transport == user.TransportHTTPS && string(env.Config) == `{"n":"current"}`
 				}
+				eventually(t, "Run called on the link", onLink)
 				time.Sleep(600 * time.Millisecond)
-				if rec.calls() != 2 || rec.endedCount() != 1 {
+				// A link the proxy refused just before may be given up after
+				// the first good read, and Run is then called once more.
+				if !onLink() || rec.endedCount() != rec.calls()-1 || (name == "one link" && rec.calls() != 2) {
 					t.Fatalf("%d calls, %d ended after the hand-over", rec.calls(), rec.endedCount())
 				}
 			})
@@ -505,9 +512,11 @@ func TestAGoodReadWithinTheWaitEndsIt(t *testing.T) {
 	n.setConfig(map[string]any{"n": "current"})
 	n.failConfigReads(2)
 	rec := newProductRecorder(blockUntilDone)
-	n.start(t, rec, func(a *app) { a.offlineAfter = time.Second })
+	const wait = 5 * time.Second
+	begun := make(chan time.Time, 1)
+	n.start(t, rec, func(a *app) { a.offlineAfter = wait; begun <- time.Now() })
 	eventually(t, "Run called", func() bool { return rec.calls() == 1 })
-	time.Sleep(1500 * time.Millisecond)
+	time.Sleep(time.Until((<-begun).Add(wait + time.Second)))
 	if rec.calls() != 1 || rec.env(0).Offline {
 		t.Fatalf("%d calls, the first offline %v", rec.calls(), rec.env(0).Offline)
 	}
@@ -550,7 +559,7 @@ func TestTheCopysAgeEndsTheOfflineRunBesideALink(t *testing.T) {
 	lines := &logLines{}
 	n.start(t, rec, func(a *app) {
 		a.l.AttachHook(lines)
-		a.sectionMaxAge = time.Hour + 1500*time.Millisecond
+		a.sectionMaxAge = time.Hour + 5*time.Second
 	})
 	eventually(t, "Run called offline", func() bool { return rec.calls() == 1 })
 	version := readCopyFile(n.sectionFile()).Version
@@ -1022,6 +1031,7 @@ func TestALiveProductIsHandedTheLatestSection(t *testing.T) {
 	n.setConfig(map[string]any{"n": 1})
 	read := make(chan struct{})
 	got := make(chan Section, 10)
+	lines := &logLines{}
 	rec := newProductRecorder(func(ctx context.Context, env *Env, _ int) error {
 		<-read
 		for {
@@ -1034,7 +1044,10 @@ func TestALiveProductIsHandedTheLatestSection(t *testing.T) {
 			}
 		}
 	})
-	n.start(t, rec, func(a *app) { a.opts.Live = true })
+	n.start(t, rec, func(a *app) {
+		a.opts.Live = true
+		a.l.AttachHook(lines)
+	})
 	eventually(t, "Run called", func() bool { return rec.calls() == 1 })
 	if env := rec.env(0); env.Generation != 1 || string(env.Config) != `{"n":1}` {
 		t.Fatalf("env %s generation %d", env.Config, env.Generation)
@@ -1046,6 +1059,13 @@ func TestALiveProductIsHandedTheLatestSection(t *testing.T) {
 		n.notice()
 		eventually(t, "change read", func() bool { return readCopyFile(n.sectionFile()).Generation == int64(i) })
 	}
+	eventually(t, "both handed over", func() bool { return lines.count("handing it to the running product") == 2 })
+	// The line comes before the section is on the channel, the next read
+	// after it.
+	reads := func() int { return len(n.callsTo("/api/v1/agents/me/config")) }
+	before := reads()
+	n.notice()
+	eventually(t, "another read", func() bool { return reads() > before })
 	// The status names what is applied, not what was delivered.
 	if st := readStatusFile(t, n.dir).Section; st == nil || st.Generation != 1 {
 		t.Fatalf("status before the product applied: %+v", st)

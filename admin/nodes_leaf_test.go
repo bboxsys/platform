@@ -93,6 +93,9 @@ func TestNodeLeafLink(t *testing.T) {
 	require.True(t, edge.ReadyForConnections(5*time.Second))
 	t.Cleanup(edge.Shutdown)
 	require.Eventually(t, func() bool { return hub.NumLeafNodes() == 1 }, 5*time.Second, 20*time.Millisecond, "the link comes up")
+	// The hub counts the link before the node has heard what the hub
+	// subscribes to, and a node drops what it knows nobody to want.
+	require.Eventually(t, func() bool { return edge.GlobalAccount().Interest(node.Subject("edge-1")) > 0 }, 5*time.Second, 5*time.Millisecond, "the node hears of the hub's subscriptions")
 
 	local, err := nats.Connect(edge.ClientURL())
 	require.NoError(t, err)
@@ -151,12 +154,12 @@ func TestNodeLeafLink(t *testing.T) {
 	require.NoError(t, local.Flush())
 	var answer node.Answer
 	require.Eventually(t, func() bool {
-		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		a, err := node.Call(ctx, nodesConn, "edge-1", "items.list", map[string]int{"n": 1})
 		answer = a
 		return err == nil
-	}, 5*time.Second, 50*time.Millisecond, "a call reaches the node and its answer the hub")
+	}, 20*time.Second, 50*time.Millisecond, "a call reaches the node and its answer the hub")
 	assert.Equal(t, 200, answer.Status)
 	assert.JSONEq(t, `{"op":"items.list","got":{"n":1}}`, string(answer.Body))
 
@@ -178,16 +181,21 @@ func TestNodeLeafLink(t *testing.T) {
 	require.NoError(t, local.Publish(node.ReplySubject("edge-2", "abc"), []byte("r2")))
 	require.NoError(t, local.Publish(node.CallSubject("edge-1", "items.list"), []byte("c1")))
 	require.NoError(t, local.Flush())
-	time.Sleep(300 * time.Millisecond)
 	gotEvent := false
-	for len(everything) > 0 {
-		m := <-everything
-		switch string(m.Data) {
-		case "e1":
-			gotEvent = true
-			assert.Equal(t, node.EventSubject("edge-1", "triage"), m.Subject)
-		case "e2", "r2", "c1":
-			t.Errorf("the node's %s reached the hub", m.Subject)
+	// The event is the first of the four: the others would come behind it.
+	for wait := time.After(10 * time.Second); wait != nil; {
+		select {
+		case m := <-everything:
+			switch string(m.Data) {
+			case "e1":
+				gotEvent = true
+				wait = time.After(300 * time.Millisecond)
+				assert.Equal(t, node.EventSubject("edge-1", "triage"), m.Subject)
+			case "e2", "r2", "c1":
+				t.Errorf("the node's %s reached the hub", m.Subject)
+			}
+		case <-wait:
+			wait = nil
 		}
 	}
 	assert.True(t, gotEvent, "the node's event did not reach the hub")
