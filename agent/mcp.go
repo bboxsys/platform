@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os/signal"
+	"reflect"
 	"sync"
 	"syscall"
 
@@ -232,10 +233,18 @@ type rpcMessage struct {
 	Method  string          `json:"method"`
 	Params  json.RawMessage `json:"params"`
 	Result  json.RawMessage `json:"result"`
+	Error   json.RawMessage `json:"error"`
 }
 
 func (m rpcMessage) hasID() bool   { return len(m.ID) > 0 && !bytes.Equal(m.ID, []byte("null")) }
 func (m rpcMessage) request() bool { return m.Method != "" && m.hasID() }
+
+// sameID reports whether two messages have the same id, however each spells
+// it.
+func (m rpcMessage) sameID(o rpcMessage) bool {
+	var a, b any
+	return json.Unmarshal(m.ID, &a) == nil && json.Unmarshal(o.ID, &b) == nil && reflect.DeepEqual(a, b)
+}
 
 // pass sends one message and writes what is answered. A request always gets
 // an answer: one the endpoint does not give is the bridge's own error, which
@@ -347,13 +356,20 @@ func (b *mcpBridge) setHeaders(h http.Header, m rpcMessage) {
 }
 
 // relay writes one message of the endpoint, and reports whether it answers m:
-// a response to a POST is of the request it carried.
+// a response to a POST is of the request it carried. An error without an id is
+// given the request's, or the client would wait on; a response to another
+// request is not passed on.
 func (b *mcpBridge) relay(m rpcMessage, data []byte, session string) bool {
 	var got rpcMessage
 	if json.Unmarshal(data, &got) != nil || got.Version == "" {
 		return false
 	}
 	answers := got.Method == "" && m.request()
+	if answers && !got.hasID() && len(got.Error) > 0 {
+		data, _ = json.Marshal(map[string]any{"jsonrpc": got.Version, "id": m.ID, "error": got.Error})
+	} else if answers && !got.sameID(m) {
+		return false
+	}
 	if answers && m.Method == "initialize" {
 		var result struct {
 			ProtocolVersion string `json:"protocolVersion"`

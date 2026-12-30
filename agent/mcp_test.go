@@ -165,6 +165,16 @@ func TestTheMCPBridgeAnswersEveryRequest(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32004,"message":"no such version"}}`, m.ID)
+		case "nameless":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"not taken"}}`)
+		case "another's":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"jsonrpc":"2.0","id":99,"result":{}}`)
+		case "respelled":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"jsonrpc":"2.0","id":"a/b","result":{}}`)
 		case "refused":
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "secret words"})
 		case "moved":
@@ -190,6 +200,11 @@ func TestTheMCPBridgeAnswersEveryRequest(t *testing.T) {
 	}
 	ask(`{"jsonrpc":"2.0","id":1,"method":"events"}`, `{"jsonrpc":"2.0","method":"notifications/progress"}|{"jsonrpc":"2.0","id":1,"result":{}}`)
 	ask(`{"jsonrpc":"2.0","id":"a","method":"versions"}`, `{"jsonrpc":"2.0","id":"a","error":{"code":-32004,"message":"no such version"}}`)
+	// An error that names no request is of the one that was sent, and an
+	// answer to another is none.
+	ask(`{"jsonrpc":"2.0","id":6,"method":"nameless"}`, `{"error":{"code":-32600,"message":"not taken"},"id":6,"jsonrpc":"2.0"}`)
+	ask(`{"jsonrpc":"2.0","id":7,"method":"another's"}`, own("7", "the service gave no answer"))
+	ask(`{"jsonrpc":"2.0","id":"a\/b","method":"respelled"}`, `{"jsonrpc":"2.0","id":"a/b","result":{}}`)
 	ask(`{"jsonrpc":"2.0","id":2,"method":"refused"}`, own("2", "the service answered 403"))
 	ask(`{"jsonrpc":"2.0","id":3,"method":"moved"}`, own("3", "the service answered 307"))
 	ask(`{"jsonrpc":"2.0","id":4,"method":"cut"}`, own("4", "the service gave no answer"))

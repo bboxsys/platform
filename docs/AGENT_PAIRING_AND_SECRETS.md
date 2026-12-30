@@ -318,7 +318,8 @@ package, reaches the host's services with the agent's identity:
   its NATS permissions leave `agent.ServiceTokenSubject` out. The JWT is
   never written there: an admin server that makes no tokens for one service
   (`SetTokenAudiences`), or none for NAME, leaves the file unwritten, one log
-  line says so, and the agent is not ready. A token that ran out or was
+  line says so, and the agent is not ready. A token stays in its file as long as it
+  lasts while the admin server is out of reach; one that ran out or was
   refused leaves no file. An agent from before v0.71.0 takes the whole
   value for a path.
 - `mcp --url URL [--audience NAME]` (v0.71.0) is an MCP server on standard
