@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"sync"
 	"time"
@@ -65,7 +66,31 @@ func (a *agentReports) put(accountID, publicKey string, r AgentReport) {
 func (a *agentReports) get(accountID, publicKey string) *AgentReport {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	r, ok := a.last[accountID][publicKey]
+	return reportOf(a.last[accountID], publicKey)
+}
+
+// ofAccount answers the last reports of the account's agents, by public key.
+// reportOf copies one for a caller.
+func (a *agentReports) ofAccount(accountID string) map[string]AgentReport {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return maps.Clone(a.last[accountID])
+}
+
+// all is ofAccount for every account, by account.
+func (a *agentReports) all() map[string]map[string]AgentReport {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make(map[string]map[string]AgentReport, len(a.last))
+	for accountID, reports := range a.last {
+		out[accountID] = maps.Clone(reports)
+	}
+	return out
+}
+
+// reportOf answers a copy of the agent's report, nil when there is none.
+func reportOf(reports map[string]AgentReport, publicKey string) *AgentReport {
+	r, ok := reports[publicKey]
 	if !ok {
 		return nil
 	}
@@ -106,6 +131,10 @@ func (s *Store) markFirstReport(accountID, publicKey string, at time.Time) error
 // PostMyStatus serves POST /api/v1/agents/me/status: the calling agent's
 // report of the section it runs, kept as its last one. A report counts as
 // the agent being seen, and the time of the first is stored with the agent.
+// The report is kept last, so that a state with a report has the time of the
+// first, unless that could not be stored; and the agent is noted as seen
+// before the time is stored, so that one with the time and no report yet does
+// not look silent.
 // No answer and no log line holds anything of the body: the product object
 // is the product's own.
 func (adminServer *AdminServer) PostMyStatus(w http.ResponseWriter, r *http.Request) {
@@ -146,6 +175,13 @@ func (adminServer *AdminServer) PostMyStatus(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	now := time.Now().UTC()
+	adminServer.st.touchAgent(c.Account, c.PublicKey)
+	if c.agent.FirstReportAt.IsZero() {
+		// One that could not be written is written at the next report.
+		if err := adminServer.st.markFirstReport(c.Account, c.PublicKey, now); err != nil {
+			adminServer.Logger.ErrorE().Err(err).Str("accountID", c.Account).Str("agent", c.Name).Msg("agent report: the time of the first one was not stored")
+		}
+	}
 	adminServer.agentReports.put(c.Account, c.PublicKey, AgentReport{
 		Version:      in.Version,
 		Generation:   in.Generation,
@@ -155,13 +191,12 @@ func (adminServer *AdminServer) PostMyStatus(w http.ResponseWriter, r *http.Requ
 		Product:      product,
 		ReportedAt:   now,
 	})
-	if c.agent.FirstReportAt.IsZero() {
-		// One that could not be written is written at the next report.
-		if err := adminServer.st.markFirstReport(c.Account, c.PublicKey, now); err != nil {
-			adminServer.Logger.ErrorE().Err(err).Str("accountID", c.Account).Str("agent", c.Name).Msg("agent report: the time of the first one was not stored")
-		}
+	// A deletion drops the report after the record. One that came between the
+	// look for the caller and here had nothing to drop yet.
+	// An agent made since may have its host id, under another key.
+	if agent, err := adminServer.st.GetAgentByHostID(c.Account, c.agent.HostID); notOnRecord(err) || err == nil && agent.PublicKey != c.PublicKey {
+		adminServer.agentReports.drop(c.Account, c.PublicKey)
 	}
-	adminServer.st.touchAgent(c.Account, c.PublicKey)
 	w.WriteHeader(http.StatusNoContent)
 }
 

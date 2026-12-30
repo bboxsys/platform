@@ -159,7 +159,7 @@ func (adminServer *AdminServer) applyManagedAgent(m ManagedAgent, by string) (Ma
 		return ManagedAgentState{}, err
 	}
 	if unchanged {
-		return adminServer.managedAgentState(m.AccountID, agent), nil
+		return adminServer.managedAgentState(m.AccountID, agent, adminServer.agentReports.get(m.AccountID, agent.PublicKey)), nil
 	}
 	if configChanged || reissued {
 		adminServer.publishConfigNotice(m.AccountID, agent.PublicKey)
@@ -170,7 +170,7 @@ func (adminServer *AdminServer) applyManagedAgent(m ManagedAgent, by string) (Ma
 		line = line.Str("by", by)
 	}
 	line.Msg("managed agent applied")
-	return adminServer.managedAgentState(m.AccountID, agent), nil
+	return adminServer.managedAgentState(m.AccountID, agent, adminServer.agentReports.get(m.AccountID, agent.PublicKey)), nil
 }
 
 // normalizeManagedConfig answers the section as it is stored: nil for
@@ -428,6 +428,7 @@ func (adminServer *AdminServer) ManagedAgentStates() ([]ManagedAgentState, error
 }
 
 func (adminServer *AdminServer) managedAgentStatesOf(accountID string) ([]ManagedAgentState, error) {
+	reports := adminServer.agentReports.ofAccount(accountID) // before the records
 	agents, err := adminServer.st.GetAgents(accountID)
 	if err != nil {
 		return nil, err
@@ -435,13 +436,17 @@ func (adminServer *AdminServer) managedAgentStatesOf(accountID string) ([]Manage
 	out := []ManagedAgentState{}
 	for i := range *agents {
 		if a := &(*agents)[i]; a.ManagedBy != "" {
-			out = append(out, adminServer.managedAgentState(accountID, a))
+			out = append(out, adminServer.managedAgentState(accountID, a, reportOf(reports, a.PublicKey)))
 		}
 	}
 	return out, nil
 }
 
-func (adminServer *AdminServer) managedAgentState(accountID string, a *user.Agent) ManagedAgentState {
+// managedAgentState is the agent of the record a with its last report. The
+// caller has read the report before the record, or both under agentNames: the
+// time of the first report is in the record before the report is kept
+// (PostMyStatus), so the state has both or no report.
+func (adminServer *AdminServer) managedAgentState(accountID string, a *user.Agent, report *AgentReport) ManagedAgentState {
 	st := ManagedAgentState{
 		ManagedAgent: ManagedAgent{
 			AccountID:   accountID,
@@ -459,7 +464,7 @@ func (adminServer *AdminServer) managedAgentState(accountID string, a *user.Agen
 		ConfigGeneration: a.ManagedConfigGeneration,
 		Paired:           !a.PairedAt.IsZero(),
 		LastSeen:         adminServer.st.agentLastSeen(accountID, a.PublicKey),
-		Report:           adminServer.agentReports.get(accountID, a.PublicKey),
+		Report:           report,
 		FirstReportAt:    a.FirstReportAt,
 	}
 	for _, name := range a.ManagedSecrets {

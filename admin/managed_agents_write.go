@@ -277,6 +277,7 @@ func (adminServer *AdminServer) wholeManagedAgentStates() ([]ManagedAgentState, 
 		agent   *user.Agent
 	}
 	var agents []managed
+	reports := adminServer.agentReports.all() // before the records
 	unread, err := adminServer.st.eachAgent(func(accountID string, a *user.Agent) {
 		if a.ManagedBy != "" {
 			agents = append(agents, managed{accountID, a})
@@ -290,7 +291,7 @@ func (adminServer *AdminServer) wholeManagedAgentStates() ([]ManagedAgentState, 
 	}
 	out := make([]ManagedAgentState, 0, len(agents))
 	for _, m := range agents {
-		out = append(out, adminServer.managedAgentState(m.account, m.agent))
+		out = append(out, adminServer.managedAgentState(m.account, m.agent, reportOf(reports[m.account], m.agent.PublicKey)))
 	}
 	return out, nil
 }

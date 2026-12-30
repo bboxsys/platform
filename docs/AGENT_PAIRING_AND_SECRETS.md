@@ -629,7 +629,11 @@ connection to the new JWT.
   (`user.Agent.FirstReportAt`, `ManagedAgentState.FirstReportAt`,
   `first_report_at`, absent until then) and kept by every apply and
   pairing: after a start of the admin it tells an agent that reports and
-  has gone silent from one older than v0.65.0.
+  has gone silent from one older than v0.65.0. The time is stored before
+  the report is kept, so a state with a report has it, unless it could not
+  be stored: then the log says so and the next report stores it. For the
+  moment between the two a state has the time and no report, as after a
+  start of the admin, and a fresh `last_seen`.
 - A report counts as the agent being seen (`last_seen`).
 - The natsapi subject is `api.admin_service.POST.agents`, which every
   agent's JWT already has for its renewals

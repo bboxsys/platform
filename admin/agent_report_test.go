@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -452,6 +453,109 @@ func TestTheFirstReportOutlivesAStartOfTheAdmin(t *testing.T) {
 	assert.Nil(t, got.Report)
 	assert.Equal(t, first, got.FirstReportAt)
 	assert.EqualValues(t, 1, got.ConfigGeneration)
+}
+
+// TestAStateWithAReportHasTheTimeOfTheFirst: a first report is stopped where
+// it stores its time, which waits for the writes of the agents' records. The
+// state shows no report until the time is there, and an agent whose time is
+// there was seen.
+func TestAStateWithAReportHasTheTimeOfTheFirst(t *testing.T) {
+	f := newVaultFixture(t)
+	st, bearer := managedRunner(t, f, `{"tasks":[]}`)
+	require.True(t, st.LastSeen.IsZero())
+
+	f.as.Store().agentNames.Lock()
+	answered := make(chan int, 1)
+	go func() { answered <- postStatus(f, bearer, `{"source":"hub"}`).status }()
+	// The handler has begun once either shows.
+	begun := assert.Eventually(t, func() bool {
+		st = runnerState(t, f)
+		return st.Report != nil || !st.LastSeen.IsZero()
+	}, 30*time.Second, time.Millisecond)
+	f.as.Store().agentNames.Unlock()
+	require.Equal(t, http.StatusNoContent, <-answered)
+	require.True(t, begun)
+	assert.Nil(t, st.Report, "a report without the time of the first")
+	assert.True(t, st.FirstReportAt.IsZero())
+	assert.False(t, st.LastSeen.IsZero(), "seen before the time is stored")
+
+	st = runnerState(t, f)
+	require.NotNil(t, st.Report)
+	assert.Equal(t, st.Report.ReportedAt, st.FirstReportAt)
+	assert.False(t, st.LastSeen.Before(st.FirstReportAt))
+}
+
+// TestAListReadsTheReportsBeforeTheRecords: a first report that arrives while
+// the agents are listed is in the list with its time or not at all. The list
+// is stopped where it reads the reports.
+func TestAListReadsTheReportsBeforeTheRecords(t *testing.T) {
+	for name, list := range map[string]func(*AdminServer) ([]ManagedAgentState, error){
+		"as it can be read": (*AdminServer).ManagedAgentStates,
+		"whole":             (*AdminServer).wholeManagedAgentStates,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newVaultFixture(t)
+			st, _ := managedRunner(t, f, `{"tasks":[]}`)
+			now := time.Now().UTC()
+
+			f.as.agentReports.mu.Lock()
+			type answer struct {
+				states []ManagedAgentState
+				err    error
+			}
+			listed := make(chan answer, 1)
+			go func() {
+				states, err := list(f.as)
+				listed <- answer{states, err}
+			}()
+			waits := assert.Eventually(t, func() bool { return waitsInAgentReports() }, 30*time.Second, time.Millisecond)
+			err := f.as.Store().markFirstReport(f.tenant, st.PublicKey, now)
+			f.as.agentReports.last = map[string]map[string]AgentReport{f.tenant: {st.PublicKey: {Source: AgentReportSourceHub, ReportedAt: now}}}
+			f.as.agentReports.mu.Unlock()
+			got := <-listed
+			require.True(t, waits)
+			require.NoError(t, err)
+			require.NoError(t, got.err)
+			require.Len(t, got.states, 1)
+			require.NotNil(t, got.states[0].Report)
+			assert.Equal(t, now, got.states[0].FirstReportAt)
+		})
+	}
+}
+
+// waitsInAgentReports is whether a goroutine waits for the lock of an
+// agentReports.
+func waitsInAgentReports() bool {
+	buf := make([]byte, 1<<20)
+	for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+		if strings.Contains(g, "[sync.Mutex.Lock") && strings.Contains(g, "admin.(*agentReports).") {
+			return true
+		}
+	}
+	return false
+}
+
+// TestAnAgentDeletedDuringItsFirstReportLeavesNone: the agent is deleted
+// after the report found it on record and before the report is kept.
+func TestAnAgentDeletedDuringItsFirstReportLeavesNone(t *testing.T) {
+	f := newVaultFixture(t)
+	st, bearer := managedRunner(t, f, `{"tasks":[]}`)
+	agent, err := f.as.Store().GetAgentByName(f.tenant, "runner")
+	require.NoError(t, err)
+
+	f.as.Store().agentNames.Lock() // as DeleteManagedAgent does
+	answered := make(chan int, 1)
+	go func() { answered <- postStatus(f, bearer, `{"source":"hub"}`).status }()
+	begun := assert.Eventually(t, func() bool {
+		return !f.as.Store().agentLastSeen(f.tenant, st.PublicKey).IsZero() || f.as.agentReports.get(f.tenant, st.PublicKey) != nil
+	}, 30*time.Second, time.Millisecond)
+	err = f.as.deleteAgentData(f.tenant, agent)
+	f.as.Store().agentNames.Unlock()
+	<-answered
+	require.True(t, begun)
+	require.NoError(t, err)
+	assert.Nil(t, f.as.agentReports.get(f.tenant, st.PublicKey))
+	assert.True(t, f.as.Store().agentLastSeen(f.tenant, st.PublicKey).IsZero())
 }
 
 // TestAFirstReportAndAnotherWriteKeepBoth: a first report at the moment of
