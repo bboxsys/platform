@@ -259,9 +259,9 @@ func (x *txIndex) add(r *usage.Record, minute int64, recordTTL time.Duration, ex
 	full := held >= s.indexLimit
 	// The host's own records and its gateway's take no sender's share: the
 	// latter have a sender and no source account (collect).
-	sender, share := r.Sender, s.indexLimit/usageSenderShares
-	if r.Sender == "" || r.SourceAccount == "" {
-		sender, share = "", 0
+	sender, share := r.Sender, senderShare(s.indexLimit, held)
+	if r.SourceAccount == "" {
+		sender = ""
 	}
 	ix = indexedRecord{r: r, minute: minute}
 	entries, size, cost := extraEntries, extraBytes, int64(0)
@@ -282,7 +282,7 @@ func (x *txIndex) add(r *usage.Record, minute int64, recordTTL time.Duration, ex
 					break
 				}
 				hcost, payer := usageAggCost+hs.c.bytes(), hs.c.payer()
-				most := s.indexLimit / usageSenderShares
+				most := share
 				if hs.c.claims() {
 					most = claimShare(s.indexLimit, held)
 				}
@@ -323,7 +323,7 @@ func (x *txIndex) add(r *usage.Record, minute int64, recordTTL time.Duration, ex
 		if newCount == nil {
 			if _, held := s.index.counts.ids[cs.c]; !held && !x.runs[cs.c] {
 				ccost := runComboCost + cs.c.bytes()
-				if full || (share > 0 && s.index.counts.senderBytes[sender]+x.senderCost["c"+sender]+ccost > share) {
+				if full || (sender != "" && s.index.counts.senderBytes[sender]+x.senderCost["c"+sender]+ccost > share) {
 					cs.c, sender = runOverflow, ""
 					if x.counts[cs] == nil {
 						if newCount, err = x.loadCount(cs, countTTL); err != nil {

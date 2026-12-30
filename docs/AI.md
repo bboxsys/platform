@@ -1139,13 +1139,17 @@ Every instance reports what it spends; nothing has to be turned on.
   batch. The run counts and the summary's hourly totals are kept in
   memory, filled by one walk at the open. Each write drops what has
   expired from them. They are bounded at about 64 MiB as estimated, and
-  the combinations of one sender (a publisher's key) at an eighth of
-  that; the host's own records, of no sender, and those of the
-  installation's gateway, which has one, take no share. Of either, one
+  in each of the two the combinations of one sender (a publisher's key)
+  at an eighth of that, and less once they are more than five eighths
+  full together: half of what is left below seven eighths, so that many
+  such senders leave an eighth to the records that take no share. Those
+  are the host's own, of no sender, and those of the installation's
+  gateway, which has one. Of either, one
   identity's calls that name whom they were made for take an eighth at
   most, and less once the index is more than half full: half of what is
   left below three quarters of it, so that many such callers together
-  leave a quarter to the records that name nobody. Past its share only
+  leave a quarter to the records that name nobody, a sender's among
+  them. Past its share only
   those two values of an identity's new combinations are `(other)`, and
   nothing of another caller is moved. A record
   whose new combination would pass a bound is counted under a

@@ -70,6 +70,24 @@ map read is the one the later ones are held against. `LoginCard` shows the
 notice by itself, and the admin console has it. Without the line the console
 works as before.
 
+### Senders of usage records in the usage summary
+
+There is nothing to do for this. An agent or a service that reports its usage
+over NATS under its own key has an eighth of the usage index for its
+combinations in the summary, and another for those of its run counts, as before,
+while the index is at most five eighths full. Above that each is half of what is
+left below seven eighths of the index. So with more than two such senders whose
+records carry very many different values, or a few beside many other records,
+their new combinations count as `(other)` sooner than before, and all of them
+leave an eighth of the index to the installation's own records and those of its
+gateway that name nobody. While a run is counted so, a run count with a filter reads the records,
+as before.
+
+The totals are as before, and what is stored already keeps its values: an index
+that is more than seven eighths full at the upgrade takes no new combination of
+a sender until enough of its hours have expired, which is after the retention at
+the latest. The stored form is the same, so an earlier version opens it.
+
 ## v0.70.0
 
 ### The kit reads the endpoint map again

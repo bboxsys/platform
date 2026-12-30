@@ -286,3 +286,225 @@ func TestUsageIndexHoursGoWithoutARead(t *testing.T) {
 	assert.LessOrEqual(t, hours, 2, "hours held ten hours later with a retention of one hour")
 	assert.Less(t, strs, 20, "strings held of records long expired")
 }
+
+// senderRecord is a record that the holder of key reported over NATS in the
+// account agents, as collect stamps it.
+func senderRecord(at time.Time, key, host, userID string) usage.Record {
+	r := aiTestRecord(at, "agent", host, "acct", "m", 1, "")
+	r.SourceAccount, r.Sender, r.UserID = "agents", key, userID
+	return r
+}
+
+// putAll stores recs past the collector's rate, which bounds a sender's haste
+// and not its variety.
+func putAll(t *testing.T, us *AIUsageStore, recs ...usage.Record) {
+	t.Helper()
+	us.mu.Lock()
+	defer us.mu.Unlock()
+	for _, err := range us.storeRecords(recs) {
+		require.NoError(t, err)
+	}
+}
+
+// heldCombos is what the indexes hold of each payer of the summary's
+// combinations and of each sender of the run counts, in combinations, and
+// the hosts the run counts know.
+func heldCombos(us *AIUsageStore) (hours, counts map[string]int, hosts map[string]bool) {
+	us.mu.Lock()
+	defer us.mu.Unlock()
+	hours, counts, hosts = map[string]int{}, map[string]int{}, map[string]bool{}
+	for _, m := range us.index.hours.hours {
+		for c := range m {
+			if c != hourOverflow {
+				hours[c.payer()]++
+			}
+		}
+	}
+	for i, c := range us.index.counts.combos {
+		hosts[c.host] = true
+		if c != runOverflow {
+			counts[us.index.counts.owners[i]]++
+		}
+	}
+	return hours, counts, hosts
+}
+
+// The share of a sender shrinks as the index fills, so that senders whose
+// records each name a new user, or a new user and a new host, leave an
+// eighth of it to the installation's own records, however many they are and
+// whether they come one after the other or together. An own record with a new
+// host and a new model is counted under them after any of them, in the
+// summary and in the run counts, and the totals add up.
+func TestNoNumberOfSendersFillsTheUsageIndex(t *testing.T) {
+	const limit, senders, each = 512 << 10, 16, 200
+	for _, tc := range []struct{ together, hosts bool }{{false, false}, {false, true}, {true, false}, {true, true}} {
+		t.Run(fmt.Sprintf("together=%v/hosts=%v", tc.together, tc.hosts), func(t *testing.T) {
+			dir := t.TempDir() + "/ai_usage.db"
+			us, err := newAIUsageStore(dir, 0, nil, limit)
+			require.NoError(t, err)
+			waitForRunCounts(t, us)
+			hour := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+			us.now = func() time.Time { return hour.Add(time.Hour) }
+			keys := make([]string, senders)
+			for i := range keys {
+				keys[i] = testSenderKey(t)
+			}
+			own := map[string]int64{}
+			var batch []usage.Record
+			for i := range senders * each {
+				sender := i / each
+				if tc.together {
+					sender = i % senders
+				}
+				host := "elsewhere"
+				if tc.hosts {
+					host = fmt.Sprintf("made-up-%d", i)
+				}
+				batch = append(batch, senderRecord(hour.Add(time.Duration(i)*500*time.Millisecond), keys[sender], host, fmt.Sprintf("made-up-%d", i)))
+				if len(batch) == each {
+					// The installation's own, after each sender or each round.
+					model := fmt.Sprintf("model-%02d", len(own))
+					own[model] = 1
+					batch = append(batch, aiTestRecord(hour.Add(50*time.Minute), "admin_service", "host-of-"+model, "home", model, 1, ""))
+					putAll(t, us, batch...)
+					batch = batch[:0]
+				}
+			}
+
+			check := func(us *AIUsageStore) {
+				t.Helper()
+				_, size := indexHeld(us)
+				inHours, inCounts, hosts := heldCombos(us)
+				var perHours, perCounts []int
+				for _, k := range keys {
+					perHours, perCounts = append(perHours, inHours[k]), append(perCounts, inCounts[k])
+				}
+				t.Logf("the index holds %d of %d bytes as estimated; combinations of each sender: %v, run counts %v", size, limit, perHours, perCounts)
+				assert.LessOrEqual(t, size, int64(limit-limit/8+(16<<10)), "seven eighths, and the installation's own")
+
+				groups, err := us.Summary(hour, "model,sender")
+				require.NoError(t, err)
+				var total int64
+				got := map[string]int64{}
+				for _, g := range groups {
+					total += g.Totals.Runs
+					if g.Values["sender"] == "" {
+						got[g.Values["model"]] = g.Totals.Runs
+					}
+				}
+				assert.Equal(t, own, got, "the installation's own records are counted under their models")
+				assert.EqualValues(t, senders*each+len(own), total, "the totals add up")
+				for model := range own {
+					assert.True(t, hosts["host-of-"+model], "the run counts have the own record of %s", model)
+				}
+				if tc.together {
+					for i := range keys {
+						assert.Greater(t, perHours[i], 10, "senders at one time have like shares")
+					}
+					return
+				}
+				assert.Equal(t, perHours[0], perHours[1], "a whole share while there is room")
+				for i := 1; i < senders; i++ {
+					assert.LessOrEqual(t, perHours[i], perHours[i-1], "sender %d has no more than the one before", i)
+				}
+			}
+			check(us)
+			require.NoError(t, us.Close())
+			us, err = newAIUsageStore(dir, 0, nil, limit)
+			require.NoError(t, err)
+			defer us.Close()
+			waitForRunCounts(t, us)
+			check(us)
+		})
+	}
+}
+
+// The callers of the gateway stop at three quarters of the index and the
+// senders at seven eighths: whatever the callers name, a sender that comes
+// after them is counted as itself, and past what the senders may fill the
+// installation's own records still are.
+func TestCallersOfTheGatewayLeaveTheSendersRoom(t *testing.T) {
+	const limit, callers, senders, each = 512 << 10, 16, 16, 200
+	us, err := newAIUsageStore(t.TempDir()+"/ai_usage.db", 0, nil, limit)
+	require.NoError(t, err)
+	defer us.Close()
+	waitForRunCounts(t, us)
+	hour := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+	us.now = func() time.Time { return hour.Add(time.Hour) }
+	for caller := range callers {
+		var recs []usage.Record
+		for i := range each {
+			r := onBehalfRecord(hour.Add(time.Duration(i)*time.Second), "acct", fmt.Sprintf("made-up-%d-%d", caller, i))
+			r.UserID = fmt.Sprintf("caller-%02d", caller)
+			recs = append(recs, r)
+		}
+		putAll(t, us, recs...)
+	}
+	honest := testSenderKey(t)
+	var recs []usage.Record
+	for i := range 20 {
+		recs = append(recs, senderRecord(hour.Add(time.Duration(i)*time.Second), honest, "elsewhere", fmt.Sprintf("someone-%d", i)))
+	}
+	putAll(t, us, recs...)
+	inHours, inCounts, _ := heldCombos(us)
+	assert.Equal(t, 20, inHours[honest], "a sender after the callers is counted as itself")
+	assert.Equal(t, 1, inCounts[honest])
+
+	for range senders {
+		key := testSenderKey(t)
+		recs = recs[:0]
+		for i := range each {
+			recs = append(recs, senderRecord(hour.Add(time.Duration(i)*time.Second), key, fmt.Sprintf("host-%s-%d", key[:8], i), fmt.Sprintf("made-up-%d", i)))
+		}
+		putAll(t, us, recs...)
+	}
+	putAll(t, us, aiTestRecord(hour.Add(50*time.Minute), "admin_service", "hub", "home", "new-model", 1, ""))
+	_, size := indexHeld(us)
+	assert.LessOrEqual(t, size, int64(limit-limit/8+(16<<10)), "seven eighths, and the installation's own")
+	groups, err := us.Summary(hour, "model,sender")
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, runsByKey(groups)["new-model|"], "the own record is counted under its model")
+	_, _, hosts := heldCombos(us)
+	assert.True(t, hosts["hub"], "and in the run counts")
+}
+
+// An index that holds more than the senders may fill, as one written before
+// their share shrank can, is opened as it is: the combinations it has go on,
+// a sender's new one counts as other in the summary and in the run counts,
+// and the installation's own are still counted as themselves.
+func TestAnIndexFullerThanSendersMayFillTakesNoNewSender(t *testing.T) {
+	dir := t.TempDir() + "/ai_usage.db"
+	us, err := newAIUsageStore(dir, 0, nil, 1<<20)
+	require.NoError(t, err)
+	waitForRunCounts(t, us)
+	hour := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+	key, late := testSenderKey(t), testSenderKey(t)
+	const n = 100
+	var recs []usage.Record
+	for i := range n {
+		recs = append(recs, senderRecord(hour.Add(time.Duration(i)*time.Second), key, "elsewhere", fmt.Sprintf("user-%d", i)))
+	}
+	putAll(t, us, recs...)
+	_, held := indexHeld(us)
+	require.NoError(t, us.Close())
+
+	// The same store with a bound of which that is nine tenths.
+	us, err = newAIUsageStore(dir, 0, nil, held*10/9)
+	require.NoError(t, err)
+	defer us.Close()
+	waitForRunCounts(t, us)
+	own := aiTestRecord(hour.Add(52*time.Minute), "admin_service", "hub", "home", "new-model", 1, "")
+	putAll(t, us,
+		senderRecord(hour.Add(50*time.Minute), key, "elsewhere", "user-0"),
+		senderRecord(hour.Add(51*time.Minute), late, "somewhere", "someone"),
+		own)
+
+	groups, err := us.Summary(hour, "sender,model")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int64{key + "|m": n + 1, usageOverflow + "|" + usageOverflow: 1, "|new-model": 1}, runsByKey(groups))
+	_, _, hosts := heldCombos(us)
+	assert.Equal(t, map[string]bool{"elsewhere": true, usageOverflow: true, "hub": true}, hosts, "the hosts of the run counts")
+	count, err := us.CountRuns(AIRunQuery{Host: "somewhere"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, count, "a count with a filter is exact, from the records")
+}

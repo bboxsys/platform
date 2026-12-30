@@ -25,8 +25,10 @@ import (
 // expired; a sender's new combinations take at most a share of
 // usageIndexMaxBytes, as estimated (the host's own records, of no sender,
 // and those of the installation's gateway take none), and all of them
-// together at most the whole. A record whose
-// combination would pass either bound is counted
+// together at most the whole. A sender's share shrinks as the indexes fill
+// (senderShare) and is nothing once they hold seven eighths of the limit:
+// however many senders there are, an eighth is left to the records that take
+// no share. A record whose combination would pass either bound is counted
 // under the combination usageOverflow, whose every value is that string:
 // the totals still add up, and the index is never dropped. A count with a
 // filter walks the records while one counted so is held.
@@ -40,7 +42,8 @@ import (
 // moves another field, nor what another caller of the gateway has. That
 // share shrinks as the indexes fill (claimShare) and is nothing once they
 // hold three quarters of the limit: however many callers name whom they
-// call for, a quarter is left to the combinations that name nobody.
+// call for, a quarter is left to the combinations that name nobody, and the
+// senders may take half of that.
 
 // usageIndexMaxBytes is the most memory the indexes may hold. A million
 // records of a gateway with 8 aliases and 5 identities over 30 days take
@@ -49,17 +52,30 @@ import (
 // 550 bytes each (BenchmarkUsageIndexAtItsBound).
 const usageIndexMaxBytes = 64 << 20
 
-// usageSenderShares is how many senders' worth of new combinations the
-// indexes hold: one sender's take at most 1/usageSenderShares of the
-// limit.
+// usageSenderShares is what a share is counted in: one sender's combinations
+// take at most 1/usageSenderShares of the limit in each of the two indexes.
 const usageSenderShares = 8
+
+// senderShare is the most one sender's combinations may take in each of the
+// two indexes while they hold held bytes of limit together: an eighth while
+// they are at most five eighths full, then half of what is left below seven
+// eighths of the limit.
+func senderShare(limit, held int64) int64 {
+	return shareBelow(limit, held, limit-limit/8)
+}
 
 // claimShare is the most one identity's combinations that name whom its
 // calls were made for may take while the indexes hold held bytes of limit:
-// a sender's share while they are at most half full, then half of what is
-// left below three quarters of the limit.
+// an eighth while they are at most half full, then half of what is left below
+// three quarters of the limit.
 func claimShare(limit, held int64) int64 {
-	return max(0, min(limit/usageSenderShares, (limit-limit/4-held)/2))
+	return shareBelow(limit, held, limit-limit/4)
+}
+
+// shareBelow is one of the shares that together stay below top: at most
+// 1/usageSenderShares of the limit, and half of what is left below top.
+func shareBelow(limit, held, top int64) int64 {
+	return max(0, min(limit/usageSenderShares, (top-held)/2))
 }
 
 // usageOverflow is every value of the combination that counts the records
