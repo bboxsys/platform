@@ -161,6 +161,19 @@ nothing to do for this:
   request its questions count as those of one address. Behind a proxy name its
   networks in `clientip.SetTrustedProxies`, or all its callers are one address.
 
+### Whom calls are made for in the usage summary
+
+There is nothing to do for this. The share of the usage index that one caller
+of the gateway has for the accounts and users it says its calls are made for is
+an eighth, as before, while the index is at most half full. Above that it is
+half of what is left below three quarters of the index. So with more than four
+callers that each name very many users, or a few beside many other records,
+`on_behalf_account` and `on_behalf_user` of new combinations count as `(other)`
+sooner than before, and the callers leave a quarter of the index to the records
+that name nobody. The other
+fields and the totals are as before, and what is stored already keeps its
+values. The stored form is the same, so an earlier version opens it.
+
 ## v0.69.0
 
 A product that runs its services in the process of the admin server, or

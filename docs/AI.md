@@ -1135,8 +1135,11 @@ Every instance reports what it spends; nothing has to be turned on.
   that; the host's own records, of no sender, and those of the
   installation's gateway, which has one, take no share. Of either, one
   identity's calls that name whom they were made for take an eighth at
-  most: past it only those two values of its new combinations are
-  `(other)`, and nothing of another caller is moved. A record
+  most, and less once the index is more than half full: half of what is
+  left below three quarters of it, so that many such callers together
+  leave a quarter to the records that name nobody. Past its share only
+  those two values of an identity's new combinations are `(other)`, and
+  nothing of another caller is moved. A record
   whose new combination would pass a bound is counted under a
   combination whose every value is `(other)`, with a warn line at most
   once an hour: the totals add up and the index is never dropped. While
@@ -1152,8 +1155,9 @@ Every instance reports what it spends; nothing has to be turned on.
   the change may walk more records than it did. The index's bounds are the
   same for any retention: one identity whose calls name whom they were
   made for keeps about 15,000 combinations of an hour, a model and a user
-  before the users are counted as `(other)`, so a long retention with many
-  of them reaches that. A host that imports records uses `AddRecord`,
+  before the users are counted as `(other)`, and fewer while the index is
+  more than half full, so a long retention with many of them reaches that.
+  A host that imports records uses `AddRecord`,
   which says whether each was new. It takes a record whose ID is a ULID
   within a minute of its time and refuses another, since the reads find a
   record by the one and count it by the other. A record is kept the

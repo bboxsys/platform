@@ -255,7 +255,8 @@ const (
 // with the combinations this transaction adds counted against them.
 func (x *txIndex) add(r *usage.Record, minute int64, recordTTL time.Duration, extraEntries int, extraBytes int64, force bool) (ix indexedRecord, fits bool, err error) {
 	s := x.s
-	full := s.index.counts.size()+s.index.hours.size()+x.cost >= s.indexLimit
+	held := s.index.counts.size() + s.index.hours.size() + x.cost
+	full := held >= s.indexLimit
 	// The host's own records and its gateway's take no sender's share: the
 	// latter have a sender and no source account (collect).
 	sender, share := r.Sender, s.indexLimit/usageSenderShares
@@ -281,7 +282,11 @@ func (x *txIndex) add(r *usage.Record, minute int64, recordTTL time.Duration, ex
 					break
 				}
 				hcost, payer := usageAggCost+hs.c.bytes(), hs.c.payer()
-				over := payer != "" && s.index.hours.senderBytes[payer]+x.senderCost["h"+payer]+hcost > s.indexLimit/usageSenderShares
+				most := s.indexLimit / usageSenderShares
+				if hs.c.claims() {
+					most = claimShare(s.indexLimit, held)
+				}
+				over := payer != "" && s.index.hours.senderBytes[payer]+x.senderCost["h"+payer]+hcost > most
 				if !full && !over {
 					costs["h"+payer] += hcost
 					cost += hcost

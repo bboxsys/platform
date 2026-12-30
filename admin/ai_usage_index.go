@@ -37,17 +37,30 @@ import (
 // process apart (collectFrom's vouched). So one identity's combinations that
 // name either take at most a share as well (payer), and past it only those
 // two values are counted as usageOverflow: what a key holder claims never
-// moves another field, nor what another caller of the gateway has.
+// moves another field, nor what another caller of the gateway has. That
+// share shrinks as the indexes fill (claimShare) and is nothing once they
+// hold three quarters of the limit: however many callers name whom they
+// call for, a quarter is left to the combinations that name nobody.
 
 // usageIndexMaxBytes is the most memory the indexes may hold. A million
 // records of a gateway with 8 aliases and 5 identities over 30 days take
-// about a third of it.
+// about a third of it. The estimate is within about 6 % of the heap, and
+// the limit is about 150,000 combinations of a gateway's calls, at 410 to
+// 550 bytes each (BenchmarkUsageIndexAtItsBound).
 const usageIndexMaxBytes = 64 << 20
 
 // usageSenderShares is how many senders' worth of new combinations the
 // indexes hold: one sender's take at most 1/usageSenderShares of the
 // limit.
 const usageSenderShares = 8
+
+// claimShare is the most one identity's combinations that name whom its
+// calls were made for may take while the indexes hold held bytes of limit:
+// a sender's share while they are at most half full, then half of what is
+// left below three quarters of the limit.
+func claimShare(limit, held int64) int64 {
+	return max(0, min(limit/usageSenderShares, (limit-limit/4-held)/2))
+}
 
 // usageOverflow is every value of the combination that counts the records
 // over the index's bounds.

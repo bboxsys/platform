@@ -363,3 +363,99 @@ func TestAFullIndexCountsAGatewaysRecordsUnderOther(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]int64{"caller-0|" + key + "|": 1, usageOverflow + "|" + usageOverflow + "|" + usageOverflow: 2}, runsByKey(groups))
 }
+
+// The share of a caller for whom it names shrinks as the index fills, so
+// that callers who each name a new user in every call leave a quarter of
+// it, however many they are and whether they come one after the other or
+// together. Whoever names nobody, another process that reports under its
+// own key included, is still counted as itself, no field but the claims is
+// moved, and the totals add up.
+func TestNoNumberOfCallersFillsTheUsageIndex(t *testing.T) {
+	const limit, callers, each = 512 << 10, 16, 200
+	for _, together := range []bool{false, true} {
+		t.Run(fmt.Sprintf("together=%v", together), func(t *testing.T) {
+			dir := t.TempDir() + "/ai_usage.db"
+			us, err := newAIUsageStore(dir, 0, nil, limit)
+			require.NoError(t, err)
+			waitForRunCounts(t, us)
+			hour := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+			us.now = func() time.Time { return hour.Add(time.Hour) }
+			put := func(recs []usage.Record) {
+				t.Helper()
+				us.mu.Lock()
+				defer us.mu.Unlock()
+				for _, err := range us.storeRecords(recs) {
+					require.NoError(t, err)
+				}
+			}
+			var batch []usage.Record
+			for i := range callers * each {
+				caller := i / each
+				if together {
+					caller = i % callers
+				}
+				r := onBehalfRecord(hour.Add(time.Duration(i)*500*time.Millisecond), "acct", fmt.Sprintf("made-up-%d", i))
+				r.UserID = fmt.Sprintf("caller-%02d", caller)
+				if batch = append(batch, r); len(batch) == each {
+					put(batch)
+					batch = batch[:0]
+				}
+			}
+
+			// Two that come once the callers are done, and name nobody.
+			quiet := onBehalfRecord(hour.Add(50*time.Minute), "", "")
+			quiet.UserID, quiet.Alias, quiet.Model = "quiet", "new-alias", "new-model"
+			put([]usage.Record{quiet})
+			key := testSenderKey(t)
+			apart := aiTestRecord(hour.Add(51*time.Minute), "agent", "elsewhere", "acct", "m", 1, "")
+			require.NoError(t, us.handleAIUsageMessage("agents", usage.UsageSubjectFor("agent", key), usageJSON(t, apart)))
+
+			check := func(us *AIUsageStore) {
+				t.Helper()
+				_, size := indexHeld(us)
+				assert.LessOrEqual(t, size, int64(limit-limit/4+(16<<10)), "three quarters, and what names nobody")
+				groups, err := us.Summary(hour, "identity,alias,model,sender")
+				require.NoError(t, err)
+				want := map[string]int64{"quiet|new-alias|new-model|": 1, "agents/" + key + "/||m|" + key: 1}
+				for i := range callers {
+					want[fmt.Sprintf("caller-%02d|sonnet|m|", i)] = each
+				}
+				assert.Equal(t, want, runsByKey(groups), "no field but the claims is moved")
+
+				groups, err = us.Summary(hour, "identity,on_behalf_user")
+				require.NoError(t, err)
+				var total int64
+				kept := map[string]int{}
+				for _, g := range groups {
+					total += g.Totals.Runs
+					if u := g.Values["on_behalf_user"]; u != "" && u != usageOverflow {
+						kept[g.Values["identity"]]++
+					}
+				}
+				assert.EqualValues(t, callers*each+2, total, "the totals add up")
+				t.Logf("the index holds %d of %d bytes as estimated; users kept of each caller: %v", size, limit, kept)
+				if together {
+					for i := range callers {
+						assert.Greater(t, kept[fmt.Sprintf("caller-%02d", i)], 20, "callers at one time have like shares")
+					}
+					return
+				}
+				for i := range 3 {
+					assert.Equal(t, kept["caller-00"], kept[fmt.Sprintf("caller-%02d", i)], "a whole share while the index is half empty")
+				}
+				for i := 3; i < 8; i++ {
+					was, is := kept[fmt.Sprintf("caller-%02d", i-1)], kept[fmt.Sprintf("caller-%02d", i)]
+					assert.Less(t, is, was, "caller %d has less than the one before", i)
+					assert.Greater(t, is, 10, "caller %d has a share", i)
+				}
+			}
+			check(us)
+			require.NoError(t, us.Close())
+			us, err = newAIUsageStore(dir, 0, nil, limit)
+			require.NoError(t, err)
+			defer us.Close()
+			waitForRunCounts(t, us)
+			check(us)
+		})
+	}
+}
