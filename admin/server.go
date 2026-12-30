@@ -1328,6 +1328,7 @@ func (adminServer *AdminServer) NewAccount(w http.ResponseWriter, r *http.Reques
 			if err != nil {
 				http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 				adminServer.Logger.ErrorE().Err(err).Msg("new account: error unmarshaling adminConfig from body")
+				return
 			}
 			accountConfig.OperatorID = adminServer.OperatorID()
 			adminServer.Logger.InfoE().Any("accountConfig", accountConfig).Msg("new account: creating new account")

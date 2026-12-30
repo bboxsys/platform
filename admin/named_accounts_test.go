@@ -258,3 +258,21 @@ func TestANameTheHostReservesIsTheHostsToUse(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, f.as_(f.super, f.adminAccount, "DELETE", "/api/v1/accounts/"+before.ID, nil, t).status)
 	assert.Equal(t, http.StatusConflict, post("before"), "and its name is the host's from then on")
 }
+
+// A request for an account that cannot be read makes none.
+func TestAnUnreadableRequestMakesNoAccount(t *testing.T) {
+	f := newVaultFixture(t)
+	before, err := f.as.st.GetAccounts()
+	require.NoError(t, err)
+	for _, body := range []string{`{`, `{"name":5}`} {
+		r := httptest.NewRequest("POST", "/api/v1/accounts", strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+f.super.bearer)
+		r.Header.Set("X-Blackbox-AccountID", f.adminAccount)
+		rr := httptest.NewRecorder()
+		f.as.Srv.Handler.ServeHTTP(rr, r)
+		assert.Equal(t, http.StatusInternalServerError, rr.Code, body)
+	}
+	after, err := f.as.st.GetAccounts()
+	require.NoError(t, err)
+	assert.Equal(t, len(*before), len(*after))
+}
