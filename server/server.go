@@ -283,6 +283,7 @@ func (server *Server) Serve() {
 	}
 	server.Logger.InfoE().Str("addr", server.Srv.Addr).Msg("server listening on")
 	server.Srv.ServeTLS(l, "", "")
+	server.Logger.WriteRefused()
 	server.Logger.Info("server closed")
 }
 

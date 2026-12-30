@@ -471,7 +471,7 @@ four questions, the last for the account itself:
   it is. An API key can only be told by the admin server, so it is sent,
   in the body, over TLS; it is in no path, query or log line.
 - `last_used_at` of an API key is written as in process.
-- The log has no line per request; one a minute with counts per caller
+- The log has no line per request above debug; one a minute with counts per caller
   (`identities resolved`: `caller`, `asked`, `found`).
 
 ```go

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bboxsys/platform/admin/client"
+	"github.com/bboxsys/platform/logger"
 	"github.com/bboxsys/platform/user"
 	"github.com/bboxsys/store"
 	"github.com/dgraph-io/badger/v4"
@@ -147,6 +148,7 @@ func (adminServer *AdminServer) ResolveIdentities(w http.ResponseWriter, r *http
 		return
 	}
 	adminServer.resolves.count(caller, asked, len(out.Identities), unknown, adminServer.logResolved)
+	logger.LogCounted(r) // logResolved writes how many
 	if out.Identities == nil {
 		out.Identities = []client.ResolvedIdentity{}
 	}

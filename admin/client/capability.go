@@ -83,7 +83,7 @@ func (auth *Auth) RequireCapability(capability string, h http.HandlerFunc) http.
 			return
 		}
 		if !ok {
-			auth.l.InfoE().Str("accountID", AccountIDFromContext(r.Context())).Str("subject", UserIDFromContext(r.Context())).
+			auth.l.RefusedE(r).Str("accountID", AccountIDFromContext(r.Context())).Str("subject", UserIDFromContext(r.Context())).
 				Str("capability", capability).Msg("authorization failed: a capability is required")
 			http.Error(w, forbidden, http.StatusForbidden)
 			return

@@ -97,6 +97,28 @@ that is more than seven eighths full at the upgrade takes no new combination of
 a sender until enough of its hours have expired, which is after the retention at
 the latest. The stored form is the same, so an earlier version opens it.
 
+### The lines of refused requests are bounded
+
+There is nothing to call. The first hundred refused requests a minute of one
+client address are logged as before, word for word: `http request` and the line
+that says why. Those after them are at debug, and once a minute a warning says
+how many there were: `refused requests counted, not written one by one`, with
+`clientIP`, `status` and `count`, one line for each address and status. A
+request is refused when it is answered 4xx, or 503 because its caller could not
+be told. An answer that is no refusal has its line as before, and so has a
+request over NATS and the check of a password.
+
+- A program that counts `http request` lines with a 401 or another 4xx adds the
+  `count` of the new line. At debug every line is there.
+- Where clients come through a proxy, name it (`clientip.SetTrustedProxies`):
+  otherwise all of them have one address, and one bound.
+- A product that logs why it refuses a request starts the line with
+  `Logger.RefusedE(r)` in place of `InfoE()`, and it is bounded too.
+
+The access line of `POST /api/v1/identities/resolve` is at debug when it is
+answered without an error: `identities resolved` counts the questions of each
+caller once a minute, as before.
+
 ## v0.70.0
 
 ### The kit reads the endpoint map again

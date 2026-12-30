@@ -119,7 +119,7 @@ func (auth *Auth) keyLookup() KeyResolver {
 // taken.
 func (auth *Auth) keyBearer(w http.ResponseWriter, r *http.Request, credential string) (*http.Request, bool) {
 	refuse := func(reason string) (*http.Request, bool) {
-		auth.l.InfoE().Str("reason", reason).Msg("authorization failed: api key")
+		auth.l.RefusedE(r).Str("reason", reason).Msg("authorization failed: api key")
 		http.Error(w, unauthorized, http.StatusUnauthorized)
 		return nil, false
 	}
@@ -128,7 +128,7 @@ func (auth *Auth) keyBearer(w http.ResponseWriter, r *http.Request, credential s
 		return refuse("api keys are not taken here")
 	}
 	key, ok, err := ResolveRequestAPIKey(keys, r, credential)
-	if auth.refuseUnavailable(w, err) {
+	if auth.refuseUnavailable(w, r, err) {
 		return nil, false
 	}
 	if err != nil || !ok || key.ID == "" || key.AccountID == "" || key.PublicKey == "" {
@@ -144,7 +144,7 @@ func (auth *Auth) keyBearer(w http.ResponseWriter, r *http.Request, credential s
 		return refuse("the account is not trusted")
 	}
 	id, err := ids.GetUserByPublicKey(key.AccountID, key.PublicKey)
-	if auth.refuseUnavailable(w, err) {
+	if auth.refuseUnavailable(w, r, err) {
 		return nil, false
 	}
 	if err != nil || id == nil || id.PublicKey == "" || id.PublicKey != key.PublicKey {
@@ -177,7 +177,7 @@ func (auth *Auth) refuseKey(w http.ResponseWriter, r *http.Request) bool {
 	if APIKeyFromContext(r.Context()) == "" {
 		return false
 	}
-	auth.l.InfoE().Str("subject", UserIDFromContext(r.Context())).Msg("authorization failed: a sign-in is required, not an api key")
+	auth.l.RefusedE(r).Str("subject", UserIDFromContext(r.Context())).Msg("authorization failed: a sign-in is required, not an api key")
 	http.Error(w, sessionRequiredBody, http.StatusForbidden)
 	return true
 }

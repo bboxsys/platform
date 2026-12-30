@@ -74,14 +74,14 @@ func (auth *Auth) takesAudience(ctx context.Context, audience string) bool {
 
 // refuseUnbound says that a user came with a token that is good everywhere,
 // and answers 403 and reports true where none is taken.
-func (auth *Auth) refuseUnbound(w http.ResponseWriter, subject string) bool {
+func (auth *Auth) refuseUnbound(w http.ResponseWriter, r *http.Request, subject string) bool {
 	if auth.unbound != nil {
 		auth.unbound()
 	}
 	if !auth.requireBound {
 		return false
 	}
-	auth.l.InfoE().Str("subject", subject).Msg("authorization failed: a token made for this service is required")
+	auth.l.RefusedE(r).Str("subject", subject).Msg("authorization failed: a token made for this service is required")
 	http.Error(w, BoundRequiredBody, http.StatusForbidden)
 	return true
 }

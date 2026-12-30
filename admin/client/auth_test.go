@@ -16,6 +16,7 @@ import (
 	"github.com/bboxsys/platform/user"
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -670,4 +671,57 @@ func TestAKeyInThePlaceOfANameIsNotLogged(t *testing.T) {
 	require.Eventually(t, func() bool { return strings.Count(sink.String(), "bgw_...") >= 4 }, 5*time.Second, 5*time.Millisecond)
 	assert.Contains(t, sink.String(), "bbk_...")
 	assert.NotContains(t, sink.String(), secret)
+}
+
+// However a caller is refused, a hundred of one address have their lines in a
+// minute and the ones after are counted. The lines of a password's check are
+// all there: the sign-in limit bounds them.
+func TestTheLinesOfRefusedCallersAreBounded(t *testing.T) {
+	kp, err := nkeys.CreateUser()
+	require.NoError(t, err)
+	pub, err := kp.PublicKey()
+	require.NoError(t, err)
+	other, _, _, token := makeAccountUserToken(t, []string{user.RoleUser}, 5)
+	for name, c := range map[string]struct{ account, header string }{
+		"nothing":            {},
+		"no scheme":          {"", "x"},
+		"another scheme":     {"", "Digest x"},
+		"an unknown API key": {"", "Bearer " + APIKeyPrefix + strings.Repeat("x", 43)},
+		"no token":           {other, "Bearer x"},
+		"a foreign account":  {other, "Bearer " + token},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sink := &logSink{publicKey: pub}
+			l := testLogger()
+			l.SetLevel(zerolog.InfoLevel)
+			l.AttachPublisher(sink, "test", 1_000_000)
+			st := newFakeStore()
+			auth := NewAuth(AuthConfig{Logger: l, Store: st, BasicAuth: true})
+			id := NewID(IDConfig{Logger: l, Store: st, BasicAuth: true})
+			h := l.LogRequest(id.Middleware(auth.Bearer(func(http.ResponseWriter, *http.Request) { t.Error("let through") })))
+			send := func() {
+				req := httptest.NewRequest(http.MethodGet, "/", nil)
+				req.Header.Set("X-Blackbox-AccountID", c.account)
+				if c.header != "" {
+					req.Header.Set("Authorization", c.header)
+				}
+				rr := httptest.NewRecorder()
+				h.ServeHTTP(rr, req)
+				require.Equal(t, http.StatusUnauthorized, rr.Code)
+			}
+			for range 250 {
+				send()
+			}
+			l.WriteRefused()
+			require.Eventually(t, func() bool {
+				return strings.Count(sink.String(), `"authorization failed`) >= 100 && strings.Count(sink.String(), `"http request"`) >= 100 &&
+					strings.Contains(sink.String(), "refused requests counted")
+			}, 10*time.Second, 5*time.Millisecond)
+			time.Sleep(50 * time.Millisecond) // one too many would come now
+			assert.Equal(t, 100, strings.Count(sink.String(), `"authorization failed`))
+			assert.Equal(t, 100, strings.Count(sink.String(), `"http request"`))
+			assert.LessOrEqual(t, strings.Count(sink.String(), `"unable to get id from token"`), 100)
+			assert.Contains(t, sink.String(), `"count":150`)
+		})
+	}
 }

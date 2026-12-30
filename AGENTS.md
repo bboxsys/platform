@@ -336,6 +336,14 @@ wiring a new service or changing any exported surface.
 - The access line (`logger.LogRequest`) and natsapi's request line name
   the path alone, never the query, cut to 2 KiB. A handler whose path can
   carry a token calls `logger.LogPath(r, template)` before it answers.
+- A line that says why a request is refused starts with
+  `Logger.RefusedE(r)`, never with `InfoE()`: past a hundred refused
+  requests a minute of one client address their lines are at debug and
+  counted (`logger/refused.go`;
+  `TestAFloodOfRefusedRequestsWritesABoundedNumberOfLines`,
+  `TestTheLinesOfRefusedCallersAreBounded`,
+  `TestTheLinesOfRefusedPairingsAreBounded`). The lines of a password's
+  check keep `InfoE()`: the sign-in limit bounds them.
 - X-Forwarded-For is believed only from `clientip.SetTrustedProxies`;
   never parse it by hand (`admin.getClientIP` calls
   `clientip.FromRequest`).

@@ -72,7 +72,7 @@ func (id *ID) Middleware(next http.Handler) http.Handler {
 			if id.basicAuth && id.st != nil {
 				if name, _, ok := decodeBasic(credential); ok {
 					if u, acctID, err := id.st.GetUserByEmail(name); err != nil {
-						id.l.InfoE().Str("email", logName(name)).Err(err).Msg("id failed: error getting user id via email")
+						id.l.RefusedE(r).Str("email", logName(name)).Err(err).Msg("id failed: error getting user id via email")
 					} else {
 						userID = u.ID
 						accountID = acctID
@@ -91,7 +91,7 @@ func (id *ID) Middleware(next http.Handler) http.Handler {
 		} else if scheme == "Bearer" {
 			// Whom it names; whether it is taken here the bearer check says.
 			if claims, err := user.ValidateBoundToken(credential, accountPublicKey); err != nil {
-				id.l.InfoE().Err(err).Msg("unable to get id from token")
+				id.l.RefusedE(r).Err(err).Msg("unable to get id from token")
 			} else {
 				userID = claims.Subject
 			}

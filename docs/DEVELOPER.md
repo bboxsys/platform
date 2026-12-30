@@ -1671,6 +1671,23 @@ natsapi's `natsapi: request` line does this. An inbound `X-Request-Id` is
 kept only when it is 1 to 64 characters of `[A-Za-z0-9._-]`. Otherwise a
 generated id replaces it on the request, on the response and in the line.
 
+The lines of refused requests are bounded by client address
+(`clientip.FromRequest`, so by the trusted proxies; an IPv6 address counts
+by its /64). A request is refused when it is answered 4xx, or 5xx where the
+handler said why with `Logger.RefusedE(r)`. The first hundred of an address
+in a minute have their lines at info: the access line, and the one that
+`RefusedE` starts. Those after it have them at debug and are counted, and
+once a minute a warning for each address and status says how many:
+`refused requests counted, not written one by one`, with `clientIP`,
+`status` and `count`. 256 addresses a minute are counted on their own, the
+ones after them together, as `other addresses`. A request over NATS has no
+address and is always written. Start the line that says why a request is
+refused with `RefusedE(r)` in place of `InfoE()`. A server that closes writes
+what it has counted (`Logger.WriteRefused`). A handler whose requests are
+counted in a line of its own calls `logger.LogCounted(r)`, and the access line
+of an answer without an error is at debug, as the admin server's for
+`POST /api/v1/identities/resolve` is (`identities resolved`).
+
 `AttachPublisher` (and `AttachHook` + `NewNATSHook(&NATSHookOptions{Publisher,
 Service, Component, MaxPerSec})`) mirrors log events to NATS,
 rate-limited and fire-and-forget, on `sys.log.{service}.{publicKey}`, the

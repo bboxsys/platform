@@ -15,6 +15,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -42,6 +43,8 @@ type Logger struct {
 	// so structured fields can be published to NATS. It survives SetLevel
 	// because .Level() returns a copy that keeps the same output writer.
 	capture *captureWriter
+	// refusals bounds the lines of refused requests (refused.go).
+	refusals refusals
 }
 
 // Will start with console output and go from there
@@ -311,6 +314,15 @@ func TrackPath(r *http.Request) (*http.Request, func() string) {
 // requestLogState is what a handler tells LogRequest about its request.
 type requestLogState struct {
 	path atomic.Pointer[string]
+
+	mu sync.Mutex
+	// refusedBy is the logger that decides whether the lines of a refusal are
+	// written, for the client address; unwritten is its answer, once refused.
+	refusedBy          *Logger
+	address            string
+	refused, unwritten bool
+	// counted is set by LogCounted.
+	counted bool
 }
 
 type requestLogKey struct{}
@@ -351,6 +363,11 @@ func LogPath(r *http.Request, path string) {
 // validRequestID accepts it; otherwise a new id replaces it on the request.
 // The id is echoed back on the response so it can be correlated across
 // services and in the admin Logs UI.
+//
+// The refused requests of one client address (a 4xx, or a 5xx whose handler
+// calls RefusedE) have their lines at info up to a hundred a minute. The ones
+// after are written at debug and counted: one warning a minute for each
+// address and status says how many (WriteRefused).
 func (l *Logger) LogRequest(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestID := r.Header.Get("X-Request-Id")
@@ -362,11 +379,13 @@ func (l *Logger) LogRequest(next http.Handler) http.Handler {
 
 		sr := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		r, path := TrackPath(r)
+		state := r.Context().Value(requestLogKey{}).(*requestLogState)
+		counts := state.begin(l, r)
 		start := time.Now()
 		next.ServeHTTP(sr, r)
 		latency := time.Since(start)
 
-		l.InfoE().
+		state.accessLine(l, sr.status, counts).
 			Str("method", r.Method).
 			Str("uri", path()).
 			Int("status", sr.status).

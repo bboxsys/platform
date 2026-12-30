@@ -291,7 +291,7 @@ func (adminServer *AdminServer) PairAgent(w http.ResponseWriter, r *http.Request
 	}
 	header := AccountIDFromContext(r.Context())
 	refuse := func(account, agent, reason string) {
-		adminServer.Logger.InfoE().Str("accountID", account).Str("agent", agent).Str("hostname", in.Hostname).Str("outcome", "refused").Str("reason", reason).Msg("agent pairing")
+		adminServer.Logger.RefusedE(r).Str("accountID", account).Str("agent", agent).Str("hostname", in.Hostname).Str("outcome", "refused").Str("reason", reason).Msg("agent pairing")
 		writeErrorJSON(w, http.StatusUnauthorized, errPairingTokenInvalid)
 	}
 	if !validHostField(in.Hostname) || !validHostField(in.HostID) {
@@ -399,7 +399,7 @@ func (adminServer *AdminServer) SignInAgent(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	refuse := func(account, agent, reason string) {
-		adminServer.Logger.InfoE().Str("accountID", account).Str("agent", agent).Str("outcome", "refused").Str("reason", reason).Msg("agent sign-in")
+		adminServer.Logger.RefusedE(r).Str("accountID", account).Str("agent", agent).Str("outcome", "refused").Str("reason", reason).Msg("agent sign-in")
 		writeErrorJSON(w, http.StatusUnauthorized, errSignInRefused)
 	}
 	v := adminServer.signInVerifier()
@@ -482,8 +482,8 @@ func (adminServer *AdminServer) RenewAgent(w http.ResponseWriter, r *http.Reques
 
 // renewRefusal answers a refused renewal with its one error and logs the
 // reason, never the body.
-func (adminServer *AdminServer) renewRefusal(w http.ResponseWriter, account, reason string) {
-	adminServer.Logger.InfoE().Str("accountID", account).Str("outcome", "refused").Str("reason", reason).Msg("agent renewal")
+func (adminServer *AdminServer) renewRefusal(w http.ResponseWriter, r *http.Request, account, reason string) {
+	adminServer.Logger.RefusedE(r).Str("accountID", account).Str("outcome", "refused").Str("reason", reason).Msg("agent renewal")
 	writeErrorJSON(w, http.StatusUnauthorized, errRenewalRefused)
 }
 
@@ -491,20 +491,20 @@ func (adminServer *AdminServer) renewWithBearer(w http.ResponseWriter, r *http.R
 	account := AccountIDFromContext(r.Context())
 	agent, err := adminServer.st.GetAgentByPublicKey(account, UserIDFromContext(r.Context()))
 	if err != nil {
-		adminServer.renewRefusal(w, account, "agent")
+		adminServer.renewRefusal(w, r, account, "agent")
 		return
 	}
 	if agent.Kind == AgentKindKubernetes {
-		adminServer.renewRefusal(w, account, "kind")
+		adminServer.renewRefusal(w, r, account, "kind")
 		return
 	}
 	in, ok := readRenewProof(w, r)
 	if !ok || in.PublicKey != agent.PublicKey {
-		adminServer.renewRefusal(w, account, "proof")
+		adminServer.renewRefusal(w, r, account, "proof")
 		return
 	}
 	if reason := adminServer.checkRenewProof(in); reason != "" {
-		adminServer.renewRefusal(w, account, reason)
+		adminServer.renewRefusal(w, r, account, reason)
 		return
 	}
 	adminServer.renewFor(w, account, agent, "bearer and proof")
@@ -555,20 +555,20 @@ func (adminServer *AdminServer) renewWithProof(w http.ResponseWriter, r *http.Re
 	}
 	account := AccountIDFromContext(r.Context())
 	if account == "" {
-		adminServer.renewRefusal(w, account, "account")
+		adminServer.renewRefusal(w, r, account, "account")
 		return
 	}
 	agent, err := adminServer.st.GetAgentByPublicKey(account, in.PublicKey)
 	if err != nil {
-		adminServer.renewRefusal(w, account, "agent")
+		adminServer.renewRefusal(w, r, account, "agent")
 		return
 	}
 	if agent.Kind == AgentKindKubernetes {
-		adminServer.renewRefusal(w, account, "kind")
+		adminServer.renewRefusal(w, r, account, "kind")
 		return
 	}
 	if reason := adminServer.checkRenewProof(in); reason != "" {
-		adminServer.renewRefusal(w, account, reason)
+		adminServer.renewRefusal(w, r, account, reason)
 		return
 	}
 	adminServer.renewFor(w, account, agent, "proof")

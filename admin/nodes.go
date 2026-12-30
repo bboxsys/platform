@@ -870,7 +870,7 @@ func (adminServer *AdminServer) PairNode(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	refuse := func(name, reason string) {
-		adminServer.Logger.InfoE().Str("node", name).Str("hostname", in.Hostname).Str("outcome", "refused").Str("reason", reason).Msg("node pairing")
+		adminServer.Logger.RefusedE(r).Str("node", name).Str("hostname", in.Hostname).Str("outcome", "refused").Str("reason", reason).Msg("node pairing")
 		writeErrorJSON(w, http.StatusUnauthorized, errPairingTokenInvalid)
 	}
 	if !validHostField(in.Hostname) {

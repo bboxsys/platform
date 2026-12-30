@@ -208,18 +208,18 @@ func (auth *Auth) bearer(w http.ResponseWriter, r *http.Request, credential stri
 	}
 	publicKey := AccountPublicKeyFromContext(r.Context())
 	if !auth.IsPublicKeyTrusted(publicKey) {
-		auth.l.InfoE().Str("publicKey", logName(publicKey)).Msg("authorization failed: account public key is not trusted")
+		auth.l.RefusedE(r).Str("publicKey", logName(publicKey)).Msg("authorization failed: account public key is not trusted")
 		http.Error(w, unauthorized, http.StatusUnauthorized)
 		return nil, false
 	}
 	claims, err := user.ValidateBoundToken(credential, publicKey)
 	if err != nil {
-		auth.l.InfoE().Err(err).Msg("authorization failed: error validating token from token string")
+		auth.l.RefusedE(r).Err(err).Msg("authorization failed: error validating token from token string")
 		http.Error(w, unauthorized, http.StatusUnauthorized)
 		return nil, false
 	}
 	if !auth.takesAudience(r.Context(), claims.Audience) {
-		auth.l.InfoE().Str("subject", claims.Subject).Msg("authorization failed: the token was made for another service")
+		auth.l.RefusedE(r).Str("subject", claims.Subject).Msg("authorization failed: the token was made for another service")
 		http.Error(w, unauthorized, http.StatusUnauthorized)
 		return nil, false
 	}
@@ -228,16 +228,16 @@ func (auth *Auth) bearer(w http.ResponseWriter, r *http.Request, credential stri
 	roles := []string(claims.Tags)
 	if ids := auth.lookup(); ids != nil {
 		if claims.Expires == 0 {
-			auth.l.InfoE().Str("subject", claims.Subject).Msg("authorization failed: the token has no expiry")
+			auth.l.RefusedE(r).Str("subject", claims.Subject).Msg("authorization failed: the token has no expiry")
 			http.Error(w, unauthorized, http.StatusUnauthorized)
 			return nil, false
 		}
 		id, err := ids.GetUserByPublicKey(AccountIDFromContext(r.Context()), claims.Subject)
-		if auth.refuseUnavailable(w, err) {
+		if auth.refuseUnavailable(w, r, err) {
 			return nil, false
 		}
 		if err != nil || id == nil || id.PublicKey == "" || id.PublicKey != claims.Subject {
-			auth.l.InfoE().Str("subject", claims.Subject).Msg("authorization failed: no identity on record")
+			auth.l.RefusedE(r).Str("subject", claims.Subject).Msg("authorization failed: no identity on record")
 			http.Error(w, unauthorized, http.StatusUnauthorized)
 			return nil, false
 		}
@@ -245,11 +245,11 @@ func (auth *Auth) bearer(w http.ResponseWriter, r *http.Request, credential stri
 			// A sign-in of the second of the revocation came after it, by a
 			// route that revokes and then signs. A token made for a service
 			// is made by none of those: it may be from before.
-			auth.l.InfoE().Str("subject", claims.Subject).Msg("authorization failed: the token was issued before the identity's sessions were revoked")
+			auth.l.RefusedE(r).Str("subject", claims.Subject).Msg("authorization failed: the token was issued before the identity's sessions were revoked")
 			http.Error(w, unauthorized, http.StatusUnauthorized)
 			return nil, false
 		}
-		if claims.Audience == "" && id.Email != "" && auth.refuseUnbound(w, claims.Subject) {
+		if claims.Audience == "" && id.Email != "" && auth.refuseUnbound(w, r, claims.Subject) {
 			return nil, false
 		}
 		// The record's roles, read now: a role changed since the token
@@ -267,11 +267,11 @@ func (auth *Auth) bearer(w http.ResponseWriter, r *http.Request, credential stri
 // wraps ErrIdentitiesUnavailable: nothing is known of the caller now. It is
 // never a 401 or a 403, which a console takes for the end of its session and
 // an agent for the loss of its identity, and never a pass.
-func (auth *Auth) refuseUnavailable(w http.ResponseWriter, err error) bool {
+func (auth *Auth) refuseUnavailable(w http.ResponseWriter, r *http.Request, err error) bool {
 	if !errors.Is(err, ErrIdentitiesUnavailable) {
 		return false
 	}
-	auth.l.InfoE().Msg("authorization: whose the bearer is cannot be told now")
+	auth.l.RefusedE(r).Msg("authorization: whose the bearer is cannot be told now")
 	w.Header().Set("Retry-After", UnavailableRetryAfter)
 	http.Error(w, UnavailableBody, http.StatusServiceUnavailable)
 	return true
@@ -292,7 +292,7 @@ func (auth *Auth) refuseViewerWrite(w http.ResponseWriter, r *http.Request) bool
 	if readMethod(r.Method) || !ReadOnlyFromContext(r.Context()) {
 		return false
 	}
-	auth.l.InfoE().Str("subject", UserIDFromContext(r.Context())).Str("method", logName(r.Method)).Msg("authorization failed: a viewer reads only")
+	auth.l.RefusedE(r).Str("subject", UserIDFromContext(r.Context())).Str("method", logName(r.Method)).Msg("authorization failed: a viewer reads only")
 	http.Error(w, readOnlyBody, http.StatusForbidden)
 	return true
 }
@@ -332,7 +332,7 @@ func (auth *Auth) Basic(h http.HandlerFunc) http.HandlerFunc {
 		}
 		scheme, credential, ok := splitAuthorization(authorizationHeader)
 		if !ok {
-			auth.l.Info("authorization failed: no authorization scheme provided")
+			auth.l.RefusedE(r).Msg("authorization failed: no authorization scheme provided")
 			http.Error(w, unauthorized, http.StatusUnauthorized)
 			return
 		}
@@ -342,10 +342,10 @@ func (auth *Auth) Basic(h http.HandlerFunc) http.HandlerFunc {
 				h(w, rr)
 			}
 		case "Bearer":
-			auth.l.Info("authorization failed: basic auth only supported on this endpoint")
+			auth.l.RefusedE(r).Msg("authorization failed: basic auth only supported on this endpoint")
 			http.Error(w, unauthorized, http.StatusUnauthorized)
 		default:
-			auth.l.InfoE().Str("scheme", logName(scheme)).Msg("authorization failed: authorization scheme not supported")
+			auth.l.RefusedE(r).Str("scheme", logName(scheme)).Msg("authorization failed: authorization scheme not supported")
 			http.Error(w, unauthorized, http.StatusUnauthorized)
 		}
 	}
@@ -373,13 +373,13 @@ func (auth *Auth) BearerViewer(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		authorizationHeader := r.Header.Get("authorization")
 		if authorizationHeader == "" {
-			auth.l.Info("authorization failed: bearer token required but not provided")
+			auth.l.RefusedE(r).Msg("authorization failed: bearer token required but not provided")
 			http.Error(w, unauthorized, http.StatusUnauthorized)
 			return
 		}
 		scheme, credential, ok := splitAuthorization(authorizationHeader)
 		if !ok {
-			auth.l.Info("authorization failed: no authorization scheme provided")
+			auth.l.RefusedE(r).Msg("authorization failed: no authorization scheme provided")
 			http.Error(w, unauthorized, http.StatusUnauthorized)
 			return
 		}
@@ -389,10 +389,10 @@ func (auth *Auth) BearerViewer(h http.HandlerFunc) http.HandlerFunc {
 				h(w, rr)
 			}
 		case "Basic":
-			auth.l.Info("authorization failed: basic auth not supported on this endpoint")
+			auth.l.RefusedE(r).Msg("authorization failed: basic auth not supported on this endpoint")
 			http.Error(w, unauthorized, http.StatusUnauthorized)
 		default:
-			auth.l.InfoE().Str("scheme", logName(scheme)).Msg("authorization failed: authorization scheme not supported")
+			auth.l.RefusedE(r).Str("scheme", logName(scheme)).Msg("authorization failed: authorization scheme not supported")
 			http.Error(w, unauthorized, http.StatusUnauthorized)
 		}
 	}
@@ -405,13 +405,13 @@ func (auth *Auth) BasicOrBearer(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		authorizationHeader := r.Header.Get("authorization")
 		if authorizationHeader == "" {
-			auth.l.Info("authorization failed: bearer token required but not provided")
+			auth.l.RefusedE(r).Msg("authorization failed: bearer token required but not provided")
 			http.Error(w, unauthorized, http.StatusUnauthorized)
 			return
 		}
 		scheme, credential, ok := splitAuthorization(authorizationHeader)
 		if !ok {
-			auth.l.Info("authorization failed: no authorization scheme provided")
+			auth.l.RefusedE(r).Msg("authorization failed: no authorization scheme provided")
 			http.Error(w, unauthorized, http.StatusUnauthorized)
 			return
 		}
@@ -425,7 +425,7 @@ func (auth *Auth) BasicOrBearer(h http.HandlerFunc) http.HandlerFunc {
 				h(w, rr)
 			}
 		default:
-			auth.l.InfoE().Str("scheme", logName(scheme)).Msg("authorization failed: authorization scheme not supported")
+			auth.l.RefusedE(r).Str("scheme", logName(scheme)).Msg("authorization failed: authorization scheme not supported")
 			http.Error(w, unauthorized, http.StatusUnauthorized)
 		}
 	}
@@ -519,11 +519,11 @@ func inAdminAccount(r *http.Request, adminAccountID string) bool {
 func (auth *Auth) RequireSuperAdmin(adminAccountID string, h http.HandlerFunc) http.HandlerFunc {
 	return auth.BearerViewer(func(w http.ResponseWriter, r *http.Request) {
 		super, err := auth.superAdmin(r, adminAccountID)
-		if auth.refuseUnavailable(w, err) {
+		if auth.refuseUnavailable(w, r, err) {
 			return
 		}
 		if !super {
-			auth.l.InfoE().Str("accountID", AccountIDFromContext(r.Context())).Msg("authorization failed: super admin required")
+			auth.l.RefusedE(r).Str("accountID", AccountIDFromContext(r.Context())).Msg("authorization failed: super admin required")
 			http.Error(w, forbidden, http.StatusForbidden)
 			return
 		}
@@ -545,17 +545,17 @@ func (auth *Auth) RequireRole(adminAccountID string, role string, h http.Handler
 	return auth.BearerViewer(func(w http.ResponseWriter, r *http.Request) {
 		accountID := AccountIDFromContext(r.Context())
 		u, ok, err := auth.userOnRecord(r)
-		if auth.refuseUnavailable(w, err) {
+		if auth.refuseUnavailable(w, r, err) {
 			return
 		}
 		if !ok {
-			auth.l.InfoE().Str("accountID", accountID).Msg("authorization failed: a user on record is required")
+			auth.l.RefusedE(r).Str("accountID", accountID).Msg("authorization failed: a user on record is required")
 			http.Error(w, forbidden, http.StatusForbidden)
 			return
 		}
 		super := inAdminAccount(r, adminAccountID) && user.HasRole(u.Roles, user.RoleAdministrator)
 		if !super && !user.HasRole(u.Roles, role) {
-			auth.l.InfoE().Str("userID", u.PublicKey).Str("role", role).Msg("authorization failed: user does not have required role")
+			auth.l.RefusedE(r).Str("userID", u.PublicKey).Str("role", role).Msg("authorization failed: user does not have required role")
 			http.Error(w, forbidden, http.StatusForbidden)
 			return
 		}
@@ -626,12 +626,12 @@ func ValidBasicAuthFromContext(ctx context.Context) bool {
 // otherwise it has answered and returns false.
 func (auth *Auth) basicSignIn(w http.ResponseWriter, r *http.Request, credential string) (*http.Request, bool) {
 	if !auth.basicAuth {
-		auth.l.Info("authorization failed: basic auth not supported on this endpoint")
+		auth.l.RefusedE(r).Msg("authorization failed: basic auth not supported on this endpoint")
 		http.Error(w, unauthorized, http.StatusUnauthorized)
 		return nil, false
 	}
 	if ok, wait := auth.limits().take(clientip.FromRequest(r).String()); !ok {
-		auth.l.Info("authorization failed: too many sign-in attempts from the address")
+		auth.l.RefusedE(r).Msg("authorization failed: too many sign-in attempts from the address")
 		w.Header().Set("Retry-After", retryAfter(wait))
 		http.Error(w, `{"error":"too many sign-in attempts"}`, http.StatusTooManyRequests)
 		return nil, false
