@@ -444,7 +444,10 @@ wiring a new service or changing any exported surface.
   reconciler that publishes again what the product's `Outstanding` says is
   owed. A stream whose store the server could not make is created again
   for about 1.5 s (`createStream`: the first use of JetStream by an
-  account can fail that way). Failure is detected in the consumer, never from the advisory. It
+  account can fail that way). Failure is detected in the consumer, never
+  from the advisory, and the durable has no `MaxDeliver`: the server would
+  drop a message past it and never tell the consumer
+  (`TestALostReportOfAFailureComesBack`). It
   knows subjects, ids and bytes only; handlers must be idempotent. Tests
   use an embedded JetStream server on a `t.TempDir()` store.
   `Config.Existing` opens a stream another process makes, with no create and

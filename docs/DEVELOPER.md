@@ -2056,13 +2056,16 @@ r.Stop()
   message is terminated, which removes it from the stream. Failure is
   detected in the consumer, not from the server's max-deliveries advisory:
   the advisory is a core NATS message lost when nobody listens, carries
-  only a sequence number, and leaves the message in the stream. The
-  server's `MaxDeliver` is one more than `MaxDeliveries`, so a last attempt
-  that never answered (its process died) comes back once and fails with
-  `ErrExhausted` without running the handler. `OnFailed` can run twice for
-  one item if the process stops between it and the terminate; record
-  failures idempotently. `Stats.Failed` counts this process only; the
-  product's record of a failure is what `OnFailed` writes.
+  only a sequence number, and leaves the message in the stream. The durable
+  has no `MaxDeliver`: the consumer counts the attempts, and an item whose
+  last attempt never answered (its process died) comes back and fails with
+  `ErrExhausted` without running the handler. When that delivery is lost
+  too it comes back again after `AckWait`, until the failure is reported
+  and the message removed (`TestALostReportOfAFailureComesBack`). So
+  `OnFailed` can run more than once for one item, at every start if it
+  ends the process itself; record failures idempotently. `Stats.Failed`
+  counts this process only; the product's record of a failure is what
+  `OnFailed` writes.
 - `Stop(ctx)` and cancelling the `Consume` context stop fetching and wait
   for running handlers. Handlers get the context's values but not its
   cancellation; if `Stop`'s own context ends first, the handlers' context

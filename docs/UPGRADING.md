@@ -122,6 +122,26 @@ The access line of `POST /api/v1/identities/resolve` is at debug when it is
 answered without an error: `identities resolved` counts the questions of each
 caller once a minute, as before.
 
+### The work queue sets no limit of deliveries at the server
+
+A product raises the version and changes nothing. `workqueue` made its
+durable consumers with a `MaxDeliver` of `MaxDeliveries` plus one. They have
+none now: an item still fails after `MaxDeliveries` attempts, which the
+consumer counts, and one whose failure could not be reported, because the
+process stopped just then, comes back until it is. `Consume` takes over a
+durable as it is, with its messages and their counts, and lifts its limit.
+Package `jobs` runs on it and does the same.
+
+- `OnFailed` could always run more than once for an item. It can now do so
+  more often, with a `Failure.Attempt` past `MaxDeliveries` + 1.
+- Raise every process that consumes under one durable name: each sets the
+  limit as its own release does, and the last to start decides.
+- A message an earlier release had already spent every delivery of, and
+  asked for more work after, is not delivered again. It stays in the stream,
+  as it did.
+- On the way back an earlier release sets its limit again. A message that
+  has had more deliveries than it allows by then is not reported.
+
 ## v0.70.0
 
 ### The kit reads the endpoint map again

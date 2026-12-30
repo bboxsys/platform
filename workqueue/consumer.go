@@ -59,8 +59,9 @@ type ConsumerConfig struct {
 	FetchWait time.Duration
 	// OnFailed is called once an item has failed for good, before it is
 	// removed from the stream. It may run more than once for the same item
-	// if the process stops between the call and the removal, so record the
-	// failure idempotently.
+	// if the process stops between the call and the removal: the item comes
+	// back every AckWait until it is removed. So record the failure
+	// idempotently.
 	OnFailed func(ctx context.Context, f Failure)
 }
 
@@ -69,7 +70,9 @@ type Message struct {
 	Subject string
 	MsgID   string
 	Data    []byte
-	// Attempt counts deliveries of this item, from 1.
+	// Attempt counts deliveries of this item, from 1. In a Failure it can
+	// be past MaxDeliveries, by one for each delivery of the report that
+	// was lost and one more.
 	Attempt int
 	// Published is when the item entered the stream.
 	Published time.Time
@@ -182,9 +185,11 @@ func (q *Queue) Consume(ctx context.Context, cfg ConsumerConfig, h Handler) (*Co
 		FilterSubject: cfg.Subject,
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		AckWait:       cfg.AckWait,
-		// One delivery more than the attempts allowed, so a last attempt
-		// that never answered comes back once and is reported as failed.
-		MaxDeliver:    cfg.MaxDeliveries + 1,
+		// No limit at the server: the consumer counts the attempts and fails
+		// the item at the first delivery past MaxDeliveries. After its own
+		// limit the server neither delivers nor removes a message, so one
+		// whose last delivery is lost would stay, and nobody would hear.
+		MaxDeliver:    -1,
 		DeliverPolicy: jetstream.DeliverAllPolicy,
 	})
 	if err != nil {
