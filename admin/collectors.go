@@ -50,7 +50,9 @@ type CollectorOptions struct {
 // publisher inside a tenant account (a host agent, a tenant-scoped service)
 // is invisible to a subscriber in SYS. The collectors therefore subscribe
 // once per account, as that account's own log_collector service user, and
-// follow accounts as they are created and deleted.
+// follow accounts as they are created and deleted. An account the host keeps
+// for its own services (EnsureHostAccount) is left out: nothing of the admin
+// server listens there, its API neither.
 type Collectors struct {
 	adminServer *AdminServer
 	opts        CollectorOptions
@@ -118,14 +120,15 @@ func (adminServer *AdminServer) Collectors() *Collectors {
 }
 
 // AddAccount opens a collector connection inside the given account. It is
-// idempotent per account ID and a no-op after Close.
+// idempotent per account ID and a no-op after Close, and for an account the
+// host keeps.
 func (col *Collectors) AddAccount(accountID, accountName string) {
 	col.mu.Lock()
 	defer col.mu.Unlock()
 	if col.closed {
 		return
 	}
-	if _, ok := col.clients[accountID]; ok {
+	if _, ok := col.clients[accountID]; ok || col.adminServer.st.isHostAccount(accountID) {
 		return
 	}
 	l := col.adminServer.Logger
@@ -195,7 +198,8 @@ func (col *Collectors) AddAccount(accountID, accountName string) {
 	l.InfoE().Str("accountID", accountID).Str("account", accountName).Msg("collectors: subscribed to account logs and metrics")
 }
 
-// RemoveAccount closes the collector connection for a deleted account.
+// RemoveAccount closes the collector connection for an account that was
+// deleted or has become the host's.
 func (col *Collectors) RemoveAccount(accountID string) {
 	col.mu.Lock()
 	defer col.mu.Unlock()

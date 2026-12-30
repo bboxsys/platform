@@ -59,7 +59,9 @@ wiring a new service or changing any exported surface.
 - An account the host keeps (`EnsureHostAccount`, `admin/host_accounts.go`)
   takes no user and no agent and is not deleted: a new way to make either, or
   to delete an account, asks `isHostAccount` first
-  (`TestAHostAccountIsTheHostsServicesAlone`).
+  (`TestAHostAccountIsTheHostsServicesAlone`). Nothing of the admin server
+  listens in it: `Collectors.AddAccount` leaves it out, and its API over NATS
+  with it (`TestNothingOfTheAdminServerListensInAHostAccount`).
 - An account the platform or its host finds by a name (`SYS`, `nodes`,
   `fleet-link`, the admin account, a host's own, what `ServiceCredentials` is
   given) is the one on record for it (`admin/named_accounts.go`): look one up

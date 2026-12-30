@@ -1676,7 +1676,7 @@ Component, Hostname, Fields, Account, Sender, Truncated}` with
 `NATSSubject(service)` (the legacy form, refused by the collectors since
 v0.40.0) and
 `NATSSubjectWildcard` (`sys.log.>`). The admin's collectors subscribe in
-every account and hand each message to `LogStore.Collect(accountID,
+every account, but for those the host keeps (`EnsureHostAccount`), and hand each message to `LogStore.Collect(accountID,
 subject, data)`. `Collect` stores the entry as the hub decides, not as the
 publisher claims:
 - the subject is `sys.log.{service}.{publicKey}` (the legacy

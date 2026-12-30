@@ -3,6 +3,7 @@ package admin
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/bboxsys/platform/user"
 	"github.com/stretchr/testify/assert"
@@ -112,4 +113,62 @@ func TestAHostAccountIsNobodyElsesOfItsName(t *testing.T) {
 	kept, err := as.EnsureHostAccount("of services", "")
 	require.NoError(t, err)
 	assert.Equal(t, a.ID, kept)
+}
+
+// Nothing of the admin server listens in an account the host keeps: neither
+// the collectors of logs, metrics and usage nor its API over NATS, which go
+// over one connection for each account. That is so for one made before the
+// collectors start, one made while they run, one of another that becomes the
+// host's then, and after a restart.
+func TestNothingOfTheAdminServerListensInAHostAccount(t *testing.T) {
+	storeLocation, logs := t.TempDir()+"/admin.db", t.TempDir()+"/logs.db"
+	o := CollectorOptions{Application: "unit_testing", ControllerURL: nobodyThere(t)}
+	started := func() *AdminServer {
+		t.Helper()
+		as := newTestAdminServer(t, storeLocation)
+		require.NoError(t, as.InitLogStore(logs, 10))
+		return as
+	}
+	as := started()
+	before, err := as.EnsureHostAccount("records", "")
+	require.NoError(t, err)
+	col, err := as.StartCollectors(o)
+	require.NoError(t, err)
+	assert.True(t, col.Conn(before) == nil, "made before the collectors started")
+	assert.True(t, col.Conn(as.AdminAccountID()) != nil, "every other account is collected")
+
+	during, err := as.EnsureHostAccount("queue", "")
+	require.NoError(t, err)
+	col.AddAccount(during, "queue") // accountCreated does so on a goroutine of its own
+	assert.True(t, col.Conn(during) == nil, "made while they run")
+
+	_, err = as.ServiceCredentials("of services", "worker")
+	require.NoError(t, err)
+	a, err := as.st.GetAccountByName("of services")
+	require.NoError(t, err)
+	col.AddAccount(a.ID, a.Name)
+	conn := col.Conn(a.ID)
+	require.NotNil(t, conn)
+	kept, err := as.EnsureHostAccount("of services", "")
+	require.NoError(t, err)
+	require.Equal(t, a.ID, kept)
+	assert.Eventually(t, func() bool { return conn.IsClosed() && col.Conn(kept) == nil }, 5*time.Second, 10*time.Millisecond, "the host's from then on")
+	col.AddAccount(kept, "of services")
+	assert.True(t, col.Conn(kept) == nil, "and not collected again")
+	as.Close()
+
+	as = started()
+	defer as.Close()
+	col, err = as.StartCollectors(o)
+	require.NoError(t, err)
+	for _, id := range []string{before, during, kept} {
+		assert.True(t, col.Conn(id) == nil, "after a restart, before the host asks again")
+		services, err := as.st.GetServices(id)
+		require.NoError(t, err)
+		for _, s := range *services {
+			if id != kept {
+				assert.NotContains(t, s.ID, collectorService, "no identity of the collectors was made there")
+			}
+		}
+	}
 }

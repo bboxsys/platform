@@ -276,6 +276,10 @@ a user or an agent does not: the answer is `ErrHostAccountTaken`, and the host
 goes on without that account. A super administrator can still make a service
 in it.
 
+Nothing of the admin server listens there: it collects no logs, metrics and
+usage in the account, and its API over NATS is not served in it. So what a
+service there says to anybody else goes over its connection in another account.
+
 Names of accounts are not unique, but for those an account is found by: the
 platform's own (`SYS`, `nodes`, `fleet-link`), the admin account's, the ones
 the host keeps, and each name `ServiceCredentials` or `NewServiceSession` was
@@ -1021,6 +1025,7 @@ service: give the endpoint of neither an `Audience`.
 | The gateway's instance name, and one the host reserves, is its holder's alone, over the route and over NATS | `TestAnInstanceTheHostGaveIsItsHoldersAlone`, `TestTheGatewaysNameIsNobodysUntilTheHostHasNamedItsProcesses` |
 | A session is listed under whom the summary counts it | `TestTheSessionsAreCountedUnderWhomTheSummaryCountsThem` |
 | No user and no agent is made in an account the host keeps for its services, and it is not deleted | `TestAHostAccountIsTheHostsServicesAlone` |
+| Nothing of the admin server listens in such an account: no collector, and not its API over NATS | `TestNothingOfTheAdminServerListensInAHostAccount` |
 | An account of the same name that somebody else has does not become the host's | `TestAHostAccountIsNobodyElsesOfItsName` |
 | An account the platform or its host finds by a name stays the one it was, and no second one of the name is made | `TestAnAccountFoundByItsNameStaysTheOneItWas`, `TestNoSecondAccountOfAReservedName` |
 | A start with two accounts of such a name takes the first | `TestAStartWithTwoSystemAccountsTakesTheFirst`, `TestAHubWithTwoNodesAccountsKeepsItsNodes` |

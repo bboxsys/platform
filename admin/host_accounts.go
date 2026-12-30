@@ -34,9 +34,11 @@ type hostAccountRecord struct {
 // is made in it, by any route or method, and it is not deleted. The one it
 // answered before is the one it answers. An account that has the name already and is not the host's yet
 // becomes it, with the services in it; one with a user or an agent is refused
-// (ErrHostAccountTaken). It has JetStream as every account does. Call
-// it at every start, once the admin server is ready and before a session
-// (NewServiceSessionByID) or a process (SetServiceProcesses) names it.
+// (ErrHostAccountTaken). It has JetStream as every account does, and nothing
+// of the admin server listens in it: no collector of logs, metrics and usage,
+// and not its API over NATS. Call it at every start, once the admin server
+// is ready and before a session (NewServiceSessionByID) or a process
+// (SetServiceProcesses) names it.
 func (adminServer *AdminServer) EnsureHostAccount(name, description string) (string, error) {
 	if name == "" || slices.Contains(platformAccountNames, name) {
 		return "", errors.New("admin: host account: the name is the platform's or empty")
@@ -79,6 +81,11 @@ func (adminServer *AdminServer) EnsureHostAccount(name, description string) (str
 		}
 		if err := adminServer.st.PutOne(hostAccountPrefix+account.ID, hostAccountRecord{AccountID: account.ID, Name: name}); err != nil {
 			return "", err
+		}
+		if adminServer.collectors != nil && !created {
+			// On its own goroutine: AddAccount holds the collectors' lock
+			// while it waits for serviceCredentialsMu, which is held here.
+			go adminServer.collectors.RemoveAccount(account.ID)
 		}
 	}
 	if created {

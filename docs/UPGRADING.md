@@ -96,6 +96,10 @@ or an agent is refused (`ErrHostAccountTaken`): say so and leave what needs
 the account off, until that account is deleted or the name is another.
 Nobody makes a second account of the name.
 
+The admin server does not listen in the account: it collects no logs, metrics
+or usage there, and does not serve its API over NATS in it. What the service
+says to anybody else goes over its connection in the account it shares.
+
 ### Accounts found by a name
 
 This goes for every product. The platform and its host find some accounts by

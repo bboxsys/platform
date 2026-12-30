@@ -24,7 +24,7 @@ export const observability: Module = {
         rel('log', 'fd-logger', 'controller', 'sys.log.>', 'Without waiting. The line is on standard error whatever happens here.'),
         rel('metrics', 'fd-metrics-publisher', 'controller', 'sys.metrics.>', 'A reading at the start and one at each interval.'),
         rel('usage', 'fd-usage-publisher', 'controller', 'usage records', 'One for each run.'),
-        rel('hear', 'controller', 'fd-collectors', 'one connection per account', 'Accounts are followed as they are made and deleted.'),
+        rel('hear', 'controller', 'fd-collectors', 'one connection per account', 'Accounts are followed as they are made and deleted. One the host keeps for its own services has none.'),
         rel('w-log', 'fd-collectors', 'fd-log-store', 'writes', 'After the limits, the size and the form were checked.'),
         rel('w-metrics', 'fd-collectors', 'fd-metrics-store', 'writes', 'One entry for each store and reading.'),
         rel('w-usage', 'fd-collectors', 'fd-usage-store', 'writes', 'The usage module has the rest.'),

@@ -91,7 +91,7 @@ export const overview: Module = {
         rel('spend', 'gateway', 'ai-usage-store', 'tokens, cost', 'Every gateway call leaves a usage record.', { status: 'optional' }),
         rel('submit', 'product-service', 'jobs', 'submits, decides', 'A product asks for work, and a person may have to approve it.', { status: 'optional' }),
         rel('records', 'jobs', 'jetstream', 'records, queue', 'Job records and the run queue live in JetStream.', { status: 'optional' }),
-        rel('col-nats', 'fd-collectors', 'controller', 'connects', 'Last of all, one connection in every account: logs, metrics and AI usage come in on it.'),
+        rel('col-nats', 'fd-collectors', 'controller', 'connects', 'Last of all, one connection in every account but those the host keeps for its own services: logs, metrics and AI usage come in on it.'),
       ],
     },
     {
