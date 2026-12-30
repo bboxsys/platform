@@ -77,6 +77,11 @@ type Client struct {
 	// SetJWT replaces it.
 	jwtMu sync.Mutex
 	jwt   string
+
+	// signing is held for reading while a message is signed and published:
+	// Close waits for those that have begun, so that a signature does not
+	// lose the last lines of a logger.
+	signing sync.RWMutex
 }
 
 func NewClient(options *ClientOptions) (*Client, error) {
@@ -288,6 +293,8 @@ func (mc *Client) PublishRaw(subject string, data []byte) error {
 		return fmt.Errorf("not connected")
 	}
 	if mc.signs(subject) {
+		mc.signing.RLock()
+		defer mc.signing.RUnlock()
 		msg, err := SenderMsg(mc.o.Seed, subject, data)
 		if err != nil {
 			return err
@@ -324,8 +331,12 @@ func (mc *Client) SubscribeRaw(subject string, cb func(data []byte)) {
 	}
 }
 
+// Close closes the connection, once the messages that PublishRaw is signing
+// have been published.
 func (mc *Client) Close() {
 	mc.l.Info("messenger_client: closing messenger client")
+	mc.signing.Lock()
+	defer mc.signing.Unlock()
 	mc.Client.Close()
 	return
 }
