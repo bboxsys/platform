@@ -139,15 +139,32 @@ func (s *Store) accountNameTaken(name string) (bool, error) {
 	return id != "", err
 }
 
-// newPersonsAccount makes an account a person asked for. It has no name of
-// the platform's, one no account has yet included.
-func (adminServer *AdminServer) newPersonsAccount(config user.AccountConfig) (user.Account, error) {
-	if slices.Contains(platformAccountNames, config.Name) {
-		return user.Account{}, ErrAccountNameReserved
+// ReserveAccountNames names the accounts the host makes itself, some only once
+// a feature of its own is turned on: from then on no person gives a new
+// account such a name, before the host has made its own too
+// (ErrAccountNameReserved). The host's own calls (EnsureHostAccount,
+// ServiceCredentials, NewServiceSession) make the account as before, and an
+// account that has the name already stays as it is. Nothing is stored: call it
+// at every start, before the admin server listens. Names add up over calls.
+func (adminServer *AdminServer) ReserveAccountNames(names ...string) {
+	adminServer.serviceCredentialsMu.Lock()
+	defer adminServer.serviceCredentialsMu.Unlock()
+	for _, name := range names {
+		if name != "" {
+			adminServer.hostAccountNames = append(adminServer.hostAccountNames, name)
+		}
 	}
+}
+
+// newPersonsAccount makes an account a person asked for. It has no name of
+// the platform's and none the host reserves, one no account has yet included.
+func (adminServer *AdminServer) newPersonsAccount(config user.AccountConfig) (user.Account, error) {
 	// Not beside a host that finds or makes the account of the name.
 	adminServer.serviceCredentialsMu.Lock()
 	defer adminServer.serviceCredentialsMu.Unlock()
+	if slices.Contains(platformAccountNames, config.Name) || slices.Contains(adminServer.hostAccountNames, config.Name) {
+		return user.Account{}, ErrAccountNameReserved
+	}
 	return adminServer.st.NewAccount(config)
 }
 

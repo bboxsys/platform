@@ -501,7 +501,9 @@ Host-process integration methods you will actually call:
 `NewServiceSessionByID(accountID, serviceName)`,
 `EnsureHostAccount(name, description)` (an account for the host's own
 services alone, such as a work queue's; [INSTALLATION.md](INSTALLATION.md),
-section 2), `AgentConfiguration(...)`,
+section 2), `ReserveAccountNames(names...)` (the names of the accounts the
+host makes itself, which no person gives an account, called at every start
+before the admin server listens), `AgentConfiguration(...)`,
 `StartCollectors(opts)`, `StartClaimsPush(opts)`,
 `LogStore()`, `MetricsStore()`, `SetConfigPersister(fn)`.
 

@@ -47,6 +47,9 @@ type AdminServer struct {
 	tokenMinutes         int
 	mu                   sync.Mutex
 	serviceCredentialsMu sync.Mutex
+	// hostAccountNames are the names the host reserves (ReserveAccountNames),
+	// under serviceCredentialsMu.
+	hostAccountNames []string
 	// accountHooks are the host's callbacks for accounts made and deleted
 	// while it runs (OnAccountCreated, OnAccountDeleted).
 	accountHooks accountHooks

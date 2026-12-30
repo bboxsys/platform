@@ -291,6 +291,12 @@ name means the one that was made first (for `nodes`, the one the hub used last
 if nodes are paired in it), and each start says so (`accounts: more than one
 account has this name`, a warning with `account`, the name).
 
+`SYS`, `nodes` and `fleet-link` are refused to people before the platform has
+made them. A host asks the same for the accounts it makes itself, some only once
+a feature is turned on: `ReserveAccountNames(names...)`, at every start, before
+the admin server listens. Nothing of it is stored, the host's own calls make the
+accounts as before, and an account that has such a name already stays as it is.
+
 The store keeps the public keys a set has named, beside when their process
 joined, and nothing of what they may do.
 

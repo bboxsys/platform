@@ -198,6 +198,23 @@ has, is dropped and counted in `collectors: dropped` with the reason `sender`.
 - `POST /api/v1/ai/usage/records` (`installation.NewUsage`) and usage in the
   admin's process (`Local`) are as before: neither is signed.
 
+### The names of the host's own accounts
+
+`AdminServer.ReserveAccountNames(names...)` is new. A product that makes
+accounts of its own by a name (`EnsureHostAccount`, `ServiceCredentials`,
+`NewServiceSession`), some of them only once a feature is turned on, names them
+all at every start, before the admin server listens. `POST /api/v1/accounts`
+and `POST /api/v1/oauth/accounts` then answer 409 for such a name before the
+product has made its account, as they do for `SYS`, `nodes` and `fleet-link`.
+Without the call nothing changes: the name is refused once its account is on
+record.
+
+Nothing is stored, and an account that has the name already stays as it is: it
+takes users and agents and is deleted when asked, until the product makes it its
+own. Look for one before you make the call part of a release, and say in your
+notes what becomes of it. Once it is deleted, nobody but the product makes
+another of the name.
+
 ## v0.69.0
 
 A product that runs its services in the process of the admin server, or

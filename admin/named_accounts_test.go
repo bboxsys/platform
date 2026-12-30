@@ -205,3 +205,56 @@ func TestNoSecondAccountOfAReservedName(t *testing.T) {
 	assert.Equal(t, http.StatusCreated, selfService("a team"))
 	require.NoError(t, f.as.EnableNodes(), "the platform's own is made when it is needed")
 }
+
+// A name the host reserves is refused to people over both routes before the
+// host has an account of it, and the host makes its own all the same, by each
+// of the ways it has.
+func TestANameTheHostReservesIsTheHostsToUse(t *testing.T) {
+	f := newVaultFixture(t)
+	f.as.oauthConfig = &OAuthConfig{AllowSelfServiceAccounts: true}
+	post := func(name string) int {
+		t.Helper()
+		return f.as_(f.super, f.adminAccount, "POST", "/api/v1/accounts", map[string]any{"name": name}, t).status
+	}
+	selfService := func(name string) int {
+		t.Helper()
+		require.NoError(t, f.as.st.PutOAuthIdentity("temporary", &user.OAuthIdentity{Provider: user.OAuthProviderGoogle, Subject: "s-" + name, Email: name + "@example.com"}))
+		rr := httptest.NewRecorder()
+		f.as.OAuthCreateAccount(rr, httptest.NewRequest("POST", "/api/v1/oauth/accounts", strings.NewReader(`{"account_name":"`+name+`","oauth_subject":"s-`+name+`"}`)))
+		return rr.Code
+	}
+	require.Equal(t, http.StatusCreated, post("before"), "a name is free until the host reserves it")
+	before, err := f.as.st.GetAccountByName("before")
+	require.NoError(t, err)
+
+	f.as.ReserveAccountNames("records", "link", "")
+	f.as.ReserveAccountNames("before")
+	for _, name := range []string{"records", "link", "before", FleetAccountName} {
+		assert.Equal(t, http.StatusConflict, post(name), name)
+		assert.Equal(t, http.StatusConflict, selfService(name), name)
+	}
+	assert.Equal(t, http.StatusCreated, post("a-team"))
+	assert.Equal(t, http.StatusCreated, selfService("a-team"))
+	for _, name := range []string{"records", "link"} {
+		ids, err := f.as.st.accountsNamed(name)
+		require.NoError(t, err)
+		assert.Empty(t, ids, "%s: nothing was made", name)
+	}
+
+	id, err := f.as.EnsureHostAccount("records", "")
+	require.NoError(t, err)
+	assert.NotEmpty(t, id)
+	session, err := f.as.NewServiceSession("link", "worker")
+	require.NoError(t, err)
+	defer session.Close()
+	assert.NotEmpty(t, session.Credentials().AccountID)
+
+	// The account that had the name before is one as any: it takes a user, the
+	// host finds it, and until the host does it is deleted when asked.
+	r := f.as_(f.super, f.adminAccount, "POST", "/api/v1/users", map[string]any{"account_id": before.ID, "email": "b@example.com", "password": "made-up-password", "roles": []string{user.RoleUser}}, t)
+	assert.Equal(t, http.StatusCreated, r.status, string(r.body))
+	_, err = f.as.EnsureHostAccount("before", "")
+	assert.ErrorIs(t, err, ErrHostAccountTaken)
+	assert.Equal(t, http.StatusNoContent, f.as_(f.super, f.adminAccount, "DELETE", "/api/v1/accounts/"+before.ID, nil, t).status)
+	assert.Equal(t, http.StatusConflict, post("before"), "and its name is the host's from then on")
+}
