@@ -65,6 +65,30 @@ Content-Security-Policy does not name.
 A test that counts the requests of a page, or that lets more than five
 minutes pass on a fake clock, sees the reads of the map.
 
+A product that runs its services in the process of the admin server raises
+the version and changes nothing. The rest of this section is for one with
+service processes that sends tokens good at one service
+([INSTALLATION.md](INSTALLATION.md), section 15).
+
+### An agent's tokens for one service
+
+`agent.Env.ClientFor(service, httpsBase, audience)` is `Env.Client` for a
+service that is a process apart: the agent exchanges its JWT for a token that
+is good there alone, and the service is sent nothing else. `Env.Client` sends
+the JWT as before. To use it:
+
+1. The host's section says the audience of each such service beside its
+   address (`ServiceEndpoint.Audience`). An agent of an earlier release reads
+   past it and goes on with its JWT, which every service takes; an agent of
+   this release that is told no audience does the same.
+2. An agent whose publish list is restricted gets
+   `agent.ServiceTokenSubject` in it, in the same apply as the section: over
+   NATS the exchange goes there. Its JWT is renewed for the change before it
+   runs with the section. Leave the list of an agent that is told no
+   audience as it is.
+3. The product calls `ClientFor` with what the section says. An error of a
+   request there can mean that no token was to be had: nothing was sent.
+
 ## v0.69.0
 
 A product that runs its services in the process of the admin server, or

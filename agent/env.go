@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -42,6 +43,9 @@ type Env struct {
 	Logger     *logger.Logger
 
 	token func() string
+	// tokenFor is a token for one service, by its audience; nil without a
+	// link.
+	tokenFor func(ctx context.Context, audience string) (string, error)
 	// httpsClient builds an HTTPS client that trusts the agent's CA
 	// bundle.
 	httpsClient func() (*http.Client, error)
@@ -83,6 +87,29 @@ func (e *Env) Applied(version string, generation int64) {
 // natsapi.HeaderAccountID. The client sets no timeout of its own: bound
 // each request with its context.
 func (e *Env) Client(service, httpsBase string) (*http.Client, string, error) {
+	return e.client(service, httpsBase, func(context.Context) (string, error) { return e.Token(), nil })
+}
+
+// ClientFor is Client for a service that is sent a token made for it alone:
+// audience is the name the hub gives the service in such tokens ("" is
+// Client). The agent exchanges its JWT for one at the admin server
+// (POST /api/v1/service-tokens), over the link it has, and keeps it in
+// memory for half of its life. The JWT itself is never sent to the service:
+// a request for which there is no token now fails, and nothing leaves the
+// host.
+func (e *Env) ClientFor(service, httpsBase, audience string) (*http.Client, string, error) {
+	if audience == "" {
+		return e.Client(service, httpsBase)
+	}
+	return e.client(service, httpsBase, func(ctx context.Context) (string, error) {
+		if e.tokenFor == nil {
+			return "", errors.New("agent: no token can be made for one service")
+		}
+		return e.tokenFor(ctx, audience)
+	})
+}
+
+func (e *Env) client(service, httpsBase string, token func(context.Context) (string, error)) (*http.Client, string, error) {
 	if e.Offline {
 		return nil, "", ErrOffline
 	}
@@ -91,7 +118,7 @@ func (e *Env) Client(service, httpsBase string) (*http.Client, string, error) {
 			return nil, "", errors.New("agent: " + service + " is not a service name")
 		}
 		rt := &natsapi.Transport{Conn: e.NATS}
-		return &http.Client{Transport: e.authorize(rt)}, "nats://" + service, nil
+		return &http.Client{Transport: e.authorize(rt, token)}, "nats://" + service, nil
 	}
 	if httpsBase == "" {
 		return nil, "", ErrNotOverHTTPS
@@ -107,11 +134,11 @@ func (e *Env) Client(service, httpsBase string) (*http.Client, string, error) {
 	if rt == nil {
 		rt = http.DefaultTransport
 	}
-	return &http.Client{Transport: e.authorize(rt)}, strings.TrimRight(httpsBase, "/"), nil
+	return &http.Client{Transport: e.authorize(rt, token)}, strings.TrimRight(httpsBase, "/"), nil
 }
 
-func (e *Env) authorize(rt http.RoundTripper) http.RoundTripper {
-	return &bearerTransport{base: rt, token: e.Token, account: e.AccountID}
+func (e *Env) authorize(rt http.RoundTripper, token func(context.Context) (string, error)) http.RoundTripper {
+	return &bearerTransport{base: rt, token: token, account: e.AccountID}
 }
 
 // Report records the product's own status under "product" in the status
@@ -156,13 +183,20 @@ func isObject(data []byte) bool {
 // bearerTransport adds the agent's bearer and account to every request.
 type bearerTransport struct {
 	base    http.RoundTripper
-	token   func() string
+	token   func(context.Context) (string, error)
 	account string
 }
 
 func (t *bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	token, err := t.token(req.Context())
+	if err != nil {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, err
+	}
 	r := req.Clone(req.Context())
-	r.Header.Set("Authorization", "Bearer "+t.token())
+	r.Header.Set("Authorization", "Bearer "+token)
 	r.Header.Set(natsapi.HeaderAccountID, t.account)
 	return t.base.RoundTrip(r)
 }

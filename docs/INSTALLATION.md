@@ -979,6 +979,12 @@ admin.AuthConfig{Audience: "library_service", RequireBound: false, Unbound: nil,
   another, which asks the route with the bearer it replaces and keeps the
   answer in memory for half of its life. Use it for a service's own token
   as well: one that holds a capability is worth more than most people's.
+- **What an agent sends.** `agent.Env.ClientFor(service, httpsBase,
+  audience)` exchanges the agent's JWT over the link it has, NATS or HTTPS,
+  and sends the service the token made for it. The product's section says
+  which service has an audience, and a restricted agent publishes on
+  `agent.ServiceTokenSubject`. Without a token for the service nothing is
+  sent.
 
 `RequireBound` refuses a user's token that is good everywhere, with a 403
 that says what to do (`BoundRequiredBody`) and never a 401. Turn it on once
@@ -988,7 +994,8 @@ that somebody else controls reads what it is sent, whatever it answers.
 
 What stays good everywhere: an API key, which names no service; a gateway
 key at the gateway; and the token of a client that does not exchange its
-own, such as an agent built on an earlier release. So does the token of a
+own, such as an agent built on a release before v0.70.0, or a program that
+is handed an agent's JWT (`run --bearer-file`). So does the token of a
 person who talks to another process's assistant through the admin server
 (`AssistantGateway`, [AI.md](AI.md), section 17): it goes over NATS as it
 came, so the `Auth` of that `natshost` leaves `RequireBound` off.
@@ -1021,6 +1028,7 @@ service: give the endpoint of neither an `Audience`.
 | A service takes those made for it alone, whatever wrapper a route has | `TestATokenIsTakenAtItsOwnServiceAlone`, `TestTheGatewayTakesTheTokensMadeForItAlone` |
 | A person's whole token is refused only where the host says so, and with no 401 | `TestAUsersWholeTokenIsRefusedOnlyWhereBoundOnesAreRequired` |
 | Made-up API keys keep neither a valid one nor a token waiting for good | `TestMadeUpAPIKeysKeepNoValidOneOut`, `TestMadeUpAPIKeysAreAskedAFewAtATime` |
+| An agent sends a service with an audience the token made for it, and without one nothing | `TestAServiceWithAnAudienceIsSentATokenMadeForIt`, `TestTheAgentTakesNoAnswerThatIsNoTokenForTheService` |
 | A process sends on nothing but what it asked for | `TestAnAnswerThatIsNoTokenForTheServiceIsNone`, `TestTheProxySendsAServiceApartATokenForIt` |
 | A console sends a person's whole token to no address that the endpoint map read on that page does not give as the core's | `ui/src/session/serviceTokens.spec.ts` |
 | A page that stays open asks for a token for a service that moved before its next request, once it is back in view or some minutes later | `ui/src/session/serviceTokens.spec.ts` (`a page that stays open`) |

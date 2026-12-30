@@ -177,7 +177,10 @@ type fakeAdmin struct {
 	// 204, reportsAt when.
 	statusCode int
 	reports    []reportBody
-	reportsAt  []time.Time
+	// audiences are the services it makes tokens for; without any it
+	// answers 404, as an admin whose services are one process does.
+	audiences []string
+	reportsAt []time.Time
 }
 
 // reportBody is a body of POST agents/me/status, as raw keys.
@@ -358,6 +361,23 @@ func (f *fakeAdmin) mintLocked(lifetime time.Duration) string {
 	return tok
 }
 
+// bound issues a token of the agent for one service.
+func (f *fakeAdmin) bound(audience string) string {
+	id := user.UserBase{AccountID: f.accountID, PublicKey: f.publicKey}
+	token, err := id.MintBoundToken(f.accountKP, audience, time.Now().Add(10*time.Minute))
+	if err != nil {
+		f.t.Error(err)
+	}
+	return token
+}
+
+// setAudiences names the services it makes tokens for.
+func (f *fakeAdmin) setAudiences(names ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.audiences = names
+}
+
 // configuration is the AgentConfiguration JSON the admin answers.
 func (f *fakeAdmin) configuration(kind string) map[string]any {
 	tok := f.mintLocked(f.lifetime)
@@ -464,6 +484,18 @@ func (f *fakeAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.signIns++
 		writeJSON(w, http.StatusOK, f.configuration("kubernetes"))
+	case r.Method == http.MethodPost && r.URL.Path == serviceTokenPath && len(f.audiences) == 0:
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "tokens for one service are not turned on"})
+	case r.Method == http.MethodPost && r.URL.Path == serviceTokenPath:
+		var body map[string]string
+		json.NewDecoder(r.Body).Decode(&body)
+		if !authorized() {
+			w.WriteHeader(http.StatusUnauthorized)
+		} else if !contains(f.audiences, body["audience"]) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "no such service"})
+		} else {
+			writeJSON(w, http.StatusOK, map[string]any{"token": f.bound(body["audience"]), "audience": body["audience"], "expires_in": 600})
+		}
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/agents/renew" && f.renewCode != 0:
 		w.WriteHeader(f.renewCode)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/agents/renew":

@@ -33,7 +33,7 @@ export const agentsModule: Module = {
         rel('https', 'wk-agent-link', 'admin', 'HTTPS', 'Pairing, sign-in and the renewal of an expired JWT, and everything else when NATS cannot be reached.'),
         rel('run', 'agent', 'wk-agent-run', 'calls', 'With the product section, the connection and a way to call services.'),
         rel('sync', 'agent', 'wk-secret-sync', 'granted secrets', 'Kept as files on the host.'),
-        rel('work', 'wk-agent-run', 'product-service', 'API calls', 'Env.Client addresses a service by name, over NATS or HTTPS, with the agent\'s bearer.'),
+        rel('work', 'wk-agent-run', 'product-service', 'API calls', 'Env.Client addresses a service by name, over NATS or HTTPS, with the agent\'s bearer; Env.ClientFor with a token that is good at that service alone.'),
       ],
       steps: [
         { relation: 'define', title: 'Defined', summary: 'The product names the agent, its secrets, its permissions and its section.' },

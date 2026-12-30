@@ -54,7 +54,8 @@ wiring a new service or changing any exported surface.
   alone: never add `AlsoFor` to another route of the admin server, and in a
   product only to one that reaches what is the caller's own and nothing else
   (`TestATokenForOneServiceIsRefusedByTheAdminServer`). What one process
-  sends another goes through a `client.TokenBinder`. A host that names no
+  sends another goes through a `client.TokenBinder`, and what an agent sends
+  a service with an audience through `agent.Env.ClientFor`. A host that names no
   service has none of it.
 - An account the host keeps (`EnsureHostAccount`, `admin/host_accounts.go`)
   takes no user and no agent and is not deleted: a new way to make either, or

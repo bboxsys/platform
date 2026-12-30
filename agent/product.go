@@ -358,6 +358,7 @@ func (a *app) env(s *session, l *link, sec Section, r *sectionRun, live chan Sec
 	}
 	if l != nil {
 		e.Transport = l.kind
+		e.tokenFor = newServiceTokens(l).token
 		if l.mc != nil && l.mc.Client != nil {
 			e.NATS = l.mc.Client.Conn
 		}

@@ -406,6 +406,10 @@ func (e *Env) Token() string
 // bundle, or nil and ErrNotOverHTTPS when httpsBase is "". Every request
 // it sends carries the agent's bearer and account header.
 func (e *Env) Client(service, httpsBase string) (*http.Client, string, error)
+// ClientFor is Client for a service that is sent a token made for it alone,
+// under the name audience ("" is Client). Without such a token a request
+// fails and nothing is sent.
+func (e *Env) ClientFor(service, httpsBase, audience string) (*http.Client, string, error)
 // Report records the product's own status under "product" in the status
 // file (`status` prints it, `status --json` returns it). v must marshal
 // to a JSON object of at most 16 KiB; it never holds a secret.
@@ -418,6 +422,13 @@ func (e *Env) Report(v any)
   and `--ca-file`, as the agent's own client does; a trailing `/` of
   `httpsBase` is dropped. The client sets no timeout: bound each request
   with its context. A service name natsapi cannot address is an error.
+- `ClientFor` exchanges the JWT at `POST /api/v1/service-tokens`
+  ([INSTALLATION.md](INSTALLATION.md), section 15), once for a service, and
+  keeps the token in memory for half of its life; while the admin does not
+  answer, until 30 s before its end. The hub says in the section which
+  service has an audience. Over NATS the exchange goes on
+  `agent.ServiceTokenSubject`, which an agent with a publish list needs in
+  it.
 - `Report` logs and drops a value that does not marshal to one object
   of at most 16 KiB (`agent.MaxReportBytes`). The last report stays in
   the status file until the agent stops; `status` prints it indented
