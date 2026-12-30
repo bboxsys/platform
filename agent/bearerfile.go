@@ -72,7 +72,8 @@ func (a *app) keepServiceBearers(ctx context.Context, s *session, l *link) {
 		if ok {
 			wait = a.attemptWait
 		} else {
-			next, wait = min(wait, a.bearerEvery), 2*wait
+			next = min(wait, a.bearerEvery)
+			wait = 2 * next
 		}
 		if !sleep(ctx, next) {
 			return

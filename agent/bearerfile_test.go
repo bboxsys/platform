@@ -1,10 +1,12 @@
 package agent
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -210,5 +212,44 @@ func TestAPISendsAServiceATokenMadeForIt(t *testing.T) {
 				t.Errorf("sent %+v (%v)", claims, err)
 			}
 		})
+	}
+}
+
+// bearerSession is a session with a file kept for library_service, and the
+// way to its admin server.
+func bearerSession(t *testing.T, f *fakeAdmin) (*app, *session, *link) {
+	t.Helper()
+	dir := t.TempDir()
+	_, a := newCommand(Options{Name: "test-agent"})
+	a.configFile = filepath.Join(dir, "blackbox-agent.json")
+	f.writeConfig(a.configFile)
+	cfg, err := a.loadAgentConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &session{a: a, serviceBearers: []*serviceBearer{{audience: "library_service", file: filepath.Join(dir, "library")}}}
+	s.set(cfg)
+	l, err := s.adminOverHTTPS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a, s, l
+}
+
+// While no token can be had the agent looks again at its own pace, however
+// long that lasts.
+func TestBearerFilesAreLookedAtAtAPace(t *testing.T) {
+	f := newFakeAdmin(t, newTestPKI(t))
+	a, s, l := bearerSession(t, f)
+	// The wait after so many failures that twice of it is no duration.
+	a.attemptWait, a.bearerEvery = 1<<62, 100*time.Millisecond
+	var looked atomic.Int64
+	own := l.token
+	l.token = func() string { looked.Add(1); return own() }
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	a.keepServiceBearers(ctx, s, l)
+	if n := looked.Load(); n < 2 || n > 25 {
+		t.Errorf("looked %d times in a second, at one each 100 ms", n)
 	}
 }
