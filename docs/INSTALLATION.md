@@ -1058,6 +1058,7 @@ service: give the endpoint of neither an `Audience`.
 | A call between two processes keeps section 13 | the tests of `installation/client_test.go` |
 | A token made for one service is refused by every route of the admin server but the caller's step-up | `TestATokenForOneServiceIsRefusedByTheAdminServer` |
 | It is the caller's own, ends with the token it came from, and is exchanged for no other | `TestATokenForOneServiceIsTheCallersOwn`, `TestARevocationEndsTheTokensForServices` |
+| It is signed under the lock the user records are written under, and a revocation takes its time under that lock: none made once a revocation has begun is good | `TestNoTokenMadeOnceARevocationHasBegunIsGood` |
 | A service takes those made for it alone, whatever wrapper a route has | `TestATokenIsTakenAtItsOwnServiceAlone`, `TestTheGatewayTakesTheTokensMadeForItAlone` |
 | A person's whole token is refused only where the host says so, and with no 401 | `TestAUsersWholeTokenIsRefusedOnlyWhereBoundOnesAreRequired` |
 | Made-up API keys keep neither a valid one nor a token waiting for good | `TestMadeUpAPIKeysKeepNoValidOneOut`, `TestMadeUpAPIKeysAreAskedAFewAtATime` |

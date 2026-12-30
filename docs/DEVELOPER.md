@@ -523,7 +523,9 @@ credentials routes and `ServiceCredentials` mint through
 `POST /api/v1/users/me/revoke-sessions` and
 `/api/v1/users/{userID}/revoke-sessions` (and a password change) set the
 user's `tokens_valid_after` to now and write the revocation at
-`tokens_valid_after-1`. Entries older than the longest JWT lifetime the
+`tokens_valid_after-1`. That now is taken under the store's lock of the user
+records, under which a token for one service is signed too, so none made once
+the revocation has begun is good. Entries older than the longest JWT lifetime the
 account issues are dropped at the next write, except `jwt.All` and the
 keys of the account's legacy set (`Store.LegacyJWTKeys`: every identity
 whose stored token the first start of v0.39.0 cleared, since a JWT handed

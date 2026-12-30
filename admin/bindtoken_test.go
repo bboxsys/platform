@@ -217,6 +217,98 @@ func TestARevocationMeanwhileLeavesNoTokenForAService(t *testing.T) {
 	t.Fatal("no second was long enough")
 }
 
+// TestNoTokenMadeOnceARevocationHasBegunIsGood stops a revocation between the
+// moment it takes its time and the moment it is stored, for longer than the
+// turn of a second: a token for one service asked for meanwhile is dated after
+// that time, and must not be good once the revocation is stored.
+func TestNoTokenMadeOnceARevocationHasBegunIsGood(t *testing.T) {
+	setUp := func(t *testing.T) (*vaultFixture, func(token string) int) {
+		f := newVaultFixture(t)
+		require.NoError(t, f.as.SetTokenAudiences([]string{"library"}))
+		library := NewAuth(AuthConfig{Logger: f.as.Logger, Identities: f.as.Store(), Audience: "library", TrustedAccounts: []string{f.tenant}})
+		id := NewID(IDConfig{Logger: f.as.Logger})
+		return f, func(token string) int {
+			req := httptest.NewRequest("GET", "/", nil)
+			req.Header.Set("X-Blackbox-AccountID", f.tenant)
+			req.Header.Set("Authorization", "Bearer "+token)
+			rr := httptest.NewRecorder()
+			id.Middleware(library.Bearer(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })).ServeHTTP(rr, req)
+			return rr.Code
+		}
+	}
+	nextSecond := func() { time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second))) }
+
+	// The write is stopped with the time taken: who asks for a token waits for
+	// the write, and is refused.
+	t.Run("a token asked for before the write", func(t *testing.T) {
+		f, ask := setUp(t)
+		nextSecond() // the session is from before the revocation's second
+		begun, write, stored := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+		go func() {
+			_, err := f.as.Store().UpdateUser(f.tenant, f.member.user.ID, func(u *user.User) error {
+				u.TokensValidAfter = time.Now().Unix()
+				close(begun)
+				<-write
+				return nil
+			})
+			stored <- err
+		}()
+		<-begun
+		nextSecond()
+		type answer struct {
+			token string
+			err   error
+		}
+		made := make(chan answer, 1)
+		go func() {
+			token, err := f.as.BindToken(t.Context(), f.tenant, f.member.bearer, "library")
+			made <- answer{token, err}
+		}()
+		var got answer
+		early := false
+		select {
+		case got = <-made:
+			early = true
+		case <-time.After(300 * time.Millisecond):
+		}
+		close(write)
+		require.NoError(t, <-stored)
+		if !early {
+			got = <-made
+		}
+		if got.err == nil {
+			assert.Equal(t, http.StatusUnauthorized, ask(got.token), "a token made once the revocation had begun")
+		}
+		assert.ErrorIs(t, got.err, errBindRefused)
+	})
+
+	// The revocation waits for the lock while a token is made under it: its
+	// time is not from before the wait.
+	t.Run("a revocation that waits for a token", func(t *testing.T) {
+		f, ask := setUp(t)
+		st := f.as.Store()
+		kp, err := st.GetAccountKeyPair(f.tenant)
+		require.NoError(t, err)
+		u, err := st.GetUserByID(f.tenant, f.member.user.ID)
+		require.NoError(t, err)
+		revoked := make(chan error, 1)
+		st.users.RLock()
+		go func() {
+			_, err := f.as.revokeUserSessions(f.tenant, u)
+			revoked <- err
+		}()
+		time.Sleep(200 * time.Millisecond)
+		nextSecond()
+		token, err := f.member.user.MintBoundToken(kp, "library", time.Now().Add(time.Minute))
+		good := ask(token)
+		st.users.RUnlock()
+		require.NoError(t, <-revoked)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, good, "until the revocation")
+		assert.Equal(t, http.StatusUnauthorized, ask(token), "a token made once the revocation had begun")
+	})
+}
+
 // A service reads and opens the step-up of the person whose token it was
 // sent, and no one else's.
 func TestAServiceAsksTheStepUpWithATokenMadeForIt(t *testing.T) {

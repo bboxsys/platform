@@ -391,10 +391,12 @@ func (adminServer *AdminServer) identityDeleted(accountID, kind, publicKey strin
 // revocation (TokensValidAfter - 1, so a token minted in the same second
 // stays valid there too). It returns the new value. The write is the
 // store's UpdateUser, so no other user write in between puts the old
-// value back.
+// value back, and now is taken under its lock: a token signed under it
+// (signServiceBearer) while the revocation waited is not dated after it.
 func (adminServer *AdminServer) revokeUserSessions(accountID string, u *user.User) (int64, error) {
-	now := time.Now().Unix()
+	var now int64
 	if _, err := adminServer.st.UpdateUser(accountID, u.ID, func(cur *user.User) error {
+		now = time.Now().Unix()
 		cur.TokensValidAfter = max(cur.TokensValidAfter, now)
 		return nil
 	}); err != nil {

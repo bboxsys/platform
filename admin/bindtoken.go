@@ -99,40 +99,50 @@ func (adminServer *AdminServer) mintServiceBearer(accountID string, claims *user
 	if claims.Audience != "" || claims.Expires == 0 || !adminServer.auth.IsPublicKeyTrusted(accountID) {
 		return client.ServiceToken{}, errBindRefused
 	}
+	for {
+		token, wait, err := adminServer.signServiceBearer(accountID, claims, audience)
+		if err != nil || wait == 0 {
+			return token, err
+		}
+		time.Sleep(wait)
+	}
+}
+
+// signServiceBearer reads the identity's record and signs its token, both
+// under the lock every write of a user takes. A revocation takes its time
+// under that lock (revokeUserSessions), so it is either stored already and
+// seen here, or dated no earlier than the token, which ends with it. A wait
+// above zero is how long to let go of the lock before the next try; there is
+// no token then.
+func (adminServer *AdminServer) signServiceBearer(accountID string, claims *user.UserClaims, audience string) (client.ServiceToken, time.Duration, error) {
+	adminServer.st.users.RLock()
+	defer adminServer.st.users.RUnlock()
 	id, err := adminServer.st.GetUserByPublicKey(accountID, claims.Subject)
 	if err != nil {
-		return client.ServiceToken{}, errors.New("admin: the identity could not be read")
+		return client.ServiceToken{}, 0, errors.New("admin: the identity could not be read")
 	}
 	if id == nil || id.PublicKey == "" || id.PublicKey != claims.Subject || claims.IssuedAt < id.TokensValidAfter {
-		return client.ServiceToken{}, errBindRefused
+		return client.ServiceToken{}, 0, errBindRefused
 	}
 	kp, err := adminServer.st.GetAccountKeyPair(accountID)
 	if err != nil {
-		return client.ServiceToken{}, errors.New("admin: the account's key could not be read")
+		return client.ServiceToken{}, 0, errors.New("admin: the account's key could not be read")
 	}
+	now := time.Now()
 	// One of the second of a revocation is refused (Auth.bearer): who signed
 	// in again at once waits for the next.
-	if now := time.Now(); now.Unix() == id.TokensValidAfter {
-		time.Sleep(time.Until(now.Truncate(time.Second).Add(time.Second)))
+	if now.Unix() == id.TokensValidAfter {
+		return client.ServiceToken{}, max(time.Until(now.Truncate(time.Second).Add(time.Second)), 1), nil
 	}
-	expires := time.Now().Add(BoundTokenLifetime)
+	expires := now.Add(BoundTokenLifetime)
 	if end := time.Unix(claims.Expires, 0); end.Before(expires) {
 		expires = end
 	}
 	token, err := id.MintBoundToken(kp, audience, expires)
 	if err != nil {
-		return client.ServiceToken{}, errors.New("admin: the token could not be signed")
+		return client.ServiceToken{}, 0, errors.New("admin: the token could not be signed")
 	}
-	// Sessions revoked since the record was read: the token may be dated
-	// after that, and would outlive it.
-	now, err := adminServer.st.GetUserByPublicKey(accountID, claims.Subject)
-	if err != nil {
-		return client.ServiceToken{}, errors.New("admin: the identity could not be read")
-	}
-	if now == nil || now.PublicKey != id.PublicKey || now.TokensValidAfter != id.TokensValidAfter {
-		return client.ServiceToken{}, errBindRefused
-	}
-	return client.ServiceToken{Token: token, Audience: audience, ExpiresIn: int64(time.Until(expires) / time.Second)}, nil
+	return client.ServiceToken{Token: token, Audience: audience, ExpiresIn: int64(time.Until(expires) / time.Second)}, 0, nil
 }
 
 // CreateServiceToken serves POST /api/v1/service-tokens: the caller's own
