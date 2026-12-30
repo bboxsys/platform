@@ -483,8 +483,11 @@ is reached after the page is loaded again, whatever the map says. The store
 holds each map it reads against the first one of the page load, and
 `movedServices` lists the kinds that have an https or wss origin which that
 one did not name and which is not the page's own, a service that is new
-included; it is empty again when they are back. The map of a sign-in is not
-looked at, since another server may answer it. A console offers the reload with
+included; it is empty again when they are back. The first map can be from after
+the move: its read failed at the page load, or the browser opened the page from
+its own store, as it does with a tab it brings back. So a kind counts too once
+the browser has refused the page its origin (`securitypolicyviolation`). The
+map of a sign-in is not looked at, since another server may answer it. A console offers the reload with
 [`MovedServiceNotice`](#version-and-upgrades), and calls
 `bootstrapEndpoints()` once when its shell is mounted, so that the first map is
 that of the page load.

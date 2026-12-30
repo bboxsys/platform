@@ -518,4 +518,41 @@ describe('a page that stays open', () => {
     await vi.advanceTimersByTimeAsync(5 * 60_000)
     expect(s.movedServices).toEqual(['library_service'])
   })
+
+  // refuse is the browser's word that the policy kept the page from an address.
+  const refuse = (blockedURI: string, over: object = {}) =>
+    document.dispatchEvent(Object.assign(new Event('securitypolicyviolation'), { effectiveDirective: 'connect-src', disposition: 'enforce', originalPolicy: `default-src 'self'; connect-src 'self' ${admin}; object-src 'none'`, blockedURI, ...over }))
+
+  it('believes the browser when the first map it read is from after the move', async () => {
+    const s = signedIn()
+    // Before the map is read: nobody has said whose address it is.
+    refuse(`${library}/x`)
+    expect(s.movedServices).toEqual([])
+    served = map()
+    await s.bootstrapEndpoints()
+    expect(s.movedServices).toEqual(['library_service'])
+    refuse(`${gate}/x?y=1`)
+    expect(s.movedServices).toEqual(['gate_service', 'library_service'])
+    // It moved on, to an address the page may call.
+    served = at(`${admin}/library`)
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(s.movedServices).toEqual(['gate_service'])
+  })
+
+  it('takes no other refusal of the browser for a service that moved', async () => {
+    const s = await open()
+    refuse('https://elsewhere.example.com/x')
+    refuse(`${library}/x.png`, { effectiveDirective: 'img-src' })
+    refuse(`${library}/x`, { disposition: 'report' })
+    refuse('inline')
+    // An address the policy names, that redirects to one it does not.
+    refuse(`${library}/x`, { originalPolicy: `connect-src 'self' ${library}; object-src 'none'` })
+    // A service only the map of a sign-in names: loading again would not open it.
+    s.adopt({ user: { id: 'a:me@example.com', account_id: 'acct', roles: [] }, token: 'whole', service_endpoints: at('https://attic.example.com') } as never, admin)
+    refuse('https://attic.example.com/x')
+    expect(s.movedServices).toEqual([])
+    s.$dispose()
+    refuse(`${library}/x`)
+    expect(s.movedServices).toEqual([])
+  })
 })

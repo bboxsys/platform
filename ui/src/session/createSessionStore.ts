@@ -170,17 +170,29 @@ export function createSessionStore(opts: SessionStoreOptions) {
     // offers the reload. The map of a sign-in is another server's and can name
     // services the page's own never did, so it says nothing here, and neither
     // does the one saved with the session.
+    //
+    // The first map can be from after a move: the read at the page load failed,
+    // or the browser opened the page from its own store, as it does with a tab
+    // it brings back. Then the browser's word counts, that it refused the page
+    // an origin (refused), for a service that the page's own server names there.
     const movedServices = ref<string[]>([])
     let policy: Set<string> | undefined
     let compared = 0
+    let own: Record<string, ServiceEndpoint> = {}
+    const refused = new Set<string>()
 
     function compare(map: Record<string, ServiceEndpoint>, turn: number) {
       if (turn < compared) return
       compared = turn
       policy ??= new Set(Object.values(map).map(ep => policyOrigin(ep.url)))
-      const moved = Object.keys(map).filter(kind => {
-        const origin = policyOrigin(map[kind].url)
-        return origin && !policy!.has(origin)
+      own = map
+      findMoved()
+    }
+
+    function findMoved() {
+      const moved = Object.keys(own).filter(kind => {
+        const origin = policyOrigin(own[kind].url)
+        return origin && (!policy?.has(origin) || refused.has(origin))
       }).sort()
       if (moved.join() !== movedServices.value.join()) movedServices.value = moved
     }
@@ -254,10 +266,20 @@ export function createSessionStore(opts: SessionStoreOptions) {
         if (outOfView()) wasAway = true
         else if (firstRead || confirmed) void refresh() // an app that uses no map reads none
       }
+      const onRefusal = (e: SecurityPolicyViolationEvent) => {
+        const origin = e.effectiveDirective === 'connect-src' && e.disposition === 'enforce' && policyOrigin(e.blockedURI)
+        if (!origin || refused.has(origin)) return
+        // One the policy names was refused for where it redirects to.
+        if (e.originalPolicy.split(/[\s;]+/).includes(origin)) return
+        refused.add(origin)
+        findMoved()
+      }
       page.addEventListener('visibilitychange', look)
+      page.addEventListener('securitypolicyviolation', onRefusal)
       const timer = setInterval(look, MAP_CHECK_MS)
       onScopeDispose(() => {
         page.removeEventListener('visibilitychange', look)
+        page.removeEventListener('securitypolicyviolation', onRefusal)
         clearInterval(timer)
       })
     }
