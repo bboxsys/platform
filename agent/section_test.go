@@ -451,6 +451,7 @@ func TestTheOfflineRunGoesOnBehindAProxyWithoutAHub(t *testing.T) {
 					t.Fatalf("%d links lost", lost)
 				}
 
+				lost := lines.count("connection lost")
 				n.setProxy(0)
 				onLink := func() bool {
 					env := rec.env(rec.calls() - 1)
@@ -459,9 +460,22 @@ func TestTheOfflineRunGoesOnBehindAProxyWithoutAHub(t *testing.T) {
 				eventually(t, "Run called on the link", onLink)
 				time.Sleep(600 * time.Millisecond)
 				// A link the proxy refused just before may be given up after
-				// the first good read, and Run is then called once more.
-				if !onLink() || rec.endedCount() != rec.calls()-1 || (name == "one link" && rec.calls() != 2) {
+				// the first good read. Run is then called again on the next
+				// link, and before it offline when that link takes longer than
+				// the wait: once each for a link lost, and for nothing else.
+				if !onLink() || rec.endedCount() != rec.calls()-1 {
 					t.Fatalf("%d calls, %d ended after the hand-over", rec.calls(), rec.endedCount())
+				}
+				onLinks, offline := 0, 0
+				for i := range rec.calls() {
+					if rec.env(i).Offline {
+						offline++
+					} else {
+						onLinks++
+					}
+				}
+				if lost = lines.count("connection lost") - lost; onLinks > 1+lost || offline > 1+lost {
+					t.Fatalf("%d calls on a link and %d offline, with %d links lost after the hand-over", onLinks, offline, lost)
 				}
 			})
 		}
