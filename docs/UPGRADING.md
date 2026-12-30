@@ -78,10 +78,19 @@ combinations in the summary, and another for those of its run counts, as before,
 while the index is at most five eighths full. Above that each is half of what is
 left below seven eighths of the index. So with more than two such senders whose
 records carry very many different values, or a few beside many other records,
-their new combinations count as `(other)` sooner than before, and all of them
-leave an eighth of the index to the installation's own records and those of its
-gateway that name nobody. While a run is counted so, a run count with a filter reads the records,
-as before.
+their new combinations count as `(other)` sooner than before, and the
+combinations of all of them leave an eighth of the index to the installation's
+own records and those of its gateway that name nobody. While a run is counted
+so, a run count with a filter reads the records, as before.
+
+A combination of the summary is one of an hour, so many agents in steady use
+meet this too: with 18 agents that each use four models in every hour of 88
+days, 9 % of their runs count as `(other)`, the latest ones, where v0.70.0
+counted none so. With 10 such agents, or 50 of one model each, none do. A
+gateway's calls are not concerned.
+
+The run counts also keep the minutes in which records expire. Those are in the
+index's size and in no share, as before, so they can still take of that eighth.
 
 The totals are as before, and what is stored already keeps its values: an index
 that is more than seven eighths full at the upgrade takes no new combination of

@@ -1142,9 +1142,10 @@ Every instance reports what it spends; nothing has to be turned on.
   in each of the two the combinations of one sender (a publisher's key)
   at an eighth of that, and less once they are more than five eighths
   full together: half of what is left below seven eighths, so that many
-  such senders leave an eighth to the records that take no share. Those
-  are the host's own, of no sender, and those of the installation's
-  gateway, which has one. Of either, one
+  such senders leave an eighth to the records that take no share (the
+  minutes in which run counts expire are in the size and in no share, and
+  may still take of it). Those are the host's own, of no sender, and
+  those of the installation's gateway, which has one. Of either, one
   identity's calls that name whom they were made for take an eighth at
   most, and less once the index is more than half full: half of what is
   left below three quarters of it, so that many such callers together

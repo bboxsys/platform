@@ -27,11 +27,13 @@ import (
 // and those of the installation's gateway take none), and all of them
 // together at most the whole. A sender's share shrinks as the indexes fill
 // (senderShare) and is nothing once they hold seven eighths of the limit:
-// however many senders there are, an eighth is left to the records that take
-// no share. A record whose combination would pass either bound is counted
-// under the combination usageOverflow, whose every value is that string:
-// the totals still add up, and the index is never dropped. A count with a
-// filter walks the records while one counted so is held.
+// however many senders there are, their combinations leave an eighth to the
+// records that take no share. The run counts' minutes (runCounts.ledger) are
+// in the size and in no share, and may still take of it. A record whose
+// combination would pass either bound is counted under the combination
+// usageOverflow, whose every value is that string: the totals still add up,
+// and the index is never dropped. A count with a filter walks the records
+// while one counted so is held.
 //
 // The account and the user a gateway call was made for are the key
 // holder's word, and the gateway writes them into records of no sender
