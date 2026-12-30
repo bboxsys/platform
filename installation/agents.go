@@ -3,17 +3,24 @@ package installation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 
 	"github.com/bboxsys/platform/admin/client"
 )
 
 const (
-	managedAgentsPath = "/api/v1/managed-agents"
-	managedAgentPath  = managedAgentsPath + "/{account}/{name}"
+	managedAgentsPath   = "/api/v1/managed-agents"
+	managedAgentPath    = managedAgentsPath + "/{account}/{name}"
+	managedRemovalsPath = managedAgentsPath + "/removals"
 )
+
+// ErrRemovalsNotKept is ManagedAgentRemovals of an admin server older than
+// v0.70.0, which keeps none: it is no answer that nothing was removed.
+var ErrRemovalsNotKept = errors.New("the admin server keeps no removals of managed agents")
 
 // StatusError is an answer that refuses what was sent: the same request
 // again ends the same. It does not wrap ErrUnavailable. Why is in the log of
@@ -65,9 +72,20 @@ func (a *Agents) ApplyManagedAgent(m client.ManagedAgent) (client.ManagedAgentSt
 
 // DeleteManagedAgent deletes one; one that does not exist is no error.
 func (a *Agents) DeleteManagedAgent(accountID, name string) error {
+	return a.delete(accountID, name, nil)
+}
+
+// DeleteManagedAgentAt is DeleteManagedAgent that has the admin server keep
+// the removal, at this generation of the agent's definition. An admin server
+// that keeps none deletes the agent all the same.
+func (a *Agents) DeleteManagedAgentAt(accountID, name string, generation int64) error {
+	return a.delete(accountID, name, url.Values{"generation": {strconv.FormatInt(generation, 10)}})
+}
+
+func (a *Agents) delete(accountID, name string, query url.Values) error {
 	const route = http.MethodDelete + " " + managedAgentPath
 	ans, err := Send(context.Background(), a.o, Call{
-		Method: http.MethodDelete, Path: managedAgentPath, Vars: map[string]string{"account": accountID, "name": name},
+		Method: http.MethodDelete, Path: managedAgentPath, Vars: map[string]string{"account": accountID, "name": name}, Query: query,
 	})
 	if err != nil {
 		return err
@@ -130,6 +148,37 @@ func (a *Agents) states(sections bool) ([]client.ManagedAgentState, error) {
 		}
 	}
 	return states, nil
+}
+
+// ManagedAgentRemovals lists the removals the admin server keeps
+// (DeleteManagedAgentAt): the whole list or an error, never a part of it. The
+// error is ErrRemovalsNotKept for an admin server without the route.
+func (a *Agents) ManagedAgentRemovals() ([]client.ManagedAgentRemoval, error) {
+	const route = http.MethodGet + " " + managedRemovalsPath
+	ans, err := Send(context.Background(), a.o, Call{Method: http.MethodGet, Path: managedRemovalsPath})
+	if err != nil {
+		return nil, err
+	}
+	switch ans.Status {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return nil, ErrRemovalsNotKept
+	default:
+		return nil, unexpected(route, ans.Status)
+	}
+	var removals []client.ManagedAgentRemoval
+	if err := ans.Decode(&removals); err != nil {
+		return nil, err
+	}
+	if removals == nil { // null is no list
+		return nil, fmt.Errorf("%s: %w: the answer is no list", route, ErrUnavailable)
+	}
+	for _, r := range removals {
+		if r.AccountID == "" || r.Name == "" || r.Generation <= 0 {
+			return nil, fmt.Errorf("%s: %w: the answer lists something that is no removal", route, ErrUnavailable)
+		}
+	}
+	return removals, nil
 }
 
 // AccountExists reports whether the account is there: true when it could

@@ -60,6 +60,7 @@ func serviceRoutes(tenant string) []serviceRoute {
 		{"POST", "/api/v1/identities/resolve", map[string]any{"account_id": tenant}, holder(200), nobody},
 		{"PUT", "/api/v1/managed-agents/" + tenant + "/table", map[string]any{"managed_by": "table", "kind": "host"}, holder(200), nobody},
 		{"DELETE", "/api/v1/managed-agents/" + tenant + "/table", nil, holder(200), nobody},
+		{"GET", "/api/v1/managed-agents/removals", nil, holder(200), nobody},
 		{"GET", "/api/v1/managed-agents", nil, map[string]int{"super administrator": 200, "administrator": 200, "holder": 200}, map[string]int{"super administrator": 200, "administrator": 200}},
 		{"PUT", "/api/v1/ai/upstream-keys/" + upstreamKeyName, map[string]any{"key": vaultSecretValue}, holder(204), nobody},
 		{"GET", "/api/v1/ai/upstream-keys/" + upstreamKeyName, nil, holder(200), nobody},

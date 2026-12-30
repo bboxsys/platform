@@ -101,6 +101,7 @@
     "GET /api/v1/logs/count": "RequireSuperAdmin",
     "GET /api/v1/logs/summary": "RequireSuperAdmin",
     "GET /api/v1/managed-agents": "Bearer",
+    "GET /api/v1/managed-agents/removals": "RequireCapability",
     "PUT /api/v1/managed-agents/{account}/{name}": "RequireCapability",
     "DELETE /api/v1/managed-agents/{account}/{name}": "RequireCapability",
     "GET /api/v1/metrics/stores": "RequireSuperAdmin",

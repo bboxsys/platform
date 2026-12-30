@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -18,7 +19,8 @@ import (
 
 // The managed agents for a service in another process, the holder of
 // agents.manage (docs/INSTALLATION.md): ApplyManagedAgent,
-// DeleteManagedAgent and ManagedAgentStates as routes. An answer holds the
+// DeleteManagedAgent, DeleteManagedAgentAt, ManagedAgentStates and
+// ManagedAgentRemovals as routes. An answer holds the
 // agent as it is stored and its public key, never its seed or a JWT.
 
 const (
@@ -128,22 +130,46 @@ type managedAgentDeleted struct {
 }
 
 // RemoveManagedAgent serves DELETE /api/v1/managed-agents/{account}/{name}
-// for the holders of agents.manage: DeleteManagedAgent.
+// for the holders of agents.manage: DeleteManagedAgent, or with ?generation=
+// DeleteManagedAgentAt.
 func (adminServer *AdminServer) RemoveManagedAgent(w http.ResponseWriter, r *http.Request) {
 	account, name := mux.Vars(r)["account"], mux.Vars(r)["name"]
+	generation := int64(0)
+	if q := r.URL.Query(); q.Has("generation") {
+		n, err := strconv.ParseInt(q.Get("generation"), 10, 64)
+		if err != nil || n <= 0 {
+			writeErrorJSON(w, http.StatusBadRequest, "generation is a whole number above 0")
+			return
+		}
+		generation = n
+	}
 	deleted, err := false, error(nil)
 	if !strings.Contains(account, ":") { // one with a colon is no account
-		deleted, err = adminServer.deleteManagedAgent(account, name, adminServer.callerOf(r).PublicKey)
+		deleted, err = adminServer.deleteManagedAgent(account, name, generation, adminServer.callerOf(r).PublicKey)
 	}
 	switch {
 	case err == nil:
 		writeJSONBody(w, http.StatusOK, managedAgentDeleted{Name: name, Deleted: deleted})
+	case errors.Is(err, ErrAgentNameInvalid):
+		writeErrorJSON(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrAgentNotManaged):
 		writeErrorJSON(w, http.StatusConflict, "the agent is not managed")
 	default:
 		adminServer.Logger.ErrorE().Err(err).Str("accountID", account).Str("agent", name).Msg("managed agent: delete failed")
 		writeErrorJSON(w, http.StatusInternalServerError, "the agent could not be deleted")
 	}
+}
+
+// GetManagedAgentRemovals serves GET /api/v1/managed-agents/removals for the
+// holders of agents.manage: ManagedAgentRemovals, whole.
+func (adminServer *AdminServer) GetManagedAgentRemovals(w http.ResponseWriter, _ *http.Request) {
+	removals, err := adminServer.ManagedAgentRemovals()
+	if err != nil {
+		adminServer.Logger.ErrorE().Err(err).Msg("managed agents: the removals could not be read")
+		writeErrorJSON(w, http.StatusInternalServerError, "the removals could not be read")
+		return
+	}
+	writeJSONBody(w, http.StatusOK, removals)
 }
 
 // listEveryManagedAgent answers GET /api/v1/managed-agents for a holder of

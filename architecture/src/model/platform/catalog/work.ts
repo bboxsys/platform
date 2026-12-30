@@ -234,6 +234,7 @@ export const WORK_ELEMENTS: Element[] = [
     notes: [
       'Applying the same definition again writes, logs and announces nothing.',
       'The console and the API answer 409 for a managed agent: the product\'s definition is the one source.',
+      'A product that counts the generations of its definitions has the admin server keep each removal, so that an older copy of the definitions brings no removed agent back.',
     ],
     sources: ['admin/managed_agents.go'],
     module: 'platform/agents',

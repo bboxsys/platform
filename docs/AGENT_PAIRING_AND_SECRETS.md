@@ -29,7 +29,9 @@ and `messenger/client.go`. Change this file and the stubs together.
 - Deleting an agent deletes its identity, its secret grants and its
   pairing tokens; the host removes its gateway grant
   (`DeleteManagedGrant`), since the admin does not hold the gateway. Its bearer stops at once (it is no longer in the store); its
-  NATS connection ends no later than its JWT's expiry.
+  NATS connection ends no later than its JWT's expiry. A host that names the
+  generation of its definition (`DeleteManagedAgentAt`) has the removal kept,
+  with the account and the name ([INSTALLATION.md](INSTALLATION.md#8-managed-agents-and-grants-from-another-process)).
 - The seed stays on the server for managed agents and is handed over TLS
   at each pairing and sign-in, as `AgentConfiguration` does today; an
   agent on Kubernetes keeps it in memory, a paired host writes its

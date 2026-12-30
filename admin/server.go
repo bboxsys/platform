@@ -892,6 +892,7 @@ func (adminServer *AdminServer) AddHandlers() {
 	adminServer.Router.HandleFunc("/api/v1/services/renew", adminServer.RenewService).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/services/me/status", adminServer.auth.Bearer(adminServer.PostMyServiceStatus)).Methods("POST")
 	adminServer.Router.HandleFunc("/api/v1/identities/resolve", adminServer.auth.RequireCapability(CapabilityIdentitiesResolve, adminServer.ResolveIdentities)).Methods("POST")
+	adminServer.Router.HandleFunc("/api/v1/managed-agents/removals", adminServer.auth.RequireCapability(CapabilityAgentsManage, adminServer.GetManagedAgentRemovals)).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/managed-agents/{account}/{name}", adminServer.auth.RequireCapability(CapabilityAgentsManage, adminServer.PutManagedAgent)).Methods("PUT")
 	adminServer.Router.HandleFunc("/api/v1/managed-agents/{account}/{name}", adminServer.auth.RequireCapability(CapabilityAgentsManage, adminServer.RemoveManagedAgent)).Methods("DELETE")
 	adminServer.Router.HandleFunc("/api/v1/ai/upstream-keys/{name}", adminServer.auth.RequireCapability(CapabilityGatewayKeys, adminServer.GetUpstreamKey)).Methods("GET")

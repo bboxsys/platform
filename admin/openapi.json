@@ -2192,6 +2192,32 @@
           }
         }
       },
+      "ManagedAgentRemoval": {
+        "type": "object",
+        "required": [
+          "account_id",
+          "name",
+          "generation",
+          "removed_at"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The highest generation the name was removed at."
+          },
+          "removed_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "ManagedAgentState": {
         "type": "object",
         "properties": {
@@ -17102,6 +17128,72 @@
         }
       }
     },
+    "/api/v1/managed-agents/removals": {
+      "get": {
+        "operationId": "listManagedAgentRemovals",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "List the removals of managed agents",
+        "description": "Capability agents.manage: a service identity the host gave it to. Everybody else is refused, a super administrator, an agent and an API key included. The removals of every account that deleteManagedAgent kept with a generation, whole. An agent may have the name again since.",
+        "x-ai-read-only": false,
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ManagedAgentRemoval"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: the capability agents.manage is required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "It cannot be told now who calls. Ask again after Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/managed-agents/{account}/{name}": {
       "put": {
         "operationId": "putManagedAgent",
@@ -17226,7 +17318,7 @@
           "Auth"
         ],
         "summary": "Delete a managed agent",
-        "description": "Capability agents.manage: a service identity the host gave it to. Everybody else is refused, a super administrator, an agent and an API key included.",
+        "description": "Capability agents.manage: a service identity the host gave it to. Everybody else is refused, a super administrator, an agent and an API key included. With generation the removal is kept, also of an agent that is not there (listManagedAgentRemovals).",
         "security": [
           {
             "bearerAuth": []
@@ -17252,6 +17344,17 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "generation",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            },
+            "description": "The generation of its definition the agent is removed at, as the host counts them. The highest one is kept."
           }
         ],
         "responses": {
@@ -17261,6 +17364,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/NameDeleted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "generation is not a whole number above 0, or the name is not an agent's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }

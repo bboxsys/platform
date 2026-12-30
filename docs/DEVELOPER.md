@@ -993,6 +993,8 @@ st, err := adminServer.ApplyManagedAgent(admin.ManagedAgent{
 // st.ConfigVersion is the hex SHA-256 of the stored (compacted) section,
 // st.ConfigGeneration counts its changes, st.Report is what the agent last said it runs
 adminServer.DeleteManagedAgent(accountID, "reader") // identity, grants, pairing tokens
+adminServer.DeleteManagedAgentAt(accountID, "reader", 7) // the same, and keeps that it was removed at generation 7
+adminServer.ManagedAgentRemovals()                  // the removals kept: account, name, generation, time
 adminServer.SetSignInVerifier(verifier)             // POST /api/v1/agents/signin
 ```
 
@@ -1066,6 +1068,7 @@ for hosts, else (and always for kubernetes) `controller_service` and
 | `POST /api/v1/agents/pair` | no bearer | `{token, hostname, host_id}`: `AgentConfiguration`; every failure the same 401 `pairing token not valid` |
 | `POST /api/v1/agents/signin` | no bearer | `{kind: "kubernetes", credential}` through the verifier; 503 when it answers `ErrSignInUnavailable`; else 401 `sign-in refused` |
 | `POST /api/v1/agents/renew` | the agent's bearer, or a seed proof | `{jwt, jwt_expires_at}`; the account header is required |
+| `GET /api/v1/managed-agents/removals` | a holder of `agents.manage` alone | `ManagedAgentRemoval` list: the generation each name was removed at last |
 | `GET /api/v1/managed-agents` | account administrators; super admins all accounts, or the one of `?account_id=`; a holder of `agents.manage` all accounts ([INSTALLATION.md](INSTALLATION.md#8-managed-agents-and-grants-from-another-process)) | `ManagedAgentState` list (with `config`, `config_version`, `config_generation`, `permissions`, `report`, `first_report_at`) |
 | `GET /api/v1/agents/me/config` | the agent's bearer (any identity on record) | `{config, version, generation, access_version}`; a managed agent's section, else `{"config": null, "version": "", "generation": 0}`; `access_version` for an agent alone: the version of the access its next JWT carries (`user.AccessVersion`) |
 | `POST /api/v1/agents/me/status` | the agent's bearer (agents alone) | the agent's report of the section it runs, at most 32 KiB; 204. Kept in memory, listed as `report` |

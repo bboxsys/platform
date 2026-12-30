@@ -81,3 +81,30 @@ func TestAnAnswerAboutAnotherAgentIsNone(t *testing.T) {
 	assert.ErrorIs(t, NewAgents(answering(t, says(404, `404 page not found`))).DeleteManagedAgent("A", "reader"), ErrUnavailable, "a route that is not there deleted nothing")
 	assert.Error(t, a.DeleteManagedAgent("A", ".."), "no other path")
 }
+
+// An admin server from before removals were kept has no such route, which is
+// not the word that nothing was removed; and what is no list is no answer.
+func TestTheRemovalsAreWholeOrAnError(t *testing.T) {
+	const one = `{"account_id":"A","name":"reader","generation":3,"removed_at":"2026-01-02T03:04:05Z"}`
+	list, err := NewAgents(answering(t, says(200, `[`+one+`]`))).ManagedAgentRemovals()
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	assert.Equal(t, int64(3), list[0].Generation)
+	list, err = NewAgents(answering(t, says(404, `404 page not found`))).ManagedAgentRemovals()
+	assert.ErrorIs(t, err, ErrRemovalsNotKept)
+	assert.NotErrorIs(t, err, ErrUnavailable)
+	assert.Nil(t, list)
+	for name, h := range map[string]http.HandlerFunc{
+		"null":                says(200, `null`),
+		"an object":           says(200, `{}`),
+		"a list cut short":    says(200, `[`+one+`,`),
+		"an entry of nobody":  says(200, `[`+one+`,{}]`),
+		"a refusal":           says(403, `{"error":"forbidden"}`),
+		"a failure":           says(500, `[]`),
+		"a page of something": says(200, `<html></html>`),
+	} {
+		list, err := NewAgents(answering(t, h)).ManagedAgentRemovals()
+		assert.ErrorIs(t, err, ErrUnavailable, name)
+		assert.Nil(t, list, name)
+	}
+}

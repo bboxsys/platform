@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -265,24 +266,54 @@ func validManagedAgent(m ManagedAgent) error {
 // an agent the console or a pairing created is ErrAgentNotManaged. Its
 // gateway grant is the host's to remove (gateway.Server.DeleteManagedGrant).
 func (adminServer *AdminServer) DeleteManagedAgent(accountID, name string) error {
-	_, err := adminServer.deleteManagedAgent(accountID, name, "")
+	_, err := adminServer.deleteManagedAgent(accountID, name, 0, "")
 	return err
 }
 
-// deleteManagedAgent is DeleteManagedAgent for the service with the public
-// key by, "" for the host's own call; deleted is false when there was none.
-func (adminServer *AdminServer) deleteManagedAgent(accountID, name, by string) (deleted bool, err error) {
+// DeleteManagedAgentAt is DeleteManagedAgent for a host that counts the
+// generations of its definitions, and keeps that the agent was removed at
+// this one (ManagedAgentRemovals), also of an agent that is not there: one
+// that was removed before it was ever applied. generation is above 0. In an
+// account that does not exist nothing is kept.
+func (adminServer *AdminServer) DeleteManagedAgentAt(accountID, name string, generation int64) error {
+	if generation <= 0 {
+		return errRemovalGeneration
+	}
+	_, err := adminServer.deleteManagedAgent(accountID, name, generation, "")
+	return err
+}
+
+// deleteManagedAgent is DeleteManagedAgent, or with a generation
+// DeleteManagedAgentAt, for the service with the public key by, "" for the
+// host's own call; deleted is false when there was none.
+func (adminServer *AdminServer) deleteManagedAgent(accountID, name string, generation int64, by string) (deleted bool, err error) {
 	adminServer.st.agentNames.Lock()
 	defer adminServer.st.agentNames.Unlock()
 	agent, err := adminServer.st.GetAgentByName(accountID, name)
-	if errors.Is(err, errAgentNotFound) {
-		return false, nil
-	}
-	if err != nil {
+	gone := errors.Is(err, errAgentNotFound)
+	if err != nil && !gone {
 		return false, err
 	}
-	if agent.ManagedBy == "" {
+	if !gone && agent.ManagedBy == "" {
 		return false, ErrAgentNotManaged
+	}
+	kept := false
+	if generation > 0 {
+		// Before the agent: a delete cut short after it is made again, and
+		// until then the agent is in the list.
+		if kept, err = adminServer.keepRemoval(accountID, name, generation); err != nil {
+			return false, err
+		}
+	}
+	if gone {
+		if kept {
+			line := adminServer.Logger.InfoE().Str("accountID", accountID).Str("agent", name).Int64("generation", generation)
+			if by != "" {
+				line = line.Str("by", by)
+			}
+			line.Msg("managed agent removal kept")
+		}
+		return false, nil
 	}
 	if err := adminServer.deleteAgentData(accountID, agent); err != nil {
 		return false, err
@@ -314,6 +345,69 @@ func (adminServer *AdminServer) deleteAgentData(accountID string, agent *user.Ag
 	_ = adminServer.st.DeleteScoped(accountID, lastSeenPrefix, agent.PublicKey)
 	adminServer.agentReports.drop(accountID, agent.PublicKey)
 	return nil
+}
+
+// managedRemovalPrefix scopes the removals of managed agents:
+// {account}:managedagentremoval:{name}, a ManagedAgentRemoval. They go with
+// their account.
+const managedRemovalPrefix = "managedagentremoval"
+
+// errRemovalGeneration refuses a removal without the generation it is of.
+var errRemovalGeneration = errors.New("managed agent: the generation of a removal is above 0")
+
+// keepRemoval keeps that an agent was removed at generation; written is false
+// when one as high is kept already, or the account does not exist. The caller
+// holds agentNames.
+func (adminServer *AdminServer) keepRemoval(accountID, name string, generation int64) (written bool, err error) {
+	if !ValidName(name) {
+		return false, ErrAgentNameInvalid
+	}
+	switch _, err := adminServer.st.GetAccountByID(accountID); {
+	case notOnRecord(err):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("managed agent %s: the account could not be read: %w", name, err)
+	}
+	var kept ManagedAgentRemoval
+	err = adminServer.st.GetScoped(accountID, managedRemovalPrefix, name, &kept)
+	if err != nil && !notOnRecord(err) {
+		return false, fmt.Errorf("managed agent %s: its last removal could not be read: %w", name, err)
+	}
+	if err == nil && kept.Generation >= generation {
+		return false, nil
+	}
+	return true, adminServer.st.PutScoped(accountID, managedRemovalPrefix, name,
+		ManagedAgentRemoval{AccountID: accountID, Name: name, Generation: generation, RemovedAt: time.Now().UTC()})
+}
+
+// ManagedAgentRemovals lists the removals kept (DeleteManagedAgentAt), of
+// every account, by account and name: all of them or an error. An agent may
+// have the name again since.
+func (adminServer *AdminServer) ManagedAgentRemovals() ([]ManagedAgentRemoval, error) {
+	var accounts []string
+	unread, err := eachSealed(adminServer.st, accountKeyPrefix, func(a *user.Account) { accounts = append(accounts, a.ID) })
+	if err != nil {
+		return nil, err
+	}
+	out := []ManagedAgentRemoval{}
+	for _, id := range accounts {
+		prefix, err := scopedRecordPrefix(id, managedRemovalPrefix)
+		if err != nil {
+			return nil, err
+		}
+		n, err := eachSealed(adminServer.st, prefix, func(r *ManagedAgentRemoval) { out = append(out, *r) })
+		if err != nil {
+			return nil, err
+		}
+		unread += n
+	}
+	if unread > 0 {
+		return nil, fmt.Errorf("%d records could not be read", unread)
+	}
+	slices.SortFunc(out, func(a, b ManagedAgentRemoval) int {
+		return cmp.Or(cmp.Compare(a.AccountID, b.AccountID), cmp.Compare(a.Name, b.Name))
+	})
+	return out, nil
 }
 
 // ManagedAgentStates lists every managed agent of every account.

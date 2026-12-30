@@ -45,7 +45,7 @@ agent has grants, a service process has capabilities.
 | Name | What it opens |
 |---|---|
 | `identities.resolve` | `POST /api/v1/identities/resolve` |
-| `agents.manage` | `PUT` and `DELETE /api/v1/managed-agents/{account}/{name}`, `GET /api/v1/managed-agents` over every account, and the gateway's managed grants |
+| `agents.manage` | `PUT` and `DELETE /api/v1/managed-agents/{account}/{name}`, `GET /api/v1/managed-agents` over every account, `GET /api/v1/managed-agents/removals`, and the gateway's managed grants |
 | `gateway.keys` | `GET` and `PUT /api/v1/ai/upstream-keys/{name}` |
 | `gateway.read` | The gateway's `GET /api/v1/gateway/upstreams`, `/aliases` and `/spend`, whole |
 
@@ -672,8 +672,17 @@ Capability `agents.manage`.
 | Route | Body and answer |
 |---|---|
 | `PUT /api/v1/managed-agents/{account}/{name}` | A `ManagedAgent` without `account_id` and `name` (sent, they must match). 200 with the `ManagedAgentState`. It is `ApplyManagedAgent`. 400 for a value refused and for the system's, the nodes' and the host's own accounts, 404 for no such account, 409 when an unmanaged agent has the name. A body is at most 128 KiB |
-| `DELETE /api/v1/managed-agents/{account}/{name}` | 200 `{"name", "deleted"}`; `deleted` false when there was none. 409 for an agent that is not managed |
+| `DELETE /api/v1/managed-agents/{account}/{name}` | 200 `{"name", "deleted"}`; `deleted` false when there was none. 409 for an agent that is not managed. `?generation=N` keeps the removal too, also of an agent that is not there: it is `DeleteManagedAgentAt`. 400 for a generation that is no whole number above 0 |
+| `GET /api/v1/managed-agents/removals` | `[{"account_id", "name", "generation", "removed_at"}]`: the removals kept, of every account, whole. It is `ManagedAgentRemovals` |
 | `GET /api/v1/managed-agents` | For a holder every account's, whole and unpaged: `limit`, `offset` and `account_id` are a 400, and a record that cannot be read fails the whole. `?sections=false` leaves `config` out and keeps `config_version` and `config_generation` |
+
+**A removal outlives the agent.** A host whose definitions are in a store of
+its own can lose that store, or put an older one back. The generation of the
+definition an agent was removed at is kept with the account, the highest one
+of each name, and it stays when an agent is made again under the name. A
+definition that is not above it, of a name no managed agent has, is from before
+the removal. The platform keeps and lists; what follows is the host's to
+decide.
 
 No answer holds an agent's seed or JWT. Administrators keep what they
 have: the list of their account, and no write.
@@ -708,7 +717,8 @@ The gateway, capability `agents.manage`:
 
 ```go
 // package installation
-func NewAgents(o ClientOptions) *Agents // ApplyManagedAgent, DeleteManagedAgent, ManagedAgentStates, AccountExists
+func NewAgents(o ClientOptions) *Agents // ApplyManagedAgent, DeleteManagedAgent, DeleteManagedAgentAt, ManagedAgentStates, ManagedAgentRemovals, AccountExists
+var ErrRemovalsNotKept error            // ManagedAgentRemovals of an admin server before v0.70.0
 func (a *Agents) ManagedAgentStatesWithoutSections() ([]client.ManagedAgentState, error) // ?sections=false
 // package gateway
 func NewRemoteGrants(o RemoteOptions) *RemoteGrants // PutManagedGrant, DeleteManagedGrant

@@ -111,6 +111,18 @@ type ManagedAgentState struct {
 	FirstReportAt time.Time `json:"first_report_at,omitzero"`
 }
 
+// ManagedAgentRemoval is that a managed agent was removed, and at which
+// generation of its definition: what the host that removed it said
+// (AdminServer.DeleteManagedAgentAt). It outlives the agent, and an agent
+// made again under the name.
+type ManagedAgentRemoval struct {
+	AccountID string `json:"account_id"`
+	Name      string `json:"name"`
+	// Generation is the highest one the name was removed at.
+	Generation int64     `json:"generation"`
+	RemovedAt  time.Time `json:"removed_at"`
+}
+
 // AgentReport is an agent's last report as the admin keeps it, in memory
 // alone: after a start of the admin there is none until the agent reports
 // again.

@@ -124,6 +124,31 @@ services before you go back: `GET /api/v1/accounts/me/apikeys` shows them in
 `services`. An earlier service sends or takes nothing else differently, and an
 agent goes back by itself with a section that names no audience.
 
+### The removals of managed agents
+
+Nothing has to be done. A host that keeps the definitions of its managed
+agents in a store of its own, and counts their generations, can have the admin
+server keep the removals:
+
+- Delete with `AdminServer.DeleteManagedAgentAt(accountID, name, generation)`,
+  or `installation.Agents.DeleteManagedAgentAt` from another process (`DELETE
+  /api/v1/managed-agents/{account}/{name}?generation=N`). It also keeps the
+  removal of an agent that is not there.
+- `ManagedAgentRemovals` (`GET /api/v1/managed-agents/removals`, capability
+  `agents.manage`) lists them. A definition that is not above the generation
+  its name was removed at, of a name no managed agent has, is from before the
+  removal: an older store was put back.
+
+`installation.Agents.ManagedAgentRemovals` answers `ErrRemovalsNotKept` for an
+admin server of an earlier version, which is not the word that nothing was
+removed. That admin server ignores the generation and deletes the agent.
+
+`DeleteManagedAgent` keeps nothing, as before. The removals are records of
+their own in the admin store (`{account}:managedagentremoval:{name}`), go with
+their account, and are in its backup. A store and a backup of v0.69.0 open as
+they are, and v0.69.0 opens a store that has removals. The list of the managed
+agents answers what it did.
+
 ## v0.69.0
 
 A product that runs its services in the process of the admin server, or

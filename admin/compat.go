@@ -23,6 +23,7 @@ type (
 	IdentityName              = client.IdentityName
 	ManagedAgent              = client.ManagedAgent
 	ManagedAgentState         = client.ManagedAgentState
+	ManagedAgentRemoval       = client.ManagedAgentRemoval
 	AgentReport               = client.AgentReport
 	RenewProof                = client.RenewProof
 	ServiceConfiguration      = client.ServiceConfiguration

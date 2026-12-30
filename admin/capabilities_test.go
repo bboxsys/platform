@@ -33,7 +33,7 @@ var capabilityRoutes = map[string][]string{
 	CapabilityIdentitiesResolve: {"POST /api/v1/identities/resolve"},
 	CapabilityAgentsManage: {
 		"PUT /api/v1/managed-agents/{account}/{name}", "DELETE /api/v1/managed-agents/{account}/{name}",
-		"GET /api/v1/managed-agents",
+		"GET /api/v1/managed-agents", "GET /api/v1/managed-agents/removals",
 	},
 	CapabilityGatewayKeys: {"GET /api/v1/ai/upstream-keys/{name}", "PUT /api/v1/ai/upstream-keys/{name}"},
 	// The gateway's own routes.
