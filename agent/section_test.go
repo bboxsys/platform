@@ -536,6 +536,41 @@ func TestAGoodReadWithinTheWaitEndsIt(t *testing.T) {
 	}
 }
 
+// TestAWaitEndedWhileTheCopyIsReadRunsNothing: a good read that comes while
+// the offline run looks at the copy may have written that copy; the run then
+// calls no product, and says nothing of one.
+func TestAWaitEndedWhileTheCopyIsReadRunsNothing(t *testing.T) {
+	f := newFakeAdmin(t, newTestPKI(t))
+	dir := t.TempDir()
+	rec := newProductRecorder(blockUntilDone)
+	_, a := newCommand(Options{Name: "test-agent", RunOffline: true, Run: rec.run})
+	lines := &logLines{}
+	a.l.AttachHook(lines)
+	a.configDir, a.configFile, a.sectionFile = dir, filepath.Join(dir, "blackbox-agent.json"), filepath.Join(dir, SectionFileName)
+	a.sectionMaxAge = time.Hour
+	f.writeConfig(a.configFile)
+	s := &session{a: a}
+	if err := s.load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	writeCopy(t, s.publicKey(), a.sectionFile, map[string]any{"n": 1}, time.Now())
+
+	o := &offline{a: a, s: s}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	o.run(ended)
+	if rec.calls() != 0 || lines.count("running the product from its copy") != 0 {
+		t.Fatalf("%d calls of a product whose wait has ended", rec.calls())
+	}
+
+	// The same copy is run from while the wait stands.
+	going, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); o.run(going) }()
+	defer func() { cancel(); <-done }()
+	eventually(t, "Run called offline", func() bool { return rec.calls() == 1 && rec.env(0).Offline })
+}
+
 // Reads that fail on a link whose product runs change nothing.
 func TestFailedReadsLeaveTheProductRunning(t *testing.T) {
 	n := newNATSAgent(t, false)
