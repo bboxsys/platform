@@ -155,9 +155,8 @@ nothing to do for this:
 - In a service process the questions about API keys that wait for the admin
   server have their turns in rotation of the client addresses, so that the
   many keys of one do not delay another's. `Auth` and the gateway do it by
-  themselves, through
-  `client.RequestKeyResolver`, which `Identities` is. A service that asks
-  `ResolveAPIKey` itself for a request calls
+  themselves, through `client.RequestKeyResolver`, which `Identities` is. A
+  service that asks `ResolveAPIKey` itself for a request calls
   `client.ResolveRequestAPIKey(keys, r, secret)` in its place: without the
   request its questions count as those of one address. Behind a proxy name its
   networks in `clientip.SetTrustedProxies`, or all its callers are one address.
