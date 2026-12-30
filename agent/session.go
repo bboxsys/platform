@@ -509,6 +509,11 @@ func (s *session) removeBearer() {
 	if s.bearerFile != "" {
 		s.removeBearerFile(s.bearerFile)
 	}
+	s.removeServiceBearers()
+}
+
+// removeServiceBearers removes the files of tokens for one service.
+func (s *session) removeServiceBearers() {
 	for _, b := range s.serviceBearers {
 		s.removeBearerFile(b.file)
 	}

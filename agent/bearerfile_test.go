@@ -104,6 +104,8 @@ func TestABearerFileIsNeverTheAgentsOwnToken(t *testing.T) {
 	dir, run := t.TempDir(), t.TempDir()
 	f.writeConfig(filepath.Join(dir, "blackbox-agent.json"))
 	file := filepath.Join(run, "library")
+	// What an agent that did not stop cleanly left there is not its own.
+	os.WriteFile(file, []byte("the token of another run"), 0o600)
 	startAgent(t, func(a *app) { a.bearerEvery = 20 * time.Millisecond }, "--config-dir", dir, "run", "--bearer-file", "library_service="+file)
 	asked := func(more int) {
 		t.Helper()

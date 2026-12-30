@@ -112,9 +112,11 @@ const (
 // run loads the configuration and keeps the agent connected until ctx ends.
 func (a *app) run(ctx context.Context, s *session) error {
 	// A status left by an agent that did not stop cleanly says nothing of
-	// this one.
+	// this one, and what it left in a service's bearer file may be another
+	// token than one for that service.
 	a.removeStatus()
 	defer a.removeStatus()
+	s.removeServiceBearers()
 	if a.noSectionCopy {
 		a.removeCopy()
 	}
