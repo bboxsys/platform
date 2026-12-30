@@ -203,6 +203,38 @@ func TestTheSectionsCopyIsWrittenReplacedAndRemoved(t *testing.T) {
 	}
 }
 
+// TestAGoodReadEndsTheWaitBeforeItsCopyIsWritten: once the section is read,
+// the product does not run offline from the copy of that very read, however
+// long the copy takes to write.
+func TestAGoodReadEndsTheWaitBeforeItsCopyIsWritten(t *testing.T) {
+	n := newNATSAgent(t, true)
+	n.setConfig(map[string]any{"n": 1})
+	n.failConfigReads(1 << 30)
+	rec := newProductRecorder(blockUntilDone)
+	started := make(chan *app, 1)
+	n.start(t, rec, func(a *app) {
+		a.offlineAfter = 3 * time.Second
+		started <- a
+	})
+	a := <-started
+	reads := func() int { return len(n.callsTo("/api/v1/agents/me/config")) }
+	eventually(t, "a read that fails", func() bool { return reads() > 0 })
+	func() {
+		// The copy of the read that succeeds waits for the lock until the
+		// wait for that read would have ended.
+		a.copyMu.Lock()
+		defer a.copyMu.Unlock()
+		n.failConfigReads(0)
+		before := reads()
+		eventually(t, "a read that succeeds", func() bool { return reads() > before })
+		time.Sleep(a.offlineAfter + 500*time.Millisecond)
+	}()
+	eventually(t, "Run called", func() bool { return rec.calls() > 0 })
+	if rec.env(0).Offline {
+		t.Fatal("the product runs offline from the section just read")
+	}
+}
+
 // The copy holds the bytes that came, whatever a JSON encoder would make of
 // them: which characters one escapes is not the same in every Go version.
 func TestTheCopyHoldsTheBytesTheVersionIsOf(t *testing.T) {

@@ -186,6 +186,11 @@ func (p *product) loop(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		if !known {
+			// A wait that ends now finds this read in the copy, and is not
+			// to run the product from it.
+			p.off.cancel()
+		}
 		a.keepSection(got, publicKey, readAt)
 		changed, regenerated := got.Version != sec.Version, got.Generation != sec.Generation
 		wasKnown := known

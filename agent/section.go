@@ -378,6 +378,9 @@ func (o *offline) run(ctx context.Context) {
 	a := o.a
 	publicKey := o.s.publicKey()
 	c, err := a.usableCopy(publicKey)
+	if ctx.Err() != nil {
+		return
+	}
 	if errors.Is(err, errCopyKey) {
 		a.dropForeignCopy(publicKey)
 		return
