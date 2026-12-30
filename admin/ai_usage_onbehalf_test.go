@@ -459,3 +459,44 @@ func TestNoNumberOfCallersFillsTheUsageIndex(t *testing.T) {
 		})
 	}
 }
+
+// An index that holds more than the callers may fill, as one written
+// before their share shrank can, is opened as it is: the names it has
+// stay, a new one counts as other in its two values alone, and whoever
+// names nobody is still counted as itself.
+func TestAnIndexFullerThanCallersMayFillTakesNoNewClaim(t *testing.T) {
+	dir := t.TempDir() + "/ai_usage.db"
+	us, err := newAIUsageStore(dir, 0, nil, 1<<20)
+	require.NoError(t, err)
+	waitForRunCounts(t, us)
+	hour := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+	const n = 200
+	for i := range n {
+		require.NoError(t, us.PutRecord(onBehalfRecord(hour.Add(time.Duration(i)*time.Second), "acct", fmt.Sprintf("user-%d", i))))
+	}
+	_, held := indexHeld(us)
+	require.NoError(t, us.Close())
+
+	// The same store with a bound of which that is five sixths.
+	limit := held * 6 / 5
+	us, err = newAIUsageStore(dir, 0, nil, limit)
+	require.NoError(t, err)
+	defer us.Close()
+	waitForRunCounts(t, us)
+	known := onBehalfRecord(hour.Add(50*time.Minute), "acct", "user-0")
+	require.NoError(t, us.PutRecord(known))
+	named := onBehalfRecord(hour.Add(51*time.Minute), "acct", "someone")
+	named.UserID = "late"
+	require.NoError(t, us.PutRecord(named))
+	quiet := onBehalfRecord(hour.Add(52*time.Minute), "", "")
+	quiet.UserID, quiet.Model = "quiet", "new-model"
+	require.NoError(t, us.PutRecord(quiet))
+
+	groups, err := us.Summary(hour, "identity,model,on_behalf_user")
+	require.NoError(t, err)
+	want := map[string]int64{"assistant|m|user-0": 2, "late|m|" + usageOverflow: 1, "quiet|new-model|": 1}
+	for i := 1; i < n; i++ {
+		want[fmt.Sprintf("assistant|m|user-%d", i)] = 1
+	}
+	assert.Equal(t, want, runsByKey(groups))
+}

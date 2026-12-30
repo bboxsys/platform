@@ -170,9 +170,11 @@ half of what is left below three quarters of the index. So with more than four
 callers that each name very many users, or a few beside many other records,
 `on_behalf_account` and `on_behalf_user` of new combinations count as `(other)`
 sooner than before, and the callers leave a quarter of the index to the records
-that name nobody. The other
-fields and the totals are as before, and what is stored already keeps its
-values. The stored form is the same, so an earlier version opens it.
+that name nobody. The other fields and the totals are as before, and what is
+stored already keeps its values: an index that is more than three quarters full
+at the upgrade takes no new account or user of that kind until enough of its
+hours have expired, which is after the retention at the latest. The stored form
+is the same, so an earlier version opens it.
 
 ## v0.69.0
 
