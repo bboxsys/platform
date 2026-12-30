@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -223,5 +225,75 @@ func TestTheAgentTakesNoAnswerThatIsNoTokenForTheService(t *testing.T) {
 	x.at = x.at.Add(2 * serviceTokenPause)
 	if token, err := s.token(t.Context(), ""); err == nil || token != "" {
 		t.Error("a token of no service was taken for no name")
+	}
+}
+
+// dated is token with its time of issue and its end moved by d, signed again.
+func (x *exchange) dated(t *testing.T, token string, d time.Duration) string {
+	t.Helper()
+	parts := strings.Split(token, ".")
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claims map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&claims); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"iat", "exp"} {
+		at, err := claims[k].(json.Number).Int64()
+		if err != nil {
+			t.Fatal(err)
+		}
+		claims[k] = at + int64(d/time.Second)
+	}
+	if raw, err = json.Marshal(claims); err != nil {
+		t.Fatal(err)
+	}
+	signed := parts[0] + "." + base64.RawURLEncoding.EncodeToString(raw)
+	sig, err := x.kp.Sign([]byte(signed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signed + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
+// An agent's host has a clock of its own: ahead of the admin server's by more
+// than a token lasts, set back while a token is in hand, or gone on while the
+// host slept. The agent takes the token it asked for all the same, and keeps
+// none for longer than it lasts.
+func TestTheClockOfAnAgentsHostIsItsOwn(t *testing.T) {
+	x, s := newExchange(t)
+	bound := x.answer
+	x.answer = func(audience string) string { return x.dated(t, bound(audience), -time.Hour) }
+	first, err := s.token(t.Context(), "library_service")
+	if err != nil {
+		t.Fatalf("an hour ahead: %v", err)
+	}
+	if again, err := s.token(t.Context(), "library_service"); err != nil || again != first || x.asked != 1 {
+		t.Errorf("an hour ahead: asked %d times (%v)", x.asked, err)
+	}
+
+	x.at = x.at.Add(-time.Hour)
+	if _, err := s.token(t.Context(), "library_service"); err != nil || x.asked != 2 {
+		t.Errorf("after the clock was set back: asked %d times (%v)", x.asked, err)
+	}
+	x.at, x.err = x.at.Add(-time.Hour), errors.New("no answer")
+	if token, err := s.token(t.Context(), "library_service"); err == nil || token != "" {
+		t.Error("set back with a silent admin server, a token of no known age was used")
+	}
+
+	// Nor does the pause after that question last until the clock is there
+	// again.
+	x.at, x.err = x.at.Add(-time.Hour), nil
+	if _, err := s.token(t.Context(), "library_service"); err != nil {
+		t.Errorf("set back after a question without an answer: %v", err)
+	}
+
+	// The monotonic clock stands still while a host sleeps.
+	if now := newServiceTokens(&link{}).now(); now != now.Round(0) {
+		t.Error("the age of a token is read from the monotonic clock")
 	}
 }

@@ -1036,6 +1036,7 @@ service: give the endpoint of neither an `Audience`.
 | Made-up API keys keep neither a valid one nor a token waiting for good | `TestMadeUpAPIKeysKeepNoValidOneOut`, `TestMadeUpAPIKeysAreAskedAFewAtATime` |
 | An API key that names services is refused at every other, the admin server and a gateway included | `TestAKeyThatNamesServicesIsGoodAtThoseAlone`, `TestAnAPIKeyIsTakenAtTheServicesItNames`, `TestTheGatewayTakesTheAPIKeysThatNameIt` |
 | An agent sends a service with an audience the token made for it, and without one nothing | `TestAServiceWithAnAudienceIsSentATokenMadeForIt`, `TestTheAgentTakesNoAnswerThatIsNoTokenForTheService` |
+| The clock of an agent's host, ahead or set back, or the host asleep, keeps no token from it and none for too long | `TestTheClockOfAnAgentsHostIsItsOwn` |
 | A process sends on nothing but what it asked for | `TestAnAnswerThatIsNoTokenForTheServiceIsNone`, `TestTheProxySendsAServiceApartATokenForIt` |
 | A console sends a person's whole token to no address that the endpoint map read on that page does not give as the core's | `ui/src/session/serviceTokens.spec.ts` |
 | A page that stays open asks for a token for a service that moved before its next request, once it is back in view or some minutes later | `ui/src/session/serviceTokens.spec.ts` (`a page that stays open`) |

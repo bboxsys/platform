@@ -60,17 +60,25 @@ type serviceToken struct {
 	token string
 	// of is the JWT it was exchanged for.
 	of string
-	// fresh is until when it is used without asking, last until when it is
-	// used at all.
-	fresh, last time.Time
-	// away is until when nothing is asked, after a question that failed; why
-	// is its error.
-	away time.Time
-	why  error
+	// at is when it came, fresh until when it is used without asking, last
+	// until when it is used at all.
+	at, fresh, last time.Time
+	// failed is when a question had no token for an answer, after which
+	// nothing is asked for serviceTokenPause; why is its error.
+	failed time.Time
+	why    error
 }
 
+// newServiceTokens reads the wall clock: the monotonic one may stand still
+// while a host sleeps, and a token does not.
 func newServiceTokens(l *link) *serviceTokens {
-	return &serviceTokens{do: l.Do, jwt: l.token, account: l.account, now: time.Now, kept: map[string]*serviceToken{}}
+	return &serviceTokens{do: l.Do, jwt: l.token, account: l.account, now: func() time.Time { return time.Now().Round(0) }, kept: map[string]*serviceToken{}}
+}
+
+// within reports whether now is from at on and before until. A clock that was
+// set back to before at does not say how long ago that was.
+func within(now, at, until time.Time) bool {
+	return !now.Before(at) && now.Before(until)
 }
 
 // errRefusedExchange is a 4xx of the exchange: the admin server answered, and
@@ -95,24 +103,24 @@ func (s *serviceTokens) token(ctx context.Context, audience string) (string, err
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	jwt := s.jwt()
-	if t.of == jwt && s.now().Before(t.fresh) {
+	if t.of == jwt && within(s.now(), t.at, t.fresh) {
 		return t.token, nil
 	}
 	err := t.why
-	if !s.now().Before(t.away) {
+	if !within(s.now(), t.failed, t.failed.Add(serviceTokenPause)) {
 		if err = s.ask(ctx, t, audience); err == nil {
 			t.of = jwt
 			return t.token, nil
 		}
 		if ctx.Err() == nil {
-			t.away, t.why = s.now().Add(serviceTokenPause), err
+			t.failed, t.why = s.now(), err
 		}
 	}
 	var refused errRefusedExchange
 	if errors.As(err, &refused) {
 		t.token, t.fresh, t.last = "", time.Time{}, time.Time{}
 	}
-	if s.now().Before(t.last) {
+	if within(s.now(), t.at, t.last) {
 		return t.token, nil
 	}
 	return "", err
@@ -145,15 +153,16 @@ func (s *serviceTokens) ask(ctx context.Context, t *serviceToken, audience strin
 		return errors.New("POST " + serviceTokenPath + ": the answer does not decode")
 	}
 	// Never sent on unless it is what was asked for: a token of this account
-	// that is good at that service alone.
-	claims, err := user.ValidateBoundToken(out.Token, s.account)
-	if err != nil || audience == "" || claims.Audience != audience {
+	// that is good at that service alone. Whether it is over, the service
+	// says: this host's clock may be ahead by more than the token lasts.
+	claims, err := user.DecodeUserClaims(out.Token)
+	if err != nil || claims.Issuer != s.account || audience == "" || claims.Audience != audience || claims.Expires <= claims.IssuedAt {
 		return errors.New("POST " + serviceTokenPath + ": the answer is no token for the service")
 	}
 	// By this host's clock and the token's own length: a clock that
 	// disagrees with the admin server's neither keeps it too long nor asks
 	// at every request.
 	now, life := s.now(), time.Duration(claims.Expires-claims.IssuedAt)*time.Second
-	t.token, t.fresh, t.last = out.Token, now.Add(life/2), now.Add(life-min(serviceTokenMargin, life/2))
+	t.token, t.at, t.fresh, t.last = out.Token, now, now.Add(life/2), now.Add(life-min(serviceTokenMargin, life/2))
 	return nil
 }
