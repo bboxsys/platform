@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -33,6 +34,9 @@ import (
 // write. No key passes for an administrator, and none is taken where a
 // sign-in is required (client.Auth.BearerSession, BasicOrBearer): a key
 // never mints a session, changes a password or makes another key.
+//
+// A key may name the services it is good at (SetAPIKeyServices): every other
+// refuses it as one that is none.
 
 // Limits of the API keys.
 const (
@@ -77,8 +81,11 @@ type apiKeyRecord struct {
 	Identity  string `json:"identity"`
 	// CreatedBy is the store id of the user who made the key: the holder
 	// itself, or the administrator who made a service's.
-	CreatedBy  string     `json:"created_by"`
-	ReadOnly   bool       `json:"read_only,omitempty"`
+	CreatedBy string `json:"created_by"`
+	ReadOnly  bool   `json:"read_only,omitempty"`
+	// Services are the services the key is good at; none, as in every record
+	// from before the field, is every service.
+	Services   []string   `json:"services,omitempty"`
 	CreatedAt  time.Time  `json:"created_at"`
 	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
 	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
@@ -90,7 +97,7 @@ func (k apiKeyRecord) expired(now time.Time) bool {
 
 func (k apiKeyRecord) view() APIKeyView {
 	return APIKeyView{ID: k.ID, Name: k.Name, AccountID: k.Account, Identity: k.Identity, Kind: k.Kind,
-		ReadOnly: k.ReadOnly, CreatedBy: k.CreatedBy, CreatedAt: k.CreatedAt, ExpiresAt: k.ExpiresAt, LastUsedAt: k.LastUsedAt}
+		ReadOnly: k.ReadOnly, Services: k.Services, CreatedBy: k.CreatedBy, CreatedAt: k.CreatedAt, ExpiresAt: k.ExpiresAt, LastUsedAt: k.LastUsedAt}
 }
 
 // APIKeyView is one API key as the routes show it: never the secret or its
@@ -104,8 +111,11 @@ type APIKeyView struct {
 	Identity string `json:"identity"`
 	Kind     string `json:"kind"`
 	// ReadOnly: the key reads and writes nothing.
-	ReadOnly  bool   `json:"read_only"`
-	CreatedBy string `json:"created_by"`
+	ReadOnly bool `json:"read_only"`
+	// Services are the services the key is good at, by the names GET
+	// apikeys/services answers; left out for a key that is good everywhere.
+	Services  []string `json:"services,omitempty"`
+	CreatedBy string   `json:"created_by"`
 	// ExpiresAt, when set, is when the key stops working; LastUsedAt is its
 	// last request, to the minute.
 	CreatedAt  time.Time  `json:"created_at"`
@@ -122,6 +132,18 @@ type APIKeyInput struct {
 	ExpiresInDays int `json:"expires_in_days,omitempty"`
 	// ReadOnly makes a key that reads only.
 	ReadOnly bool `json:"read_only,omitempty"`
+	// Services makes a key that is good at these services alone, by the names
+	// GET apikeys/services answers. Absent or empty is every service.
+	Services []string `json:"services,omitempty"`
+}
+
+// APIKeyServices is the answer of GET /api/v1/apikeys/services.
+type APIKeyServices struct {
+	// Services are the names a key may be made for; none where the host named
+	// none, and every key is good everywhere.
+	Services []string `json:"services"`
+	// Proposed is the one a console offers first, "" for none.
+	Proposed string `json:"proposed,omitempty"`
 }
 
 // APIKeyCreated is the answer of the routes that make a key. Key is the
@@ -222,7 +244,7 @@ func (s *Store) ReadAPIKey(secret string) (key client.APIKey, ok bool, err error
 	if k.LastUsedAt == nil || now.Sub(*k.LastUsedAt) >= apiKeyTouchInterval {
 		s.touchAPIKey(hash, now)
 	}
-	return client.APIKey{ID: k.ID, AccountID: k.Account, PublicKey: k.PublicKey, ReadOnly: k.ReadOnly}, true, nil
+	return client.APIKey{ID: k.ID, AccountID: k.Account, PublicKey: k.PublicKey, ReadOnly: k.ReadOnly, Services: k.Services}, true, nil
 }
 
 // touchAPIKey records a key's use. A key revoked meanwhile stays revoked.
@@ -379,6 +401,7 @@ func (adminServer *AdminServer) addAPIKeyHandlers() {
 	}
 	r.HandleFunc("/api/v1/apikeys", session(adminServer.GetMyAPIKeys)).Methods("GET")
 	r.HandleFunc("/api/v1/apikeys", session(adminServer.CreateMyAPIKey)).Methods("POST")
+	r.HandleFunc("/api/v1/apikeys/services", session(adminServer.GetAPIKeyServices)).Methods("GET")
 	r.HandleFunc("/api/v1/apikeys/{id}", session(adminServer.DeleteAPIKey)).Methods("DELETE")
 	r.HandleFunc("/api/v1/accounts/me/apikeys", admin(adminServer.GetAccountAPIKeys)).Methods("GET")
 	r.HandleFunc("/api/v1/services/{id}/apikeys", admin(adminServer.GetServiceAPIKeys)).Methods("GET")
@@ -416,6 +439,57 @@ func (adminServer *AdminServer) GetMyAPIKeys(w http.ResponseWriter, r *http.Requ
 	adminServer.writeAPIKeys(w, r, func(k apiKeyRecord) bool { return k.Account == c.Account && k.PublicKey == c.PublicKey })
 }
 
+// AdminServiceKind is the admin server's name among the services of an API
+// key: its endpoint kind.
+const AdminServiceKind = endpointAdmin
+
+// keyServices are the services an API key may name.
+type keyServices struct {
+	mu sync.RWMutex
+	of APIKeyServices // replaced whole, its list never written to
+}
+
+func (k *keyServices) get() APIKeyServices {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	return k.of
+}
+
+// SetAPIKeyServices names the services an API key may be made for
+// (APIKeyInput.Services), each by its AuthConfig.Audience, and the admin
+// server by AdminServiceKind; proposed, one of them or "", is what a console
+// offers first. Without a call no key names any, and every key is good at
+// every service. A key keeps what it names whatever is set later.
+func (adminServer *AdminServer) SetAPIKeyServices(names []string, proposed string) error {
+	for _, name := range names {
+		if !audienceName.MatchString(name) {
+			return errors.New("admin: the name of a service in an API key is lower-case letters, digits and underscores")
+		}
+	}
+	if proposed != "" && !slices.Contains(names, proposed) {
+		return errors.New("admin: the service proposed for an API key is none of those named")
+	}
+	k := &adminServer.keyServices
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.of = APIKeyServices{Services: slices.Clone(names), Proposed: proposed}
+	return nil
+}
+
+// GetAPIKeyServices serves GET /api/v1/apikeys/services: what a key may
+// name, for a user, who alone makes keys.
+func (adminServer *AdminServer) GetAPIKeyServices(w http.ResponseWriter, r *http.Request) {
+	if adminServer.callerOf(r).Kind != IdentityKindUser {
+		writeErrorJSON(w, http.StatusForbidden, "a user is required")
+		return
+	}
+	out := adminServer.keyServices.get()
+	if out.Services == nil {
+		out.Services = []string{}
+	}
+	writeJSONBody(w, http.StatusOK, out)
+}
+
 // GetAccountAPIKeys serves GET /api/v1/accounts/me/apikeys: every key of
 // the caller's account, or for a super administrator of the one
 // ?account_id= names, its services' included.
@@ -428,7 +502,7 @@ func (adminServer *AdminServer) GetAccountAPIKeys(w http.ResponseWriter, r *http
 }
 
 // apiKeyInput reads and checks the body of a create; it answers 400 itself.
-func apiKeyInput(w http.ResponseWriter, r *http.Request) (APIKeyInput, bool) {
+func (adminServer *AdminServer) apiKeyInput(w http.ResponseWriter, r *http.Request) (APIKeyInput, bool) {
 	var in APIKeyInput
 	if !decodeJSONBody(w, r, 16<<10, &in) {
 		return in, false
@@ -442,12 +516,23 @@ func apiKeyInput(w http.ResponseWriter, r *http.Request) (APIKeyInput, bool) {
 		writeErrorJSON(w, http.StatusBadRequest, "expires_in_days must be 0 (no expiry) to 3650")
 		return in, false
 	}
+	// A name nobody has would make a key that is good nowhere, or at a
+	// service that takes the name later.
+	named := adminServer.keyServices.get().Services
+	slices.Sort(in.Services)
+	in.Services = slices.Compact(in.Services)
+	for _, s := range in.Services {
+		if !slices.Contains(named, s) {
+			writeErrorJSON(w, http.StatusBadRequest, "services must be names that GET apikeys/services answers")
+			return in, false
+		}
+	}
 	return in, true
 }
 
 // createAPIKey stores a key and answers it, its secret once.
 func (adminServer *AdminServer) createAPIKey(w http.ResponseWriter, c idCaller, k apiKeyRecord, in APIKeyInput) {
-	k.Name, k.ReadOnly, k.CreatedBy = in.Name, in.ReadOnly, c.ID
+	k.Name, k.ReadOnly, k.Services, k.CreatedBy = in.Name, in.ReadOnly, in.Services, c.ID
 	k, secret, err := adminServer.st.addAPIKey(k, in.ExpiresInDays)
 	switch {
 	case errors.Is(err, errAPIKeyLimit):
@@ -473,7 +558,7 @@ func (adminServer *AdminServer) CreateMyAPIKey(w http.ResponseWriter, r *http.Re
 		writeErrorJSON(w, http.StatusForbidden, "a user is required")
 		return
 	}
-	in, ok := apiKeyInput(w, r)
+	in, ok := adminServer.apiKeyInput(w, r)
 	if !ok {
 		return
 	}
@@ -516,7 +601,7 @@ func (adminServer *AdminServer) CreateServiceAPIKey(w http.ResponseWriter, r *ht
 	if !ok {
 		return
 	}
-	in, ok := apiKeyInput(w, r)
+	in, ok := adminServer.apiKeyInput(w, r)
 	if !ok {
 		return
 	}

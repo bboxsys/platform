@@ -75,6 +75,7 @@
     "GET /api/v1/ai/usage/summary": "RequireSuperAdmin",
     "GET /api/v1/apikeys": "BearerSession",
     "POST /api/v1/apikeys": "BearerSession",
+    "GET /api/v1/apikeys/services": "BearerSession",
     "DELETE /api/v1/apikeys/{id}": "BearerSession",
     "GET /api/v1/apitokens": "Bearer",
     "POST /api/v1/apitokens": "Bearer",

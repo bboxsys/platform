@@ -124,8 +124,10 @@ type AdminServer struct {
 	resolves  identityResolves
 	stepUp    stepUpBook
 	audiences tokenAudiences
-	processes serviceProcesses
-	upstreams upstreamKeys
+	// keyServices are the services an API key may name (SetAPIKeyServices).
+	keyServices keyServices
+	processes   serviceProcesses
+	upstreams   upstreamKeys
 }
 
 func (adminServer *AdminServer) Ready() bool {
@@ -757,6 +759,7 @@ func (adminServer *AdminServer) AddHandlers() {
 		Store:           adminServer.st,
 		Logger:          adminServer.Logger,
 		BasicAuth:       true,
+		KeyName:         AdminServiceKind,
 		TrustedAccounts: []string{adminServer.AdminAccountID()},
 	})
 	// Trust all existing accounts so tenant users can access admin API

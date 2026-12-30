@@ -198,7 +198,7 @@ func (i *Identities) ResolveAPIKey(secret string) (client.APIKey, bool, error) {
 		return client.APIKey{}, false, err
 	}
 	id := got[key].id
-	return client.APIKey{ID: id.KeyID, AccountID: id.AccountID, PublicKey: id.PublicKey, ReadOnly: id.ReadOnly}, true, nil
+	return client.APIKey{ID: id.KeyID, AccountID: id.AccountID, PublicKey: id.PublicKey, ReadOnly: id.ReadOnly, Services: id.KeyServices}, true, nil
 }
 
 // HasCapability says whether a service identity holds a capability.

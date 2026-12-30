@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	admin "github.com/bboxsys/platform/admin/client"
 	"github.com/bboxsys/platform/user"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -50,5 +51,25 @@ func TestTheGatewayTakesTheTokensMadeForItAlone(t *testing.T) {
 			}
 		}
 		assert.Equal(t, 2, told, "of a user's whole token alone")
+	}
+}
+
+// An API key that names services is good at the gateway when it is one of
+// them, by the name a token made for it has, on its own routes and a host's.
+func TestTheGatewayTakesTheAPIKeysThatNameIt(t *testing.T) {
+	keys := map[string]admin.APIKey{}
+	f := newFixture(t, func(o *Options) { o.IdentityStore = apiKeys{o.IdentityStore.(*identities), keys} })
+	f.gw.HandleCaller(http.MethodGet, "/export/v1/state", func(w http.ResponseWriter, _ *http.Request, _ Caller) { w.WriteHeader(http.StatusOK) })
+	for name, services := range map[string][]string{"bbk_everywhere": nil, "bbk_here": {EndpointKind}, "bbk_both": {"library_service", EndpointKind}, "bbk_library": {"library_service"}} {
+		keys[name] = admin.APIKey{ID: name, AccountID: f.home.id, PublicKey: f.user.key, Services: services}
+	}
+	for name := range keys {
+		want := http.StatusOK
+		if name == "bbk_library" {
+			want = http.StatusUnauthorized
+		}
+		for _, path := range []string{"/v1/models", "/export/v1/state"} {
+			assert.Equal(t, want, f.do(t, asKey(name), http.MethodGet, path, nil, false).status, "%s at %s", name, path)
+		}
 	}
 }

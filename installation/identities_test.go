@@ -395,13 +395,13 @@ func TestAnAPIKeyIsAskedByItselfAndKeptByItsHash(t *testing.T) {
 	f := newIdentitiesFixture(t)
 	const secret = "bbk_0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
 	id := f.admin.ids[f.key]
-	id.KeyID, id.ReadOnly = "k1", true
+	id.KeyID, id.ReadOnly, id.KeyServices = "k1", true, []string{"library_service"}
 	f.admin.keys[secret] = id
 	for range 2 {
 		key, ok, err := f.ResolveAPIKey(secret)
 		require.NoError(t, err)
 		assert.True(t, ok)
-		assert.Equal(t, client.APIKey{ID: "k1", AccountID: "ACCT", PublicKey: f.key, ReadOnly: true}, key)
+		assert.Equal(t, client.APIKey{ID: "k1", AccountID: "ACCT", PublicKey: f.key, ReadOnly: true, Services: []string{"library_service"}}, key)
 	}
 	assert.Equal(t, client.ResolveRequest{APIKey: secret}, f.admin.asked[0])
 	assert.Equal(t, 1, f.admin.count())

@@ -237,8 +237,8 @@ type ResolvedAccount struct {
 }
 
 // ResolvedIdentity is one identity on record: never a seed, a token, claims,
-// a password or a preference. KeyID and ReadOnly are an API key's, set for
-// that question alone.
+// a password or a preference. KeyID, ReadOnly and KeyServices are an API
+// key's, set for that question alone.
 type ResolvedIdentity struct {
 	AccountID        string   `json:"account_id"`
 	PublicKey        string   `json:"public_key"`
@@ -253,6 +253,9 @@ type ResolvedIdentity struct {
 	Capabilities     []string `json:"capabilities"`
 	KeyID            string   `json:"key_id"`
 	ReadOnly         bool     `json:"read_only"`
+	// KeyServices are the services the API key is good at, left out for one
+	// that is good at every service.
+	KeyServices []string `json:"key_services,omitempty"`
 }
 
 // UpstreamKey is the answer of GET /api/v1/ai/upstream-keys/{name}. It holds

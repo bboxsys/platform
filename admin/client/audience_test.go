@@ -120,3 +120,49 @@ func TestAUsersWholeTokenIsRefusedOnlyWhereBoundOnesAreRequired(t *testing.T) {
 		assert.Equal(t, 1, told, "of a person's whole token alone")
 	}
 }
+
+// oneKey is a KeyLookup of one key.
+type oneKey struct{ APIKey }
+
+func (k oneKey) LookupAPIKey(string) (APIKey, bool) { return k.APIKey, true }
+
+// An API key that names services is taken at those and where a route takes
+// their tokens too, whatever wrapper it has; one that names none is taken
+// everywhere, and a service without a name takes none that names any.
+func TestAnAPIKeyIsTakenAtTheServicesItNames(t *testing.T) {
+	f := newAudienceFixture(t)
+	claims, err := user.DecodeUserClaims(f.tokens["user"][""])
+	require.NoError(t, err)
+	for _, c := range []struct {
+		names             []string
+		audience, keyName string
+		also              []string
+		taken             bool
+	}{
+		{nil, "", "", nil, true},
+		{nil, "library", "", nil, true},
+		{[]string{"library"}, "library", "", nil, true},
+		{[]string{"gate", "library"}, "library", "", nil, true},
+		{[]string{"gate"}, "library", "", nil, false},
+		{[]string{"gate"}, "library", "", []string{"gate"}, true},
+		{[]string{"gate"}, "", "", nil, false},
+		{[]string{""}, "", "", nil, false},
+		{[]string{"admin"}, "", "admin", nil, true},
+		{[]string{"library"}, "", "admin", nil, false},
+	} {
+		auth := NewAuth(AuthConfig{Logger: testLogger(), Store: f.store, Audience: c.audience, KeyName: c.keyName, TrustedAccounts: []string{f.account},
+			Keys: oneKey{APIKey{ID: "k", AccountID: f.account, PublicKey: claims.Subject, Services: c.names}}})
+		for wrapper, h := range map[string]func(http.HandlerFunc) http.HandlerFunc{"Bearer": auth.Bearer, "BearerViewer": auth.BearerViewer} {
+			called := false
+			route := h(okHandler(&called))
+			if c.also != nil {
+				route = AlsoFor(func() []string { return c.also }, route)
+			}
+			rr := f.call(route, APIKeyPrefix+"secret")
+			assert.Equal(t, c.taken, called, "%s: %+v", wrapper, c)
+			if !c.taken {
+				assert.Equal(t, http.StatusUnauthorized, rr.Code, "%s: %+v", wrapper, c)
+			}
+		}
+	}
+}

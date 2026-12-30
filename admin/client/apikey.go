@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/bboxsys/platform/user"
@@ -30,6 +31,27 @@ type APIKey struct {
 	// ReadOnly makes a request with the key a viewer's, whatever the
 	// identity's roles.
 	ReadOnly bool
+	// Services are the services the key is good at, by the name each has in
+	// a token made for it (AuthConfig.Audience, or KeyName); none is every
+	// service.
+	Services []string
+}
+
+// takesKey reports whether a key is good at this service for the request of
+// ctx: it names none, or this one, or one whose tokens the route takes too
+// (AlsoFor), which passes on what it was sent.
+func (auth *Auth) takesKey(ctx context.Context, key APIKey) bool {
+	if len(key.Services) == 0 {
+		return true
+	}
+	name := auth.keyName
+	if name == "" {
+		name = auth.audience
+	}
+	also, _ := ctx.Value(audienceContextKey{}).([]string)
+	return slices.ContainsFunc(key.Services, func(s string) bool {
+		return s != "" && (s == name || slices.Contains(also, s))
+	})
 }
 
 // KeyLookup resolves the secret of an API key; *admin.Store satisfies it.
@@ -78,7 +100,7 @@ func (auth *Auth) keyLookup() KeyResolver {
 }
 
 // keyBearer checks an API key as bearer does a token. The key must resolve
-// (KeyLookup), its account must be trusted and, when the request names an
+// (KeyLookup), be good at this service (takesKey), its account must be trusted and, when the request names an
 // account, be that one; and the identity it acts as must be on record
 // now, so a deleted identity's keys stop at once. Its roles are the
 // record's at the request. On success the context has the key's account
@@ -102,6 +124,9 @@ func (auth *Auth) keyBearer(w http.ResponseWriter, r *http.Request, credential s
 	}
 	if err != nil || !ok || key.ID == "" || key.AccountID == "" || key.PublicKey == "" {
 		return refuse("not valid")
+	}
+	if !auth.takesKey(r.Context(), key) {
+		return refuse("the key is for other services")
 	}
 	if named := AccountIDFromContext(r.Context()); named != "" && named != key.AccountID {
 		return refuse("another account is named")

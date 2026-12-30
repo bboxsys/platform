@@ -70,6 +70,14 @@ the version and changes nothing. The rest of this section is for one with
 service processes that sends tokens good at one service
 ([INSTALLATION.md](INSTALLATION.md), section 15).
 
+A product raises the version and changes nothing: no key names a service, no
+agent is told an audience, and every route answers as it did. `GET
+/api/v1/apikeys/services` is new. A table of the admin's routes in a product
+needs a line for it.
+
+Both parts below are for a product that wants a bearer to be good at one
+service alone ([INSTALLATION.md](INSTALLATION.md), section 15).
+
 ### An agent's tokens for one service
 
 `agent.Env.ClientFor(service, httpsBase, audience)` is `Env.Client` for a
@@ -88,6 +96,33 @@ the JWT as before. To use it:
    audience as it is.
 3. The product calls `ClientFor` with what the section says. An error of a
    request there can mean that no token was to be had: nothing was sent.
+
+### API keys that name their services
+
+A key can be made for some services alone, and every other refuses it
+([DEVELOPER.md](DEVELOPER.md), "API keys"). Keys made before, and keys that
+name none, are good everywhere as they were. To offer it:
+
+1. Raise every process first. A service on an earlier release reads past what
+   a key names, and takes it.
+2. Give each service its `AuthConfig.Audience`, if it has none yet. A service
+   without a name refuses a key that names any.
+3. The host calls `SetAPIKeyServices(names, proposed)` before the admin server
+   listens, with `admin.AdminServiceKind` for itself. `ApiKeysCard` then shows
+   the choice in every console, with `proposed` chosen; "" proposes every
+   service.
+
+In the kit, `APIKeyForm` has an optional `services`, `createAPIKeysClient`
+answers `services()`, and `ApiKeysCard` asks for them when its dialog opens. A
+fake `fetch` in a test answers that request too, or with a 404.
+
+### Going back from v0.70.0
+
+An earlier version reads past the services of a key, takes it everywhere, and
+drops them from its record at the key's next use. Revoke the keys that name
+services before you go back: `GET /api/v1/accounts/me/apikeys` shows them in
+`services`. An earlier service sends or takes nothing else differently, and an
+agent goes back by itself with a section that names no audience.
 
 ## v0.69.0
 

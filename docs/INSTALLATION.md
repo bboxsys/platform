@@ -433,7 +433,8 @@ four questions, the last for the account itself:
 - What is not on record is left out: an empty list means "nobody", and is
   the only way to say it. `account` is null when the account does not
   exist.
-- `kind` is `user`, `agent` or `service`. `key_id` and `read_only` are the
+- `kind` is `user`, `agent` or `service`. `key_id`, `read_only` and
+  `key_services` (left out for a key that is good everywhere) are the
   API key's and set for that question alone, whose `capabilities` are always
   empty.
 - The route never sees a token, so it cannot say that one was revoked: it
@@ -979,6 +980,11 @@ admin.AuthConfig{Audience: "library_service", RequireBound: false, Unbound: nil,
   another, which asks the route with the bearer it replaces and keeps the
   answer in memory for half of its life. Use it for a service's own token
   as well: one that holds a capability is worth more than most people's.
+- **An API key** is not exchanged. It can name the services it is good at
+  when it is made, and every other refuses it
+  ([DEVELOPER.md](DEVELOPER.md), "API keys"): the host names the services
+  with `SetAPIKeyServices`, and `identities/resolve` answers `key_services`,
+  by which a process without the store refuses it.
 - **What an agent sends.** `agent.Env.ClientFor(service, httpsBase,
   audience)` exchanges the agent's JWT over the link it has, NATS or HTTPS,
   and sends the service the token made for it. The product's section says
@@ -992,7 +998,7 @@ every client sends bound ones; `Unbound` is told of each that does not. It
 finds clients that were forgotten. It is no protection by itself: a process
 that somebody else controls reads what it is sent, whatever it answers.
 
-What stays good everywhere: an API key, which names no service; a gateway
+What stays good everywhere: an API key that names no service; a gateway
 key at the gateway; and the token of a client that does not exchange its
 own, such as an agent built on a release before v0.70.0, or a program that
 is handed an agent's JWT (`run --bearer-file`). So does the token of a
@@ -1028,6 +1034,7 @@ service: give the endpoint of neither an `Audience`.
 | A service takes those made for it alone, whatever wrapper a route has | `TestATokenIsTakenAtItsOwnServiceAlone`, `TestTheGatewayTakesTheTokensMadeForItAlone` |
 | A person's whole token is refused only where the host says so, and with no 401 | `TestAUsersWholeTokenIsRefusedOnlyWhereBoundOnesAreRequired` |
 | Made-up API keys keep neither a valid one nor a token waiting for good | `TestMadeUpAPIKeysKeepNoValidOneOut`, `TestMadeUpAPIKeysAreAskedAFewAtATime` |
+| An API key that names services is refused at every other, the admin server and a gateway included | `TestAKeyThatNamesServicesIsGoodAtThoseAlone`, `TestAnAPIKeyIsTakenAtTheServicesItNames`, `TestTheGatewayTakesTheAPIKeysThatNameIt` |
 | An agent sends a service with an audience the token made for it, and without one nothing | `TestAServiceWithAnAudienceIsSentATokenMadeForIt`, `TestTheAgentTakesNoAnswerThatIsNoTokenForTheService` |
 | A process sends on nothing but what it asked for | `TestAnAnswerThatIsNoTokenForTheServiceIsNone`, `TestTheProxySendsAServiceApartATokenForIt` |
 | A console sends a person's whole token to no address that the endpoint map read on that page does not give as the core's | `ui/src/session/serviceTokens.spec.ts` |

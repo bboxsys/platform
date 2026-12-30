@@ -41,6 +41,11 @@ type AuthConfig struct {
 	// (audience.go): such a token is taken only when it names it. "" takes
 	// none. Tokens good everywhere are taken as before, whatever it is.
 	Audience string
+	// KeyName is the name of this service in the list of an API key that
+	// names services (APIKey.Services), where it is not its Audience: the
+	// admin server's, which takes no token made for a service. A service with
+	// neither name takes no such key.
+	KeyName string
 	// RequireBound refuses a user's token that is good everywhere: 403
 	// BoundRequiredBody. An agent's, a service's and an API key are taken as
 	// before. It needs Identities, which say who is a user.
@@ -76,6 +81,7 @@ type Auth struct {
 	keys            KeyResolver
 	capabilities    CapabilityLookup
 	audience        string
+	keyName         string
 	requireBound    bool
 	unbound         func()
 	l               *logger.Logger
@@ -132,6 +138,7 @@ func NewAuth(authConfig AuthConfig) *Auth {
 		}
 	}
 	auth.trustedAccounts = authConfig.TrustedAccounts
+	auth.keyName = authConfig.KeyName
 	auth.audience, auth.requireBound, auth.unbound = authConfig.Audience, authConfig.RequireBound, authConfig.Unbound
 	auth.l = authConfig.Logger
 	return auth

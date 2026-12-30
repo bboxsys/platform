@@ -170,7 +170,7 @@ func (s *Store) resolveAPIKey(secret string) (client.ResolveAnswer, error) {
 		return client.ResolveAnswer{}, err
 	}
 	id := &out.Identities[0]
-	id.KeyID, id.ReadOnly = key.ID, key.ReadOnly
+	id.KeyID, id.ReadOnly, id.KeyServices = key.ID, key.ReadOnly, key.Services
 	// A key never has a capability, though its identity may.
 	id.Capabilities = []string{}
 	return out, nil

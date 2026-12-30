@@ -107,6 +107,7 @@ export const apikeysModule: Module = {
         { id: 'keys', cells: { cannot: 'make or revoke a key', why: 'the key routes ask for a sign-in' }, summary: 'A leaked key cannot make itself a second one.', sources: ['admin/apikeys.go'] },
         { id: 'password', cells: { cannot: 'change a password or a second factor', why: 'those routes ask for a sign-in' }, summary: 'The person\'s own sign-in stays theirs.', sources: ['admin/server.go'] },
         { id: 'elsewhere', cells: { cannot: 'work on a service in another process', why: 'only a process with the admin store can look up the hash' }, summary: 'There it is answered 401.', sources: ['docs/DEVELOPER.md'] },
+        { id: 'services', cells: { cannot: 'work at a service it does not name', why: 'a key may be made for some services alone' }, summary: 'Every other refuses it, the admin server included. A key that names none is good at every service.', sources: ['admin/apikeys.go', 'admin/client/apikey.go'] },
         { id: 'logs', cells: { cannot: 'end up in a log', why: 'the logger cuts it to its prefix' }, summary: 'Wherever a caller put it: a name, a header or a path.', sources: ['logger/logger.go', 'docs/DEVELOPER.md'] },
       ],
     },

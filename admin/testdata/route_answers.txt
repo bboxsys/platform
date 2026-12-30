@@ -143,6 +143,10 @@ GET /api/v1/ai/usage/sessions: 503 {error}: super administrator
 GET /api/v1/ai/usage/summary: 401 {message result}: nobody
 GET /api/v1/ai/usage/summary: 403 {message result}: super administrator's API key, administrator, administrator's API key, member, viewer, agent, managed agent, service, service's API key
 GET /api/v1/ai/usage/summary: 503 {error}: super administrator
+GET /api/v1/apikeys/services: 200 {services}: super administrator, administrator, member, viewer
+GET /api/v1/apikeys/services: 401 {message result}: nobody
+GET /api/v1/apikeys/services: 403 {error}: agent, managed agent, service
+GET /api/v1/apikeys/services: 403 {message result}: super administrator's API key, administrator's API key, service's API key
 DELETE /api/v1/apikeys/{id}: 200 {deleted id}: super administrator, administrator, member, viewer
 DELETE /api/v1/apikeys/{id}: 401 {message result}: nobody
 DELETE /api/v1/apikeys/{id}: 403 {error}: agent, managed agent, service

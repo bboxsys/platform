@@ -3251,6 +3251,13 @@
             "type": "boolean",
             "description": "The key reads and writes nothing."
           },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The services the key is good at, by the names `GET /api/v1/apikeys/services` answers; every other refuses it. Absent for a key that is good at every service."
+          },
           "created_by": {
             "type": "string",
             "description": "The store id of the user who made the key."
@@ -3310,6 +3317,13 @@
             "type": "boolean",
             "description": "The key reads and writes nothing."
           },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The services the key is good at, by the names `GET /api/v1/apikeys/services` answers; every other refuses it. Absent for a key that is good at every service."
+          },
           "created_by": {
             "type": "string",
             "description": "The store id of the user who made the key."
@@ -3355,6 +3369,13 @@
           "read_only": {
             "type": "boolean",
             "description": "Make a key that reads only."
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Make a key that is good at these services alone, by the names `GET /api/v1/apikeys/services` answers. Absent or empty is every service."
           }
         }
       },
@@ -3370,6 +3391,25 @@
           },
           "deleted": {
             "type": "boolean"
+          }
+        }
+      },
+      "APIKeyServices": {
+        "type": "object",
+        "required": [
+          "services"
+        ],
+        "properties": {
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What a key may name; empty where the host named none, and every key is good at every service."
+          },
+          "proposed": {
+            "type": "string",
+            "description": "The one a console offers first; absent for none."
           }
         }
       },
@@ -4070,6 +4110,13 @@
           "read_only": {
             "type": "boolean",
             "description": "The API key's, for that question alone."
+          },
+          "key_services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The services the API key is good at, for that question alone; absent for a key that is good at every service."
           }
         }
       },
@@ -15940,6 +15987,52 @@
           },
           "500": {
             "description": "The key could not be made",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/apikeys/services": {
+      "get": {
+        "operationId": "listAPIKeyServices",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "List the services an API key may be made for",
+        "description": "Takes a sign-in's token alone, as the other API key routes. A key that names services is refused with 401 at every other, the admin server (`admin_service`) included.",
+        "x-ai-read-only": false,
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The names, and the one to offer first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIKeyServices"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (JSON-shaped body served as text/plain)"
+          },
+          "403": {
+            "description": "Not a user on record, or an API key",
             "content": {
               "application/json": {
                 "schema": {

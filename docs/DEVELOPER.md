@@ -790,7 +790,8 @@ that names another answers 401. `admin/apikeys.go`,
 | Route | Auth | What |
 |---|---|---|
 | `GET /api/v1/apikeys` | BearerSession | the caller's own keys |
-| `POST /api/v1/apikeys` | BearerSession | a key for the caller's own identity, a user's: `{name, expires_in_days, read_only}`, 201 with `key` once |
+| `POST /api/v1/apikeys` | BearerSession | a key for the caller's own identity, a user's: `{name, expires_in_days, read_only, services}`, 201 with `key` once |
+| `GET /api/v1/apikeys/services` | BearerSession | the services a key may name, and the one a console offers first: `{services, proposed}` |
 | `DELETE /api/v1/apikeys/{id}` | BearerSession | the holder, an administrator of the key's account or a super administrator; `{id, deleted}` |
 | `GET /api/v1/accounts/me/apikeys` | RequireAdmin | every key of the account (`?account_id=` for a super administrator) |
 | `GET/POST /api/v1/services/{id}/apikeys` | RequireAdmin | the keys of a service; the POST makes one for a program |
@@ -804,6 +805,19 @@ that names another answers 401. `admin/apikeys.go`,
   counts at once. A viewer's key reads only; `read_only` makes any key a
   viewer's (`ReadOnlyFromContext`). Revoking a user's sessions does not
   revoke its keys: revoke the keys.
+- **Services.** A key may name the services it is good at
+  (`APIKey.Services`): every other refuses it with the 401 of a key nobody
+  has, the admin server included, whose name is `admin.AdminServiceKind`
+  (`Auth.takesKey`). A service is known by its `AuthConfig.Audience`
+  (`KeyName` for one that takes no token made for a service); one with
+  neither takes no such key. A route that takes the tokens of another
+  service (`AlsoFor`) takes the keys that name that one. A key that names
+  none, as every key from before v0.70.0, is good everywhere. The host says
+  which names there are with `SetAPIKeyServices(names, proposed)`, and until
+  it does a key cannot name any (400). An assistant's tools carry the key to
+  each service they call, so a key for the admin server alone reaches no
+  other through it (`TestAKeyThatNamesServicesIsGoodAtThoseAlone`,
+  `TestAnAPIKeyIsTakenAtTheServicesItNames`).
 - **Limits, kept by the wrappers.** A key never passes for an
   administrator: `IsSuperAdmin` is false, `RequireAdmin` and
   `RequireSuperAdmin` answer 403, and the admin's and the gateway's own
@@ -821,7 +835,7 @@ that names another answers 401. `admin/apikeys.go`,
   take a key as its identity (its tools' calls carry the key).
 - **Storage.** Only the SHA-256 of the secret: unscoped `apikey:{sha256
   hex}` holds id (16 hex), name, account, the identity's public key, kind
-  and store id, who made it, `read_only`, `created_at`, `expires_at` and
+  and store id, who made it, `read_only`, `services`, `created_at`, `expires_at` and
   `last_used_at` (written at most once a minute); `apikey_id:{id}` maps
   the id to the hash. Neither is a sealed kind. At most 20 keys per
   identity (409); `expires_in_days` 0 or absent is no expiry, at most 3650.
