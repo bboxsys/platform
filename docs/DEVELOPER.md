@@ -1711,8 +1711,10 @@ key being what the publisher's `PublicKey()` method answers
 method, or with an empty key, publishes nothing, since the collectors
 refuse a subject without the key; its lines stay on the console.
 `*messenger.Client` signs each line with its key (`messenger.SenderMsg`), in
-the goroutine that publishes it, so the caller does not wait for it. A
-publisher of your own that has the seed does the same.
+the goroutine that publishes it, so the caller does not wait for it; the
+client's `Close` waits for the lines it is signing
+(`TestCloseWaitsForWhatIsBeingSigned`). A publisher of your own that has the
+seed does the same.
 
 A logger keeps its last 200 lines (256 KiB) while it has nowhere to publish:
 before `AttachPublisher`, and while the publisher is disconnected. They are
@@ -1745,7 +1747,9 @@ taken as the sender's whose key ends its subject:
   Past that, signed lines under the key, or in the account, are dropped with
   reason `rate` until the next is due.
 
-A line dropped here costs the identity its subject names nothing of its rate.
+A signature says who wrote a line, not how often it was sent: the collector
+keeps none, and stores what arrives twice twice. A line dropped here costs the
+identity its subject names nothing of its rate.
 A signature and its check cost about 0.12 ms of processor time each on a
 2.3 GHz Xeon D (`BenchmarkLogLine`): a quarter of a core for an account at its
 full rate. What is taken goes to `LogStore.Collect(accountID,
