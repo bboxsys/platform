@@ -75,6 +75,8 @@ export { default as StatusBadge } from './components/StatusBadge.vue'
 export { default as AccentSurface } from './components/AccentSurface.vue'
 export { default as AppNotice } from './components/AppNotice.vue'
 export { default as AppNoticeBand } from './components/AppNoticeBand.vue'
+// A service moved to an address this page may not call: the offer to load it again.
+export { default as MovedServiceNotice } from './components/MovedServiceNotice.vue'
 export { default as MetricTile } from './components/MetricTile.vue'
 export { default as TermList } from './components/TermList.vue'
 export { default as ApiExplorer } from './components/api-explorer/ApiExplorer.vue'

@@ -18,7 +18,7 @@ import {
 } from '@/components/ui/sidebar'
 import { useSessionStore } from '@/stores/session'
 import { useBrandingStore } from '@/stores/branding'
-import { AppNoticeBand, errorMessage, focusPageScroll, outstanding, ThemeToggle, TimeRangePicker, useTimeRange, VersionLabel } from '@bboxsys/ui'
+import { AppNoticeBand, errorMessage, focusPageScroll, MovedServiceNotice, outstanding, ThemeToggle, TimeRangePicker, useTimeRange, VersionLabel } from '@bboxsys/ui'
 import { toast } from 'vue-sonner'
 
 const route = useRoute()
@@ -29,6 +29,9 @@ const session = useSessionStore()
 const brand = useBrandingStore()
 
 onMounted(() => brand.load())
+// The endpoint map as it is when the page is loaded: MovedServiceNotice holds
+// every later one against it.
+onMounted(() => void session.bootstrapEndpoints())
 
 // The roles of now: once per page load, and again whenever the page comes
 // back into view, so a role given or taken since the sign-in shows without
@@ -238,6 +241,7 @@ async function signOutEverywhere() {
         </div>
       </header>
       <AppNoticeBand />
+      <MovedServiceNotice :session="session" />
       <main class="min-h-0 flex-1 overflow-auto" @click="focusPageScroll">
         <RouterView />
       </main>

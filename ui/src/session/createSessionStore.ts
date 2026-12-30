@@ -47,6 +47,19 @@ function withoutSecrets(u: User): User {
   return rest as User
 }
 
+// policyOrigin is what a console's Content-Security-Policy says of a service's
+// address: its origin when it is https or wss (the server's EndpointOrigins),
+// and '' for any other, which no policy names, and for one of the page's own
+// host, which every policy allows.
+function policyOrigin(url: string): string {
+  try {
+    const u = new URL(url.trim())
+    return (u.protocol === 'https:' || u.protocol === 'wss:') && u.host !== window.location.host ? `${u.protocol}//${u.host}` : ''
+  } catch {
+    return ''
+  }
+}
+
 // createSessionStore builds the Pinia session store every bboxsys SPA uses:
 // login against the admin server with basic auth, the resulting NATS user JWT
 // and account id as RequestAuth for API calls, the service endpoint map, and
@@ -150,6 +163,28 @@ export function createSessionStore(opts: SessionStoreOptions) {
       due = asked + MAP_CHECK_MS
     }
 
+    // The kinds of the services this page cannot reach until it is loaded
+    // again. The browser holds a page to the origins its
+    // Content-Security-Policy named when it was loaded: those of the first map
+    // read from the page's own server, which writes both. MovedServiceNotice
+    // offers the reload. The map of a sign-in is another server's and can name
+    // services the page's own never did, so it says nothing here, and neither
+    // does the one saved with the session.
+    const movedServices = ref<string[]>([])
+    let policy: Set<string> | undefined
+    let compared = 0
+
+    function compare(map: Record<string, ServiceEndpoint>, turn: number) {
+      if (turn < compared) return
+      compared = turn
+      policy ??= new Set(Object.values(map).map(ep => policyOrigin(ep.url)))
+      const moved = Object.keys(map).filter(kind => {
+        const origin = policyOrigin(map[kind].url)
+        return origin && !policy!.has(origin)
+      }).sort()
+      if (moved.join() !== movedServices.value.join()) movedServices.value = moved
+    }
+
     async function readEndpoints(signal?: AbortSignal) {
       const turn = ++begun
       const asked = Date.now()
@@ -159,6 +194,7 @@ export function createSessionStore(opts: SessionStoreOptions) {
         // store: that is no news of the services this page knows.
         if (confirmed && !Object.keys(map).length && Object.keys(endpoints.value).length) throw new Error('empty')
         take(map, turn, asked)
+        compare(map, turn)
         bootstrapped.value = true
       } catch {
         // keep the endpoints there are, of this page or saved with the session
@@ -495,7 +531,7 @@ export function createSessionStore(opts: SessionStoreOptions) {
     applyTheme()
 
     return {
-      session, endpoints, user, accountId, isSuperAdmin, isTenantAdmin, canAdminister, isViewer, canWrite, isAuthenticated, auth,
+      session, endpoints, user, accountId, isSuperAdmin, isTenantAdmin, canAdminister, isViewer, canWrite, isAuthenticated, auth, movedServices,
       endpoint, authFor, authForURL, loginBase, bootstrapEndpoints, login, adopt, logout, signOutEverywhere, changePassword, patchUser, refreshUser, applyTheme,
     }
   })

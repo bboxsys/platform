@@ -4,6 +4,7 @@ import { KeyRoundIcon } from '@lucide/vue'
 import { HttpError } from '../lib/http'
 import { SSO_BUTTON_LABEL, SSO_CALLBACK_PATH, oidcConfig, rememberSSO, rememberedSSO, ssoLabel, startSSO } from '../lib/signin'
 import type { SessionStore } from '../session/createSessionStore'
+import MovedServiceNotice from './MovedServiceNotice.vue'
 import { Button } from '../ui/button'
 import { Input } from '../ui/input'
 import { Label } from '../ui/label'
@@ -144,6 +145,7 @@ async function submit() {
       </CardHeader>
       <CardContent>
         <form class="grid gap-4" @submit.prevent="submit">
+          <MovedServiceNotice :session="session" inline />
           <div class="grid gap-1.5">
             <Label for="email">Email</Label>
             <Input id="email" v-model="email" type="email" autocomplete="username" required autofocus />

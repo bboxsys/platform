@@ -23,7 +23,7 @@ built on the platform.
 - [Admin API types (types/admin)](#admin-api-types)
 - [API token authentication (lib/apitokenAuth, ApiTokenAuthFields)](#api-token-authentication)
 - [API keys (ApiKeysCard, lib/apiKeysApi, lib/apiKeys)](#api-keys)
-- [Version and upgrades (VersionLabel, lib/buildVersion, lib/staleBuild)](#version-and-upgrades)
+- [Version and upgrades (VersionLabel, MovedServiceNotice, lib/buildVersion, lib/staleBuild)](#version-and-upgrades)
 - [AI credentials (lib/aiCredential)](#ai-credentials)
 - [HTTP client (lib/http)](#http-client)
 - [useAsync and errorMessage](#useasync)
@@ -415,7 +415,8 @@ embedded admin SPA).
 
 State and getters: `session` (the persisted `StoredSession` or null),
 `endpoints`, `user`, `accountId`, `isSuperAdmin`, `isTenantAdmin`,
-`canAdminister`, `isViewer`, `canWrite`, `isAuthenticated`, `auth` (a
+`canAdminister`, `isViewer`, `canWrite`, `isAuthenticated`, `movedServices`
+(the services this page cannot reach until it is loaded again, below), `auth` (a
 `RequestAuth` for `request()`). `isViewer` is the server's rule for a
 read-only user (the `viewer` role and neither `user` nor
 `administrator`), from the roles of the sign-in; `canWrite` is a signed-in
@@ -478,7 +479,15 @@ session's own token by then is sent one made for it at once.
 
 The browser holds a page to the origins its Content-Security-Policy named when
 it was loaded. A service that moved to another origin (scheme, host or port)
-is reached after the page is loaded again, whatever the map says.
+is reached after the page is loaded again, whatever the map says. The store
+holds each map it reads against the first one of the page load, and
+`movedServices` lists the kinds that have an https or wss origin which that
+one did not name and which is not the page's own, a service that is new
+included; it is empty again when they are back. The map of a sign-in is not
+looked at, since another server may answer it. A console offers the reload with
+[`MovedServiceNotice`](#version-and-upgrades), and calls
+`bootstrapEndpoints()` once when its shell is mounted, so that the first map is
+that of the page load.
 
 The session's own token goes to a service only when a map of this page load
 (read, or answered with a sign-in) gives its address without an `audience`.
@@ -536,7 +545,8 @@ The card calls `session.bootstrapEndpoints()` on mount, trims the email,
 maps 401 to "Email or password is incorrect.". A 429 (the sign-in limit)
 and a 403 (a locked account) say how long to wait, read from
 `Retry-After`. Without that header, a 403 keeps the locked-account message
-that sends the user to an administrator. It shows `session.endpoint('login_service')` under the form.
+that sends the user to an administrator. It shows `session.endpoint('login_service')` under the form,
+and `MovedServiceNotice` above it when a service moved.
 
 ## Sign-in through an identity provider
 
@@ -853,6 +863,23 @@ left alone.
 export const router = createRouter({ history: createWebHistory(), routes })
 recoverFromStaleBuild(router)
 ```
+
+**`MovedServiceNotice`** offers the reload when a service moved to another host
+or port while the page was open: the browser refuses the page every request to
+the new address until it is loaded again. It is an `AppNotice` with a Reload
+button, there while the session store's `movedServices` names a service, whose
+kinds are its tooltip. Nothing reloads by itself. `LoginCard` has it already.
+
+```vue
+<!-- in the shell, beside its AppNoticeBand -->
+<AppNoticeBand />
+<MovedServiceNotice :session="session" />
+```
+
+| Prop | Type | Default |
+|---|---|---|
+| `session` | the store, or anything with `movedServices` | required |
+| `inline` | boolean | `false` -- in place, for a page without a band |
 
 The pure parts are exported for a console that wants its own wiring:
 `runningVersion(base)`, `versionWatch(read)`, `useRunningVersion(base)`,

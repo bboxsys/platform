@@ -470,4 +470,52 @@ describe('a page that stays open', () => {
     await vi.advanceTimersByTimeAsync(5 * 60_000)
     expect(reads()).toBe(1)
   })
+
+  // at is the map with the library at an address.
+  const at = (url: string) => ({ ...map(), library_service: { kind: 'library_service', url, health: {} } })
+
+  it('says that a service moved to an origin the page was not loaded with', async () => {
+    const s = await open()
+    expect(s.movedServices).toEqual([])
+    for (const url of ['https://library.example.com:8443', 'https://shelves.example.com', 'wss://library.example.com']) {
+      served = at(url)
+      await vi.advanceTimersByTimeAsync(5 * 60_000)
+      expect(s.movedServices).toEqual(['library_service'])
+    }
+    // It is where it was again: the page reaches it.
+    served = map()
+    show('hidden')
+    show('visible')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(s.movedServices).toEqual([])
+  })
+
+  it('says so of a service that is new at an origin of its own', async () => {
+    const s = await open()
+    served = { ...map(), press_service: { kind: 'press_service', url: 'https://press.example.com', health: {} } } as never
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(s.movedServices).toEqual(['press_service'])
+  })
+
+  it('says nothing of an address the page may call, or that loading it again would not open', async () => {
+    const s = await open()
+    for (const url of [`${library}/v2`, `${gate}/library`, `https://${window.location.host}`, 'nats://library.example.com:4222', 'http://library.example.com', '']) {
+      served = at(url)
+      await vi.advanceTimersByTimeAsync(5 * 60_000)
+      expect(s.endpoints.library_service?.url).toBe(url)
+      expect(s.movedServices).toEqual([])
+    }
+  })
+
+  it('holds a map against the first of its own server, not the saved one or that of a sign-in', async () => {
+    served = at('https://shelves.example.com')
+    const s = signedIn(map())
+    await s.bootstrapEndpoints()
+    expect(s.movedServices).toEqual([])
+    s.adopt({ user: { id: 'a:me@example.com', account_id: 'acct', roles: [] }, token: 'whole', service_endpoints: at('https://attic.example.com') } as never, admin)
+    expect(s.movedServices).toEqual([])
+    served = map()
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(s.movedServices).toEqual(['library_service'])
+  })
 })

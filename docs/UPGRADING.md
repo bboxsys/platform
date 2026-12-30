@@ -1,7 +1,7 @@
 # Upgrading the platform
 
 This guide is for a product built on platform v0.22.x or later that moves
-to a newer release, up to v0.70.0. Read the section of every release after
+to a newer release, up to v0.71.0. Read the section of every release after
 the one the product is built on, the oldest first. One built on v0.22.x,
 with store v0.3.0 and `@bboxsys/ui` 0.22, reads
 [Before you start](#before-you-start) and [v0.39.0](#v0390) first, then
@@ -19,6 +19,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.71.0](#v0710)
 - [v0.70.0](#v0700)
 - [v0.69.0](#v0690)
 - [v0.68.1](#v0681)
@@ -49,6 +50,25 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.71.0
+
+### A page offers its reload when a service moved to another address
+
+Raise the kit and add one line to the console's shell, beside its
+`AppNoticeBand`:
+
+```vue
+<MovedServiceNotice :session="session" />
+```
+
+It shows a notice with a Reload button once the endpoint map names a service at
+an origin that the map of the page load did not, which the page's
+Content-Security-Policy refuses. A shell that does not call
+`session.bootstrapEndpoints()` when it is mounted does so from now on: the first
+map read is the one the later ones are held against. `LoginCard` shows the
+notice by itself, and the admin console has it. Without the line the console
+works as before.
 
 ## v0.70.0
 

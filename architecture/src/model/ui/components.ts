@@ -63,6 +63,7 @@ export const components: Module = {
         component('theme-toggle', 'ThemeToggle', 'Layout', 'Light or dark', 'The icon button over useTheme().', { element: 'ui-theme-toggle' }),
         component('version', 'VersionLabel', 'Layout', 'The release in the sidebar', 'The version this tab was loaded from, and a reload once there is another.', { element: 'ui-version-label' }),
         component('notice', 'AppNotice', 'Feedback', 'Something is wrong', 'Appears in the band above the page. Its tone is warn unless set.', { element: 'ui-notice' }),
+        component('moved-service', 'MovedServiceNotice', 'Feedback', 'A service moved', 'Offers to load the page again when a service is at an address the page was not loaded with.', { sources: ['ui/src/components/MovedServiceNotice.vue', 'ui/src/session/createSessionStore.ts'] }),
         component('band', 'AppNoticeBand', 'Feedback', 'Where notices appear', 'Mounted once in the shell.', { element: 'ui-notice-band' }),
         component('confirm', 'ConfirmDialog', 'Feedback', 'Are you sure', 'Runs an action and closes when it succeeds.', { element: 'ui-confirm' }),
         component('status', 'StatusBadge', 'Feedback', 'A state as a word', 'Gives a status word its color.'),
