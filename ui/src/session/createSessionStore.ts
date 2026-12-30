@@ -30,6 +30,14 @@ export interface SessionStoreOptions {
   id?: string
 }
 
+// How often an open page reads the endpoint map again, beside each time it
+// comes back into view: as often as VersionLabel asks for the version.
+const MAP_CHECK_MS = 5 * 60_000
+// How long requests wait for such a read, and how soon after one that failed
+// the next request asks again.
+const MAP_WAIT_MS = 5_000
+const MAP_RETRY_MS = 15_000
+
 // withoutSecrets is the user without an identity seed or a stored token,
 // whatever the answer carried: an admin server before v0.39.0 answered
 // both, and neither belongs in the browser's storage. The session's own
@@ -123,13 +131,35 @@ export function createSessionStore(opts: SessionStoreOptions) {
     // sign-in, since it was loaded. One saved with the session may be from
     // before a service moved into a process of its own.
     let confirmed = false
+    // When the map is to be read again.
+    let due = 0
+    // The reads of the map and the sign-ins that brought one, counted as they
+    // begin, and the last of them whose map was taken.
+    let begun = 0
+    let taken = 0
 
-    async function readEndpoints() {
+    // take makes a map this page's, unless a later one is already. One that
+    // says what is known changes nothing, so no view is drawn again for it.
+    function take(map: Record<string, ServiceEndpoint>, turn: number) {
+      if (turn < taken) return
+      taken = turn
+      if (JSON.stringify(map) !== JSON.stringify(endpoints.value)) endpoints.value = map
+      confirmed = true
+      due = Date.now() + MAP_CHECK_MS
+    }
+
+    async function readEndpoints(signal?: AbortSignal) {
+      const turn = ++begun
       try {
-        endpoints.value = await request<Record<string, ServiceEndpoint>>(`${adminBase?.() ?? ''}/serviceendpoints/`)
-        bootstrapped.value = confirmed = true
+        const map = await request<Record<string, ServiceEndpoint>>(`${adminBase?.() ?? ''}/serviceendpoints/`, { signal })
+        // The admin server answers an empty map when it cannot read its
+        // store: that is no news of the services this page knows.
+        if (confirmed && !Object.keys(map).length && Object.keys(endpoints.value).length) throw new Error('empty')
+        take(map, turn)
+        bootstrapped.value = true
       } catch {
-        // keep the endpoints saved with the session, if any
+        // keep the endpoints there are, of this page or saved with the session
+        due = Date.now() + MAP_RETRY_MS
       }
     }
 
@@ -157,10 +187,50 @@ export function createSessionStore(opts: SessionStoreOptions) {
       return again
     }
 
+    // A service may move while the page is open. So the map is read again when
+    // the page comes back into view and every few minutes, and a request made
+    // meanwhile waits for that read (confirm). A request that comes first, as
+    // it can on the way back into view or after the machine slept, begins the
+    // read itself (old). A read that fails leaves the map as it is.
+    const page = typeof document === 'undefined' ? undefined : document
+    const outOfView = () => page?.visibilityState === 'hidden'
+    // The page was out of view at the last read, or has been since.
+    let wasAway = outOfView()
+    const old = () => (wasAway && !outOfView()) || Date.now() >= due
+
+    let refreshing: Promise<void> | undefined
+    function refresh(): Promise<void> {
+      refreshing ??= (async () => {
+        wasAway = outOfView()
+        const wait = new AbortController()
+        const timer = setTimeout(() => wait.abort(), MAP_WAIT_MS)
+        await readEndpoints(wait.signal)
+        clearTimeout(timer)
+      })().finally(() => { refreshing = undefined })
+      return refreshing
+    }
+
+    if (page) {
+      const look = () => {
+        if (outOfView()) wasAway = true
+        else if (firstRead || confirmed) void refresh() // an app that uses no map reads none
+      }
+      page.addEventListener('visibilitychange', look)
+      const timer = setInterval(look, MAP_CHECK_MS)
+      onScopeDispose(() => {
+        page.removeEventListener('visibilitychange', look)
+        clearInterval(timer)
+      })
+    }
+
     // confirm waits for the map of this page, unless what is known without
-    // it is enough once the first read has failed.
+    // it is enough once the first read has failed, and for one that is not
+    // old.
     async function confirm(enough: () => boolean) {
-      if (confirmed) return
+      if (confirmed) {
+        if (refreshing || old()) await refresh()
+        return
+      }
       await (firstRead ?? bootstrapEndpoints())
       if (!confirmed && !enough()) await readAgain()
     }
@@ -248,7 +318,8 @@ export function createSessionStore(opts: SessionStoreOptions) {
     // and not the admin server take. Every request to a service goes through
     // it; auth is for the admin server alone. The session's own goes to no
     // address that a map read on this page does not give (settled): it
-    // rejects while the map cannot be read, and for a kind that is not in it.
+    // rejects while the map cannot be read, and for a kind that is not in
+    // it. A map that is old is read again first (confirm).
     async function authFor(kind: string): Promise<RequestAuth> {
       if (!session.value?.token) return auth.value
       await confirm(() => settled(kind))
@@ -319,8 +390,7 @@ export function createSessionStore(opts: SessionStoreOptions) {
     function adopt(res: LoginResponse, loginService: string = loginBase()) {
       const eps = res.service_endpoints ?? {}
       if (Object.keys(eps).length) {
-        endpoints.value = eps
-        confirmed = true
+        take(eps, ++begun)
       }
       session.value = {
         user: withoutSecrets(res.user),

@@ -23,6 +23,7 @@ let made: number
 let adminAnswer: (() => Response) | undefined
 let libraryAnswer: ((bearer: string) => Response | undefined) | undefined
 let calls: { url: string; bearer: string }[]
+let opened: ReturnType<ReturnType<typeof createSessionStore>>[]
 const signedOut = vi.fn()
 
 function serve(url: string, init: RequestInit): Response {
@@ -46,7 +47,9 @@ function signedIn(stored = map()) {
     token: 'whole', accountId: 'acct', isSuperAdmin: true, loginService: admin, serviceEndpoints: stored,
   }
   localStorage.setItem('t', JSON.stringify(session))
-  return createSessionStore({ storageKey: 't' })()
+  const store = createSessionStore({ storageKey: 't' })()
+  opened.push(store)
+  return store
 }
 
 beforeEach(() => {
@@ -61,11 +64,13 @@ beforeEach(() => {
   made = 0
   adminAnswer = libraryAnswer = undefined
   calls = []
+  opened = []
   signedOut.mockReset()
   setUnauthorizedHandler(signedOut)
 })
 
 afterEach(() => {
+  for (const store of opened) store.$dispose()
   setUnauthorizedHandler(undefined)
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -252,5 +257,167 @@ describe('while the endpoint map cannot be read', () => {
     const s = signedIn(map())
     const { error } = await settle(s.authFor('attic_service'))
     expect(error?.message).toMatch(/attic_service/)
+  })
+})
+
+// A page stays open while a service moves into a process of its own, at the
+// address it had: the map is read again when the page comes back into view and
+// every few minutes, and a request made then waits for that read.
+describe('a page that stays open', () => {
+  const reads = () => calls.filter(c => c.url.endsWith('/serviceendpoints/')).length
+  const get = async (s: ReturnType<typeof signedIn>) => request(`${library}/x`, { auth: await s.authFor('library_service') })
+  let visibility: DocumentVisibilityState
+  // How the map is answered instead, when it is.
+  let mapAnswer: ((init: RequestInit) => Promise<Response>) | undefined
+
+  const show = (state: DocumentVisibilityState) => {
+    visibility = state
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+
+  // open is a page that has sent the library the session's own token, which
+  // was right: no service was apart.
+  async function open() {
+    served = map()
+    const s = signedIn()
+    await s.bootstrapEndpoints()
+    await get(s)
+    expect(sentTo(library)).toEqual(['whole'])
+    expect(reads()).toBe(1)
+    return s
+  }
+
+  beforeEach(() => {
+    visibility = 'visible'
+    mapAnswer = undefined
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
+      if (mapAnswer && url.endsWith('/serviceendpoints/')) {
+        calls.push({ url, bearer: '' })
+        return mapAnswer(init)
+      }
+      return serve(url, init)
+    }))
+  })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('asks for a token for a service that moved before its next request, once it is back in view', async () => {
+    const s = await open()
+    show('hidden')
+    served = map('library')
+    show('visible')
+    await get(s)
+    expect(sentTo(library)).toEqual(['whole', 'library-1'])
+    expect((await s.authForURL(`${library}/x`)).token).toBe('library-1')
+    expect(reads()).toBe(2)
+  })
+
+  it('does so for a request made before the store hears that the page is back', async () => {
+    const s = await open()
+    show('hidden')
+    served = map('library')
+    visibility = 'visible'
+    const first = get(s)
+    show('visible')
+    await first
+    expect(sentTo(library)).toEqual(['whole', 'library-1'])
+    expect(reads()).toBe(2)
+  })
+
+  it('does so in a page that was loaded out of view', async () => {
+    visibility = 'hidden'
+    const s = await open()
+    served = map('library')
+    visibility = 'visible'
+    await get(s)
+    expect(sentTo(library)).toEqual(['whole', 'library-1'])
+  })
+
+  it('does so in a page that never left the view, after a few minutes', async () => {
+    const s = await open()
+    served = map('library')
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(reads()).toBe(2)
+    expect(s.endpoints.library_service?.audience).toBe('library')
+    await get(s)
+    expect(sentTo(library)).toEqual(['whole', 'library-1'])
+    expect(reads()).toBe(2)
+  })
+
+  it('does so when the machine slept and no timer ran', async () => {
+    const s = await open()
+    served = map('library')
+    vi.setSystemTime(Date.now() + 60 * 60_000)
+    await get(s)
+    expect(sentTo(library)).toEqual(['whole', 'library-1'])
+  })
+
+  it('reads nothing while it is out of view, and once for all who ask on the way back', async () => {
+    const s = await open()
+    show('hidden')
+    await vi.advanceTimersByTimeAsync(30 * 60_000)
+    expect(reads()).toBe(1)
+    show('visible')
+    await Promise.all([get(s), get(s), s.authFor('gate_service')])
+    expect(reads()).toBe(2)
+  })
+
+  it('goes on with the map it has when the read fails, is empty or is not answered', async () => {
+    const s = await open()
+    const before = s.endpoints
+    const failures: ((init: RequestInit) => Promise<Response>)[] = [
+      async () => { throw new TypeError('Failed to fetch') },
+      async () => answer({}),
+      init => new Promise((_, reject) => { init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))) }),
+    ]
+    for (const failure of failures) {
+      mapAnswer = failure
+      show('hidden')
+      show('visible')
+      const asked = s.authFor('library_service')
+      await vi.advanceTimersByTimeAsync(5000)
+      expect((await asked).token).toBe('whole')
+      expect(s.endpoints).toBe(before)
+    }
+    // It does not wait for the next few minutes to ask again.
+    mapAnswer = undefined
+    served = map('library')
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect((await s.authFor('library_service')).token).toBe('library-1')
+    expect(signedOut).not.toHaveBeenCalled()
+  })
+
+  it('takes no answer to an earlier read over that of a later one', async () => {
+    const s = await open()
+    let late: (r: Response) => void = () => {}
+    mapAnswer = () => new Promise(resolve => { late = resolve })
+    const old = map()
+    show('hidden')
+    show('visible')
+    s.adopt({ user: { id: 'a:me@example.com', account_id: 'acct', roles: [] }, token: 'whole', service_endpoints: map('library') } as never, admin)
+    late(answer(old))
+    await vi.advanceTimersByTimeAsync(0)
+    expect((await s.authFor('library_service')).token).toBe('library-1')
+  })
+
+  it('leaves the map as it is while nothing moved, so that no view is drawn again', async () => {
+    const s = await open()
+    const before = s.endpoints
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(reads()).toBe(2)
+    expect(s.endpoints).toBe(before)
+  })
+
+  it('reads no map where the app never asked for one, and none after the store is gone', async () => {
+    const s = signedIn()
+    show('hidden')
+    show('visible')
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(reads()).toBe(0)
+    await s.bootstrapEndpoints()
+    s.$dispose()
+    show('visible')
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(reads()).toBe(1)
   })
 })

@@ -1,7 +1,7 @@
 # Upgrading the platform
 
 This guide is for a product built on platform v0.22.x or later that moves
-to a newer release, up to v0.69.0. Read the section of every release after
+to a newer release, up to v0.70.0. Read the section of every release after
 the one the product is built on, the oldest first. One built on v0.22.x,
 with store v0.3.0 and `@bboxsys/ui` 0.22, reads
 [Before you start](#before-you-start) and [v0.39.0](#v0390) first, then
@@ -19,6 +19,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.70.0](#v0700)
 - [v0.69.0](#v0690)
 - [v0.68.1](#v0681)
 - [v0.68.0](#v0680)
@@ -48,6 +49,21 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.70.0
+
+### The kit reads the endpoint map again
+
+Raise the kit; there is nothing to call. A page that stays open reads
+`/serviceendpoints/` again when it comes back into view and every five
+minutes, and `authFor` and `authForURL` wait for that read. So a page loaded
+with this kit takes up a service that became a process apart without being
+loaded again. One loaded with an earlier kit does not: it is loaded again, as
+before. So is a page whose service moved to another origin, which its
+Content-Security-Policy does not name.
+
+A test that counts the requests of a page, or that lets more than five
+minutes pass on a fake clock, sees the reads of the map.
 
 ## v0.69.0
 

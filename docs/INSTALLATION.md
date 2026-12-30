@@ -969,7 +969,9 @@ admin.AuthConfig{Audience: "library_service", RequireBound: false, Unbound: nil,
   `/serviceendpoints/` and in the answer of a sign-in. Set it for a service
   that is a process apart. The kit's session store does the rest (`authFor`;
   while a page cannot read the endpoint map, it sends the session's own token
-  to none of the services), and the console's pages that the admin server
+  to none of the services; an open page reads the map again when it comes back
+  into view and every five minutes, so it takes up a service that became a
+  process apart), and the console's pages that the admin server
   proxies are sent on with one. A client that does not know the field sends
   what it always sent.
 - **What a process sends on.** `client.TokenBinder` exchanges a bearer:
@@ -1021,6 +1023,7 @@ service: give the endpoint of neither an `Audience`.
 | Made-up API keys keep neither a valid one nor a token waiting for good | `TestMadeUpAPIKeysKeepNoValidOneOut`, `TestMadeUpAPIKeysAreAskedAFewAtATime` |
 | A process sends on nothing but what it asked for | `TestAnAnswerThatIsNoTokenForTheServiceIsNone`, `TestTheProxySendsAServiceApartATokenForIt` |
 | A console sends a person's whole token to no address that the endpoint map read on that page does not give as the core's | `ui/src/session/serviceTokens.spec.ts` |
+| A page that stays open asks for a token for a service that moved before its next request, once it is back in view or some minutes later | `ui/src/session/serviceTokens.spec.ts` (`a page that stays open`) |
 | The gateway's usage records count under their callers, everyone else's under the sender | `TestTheGatewaysRecordsCountUnderTheirCallers` |
 | The gateway's instance name, and one the host reserves, is its holder's alone, over the route and over NATS | `TestAnInstanceTheHostGaveIsItsHoldersAlone`, `TestTheGatewaysNameIsNobodysUntilTheHostHasNamedItsProcesses` |
 | A session is listed under whom the summary counts it | `TestTheSessionsAreCountedUnderWhomTheSummaryCountsThem` |

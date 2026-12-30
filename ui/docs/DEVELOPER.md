@@ -462,6 +462,23 @@ the request again, and only the admin server's own 401 signs out. The first
 call waits for the endpoint map of this page load. `authForURL(url)` is the
 same for a caller that has an address.
 
+A service may move into a process of its own while a page is open. So the
+store reads the map again when the page comes back into view and every five
+minutes, as `VersionLabel` does for the version, and `authFor` and
+`authForURL` wait for such a read, five seconds at most: the next request
+after it carries a token made for the service. A request that comes before
+either (on the way back into view, or after the machine slept) reads the map
+itself. There is nothing to call. A read that fails, or that answers an empty
+map, leaves the map as it is, and the first request 15 seconds later or after
+asks again. `endpoints` changes only when the map does, so no view is drawn
+again for a read that says the same. Between two reads of a page that stays in
+view the map can be up to five minutes old; a service that refuses the
+session's own token by then is sent one made for it at once.
+
+The browser holds a page to the origins its Content-Security-Policy named when
+it was loaded. A service that moved to another origin (scheme, host or port)
+is reached after the page is loaded again, whatever the map says.
+
 The session's own token goes to a service only when a map of this page load
 (read, or answered with a sign-in) gives its address without an `audience`.
 While the map cannot be read, both read it again, twice within about a second,
@@ -474,7 +491,7 @@ rejects too, and so does an address of nobody's where any service has an
 `ServiceApiExplorer`) is sent the session's own.
 
 Actions: `endpoint(kind)` (URL or ''), `loginBase()`, `bootstrapEndpoints()`
-(once per page load), `login(email, password)`, `adopt(loginResponse)` (for
+(the first read of a page load), `login(email, password)`, `adopt(loginResponse)` (for
 OAuth callbacks and invitation acceptance), `logout()`, `patchUser(patch)`,
 `applyTheme()` (applies `user.theme_preference` through `useDark`),
 `signOutEverywhere()`, `changePassword(current, next)`.
