@@ -574,24 +574,38 @@ func waitsInAgentReports() bool {
 // TestAnAgentDeletedDuringItsFirstReportLeavesNone: the agent is deleted
 // after the report found it on record and before the report is kept.
 func TestAnAgentDeletedDuringItsFirstReportLeavesNone(t *testing.T) {
-	f := newVaultFixture(t)
-	st, bearer := managedRunner(t, f, `{"tasks":[]}`)
-	agent, err := f.as.Store().GetAgentByName(f.tenant, "runner")
-	require.NoError(t, err)
+	for name, again := range map[string]bool{"gone": false, "made again with its host id": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newVaultFixture(t)
+			st, bearer := managedRunner(t, f, `{"tasks":[]}`)
+			agent, err := f.as.Store().GetAgentByName(f.tenant, "runner")
+			require.NoError(t, err)
 
-	f.as.Store().agentNames.Lock() // as DeleteManagedAgent does
-	answered := make(chan int, 1)
-	go func() { answered <- postStatus(f, bearer, `{"source":"hub"}`).status }()
-	begun := assert.Eventually(t, func() bool {
-		return !f.as.Store().agentLastSeen(f.tenant, st.PublicKey).IsZero() || f.as.agentReports.get(f.tenant, st.PublicKey) != nil
-	}, 30*time.Second, time.Millisecond)
-	err = f.as.deleteAgentData(f.tenant, agent)
-	f.as.Store().agentNames.Unlock()
-	<-answered
-	require.True(t, begun)
-	require.NoError(t, err)
-	assert.Nil(t, f.as.agentReports.get(f.tenant, st.PublicKey))
-	assert.True(t, f.as.Store().agentLastSeen(f.tenant, st.PublicKey).IsZero())
+			f.as.Store().agentNames.Lock() // as DeleteManagedAgent does
+			answered := make(chan int, 1)
+			go func() { answered <- postStatus(f, bearer, `{"source":"hub"}`).status }()
+			begun := assert.Eventually(t, func() bool {
+				return !f.as.Store().agentLastSeen(f.tenant, st.PublicKey).IsZero() || f.as.agentReports.get(f.tenant, st.PublicKey) != nil
+			}, 30*time.Second, time.Millisecond)
+			err = f.as.deleteAgentData(f.tenant, agent)
+			next := *agent
+			next.PublicKey = "another"
+			if again && err == nil {
+				err = f.as.Store().PutAgent(f.tenant, &next)
+			}
+			f.as.Store().agentNames.Unlock()
+			<-answered
+			require.True(t, begun)
+			require.NoError(t, err)
+			assert.Nil(t, f.as.agentReports.get(f.tenant, st.PublicKey))
+			assert.True(t, f.as.Store().agentLastSeen(f.tenant, st.PublicKey).IsZero())
+			if again {
+				got := runnerState(t, f)
+				assert.Nil(t, got.Report, "the new agent has not reported")
+				assert.True(t, got.FirstReportAt.IsZero())
+			}
+		})
+	}
 }
 
 // TestAFirstReportAndAnotherWriteKeepBoth: a first report at the moment of
