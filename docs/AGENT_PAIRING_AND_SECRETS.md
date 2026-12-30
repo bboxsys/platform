@@ -619,7 +619,8 @@ connection to the new JWT.
 
   An error names no value, and a refused report changes nothing.
 - The admin keeps each agent's last report in memory, by account and
-  public key, with the time it arrived by its own clock.
+  public key, with the time it arrived by its own clock. The last is the
+  one that arrived last, also when an earlier one takes longer to store.
   `ManagedAgentState.Report` (`report`: the fields above and
   `reported_at`; `admin.AgentReport`) carries it, nil when none arrived
   since the admin started. It is in no store and no backup, and goes with

@@ -46,20 +46,41 @@ type AgentStatusReport struct {
 
 // agentReports are the last reports, by account and public key.
 type agentReports struct {
-	mu   sync.Mutex
-	last map[string]map[string]AgentReport
+	mu       sync.Mutex
+	arrivals uint64
+	last     map[string]map[string]keptReport
 }
 
-func (a *agentReports) put(accountID, publicKey string, r AgentReport) {
+// keptReport is a report with its place among those that arrived.
+type keptReport struct {
+	AgentReport
+	arrival uint64
+}
+
+// arrive answers the place of a report that arrives now, for put. The clock
+// is not asked: it can be set back.
+func (a *agentReports) arrive() uint64 {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.arrivals++
+	return a.arrivals
+}
+
+// put keeps the agent's report as its last one, unless one that arrived after
+// it is kept already.
+func (a *agentReports) put(accountID, publicKey string, r AgentReport, arrival uint64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.last[accountID][publicKey].arrival > arrival {
+		return
+	}
 	if a.last == nil {
-		a.last = map[string]map[string]AgentReport{}
+		a.last = map[string]map[string]keptReport{}
 	}
 	if a.last[accountID] == nil {
-		a.last[accountID] = map[string]AgentReport{}
+		a.last[accountID] = map[string]keptReport{}
 	}
-	a.last[accountID][publicKey] = r
+	a.last[accountID][publicKey] = keptReport{r, arrival}
 }
 
 // get answers a copy of the agent's last report, nil when there is none.
@@ -71,17 +92,17 @@ func (a *agentReports) get(accountID, publicKey string) *AgentReport {
 
 // ofAccount answers the last reports of the account's agents, by public key.
 // reportOf copies one for a caller.
-func (a *agentReports) ofAccount(accountID string) map[string]AgentReport {
+func (a *agentReports) ofAccount(accountID string) map[string]keptReport {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return maps.Clone(a.last[accountID])
 }
 
 // all is ofAccount for every account, by account.
-func (a *agentReports) all() map[string]map[string]AgentReport {
+func (a *agentReports) all() map[string]map[string]keptReport {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	out := make(map[string]map[string]AgentReport, len(a.last))
+	out := make(map[string]map[string]keptReport, len(a.last))
 	for accountID, reports := range a.last {
 		out[accountID] = maps.Clone(reports)
 	}
@@ -89,11 +110,12 @@ func (a *agentReports) all() map[string]map[string]AgentReport {
 }
 
 // reportOf answers a copy of the agent's report, nil when there is none.
-func reportOf(reports map[string]AgentReport, publicKey string) *AgentReport {
-	r, ok := reports[publicKey]
+func reportOf(reports map[string]keptReport, publicKey string) *AgentReport {
+	kept, ok := reports[publicKey]
 	if !ok {
 		return nil
 	}
+	r := kept.AgentReport
 	r.Product = bytes.Clone(r.Product)
 	return &r
 }
@@ -134,7 +156,7 @@ func (s *Store) markFirstReport(accountID, publicKey string, at time.Time) error
 // The report is kept last, so that a state with a report has the time of the
 // first, unless that could not be stored; and the agent is noted as seen
 // before the time is stored, so that one with the time and no report yet does
-// not look silent.
+// not look silent. One that arrived later may be kept meanwhile, and stays.
 // No answer and no log line holds anything of the body: the product object
 // is the product's own.
 func (adminServer *AdminServer) PostMyStatus(w http.ResponseWriter, r *http.Request) {
@@ -174,7 +196,7 @@ func (adminServer *AdminServer) PostMyStatus(w http.ResponseWriter, r *http.Requ
 		writeErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	now := time.Now().UTC()
+	now, arrival := time.Now().UTC(), adminServer.agentReports.arrive()
 	adminServer.st.touchAgent(c.Account, c.PublicKey)
 	if c.agent.FirstReportAt.IsZero() {
 		// One that could not be written is written at the next report.
@@ -190,7 +212,7 @@ func (adminServer *AdminServer) PostMyStatus(w http.ResponseWriter, r *http.Requ
 		Transport:    in.Transport,
 		Product:      product,
 		ReportedAt:   now,
-	})
+	}, arrival)
 	// A deletion drops the report after the record. One that came between the
 	// look for the caller and here had nothing to drop yet.
 	// An agent made since may have its host id, under another key.

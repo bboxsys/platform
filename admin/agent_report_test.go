@@ -510,7 +510,7 @@ func TestAListReadsTheReportsBeforeTheRecords(t *testing.T) {
 			}()
 			waits := assert.Eventually(t, func() bool { return waitsInAgentReports() }, 30*time.Second, time.Millisecond)
 			err := f.as.Store().markFirstReport(f.tenant, st.PublicKey, now)
-			f.as.agentReports.last = map[string]map[string]AgentReport{f.tenant: {st.PublicKey: {Source: AgentReportSourceHub, ReportedAt: now}}}
+			f.as.agentReports.last = map[string]map[string]keptReport{f.tenant: {st.PublicKey: {AgentReport: AgentReport{Source: AgentReportSourceHub, ReportedAt: now}}}}
 			f.as.agentReports.mu.Unlock()
 			got := <-listed
 			require.True(t, waits)
@@ -521,6 +521,42 @@ func TestAListReadsTheReportsBeforeTheRecords(t *testing.T) {
 			assert.Equal(t, now, got.states[0].FirstReportAt)
 		})
 	}
+}
+
+// TestAnEarlierReportDoesNotReplaceALaterOne: a report that waits for the
+// store while the agent's next one is kept is dropped, though it is done last.
+func TestAnEarlierReportDoesNotReplaceALaterOne(t *testing.T) {
+	f := newVaultFixture(t)
+	st, bearer := managedRunner(t, f, `{"tasks":[]}`)
+
+	f.as.Store().agentNames.Lock()
+	answered := make(chan int, 1)
+	go func() { answered <- postStatus(f, bearer, `{"source":"hub","generation":1}`).status }()
+	begun := assert.Eventually(t, func() bool {
+		return !f.as.Store().agentLastSeen(f.tenant, st.PublicKey).IsZero() || f.as.agentReports.get(f.tenant, st.PublicKey) != nil
+	}, 30*time.Second, time.Millisecond)
+	// The time is there, so the next report waits for nothing.
+	agent, err := f.as.Store().GetAgentByName(f.tenant, "runner")
+	if err == nil {
+		agent.FirstReportAt = time.Now().UTC()
+		err = f.as.Store().PutAgent(f.tenant, agent)
+	}
+	later := 0
+	if begun && err == nil {
+		later = postStatus(f, bearer, `{"source":"hub","generation":2}`).status
+	}
+	f.as.Store().agentNames.Unlock()
+	require.Equal(t, http.StatusNoContent, <-answered)
+	require.True(t, begun)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusNoContent, later)
+	got := runnerState(t, f).Report
+	require.NotNil(t, got)
+	assert.EqualValues(t, 2, got.Generation)
+
+	// The next one is kept as any other.
+	require.Equal(t, http.StatusNoContent, postStatus(f, bearer, `{"source":"hub","generation":3}`).status)
+	assert.EqualValues(t, 3, runnerState(t, f).Report.Generation)
 }
 
 // waitsInAgentReports is whether a goroutine waits for the lock of an
