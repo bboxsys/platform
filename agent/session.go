@@ -45,6 +45,10 @@ type session struct {
 	bearerFlags    []string
 	bearerFile     string
 	serviceBearers []*serviceBearer
+	// bearerTokens are the tokens in those files and bearersOf the agent
+	// they are of; one link after the other has them.
+	bearerTokens *serviceTokens
+	bearersOf    string
 
 	mu  sync.Mutex
 	cfg *host.AgentConfig

@@ -120,6 +120,23 @@ func (a *app) keepServiceBearer(ctx context.Context, s *session, tokens *service
 	return true
 }
 
+// dropEndedBearers removes the files whose token ran out while there is no
+// link to ask for another over.
+func (a *app) dropEndedBearers(s *session) {
+	for _, b := range s.serviceBearers {
+		s.mu.Lock()
+		held := b.written
+		s.mu.Unlock()
+		if held == "" || s.bearerTokens.lasts(b.audience) {
+			continue
+		}
+		s.removeBearerFile(b.file)
+		s.mu.Lock()
+		b.written = ""
+		s.mu.Unlock()
+	}
+}
+
 // bearersKept writes the status once the last bearer file is there, when
 // nothing else the agent waits for would.
 func (a *app) bearersKept(s *session, l *link) {

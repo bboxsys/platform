@@ -253,3 +253,77 @@ func TestBearerFilesAreLookedAtAtAPace(t *testing.T) {
 		t.Errorf("looked %d times in a second, at one each 100 ms", n)
 	}
 }
+
+// The file outlives the link its token was asked for over: a core that comes
+// back and does not answer yet takes nothing from the program that reads it.
+// A token that is over leaves no file, on a link or without one, and neither
+// does one of another agent.
+func TestABearerFileOutlivesTheLink(t *testing.T) {
+	f := newFakeAdmin(t, newTestPKI(t))
+	f.setAudiences("library_service")
+	answers := func(code int) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.exchangeCode = code
+	}
+	a, s, l := bearerSession(t, f)
+	b := s.serviceBearers[0]
+	held := func() string { return readFile(t, b.file) }
+	// link is one look over a link of its own, an hour ahead or not.
+	link := func(ahead time.Duration) bool {
+		t.Helper()
+		tokens := s.serviceTokens(l)
+		now := tokens.now
+		tokens.now = func() time.Time { return now().Add(ahead) }
+		return a.keepServiceBearer(t.Context(), s, tokens, b)
+	}
+	if !link(0) || held() == "" {
+		t.Fatal("no file")
+	}
+	first := held()
+	answers(http.StatusBadGateway)
+	// The agent was given another JWT meanwhile, so the token is asked for anew.
+	f.mu.Lock()
+	cfg := s.current()
+	cfg.JWT = f.mintLocked(2 * time.Hour)
+	f.mu.Unlock()
+	s.set(cfg)
+	link(0)
+	if held() != first {
+		t.Error("the file went with the link")
+	}
+	a.dropEndedBearers(s)
+	if held() != first {
+		t.Error("the file went without a link")
+	}
+	if link(time.Hour) || held() != "" {
+		t.Error("a token that is over is in the file")
+	}
+
+	answers(0)
+	if !link(0) || held() == "" {
+		t.Fatal("no file once the core answers")
+	}
+	now := s.bearerTokens.now
+	s.bearerTokens.now = func() time.Time { return now().Add(time.Hour) }
+	a.dropEndedBearers(s)
+	if held() != "" {
+		t.Error("a token that ran out without a link is in the file")
+	}
+
+	if !link(0) || held() == "" {
+		t.Fatal("no file once there is a link again")
+	}
+	answers(http.StatusBadGateway)
+	other := newFakeAdmin(t, newTestPKI(t))
+	other.writeConfig(a.configFile)
+	cfg, err := a.loadAgentConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.set(cfg)
+	l.account = cfg.AccountID
+	if link(0) || held() != "" {
+		t.Error("the file holds a token of the agent this was")
+	}
+}

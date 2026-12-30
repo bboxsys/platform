@@ -152,6 +152,19 @@ func (s *serviceTokens) token(ctx context.Context, audience string) (string, err
 	return "", err
 }
 
+// lasts reports whether there is a token for a service that may still be used.
+func (s *serviceTokens) lasts(audience string) bool {
+	s.mu.Lock()
+	t := s.kept[audience]
+	s.mu.Unlock()
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return within(s.now(), t.at, t.last)
+}
+
 // ask exchanges the JWT and keeps the answer in t.
 func (s *serviceTokens) ask(ctx context.Context, t *serviceToken, audience string) error {
 	ctx, cancel := context.WithTimeout(ctx, serviceTokenTimeout)
@@ -209,9 +222,14 @@ func (s *session) adminOverHTTPS() (*link, error) {
 
 // serviceTokens are the tokens of the agent's own files (--bearer-file
 // NAME=FILE), asked for over l. An agent whose NATS permissions leave the
-// exchange out asks over HTTPS.
+// exchange out asks over HTTPS. Those asked for over the link before are kept
+// as long as they last, unless they are of another agent.
 func (s *session) serviceTokens(l *link) *serviceTokens {
-	t := newServiceTokens(l)
+	t, of := newServiceTokens(l), s.publicKey()
+	if before := s.bearerTokens; before != nil && s.bearersOf == of && before.account == t.account {
+		t.kept = before.kept
+	}
+	s.bearerTokens, s.bearersOf = t, of
 	t.do = func(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
 		if l.mc == nil || mayAskOverNATS(s.token()) {
 			return l.Do(ctx, method, path, body)

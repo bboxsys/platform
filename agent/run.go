@@ -189,6 +189,7 @@ func (a *app) run(ctx context.Context, s *session) error {
 					return nil
 				}
 				a.l.WarnE().Str("reason", errReason(err)).Msg("no transport connected; trying again")
+				a.dropEndedBearers(s)
 				if !sleep(ctx, a.attemptWait) {
 					return nil
 				}
