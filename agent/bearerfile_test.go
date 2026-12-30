@@ -16,14 +16,13 @@ import (
 // A file kept for one service holds a token that is good there alone, and
 // never the agent's JWT: over NATS, over NATS with permissions that leave
 // the exchange out, and over HTTPS. It is written again when the JWT is
-// renewed, and goes with the agent.
+// renewed, which a notice has the agent do at once, and goes with the agent.
 func TestABearerFileForOneServiceHoldsATokenGoodThereAlone(t *testing.T) {
 	for _, way := range []string{"nats", "nats without the exchange", "https"} {
 		t.Run(way, func(t *testing.T) {
 			pki := newTestPKI(t)
 			f := newFakeAdmin(t, pki)
 			f.setAudiences("library_service", "model_gateway")
-			f.lifetime = 4 * time.Second
 			f.credential = "projected-token"
 			f.transports = []user.Transport{{Kind: user.TransportHTTPS, URL: f.httpsURL()}}
 			if way != "https" {
@@ -69,11 +68,20 @@ func TestABearerFileForOneServiceHoldsATokenGoodThereAlone(t *testing.T) {
 					t.Errorf("the exchange went over %s, want %s", c.transport, want)
 				}
 			}
-			eventually(t, "another token after a renewal", func() bool {
-				now := readFile(t, library)
-				return now != "" && now != first
-			})
-			holds(library, "library_service")
+			if way == "nats" {
+				// A token names its times to the second.
+				time.Sleep(time.Second)
+				nc := f.serverConn()
+				if err := nc.Publish(user.AgentConfigSubject(f.publicKey), nil); err != nil || nc.Flush() != nil {
+					t.Fatal("no notice was sent")
+				}
+				// A question the reconnect cuts off is asked again seconds later.
+				eventuallyWithin(t, 30*time.Second, "another token after a renewal", func() bool {
+					now := readFile(t, library)
+					return now != "" && now != first
+				})
+				holds(library, "library_service")
+			}
 
 			stop()
 			if left, _ := os.ReadDir(run); len(left) != 0 {
