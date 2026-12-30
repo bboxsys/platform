@@ -62,7 +62,7 @@ func peerCertificate(t *testing.T, port int, serverName string) *x509.Certificat
 // pair and a WebSocket port, as for agents that reach it through a route.
 func TestNATSFromOutside(t *testing.T) {
 	p := newTestPKI(t)
-	adminPort := freePort(t)
+	adminPort := reservedPort(t)
 	adminServer := startTestAdmin(t, p, t.TempDir()+"/admin.db", adminPort)
 	t.Cleanup(adminServer.Close)
 	creds, err := adminServer.ServiceCredentials("tenant", "agent")
@@ -75,8 +75,8 @@ func TestNATSFromOutside(t *testing.T) {
 	cfg.HandshakeFirst = true
 	cfg.ExternalCertPEM = extCert
 	cfg.ExternalKeyPEM = extKey
-	cfg.WebsocketPort = freePort(t)
-	ctrl, _ := startTestController(t, cfg)
+	cfg.WebsocketPort = anyPort
+	ctrl, _ := startTestController(t, &cfg)
 	require.True(t, ctrl.Options.TLSHandshakeFirst)
 	require.Equal(t, DefaultHandshakeFirstFallback, ctrl.Options.TLSHandshakeFirstFallback)
 	require.Len(t, ctrl.Options.TLSConfig.Certificates, 2)

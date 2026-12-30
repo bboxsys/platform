@@ -27,9 +27,9 @@ func TestListenerHosts(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := newTestOperator(t).config(t, newTestPKI(t), "")
-			cfg.WebsocketPort, cfg.LeafPort = freePort(t), freePort(t)
+			cfg.WebsocketPort, cfg.LeafPort = anyPort, reservedPort(t)
 			cfg.Host, cfg.WebsocketHost, cfg.LeafHost = tc.client, tc.websocket, tc.leaf
-			ctrl, _ := startTestController(t, cfg)
+			ctrl, _ := startTestController(t, &cfg)
 
 			for _, l := range []struct {
 				name, host, bound string

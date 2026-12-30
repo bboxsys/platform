@@ -109,12 +109,12 @@ func newTestUser(t *testing.T, account nkeys.KeyPair, perms func(*jwt.UserClaims
 	return testUser{jwt: token, seed: string(seed)}
 }
 
-// config is a controller of this operator on fresh ports, JetStream on.
+// config is a controller of this operator on any port, JetStream on.
 func (o *testOperator) config(t *testing.T, p testPKI, domain string) ControllerConfig {
 	t.Helper()
 	return ControllerConfig{
 		Application:     "unit_testing",
-		Port:            freePort(t),
+		Port:            anyPort,
 		KeyFile:         p.keyFile,
 		CertFile:        p.certFile,
 		CAFile:          p.caFile,
@@ -188,8 +188,8 @@ func newLeafWorld(t *testing.T) *leafWorld {
 func (w *leafWorld) hubConfig(t *testing.T) ControllerConfig {
 	t.Helper()
 	cfg := w.hubOp.config(t, w.hubPKI, "")
-	cfg.LeafPort = freePort(t)
-	cfg.WebsocketPort = freePort(t)
+	cfg.LeafPort = reservedPort(t)
+	cfg.WebsocketPort = anyPort
 	return cfg
 }
 
@@ -211,7 +211,7 @@ func (w *leafWorld) startNode(t *testing.T, remotes ...LeafRemote) (*Controller,
 	t.Helper()
 	cfg := w.nodeOp.config(t, w.nodePKI, "node")
 	cfg.LeafRemotes = remotes
-	ctrl, _ := startTestController(t, cfg)
+	ctrl, _ := startTestController(t, &cfg)
 	return ctrl, cfg
 }
 
@@ -291,7 +291,7 @@ func publishUntilSeen(t *testing.T, pub *nats.Conn, subject string, sub *nats.Su
 func TestLeafStatusOnlyLink(t *testing.T) {
 	w := newLeafWorld(t)
 	hubCfg := w.hubConfig(t)
-	hub, hubLog := startTestController(t, hubCfg)
+	hub, hubLog := startTestController(t, &hubCfg)
 	require.Equal(t, hubCfg.LeafPort, hub.Options.LeafNode.Port)
 	require.Len(t, hub.Options.LeafNode.TLSConfig.Certificates, 1)
 	require.Equal(t, tls.RequireAndVerifyClientCert, hub.Options.LeafNode.TLSConfig.ClientAuth)
@@ -357,7 +357,7 @@ func TestLeafStatusOnlyLink(t *testing.T) {
 func TestLeafWideUserCarriesOnlyTheBoundAccount(t *testing.T) {
 	w := newLeafWorld(t)
 	hubCfg := w.hubConfig(t)
-	startTestController(t, hubCfg)
+	startTestController(t, &hubCfg)
 	node, nodeCfg := w.startNode(t, w.remote(hubCfg, w.wideUser))
 	requireLinked(t, node, 1, 10*time.Second)
 
@@ -395,7 +395,7 @@ func TestLeafWideUserCarriesOnlyTheBoundAccount(t *testing.T) {
 func TestLeafDenySilencesTheLink(t *testing.T) {
 	w := newLeafWorld(t)
 	hubCfg := w.hubConfig(t)
-	startTestController(t, hubCfg)
+	startTestController(t, &hubCfg)
 	hubNC := client(t, hubCfg, w.hubPKI, w.hubClient)
 	seen, err := hubNC.SubscribeSync("node.*.status")
 	require.NoError(t, err)
@@ -444,7 +444,7 @@ func TestLeafTLSFirst(t *testing.T) {
 	hubCfg := w.hubConfig(t)
 	first := true
 	hubCfg.LeafHandshakeFirst = &first
-	hub, _ := startTestController(t, hubCfg)
+	hub, _ := startTestController(t, &hubCfg)
 	require.True(t, hub.Options.LeafNode.TLSHandshakeFirst)
 	require.Equal(t, DefaultHandshakeFirstFallback, hub.Options.LeafNode.TLSHandshakeFirstFallback)
 	require.False(t, hub.Options.TLSHandshakeFirst, "the client port keeps its own choice")
@@ -479,7 +479,7 @@ func TestLeafTLSFirst(t *testing.T) {
 
 	t.Run("a TLS-first remote does not link to a listener that speaks first", func(t *testing.T) {
 		plain := w.hubConfig(t)
-		plainHub, _ := startTestController(t, plain)
+		plainHub, _ := startTestController(t, &plain)
 		remote := w.remote(plain, w.leafUser)
 		remote.HandshakeFirst = true
 		node, _ := w.startNode(t, remote)
@@ -509,7 +509,7 @@ func TestLeafClientCertificates(t *testing.T) {
 
 	t.Run("refused without a pair", func(t *testing.T) {
 		hubCfg := w.hubConfig(t)
-		hub, _ := startTestController(t, hubCfg)
+		hub, _ := startTestController(t, &hubCfg)
 		node, _ := w.startNode(t, withoutPair(hubCfg))
 		time.Sleep(2 * time.Second)
 		require.Zero(t, node.natsdserver.NumLeafNodes())
@@ -519,7 +519,7 @@ func TestLeafClientCertificates(t *testing.T) {
 	t.Run("linked without a pair with NoClientCertificates", func(t *testing.T) {
 		hubCfg := w.hubConfig(t)
 		hubCfg.NoClientCertificates = true
-		hub, _ := startTestController(t, hubCfg)
+		hub, _ := startTestController(t, &hubCfg)
 		require.Equal(t, tls.NoClientCert, hub.Options.LeafNode.TLSConfig.ClientAuth)
 		node, _ := w.startNode(t, withoutPair(hubCfg))
 		requireLinked(t, node, 1, 10*time.Second)
@@ -531,7 +531,7 @@ func TestLeafClientCertificates(t *testing.T) {
 func TestLeafOverWebSocket(t *testing.T) {
 	w := newLeafWorld(t)
 	hubCfg := w.hubConfig(t)
-	hub, _ := startTestController(t, hubCfg)
+	hub, _ := startTestController(t, &hubCfg)
 	remote := w.remote(hubCfg, w.leafUser)
 	remote.URLs = []string{fmt.Sprintf("wss://localhost:%d", hubCfg.WebsocketPort)}
 	remote.HandshakeFirst = true // means nothing on WebSocket
@@ -566,7 +566,7 @@ func TestLeafNodeStartsWithTheHubDown(t *testing.T) {
 	require.NoError(t, link.Publish(leafSubject, []byte("nobody")))
 	require.NoError(t, link.Flush())
 
-	hub, _ := startTestController(t, hubCfg)
+	hub, _ := startTestController(t, &hubCfg)
 	require.NotEqual(t, LeafPingInterval, hub.Options.PingInterval)
 	requireLinked(t, node, 1, 20*time.Second)
 	publishUntilSeen(t, link, leafSubject, watch(t, client(t, hubCfg, w.hubPKI, w.hubClient)))

@@ -68,14 +68,6 @@ func newTestPKI(t *testing.T) testPKI {
 	return p
 }
 
-func freePort(t *testing.T) int {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
-}
-
 // startTestAdmin runs an admin server on port with its store at
 // storeLocation and waits until it answers HTTPS: the controller resolves
 // the system account from it as it starts.
@@ -123,7 +115,7 @@ func testControllerConfig(t *testing.T, adminServer *admin.AdminServer, p testPK
 	require.NoError(t, err)
 	return ControllerConfig{
 		Application:     "unit_testing",
-		Port:            freePort(t),
+		Port:            anyPort,
 		KeyFile:         p.keyFile,
 		CertFile:        p.certFile,
 		CAFile:          p.caFile,
@@ -133,9 +125,12 @@ func testControllerConfig(t *testing.T, adminServer *admin.AdminServer, p testPK
 	}
 }
 
+// jetStreamControllerConfig has a port of its own: a controller that starts
+// again listens where it did.
 func jetStreamControllerConfig(t *testing.T, adminServer *admin.AdminServer, p testPKI, adminPort int, storeDir string) ControllerConfig {
 	t.Helper()
 	cfg := testControllerConfig(t, adminServer, p, adminPort)
+	cfg.Port = reservedPort(t)
 	cfg.JetStream = true
 	cfg.StoreDir = storeDir
 	cfg.JetStreamDomain = "test"
@@ -170,7 +165,7 @@ func connect(t *testing.T, p testPKI, url string, creds *user.Credentials) *nats
 // store directory.
 func TestJetStreamWorkQueueSurvivesRestart(t *testing.T) {
 	p := newTestPKI(t)
-	adminPort := freePort(t)
+	adminPort := reservedPort(t)
 	adminServer := startTestAdmin(t, p, t.TempDir()+"/admin.db", adminPort)
 	t.Cleanup(adminServer.Close)
 	creds, err := adminServer.ServiceCredentials("tenant", "worker")
@@ -250,7 +245,7 @@ func TestJetStreamWorkQueueSurvivesRestart(t *testing.T) {
 // JetStream to the account without a restart of its own.
 func TestJetStreamMigrationReachesRunningController(t *testing.T) {
 	p := newTestPKI(t)
-	adminPort := freePort(t)
+	adminPort := reservedPort(t)
 	storeLocation := t.TempDir() + "/admin.db"
 	adminServer := startTestAdmin(t, p, storeLocation, adminPort)
 	creds, err := adminServer.ServiceCredentials("tenant", "worker")

@@ -198,13 +198,16 @@ line:
 	return false
 }
 
-func startTestController(t *testing.T, cfg ControllerConfig) (*Controller, *serverErrors) {
+// startTestController starts a controller with cfg, and sets the ports of
+// cfg the server was left to choose.
+func startTestController(t *testing.T, cfg *ControllerConfig) (*Controller, *serverErrors) {
 	t.Helper()
-	ctrl := NewController(cfg)
+	ctrl := NewController(*cfg)
 	logged := &serverErrors{}
 	ctrl.natsdserver.SetLogger(logged, false, false)
 	ctrl.Start()
 	t.Cleanup(func() { ctrl.Close() })
+	setBoundPorts(ctrl, cfg)
 	return ctrl, logged
 }
 
@@ -243,7 +246,7 @@ func foreignUser(t *testing.T) (token, seed string) {
 // for none. A client is let in by its user JWT, and by nothing else.
 func TestNoClientCertificates(t *testing.T) {
 	p, _ := newServingPKI(t)
-	adminPort := freePort(t)
+	adminPort := reservedPort(t)
 	adminServer := startTestAdmin(t, p, t.TempDir()+"/admin.db", adminPort)
 	t.Cleanup(adminServer.Close)
 	creds, err := adminServer.ServiceCredentials("tenant", "worker")
@@ -253,7 +256,7 @@ func TestNoClientCertificates(t *testing.T) {
 	cfg.NoClientCertificates = true
 	// Starting at all fetched the system account from the admin server, so
 	// the resolver verified a certificate only the configured CA vouches for.
-	ctrl, _ := startTestController(t, cfg)
+	ctrl, _ := startTestController(t, &cfg)
 	require.Equal(t, tls.NoClientCert, ctrl.Options.TLSConfig.ClientAuth)
 	require.NotNil(t, ctrl.Options.AccountResolverTLSConfig.RootCAs)
 
@@ -337,14 +340,14 @@ func TestNoClientCertificates(t *testing.T) {
 // could connect on OpenShift.
 func TestClientCertificatesRequiredByDefault(t *testing.T) {
 	p, ca := newServingPKI(t)
-	adminPort := freePort(t)
+	adminPort := reservedPort(t)
 	adminServer := startTestAdmin(t, p, t.TempDir()+"/admin.db", adminPort)
 	t.Cleanup(adminServer.Close)
 	creds, err := adminServer.ServiceCredentials("tenant", "worker")
 	require.NoError(t, err)
 
 	cfg := testControllerConfig(t, adminServer, p, adminPort)
-	ctrl, logged := startTestController(t, cfg)
+	ctrl, logged := startTestController(t, &cfg)
 	require.Equal(t, tls.RequireAndVerifyClientCert, ctrl.Options.TLSConfig.ClientAuth)
 	require.NotNil(t, ctrl.Options.AccountResolverTLSConfig.RootCAs)
 

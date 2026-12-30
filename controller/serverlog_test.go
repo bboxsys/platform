@@ -77,6 +77,7 @@ func TestRefusedClientLeavesALine(t *testing.T) {
 	ctrl.Logger.AttachHook(got)
 	ctrl.Start()
 	t.Cleanup(func() { ctrl.Close() })
+	setBoundPorts(ctrl, &cfg)
 
 	const attempts = 5
 	for i := 0; i < attempts; i++ {

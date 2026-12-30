@@ -28,9 +28,9 @@ func TestMonitorOnLoopback(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			op := newTestOperator(t)
 			cfg := op.config(t, newTestPKI(t), "")
-			cfg.MonitorPort = freePort(t)
+			cfg.MonitorPort = reservedPort(t)
 			cfg.MonitorHost = tc.host
-			startTestController(t, cfg)
+			startTestController(t, &cfg)
 			port := strconv.Itoa(cfg.MonitorPort)
 
 			client := &http.Client{Timeout: 5 * time.Second}
