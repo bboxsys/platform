@@ -9,9 +9,9 @@ import (
 	"github.com/nats-io/nkeys"
 )
 
-// TestPublishRawSignsUsage: a usage record goes signed by the client's own
-// key, and what else a client publishes goes as it is.
-func TestPublishRawSignsUsage(t *testing.T) {
+// TestPublishRawSignsUsageAndLogs: a usage record and a log line go signed by
+// the client's own key, and what else a client publishes goes as it is.
+func TestPublishRawSignsUsageAndLogs(t *testing.T) {
 	srv, err := natsd.NewServer(&natsd.Options{Host: "127.0.0.1", Port: -1, NoSigs: true, NoLog: true})
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +47,7 @@ func TestPublishRawSignsUsage(t *testing.T) {
 	}
 	for subject, signed := range map[string]bool{
 		"sys.ai.usage.worker." + key: true, "sys.ai.heartbeat.worker." + key: true,
-		"sys.log.worker." + key: false, "sys.metrics.worker": false,
+		"sys.log.worker." + key: true, "sys.metrics.worker": false, "sys.logs.worker." + key: false,
 	} {
 		if err := mc.PublishRaw(subject, []byte(`{"n":1}`)); err != nil {
 			t.Fatal(err)

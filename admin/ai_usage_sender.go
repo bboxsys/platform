@@ -10,9 +10,10 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// usageSenders is what the usage collector asks of the admin's Store: whether
-// a public key is an identity's of the account, and of which kind.
-type usageSenders interface {
+// identityLookup is what the log and the usage collector ask of the admin's
+// Store: whether a public key is an identity's of the account, and of which
+// kind.
+type identityLookup interface {
 	hasIdentity(accountID, publicKey string, kinds ...string) (bool, error)
 }
 

@@ -328,11 +328,17 @@ wiring a new service or changing any exported surface.
   the hub decides: their own id and time, the arrival account and the
   subject's key as sender, bounded in size and rate. A usage message is
   signed with the key its subject names (`messenger.SenderMsg`, which
-  `PublishRaw` calls for `sys.ai.>`) and dropped with reason `sender`
+  `PublishRaw` calls for `sys.ai.>` and `sys.log.>`) and dropped with reason `sender`
   otherwise (`AIUsageStore.collectMsg`; an agent that has never signed is
   taken without): publish usage no other way, and hand no message of NATS to
   `handleAIUsageMessage` past that check
-  (`TestAServiceReportsUsageUnderItsOwnKeyAlone`). A JWT with a publish
+  (`TestAServiceReportsUsageUnderItsOwnKeyAlone`). A log line goes through
+  `LogStore.collectMsg` in the same way: one signed by another key is dropped,
+  and one without a signature is taken only until the identity has signed a line
+  to the running admin server, so that earlier versions are collected
+  (`TestAServiceLogsUnderItsOwnKeyAlone`,
+  `TestLinesOfAVersionThatDoesNotSignAreCollected`); the checks that fail are
+  bounded (`TestAFloodOfForgedLinesIsBounded`). A JWT with a publish
   allow list may publish only its own key's subjects
   (`user.OwnPublishSubjects`); a user's JWT without one is denied
   `sys.log.>` and `sys.ai.>` (`user.UserSessionPermissions`), so mint a

@@ -1193,7 +1193,8 @@ with JWT claims.
   line or usage record is proved for all of them. A service session inside
   the admin's process carries the service's permissions as written, nil
   for none; the sender of a usage record is proved by its signature,
-  whatever its JWT allows (`docs/AI.md` section 11).
+  whatever its JWT allows (`docs/AI.md` section 11), and so is the sender of
+  a log line once its identity has signed one (section 7).
   `UserBase.Reissue(accountKeyPair)` rebuilds the claims from the current
   `Roles` and `Permissions` for the same nkey and keeps no token.
 - Roles: `RoleAdministrator|RoleUser|RoleViewer`; `HasRole` accepts legacy
@@ -1709,6 +1710,9 @@ key being what the publisher's `PublicKey()` method answers
 (`*messenger.Client`: the key of its seed). A publisher without the
 method, or with an empty key, publishes nothing, since the collectors
 refuse a subject without the key; its lines stay on the console.
+`*messenger.Client` signs each line with its key (`messenger.SenderMsg`), in
+the goroutine that publishes it, so the caller does not wait for it. A
+publisher of your own that has the seed does the same.
 
 A logger keeps its last 200 lines (256 KiB) while it has nowhere to publish:
 before `AttachPublisher`, and while the publisher is disconnected. They are
@@ -1729,7 +1733,22 @@ Component, Hostname, Fields, Account, Sender, Truncated}` with
 `NATSSubject(service)` (the legacy form, refused by the collectors since
 v0.40.0) and
 `NATSSubjectWildcard` (`sys.log.>`). The admin's collectors subscribe in
-every account, but for those the host keeps (`EnsureHostAccount`), and hand each message to `LogStore.Collect(accountID,
+every account, but for those the host keeps (`EnsureHostAccount`). A line is
+taken as the sender's whose key ends its subject:
+- a signed one (header `X-Sender-Signature`) when that key signed it, else it
+  is dropped with reason `sender`;
+- one without a signature until that identity, on record in the account, has
+  signed a line to the running admin server, and is dropped with reason
+  `sender` from then on. So agents and services of a version before v0.71.0,
+  which do not sign lines, are collected as before;
+- at most 500 failed checks a second under one key and 1,000 in an account.
+  Past that, signed lines under the key, or in the account, are dropped with
+  reason `rate` until the next is due.
+
+A line dropped here costs the identity its subject names nothing of its rate.
+A signature and its check cost about 0.12 ms of processor time each on a
+2.3 GHz Xeon D (`BenchmarkLogLine`): a quarter of a core for an account at its
+full rate. What is taken goes to `LogStore.Collect(accountID,
 subject, data)`. `Collect` stores the entry as the hub decides, not as the
 publisher claims:
 - the subject is `sys.log.{service}.{publicKey}` (the legacy
@@ -2627,7 +2646,7 @@ budget.ParseUSD(s) (int64, error); budget.FormatUSD(micros) string
 
 // ai/usage
 usage.UsageSubjectFor(instance, publicKey) // sys.ai.usage.{instance}.{publicKey}; HeartbeatSubjectFor: sys.ai.heartbeat.{instance}.{publicKey}; SubjectWildcard sys.ai.>
-messenger.SenderMsg(seed, subject, data) (*nats.Msg, error)  // data signed by the key that ends the subject (header X-Sender-Signature): how a usage record or heartbeat goes over NATS. (*messenger.Client).PublishRaw does it for sys.ai.>; a publisher of your own calls this. VerifySender(msg, publicKey) bool checks it
+messenger.SenderMsg(seed, subject, data) (*nats.Msg, error)  // data signed by the key that ends the subject (header X-Sender-Signature): how a usage record or heartbeat, and a log line, go over NATS. (*messenger.Client).PublishRaw does it for sys.ai.> and sys.log.>; a publisher of your own calls this. VerifySender(msg, publicKey) bool checks it
 usage.UsageSubject(instance)               // legacy sys.ai.usage.{instance}: refused by the collectors since v0.40.0
 usage.NewRecorder(usage.RecorderOptions{Instance, Service, Host, Version, Store, Publisher, Local,
     Retention, HeartbeatInterval, Provider, Model, Logger}) (*Recorder, error)  // implements ai.UsageSink

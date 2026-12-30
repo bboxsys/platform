@@ -172,6 +172,29 @@ did. The rest is for one that calls `SetTokenAudiences`
 
 An admin server of v0.69.0 or v0.70.0 makes these tokens too.
 
+### Log lines over NATS are signed by their sender
+
+A `*messenger.Client` signs what it publishes under `sys.log.`, as it does
+usage since v0.70.0, and the admin's log collector drops a line that is signed
+by another key than the one that ends its subject, with the reason `sender`.
+There is nothing to call.
+
+- Services and agents of an earlier version are collected as before: a line
+  without a signature is taken until the identity has signed one to the running
+  admin server. They can be raised in any order, and an earlier admin server
+  takes a signed line as any other.
+- Once an identity has signed, its lines without a signature are dropped. So the
+  lines of a service or an agent put back to an earlier version are collected
+  again after the admin server's next start, and two processes that share one
+  identity are raised together. `collectors: dropped` names the key meanwhile.
+- A publisher of your own that has the seed sends
+  `messenger.SenderMsg(seed, subject, data)` with `PublishMsg`.
+- A signature costs a logger about 0.12 ms of processor time a line, and its
+  check as much in the admin server: at the full rate of an account, 1,000
+  lines a second, a quarter of a core of a 2.3 GHz Xeon D in all.
+
+Nothing is stored differently.
+
 ## v0.70.0
 
 ### The kit reads the endpoint map again

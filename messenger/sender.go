@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/bboxsys/platform/logentry"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 )
@@ -15,9 +16,10 @@ import (
 // publisher's word.
 const SenderSignatureHeader = "X-Sender-Signature"
 
-// signedPrefix is the prefix of the subjects PublishRaw signs: the AI usage
-// records and heartbeats (package ai/usage).
-const signedPrefix = "sys.ai."
+// signedPrefixes are the prefixes of the subjects PublishRaw signs: the AI
+// usage records and heartbeats (package ai/usage) and the log lines (package
+// logentry).
+var signedPrefixes = [...]string{"sys.ai.", logentry.NATSSubjectPrefix + "."}
 
 var errSenderSeed = errors.New("messenger: no key to sign the message with")
 
@@ -30,8 +32,8 @@ func senderMessage(subject string, data []byte) []byte {
 }
 
 // SenderMsg is data as a message on subject, signed with the seed of the
-// identity whose public key ends the subject. PublishRaw sends usage records
-// and heartbeats so; a publisher that is no Client uses SenderMsg.
+// identity whose public key ends the subject. PublishRaw sends usage records,
+// heartbeats and log lines so; a publisher that is no Client uses SenderMsg.
 func SenderMsg(seed, subject string, data []byte) (*nats.Msg, error) {
 	kp, err := nkeys.FromSeed([]byte(seed))
 	if err != nil {
@@ -67,5 +69,13 @@ func VerifySender(msg *nats.Msg, publicKey string) bool {
 
 // signs reports whether PublishRaw signs what it publishes on subject.
 func (mc *Client) signs(subject string) bool {
-	return mc.o != nil && mc.o.Seed != "" && strings.HasPrefix(subject, signedPrefix)
+	if mc.o == nil || mc.o.Seed == "" {
+		return false
+	}
+	for _, p := range signedPrefixes {
+		if strings.HasPrefix(subject, p) {
+			return true
+		}
+	}
+	return false
 }

@@ -77,8 +77,15 @@ type LogStore struct {
 	pruneWG      sync.WaitGroup
 	closed       bool
 
-	// gate holds the collector's rate buckets and uncounted drops.
-	gate *collectGate
+	// gate holds the collector's rate buckets and uncounted drops, and
+	// forged the buckets of the signature checks that failed.
+	gate, forged *collectGate
+	// senders tells whose a public key is; nil without an admin server.
+	// signing are the identities that have signed a line to this process
+	// (senderRefusal).
+	senders   identityLookup
+	signingMu sync.Mutex
+	signing   map[identityKey]struct{}
 	// now is the collector's clock: the stamp and the id of an entry.
 	now func() time.Time
 	// idMu guards entropy, which keeps ids of one millisecond in order.
@@ -137,6 +144,7 @@ func NewLogStoreWithOptions(location string, o LogStoreOptions, log *logger.Logg
 		Store:   st,
 		log:     log,
 		gate:    newCollectGate(logCollectLimits),
+		forged:  newCollectGate(logForgedLimits),
 		now:     time.Now,
 		entropy: ulid.Monotonic(rand.Reader, 0),
 	}
@@ -160,6 +168,7 @@ func (adminServer *AdminServer) InitLogStoreWithOptions(location string, o LogSt
 	if err != nil {
 		return err
 	}
+	ls.senders = adminServer.st
 	adminServer.logStore = ls
 	adminServer.logStopChan = make(chan struct{})
 	ls.StartGC(adminServer.logStopChan)
@@ -764,7 +773,8 @@ const (
 // as the hub decides it, never as the publisher claims it:
 //
 //  1. the subject is sys.log.{service}.{publicKey}, and its service is
-//     the entry's;
+//     the entry's (that the key is the publisher's is checked before, in
+//     collectMsg);
 //  2. the message is at most 1 MiB and decodes as a logentry.LogEntry;
 //  3. per sender at most 100 entries a second (a burst of 300), per
 //     account 1,000;

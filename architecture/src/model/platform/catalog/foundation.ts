@@ -632,6 +632,7 @@ export const FOUNDATION_ELEMENTS: Element[] = [
     notes: [
       'API and gateway keys are cut to their prefix in every line, before it is written anywhere.',
       'Publishing does not wait. A line NATS cannot take is still on standard error.',
+      'The NATS client signs each line with its key.',
     ],
     sources: ['logger/logger.go', 'logger/capture.go', 'logger/nats_hook.go'],
     module: 'platform/observability',
@@ -661,9 +662,10 @@ export const FOUNDATION_ELEMENTS: Element[] = [
     ],
     notes: [
       'What is dropped is counted, and reported in one line a minute per account and kind.',
+      'A log line signed by another key than its subject names is dropped. One without a signature is taken until its sender has signed one, so that earlier versions are collected.',
       'The id, the time, the account and the sender of an entry are the collector\'s, never the publisher\'s.',
     ],
-    sources: ['admin/collectors.go', 'admin/logstore.go'],
+    sources: ['admin/collectors.go', 'admin/log_sender.go', 'admin/logstore.go'],
     module: 'platform/observability',
   },
   {

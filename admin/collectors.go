@@ -276,6 +276,7 @@ func (col *Collectors) reportDropsLoop(stop <-chan struct{}) {
 func (col *Collectors) reportDrops() {
 	if ls := col.adminServer.logStore; ls != nil {
 		ls.gate.report(col.adminServer.Logger, ls.now())
+		ls.forged.report(nil, ls.now())
 	}
 	if us := col.adminServer.aiUsageStore; us != nil {
 		us.gate.report(col.adminServer.Logger, us.now())
@@ -287,7 +288,7 @@ func (col *Collectors) reportDrops() {
 // one by one: that would recurse into the log collector.
 func subscribeLogs(nc *nats.Conn, accountID string, ls *LogStore) error {
 	_, err := nc.Subscribe(logentry.NATSSubjectWildcard, func(msg *nats.Msg) {
-		_ = ls.Collect(accountID, msg.Subject, msg.Data)
+		_ = ls.collectMsg(accountID, msg)
 	})
 	return err
 }
@@ -448,6 +449,18 @@ func (g *collectGate) allow(account, sender string, now time.Time) bool {
 		return false
 	}
 	return a.take(now, g.limits.accountRate, g.limits.accountBurst)
+}
+
+// open reports whether allow would have a token for the sender now, and takes
+// none.
+func (g *collectGate) open(account, sender string, now time.Time) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if a := g.accounts[account]; a != nil && !a.refill(now, g.limits.accountRate, g.limits.accountBurst) {
+		return false
+	}
+	b := g.senders[gateSender{account, sender}]
+	return b == nil || b.refill(now, g.limits.senderRate, g.limits.senderBurst)
 }
 
 // drop counts a dropped message and returns its error.

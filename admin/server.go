@@ -1230,6 +1230,7 @@ func (adminServer *AdminServer) InitLogStore(location string, maxEntries int) er
 	if err != nil {
 		return err
 	}
+	ls.senders = adminServer.st
 	adminServer.logStore = ls
 	adminServer.logStopChan = make(chan struct{})
 	ls.StartGC(adminServer.logStopChan)

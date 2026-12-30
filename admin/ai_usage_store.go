@@ -172,7 +172,7 @@ type AIUsageStore struct {
 	// senders tells whose a public key is; nil without an admin server,
 	// and then a subject's key is taken as it is (senderProved). signing
 	// are the agents that have signed a message to this process.
-	senders   usageSenders
+	senders   identityLookup
 	signingMu sync.Mutex
 	signing   map[identityKey]struct{}
 
