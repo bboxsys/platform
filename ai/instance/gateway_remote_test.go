@@ -464,8 +464,13 @@ func TestRemoteGatewayWarnsOfAnOpenKeyFile(t *testing.T) {
 				require.NoError(t, err, "a warning, not a refusal")
 			}
 			// A line of the test's own marks the end of what was published.
+			// The logger hands each line to the publisher in a goroutine of
+			// its own, so the mark can arrive before a line written earlier:
+			// the warning that is wanted is waited for as well.
 			r.opts.Logger.Info("end of the test")
-			eventually(t, func() bool { return logs.count("end of the test") == 1 }, "the log is published")
+			eventually(t, func() bool {
+				return logs.count("end of the test") == 1 && logs.count("readable by its group") >= tc.want
+			}, "the log is published")
 			assert.Equal(t, tc.want, logs.count("readable by its group"))
 			assert.NotContains(t, logs.all(), remoteKey)
 		})
