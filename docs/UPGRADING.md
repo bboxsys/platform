@@ -144,6 +144,34 @@ Package `jobs` runs on it and does the same.
 - On the way back an earlier release sets its limit again. A message that
   has had more deliveries than it allows by then is not reported.
 
+### What an agent gives to other programs is good at one service
+
+A product whose services run in the process of the admin server raises the
+version and changes nothing: `run --bearer-file FILE` and `api` do what they
+did. The rest is for one that calls `SetTokenAudiences`
+([INSTALLATION.md](INSTALLATION.md), section 15).
+
+- **`agent api --service NAME` asks for a token.** It sends the service one
+  made for it and not the agent's own. Set `agent.Options.Audiences`, from
+  the names your services have on NATS to the ones they have in tokens. A
+  service that is not in it is asked for by its name on NATS, and where the
+  admin server makes no token of that name nothing is sent. Give a service
+  that takes no such token, the queue relay for one, an empty name.
+- **`run --bearer-file NAME=FILE`** is new: a file with a token for one
+  service, for a program that reads it at each request. Move such programs
+  to it, one file for each service they call, and drop the plain `FILE`,
+  whose JWT is good everywhere. The agent has to be of this version: an
+  earlier one takes `NAME=FILE` for a path.
+- **`mcp --url URL --audience NAME`** is new: an MCP server on standard input
+  and output that acts as the agent. Use it for an MCP client that would
+  otherwise be given the agent's JWT.
+- A restricted agent asks over NATS only with `agent.ServiceTokenSubject` in
+  its publish list. Give it to every agent once tokens for one service are
+  on; without it `api` sends the agent's own, and the bearer files are asked
+  for over HTTPS.
+
+An admin server of v0.69.0 or v0.70.0 makes these tokens too.
+
 ## v0.70.0
 
 ### The kit reads the endpoint map again

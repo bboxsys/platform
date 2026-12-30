@@ -145,7 +145,7 @@ export const WORK_ELEMENTS: Element[] = [
     summary: 'What the running agent says of itself, for the status command and a startup probe.',
     facts: [
       fact('Holds', 'name, kind, account, public key, JWT expiry, transport, pid, ready, the applied section\'s version, product status'),
-      fact('Ready means', 'a JWT is held, the bearer file is written if one is set, and the secrets have been synced once'),
+      fact('Ready means', 'a JWT is held, the bearer files are written if any is set, and the secrets have been synced once'),
       fact('Product status', 'at most 16 KiB, through Env.Report'),
     ],
     notes: ['It holds no secret, and is removed at start and at a clean stop.'],
@@ -173,11 +173,11 @@ export const WORK_ELEMENTS: Element[] = [
   },
   {
     id: 'wk-agent-bearer', name: 'Bearer file', kind: 'store', icon: 'key',
-    summary: 'The agent\'s current JWT alone in a file, for programs beside it.',
+    summary: 'The agent\'s current JWT alone in a file, for programs beside it. With a service\'s name, a token that is good at that service alone.',
     status: 'optional',
     needs: 'run --bearer-file',
-    facts: [fact('Mode', '0600, replaced by a rename'), fact('Written', 'after each sign-in and renewal')],
-    sources: ['agent/session.go', 'agent/run.go'],
+    facts: [fact('Mode', '0600, replaced by a rename'), fact('Written', 'after each sign-in and renewal'), fact('For one service', '--bearer-file NAME=FILE, every five minutes; no file without a token', true)],
+    sources: ['agent/session.go', 'agent/bearerfile.go', 'agent/run.go'],
     module: 'platform/agents',
   },
   {

@@ -264,7 +264,8 @@ wiring a new service or changing any exported surface.
   `Metadata["tokenValidMinutes"]` (int) without ok-checks -- omitting
   them panics. See docs/DEVELOPER.md for the full metadata key list.
 - `agent/` is the headless agent CLI (`pair` or `register`, then `run`;
-  or `run --signin kubernetes`; `secret`, `status`, `api`, `services`).
+  or `run --signin kubernetes`; `secret`, `status`, `api`, `services`,
+  `mcp`).
   `docs/AGENT_PAIRING_AND_SECRETS.md` is its contract with the admin.
   Products build their own binary with `agent.Execute(agent.Options{Name,
   ConfigDir, SecretsDir, Run})`; `cmd/agent` is the unbranded build.
@@ -282,7 +283,9 @@ wiring a new service or changing any exported surface.
   token, seed, key or secret value; `agent/secrets` writes each granted
   secret's version as 0600 files in a directory of its own and swaps the
   `{name}` link to it by a rename. `run --bearer-file` keeps the JWT in a
-  file for programs beside the agent; `status --check` is its probe. The agent
+  file for programs beside the agent, `--bearer-file NAME=FILE` a token
+  good at one service alone and never the JWT, and `mcp` gives an MCP
+  client none; `status --check` is its probe. The agent
   publishes its logs on `sys.log.agent.{publicKey}` inside its tenant
   account; the admin collects per account (`StartCollectors`), never from
   SYS alone.

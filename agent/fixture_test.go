@@ -180,7 +180,9 @@ type fakeAdmin struct {
 	// audiences are the services it makes tokens for; without any it
 	// answers 404, as an admin whose services are one process does.
 	audiences []string
-	reportsAt []time.Time
+	// exchangeCode is what an exchange is answered instead, 0 for the usual.
+	exchangeCode int
+	reportsAt    []time.Time
 }
 
 // reportBody is a body of POST agents/me/status, as raw keys.
@@ -490,6 +492,8 @@ func (f *fakeAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.signIns++
 		writeJSON(w, http.StatusOK, f.configuration("kubernetes"))
+	case r.Method == http.MethodPost && r.URL.Path == serviceTokenPath && f.exchangeCode != 0:
+		w.WriteHeader(f.exchangeCode)
 	case r.Method == http.MethodPost && r.URL.Path == serviceTokenPath && len(f.audiences) == 0:
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "tokens for one service are not turned on"})
 	case r.Method == http.MethodPost && r.URL.Path == serviceTokenPath:

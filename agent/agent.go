@@ -28,9 +28,10 @@
 //     `--signin kubernetes --admin-url URL` it signs in with the pod's
 //     ServiceAccount token instead and keeps the configuration in memory.
 //     With `--bearer-file PATH` it also keeps its current JWT in PATH for
-//     programs beside it. It keeps a copy of the product section, from
-//     which a product with Options.RunOffline runs while the control plane
-//     is out of reach.
+//     programs beside it, and with `--bearer-file NAME=PATH` a token that
+//     is good at the service NAME alone. It keeps a copy of the product
+//     section, from which a product with Options.RunOffline runs while the
+//     control plane is out of reach.
 //   - `secret get NAME [KEY]`, `secret list` and `status` read what the
 //     running agent keeps; `status --check` exits 0 only once a running
 //     agent is ready (a startup probe).
@@ -39,6 +40,9 @@
 //   - `api` calls a service's HTTP API over NATS with the agent's own
 //     credentials (`agent api GET /api/v1/users`), and `services` lists the
 //     services answering in the agent's account; see natsapi.
+//   - `mcp` is an MCP server on standard input and output for a program
+//     that acts as the agent: it passes each message to a service's MCP
+//     endpoint, and the program is given no token.
 //
 // A product's own work runs inside `run` through Options.Run, which gets an
 // Env with the product section the admin holds for the agent and the
@@ -118,6 +122,12 @@ type Options struct {
 	// Run to be called with it (RunOffline). Zero is
 	// DefaultSectionMaxAge; --section-max-age overrides it.
 	SectionMaxAge time.Duration
+	// Audiences are the names the product's services have in a token made
+	// for them alone, by the names they have on NATS: what `api --service`
+	// asks the admin server for. A service that is not here is asked for by
+	// its name on NATS; one with an empty name takes no such token and is
+	// sent the agent's own.
+	Audiences map[string]string
 }
 
 func (o Options) withDefaults() Options {
@@ -192,13 +202,15 @@ type app struct {
 	// watched (zero reconnectWait is the messenger's default).
 	pingInterval  time.Duration
 	reconnectWait time.Duration
-	dialNATS      func(*messenger.ClientOptions) (*messenger.Client, error)
+	// bearerEvery is how often a service's bearer file is looked at.
+	bearerEvery time.Duration
+	dialNATS    func(*messenger.ClientOptions) (*messenger.Client, error)
 	// pairing are the bounds of the steps of pair (pair_steps.go).
 	pairing pairWaits
 
 	// statusMu orders the writes of the status file and guards what is
 	// below: synced once a sync wrote every granted secret,
-	// ready once that, a JWT and the bearer file were there together.
+	// ready once that, a JWT and the bearer files were there together.
 	statusMu sync.Mutex
 	synced   bool
 	ready    bool
@@ -223,7 +235,7 @@ type app struct {
 }
 
 // NewCommand returns the root cobra command with the `pair`, `register`,
-// `run`, `secret`, `status`, `api` and `services` subcommands attached. Callers that embed the agent in a larger CLI add the
+// `run`, `secret`, `status`, `api`, `services` and `mcp` subcommands attached. Callers that embed the agent in a larger CLI add the
 // returned command to their own root.
 func NewCommand(opts Options) *cobra.Command {
 	root, _ := newCommand(opts)
@@ -247,6 +259,7 @@ func newCommand(opts Options) (*cobra.Command, *app) {
 		statusEvery:  DefaultStatusEvery,
 		statusGap:    defaultStatusGap,
 		statusProbe:  DefaultStatusProbe,
+		bearerEvery:  bearerEvery,
 		dialNATS:     messenger.Dial,
 	}
 	a.connect = a.connectNATS
@@ -272,7 +285,7 @@ func newCommand(opts Options) (*cobra.Command, *app) {
 	root.PersistentFlags().StringVar(&a.caFile, "ca-file", "", "PEM file of certificate authorities to trust besides the system roots and the configuration's")
 	root.PersistentFlags().StringVar(&a.agentFlag, "agent", "", "act on this agent of the configuration directory's "+MembersDirName+" folder instead of its own")
 
-	root.AddCommand(a.newPairCmd(), a.newRegisterCmd(), a.newRunCmd(), a.newSecretCmd(), a.newStatusCmd(), a.newAPICmd(), a.newServicesCmd())
+	root.AddCommand(a.newPairCmd(), a.newRegisterCmd(), a.newRunCmd(), a.newSecretCmd(), a.newStatusCmd(), a.newAPICmd(), a.newServicesCmd(), a.newMCPCmd())
 	return root, a
 }
 

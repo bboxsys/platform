@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"sync"
 	"time"
 
 	"github.com/bboxsys/platform/user"
+	"github.com/nats-io/jwt/v2"
 )
 
 // Tokens for one service (docs/INSTALLATION.md, "Bearers for one service"):
@@ -36,6 +38,30 @@ const (
 // ServiceTokenSubject is the NATS subject of the exchange. An agent whose
 // publish list is restricted needs it there when it is told audiences.
 const ServiceTokenSubject = "api." + adminService + ".POST.service-tokens"
+
+// audienceName is the form of a service's name in a token, as the admin
+// server takes it (AdminServer.SetTokenAudiences).
+var audienceName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+// mayAskOverNATS reports whether a JWT lets its holder ask for the exchange
+// over NATS. One with a publish list that leaves it out is of an agent the
+// product offers no exchange there: its request would get no answer.
+func mayAskOverNATS(token string) bool {
+	claims, err := jwt.DecodeUserClaims(token)
+	if err != nil {
+		return false
+	}
+	covers := func(list jwt.StringList) bool {
+		for _, s := range list {
+			if jwt.Subject(ServiceTokenSubject).IsContainedIn(jwt.Subject(s)) {
+				return true
+			}
+		}
+		return false
+	}
+	pub := claims.Permissions.Pub
+	return !covers(pub.Deny) && (len(pub.Allow) == 0 || covers(pub.Allow))
+}
 
 // serviceTokens are the tokens of one Env by audience, kept in memory. Each
 // is used for half of its life, and while the admin server does not answer
@@ -165,4 +191,36 @@ func (s *serviceTokens) ask(ctx context.Context, t *serviceToken, audience strin
 	now, life := s.now(), time.Duration(claims.Expires-claims.IssuedAt)*time.Second
 	t.token, t.at, t.fresh, t.last = out.Token, now, now.Add(life/2), now.Add(life-min(serviceTokenMargin, life/2))
 	return nil
+}
+
+// adminOverHTTPS is the way to the admin server over HTTPS, whatever
+// connection the agent has.
+func (s *session) adminOverHTTPS() (*link, error) {
+	cfg, base := s.current(), s.adminBase()
+	if base == "" {
+		return nil, errors.New("the configuration names no HTTPS address of the admin server")
+	}
+	client, err := s.a.httpClient(cfg.CA, "")
+	if err != nil {
+		return nil, err
+	}
+	return &link{client: client, base: base, account: cfg.AccountID, token: s.token}, nil
+}
+
+// serviceTokens are the tokens of the agent's own files (--bearer-file
+// NAME=FILE), asked for over l. An agent whose NATS permissions leave the
+// exchange out asks over HTTPS.
+func (s *session) serviceTokens(l *link) *serviceTokens {
+	t := newServiceTokens(l)
+	t.do = func(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
+		if l.mc == nil || mayAskOverNATS(s.token()) {
+			return l.Do(ctx, method, path, body)
+		}
+		h, err := s.adminOverHTTPS()
+		if err != nil {
+			return nil, err
+		}
+		return h.Do(ctx, method, path, body)
+	}
+	return t
 }

@@ -48,8 +48,13 @@ current, each as a link to a directory of one version.
 
 With --bearer-file the current JWT is kept in that file (mode 0600,
 replaced by rename) for programs beside the agent, and removed when the
-agent stops. Once the agent holds a JWT, has written the bearer file and
-every granted secret, its status says ready (status --check).
+agent stops. That JWT is good at every service and reads the agent's
+secrets. With --bearer-file NAME=FILE, once for each service, the file holds
+a token that is good at the service NAME alone, renewed every few minutes:
+the program reads it at each request. An admin server that makes no tokens
+for one service writes none, and the agent does not become ready. Once the
+agent holds a JWT, has written the bearer files and every granted secret,
+its status says ready (status --check).
 
 Each product section it reads is kept in section.json in the
 configuration directory (mode 0600; --section-file moves it,
@@ -73,6 +78,10 @@ connected the agent reports to the admin which section the product runs.`,
 					return errors.New("--admin-url is not an https URL")
 				}
 			}
+			var err error
+			if s.bearerFile, s.serviceBearers, err = parseBearerFiles(s.bearerFlags); err != nil {
+				return err
+			}
 			if a.sectionMaxAge <= 0 {
 				return errors.New("--section-max-age is a positive duration; --no-section-copy keeps no copy")
 			}
@@ -84,7 +93,7 @@ connected the agent reports to the admin which section the product runs.`,
 	cmd.Flags().StringVar(&s.signIn, "signin", "", "sign in instead of reading a paired configuration: kubernetes")
 	cmd.Flags().StringVar(&s.adminURL, "admin-url", "", "admin server URL to sign in at (with --signin)")
 	cmd.Flags().StringVar(&s.tokenFile, "token-file", DefaultTokenFile, "ServiceAccount token to sign in with (with --signin kubernetes)")
-	cmd.Flags().StringVar(&s.bearerFile, "bearer-file", "", "file to keep the agent's current JWT in, for programs beside it")
+	cmd.Flags().StringArrayVar(&s.bearerFlags, "bearer-file", nil, "file to keep the agent's current JWT in, for programs beside it; NAME=FILE keeps a token that is good at the service NAME alone (repeatable)")
 	cmd.Flags().StringVar(&a.sectionFileFlag, "section-file", "", "file to keep the copy of the product section in (default: "+SectionFileName+" in the configuration directory)")
 	cmd.Flags().BoolVar(&a.noSectionCopy, "no-section-copy", false, "keep no copy of the product section, and remove one kept before")
 	cmd.Flags().DurationVar(&a.sectionMaxAge, "section-max-age", a.opts.SectionMaxAge, "how old the copy of the product section may be for the product to run from it without the admin server")
@@ -358,6 +367,9 @@ func (a *app) serve(ctx context.Context, s *session, l *link, off *offline, chan
 		}
 	}
 	a.writeStatus(s, l)
+	if l != nil && len(s.serviceBearers) > 0 {
+		background(func() { a.keepServiceBearers(sctx, s, l) })
+	}
 
 	renewTimer := time.NewTimer(time.Hour)
 	renewTimer.Stop()

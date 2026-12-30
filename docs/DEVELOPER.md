@@ -1503,7 +1503,9 @@ The subcommands:
   `{config dir}/status.json` (no secret in it). With `--bearer-file PATH`
   it writes the current JWT there (the JWT alone, 0600, replaced by
   rename) after each sign-in and renewal, and removes it when it stops.
-  The first time it holds a JWT, has written the bearer file (when set)
+  With `--bearer-file NAME=PATH`, once for each service, PATH holds a
+  token that is good at the service NAME alone.
+  The first time it holds a JWT, has written the bearer files (when set)
   and a sync has written every granted secret, the status gains
   `"ready": true`.
 - `secret get NAME [KEY]` prints one value as is from the files (KEY may
@@ -1603,7 +1605,10 @@ the agent's own credentials (section 12): `--data` takes inline JSON,
 `admin_service`), `--header 'Key: value'` repeats, and `--timeout` bounds
 the wait per response message. The body goes to stdout, the status line
 to stderr, and the exit code is 1 for a status of 400 or more, a path
-outside `/api/`, or no responder. `services` lists what answers the nats
+outside `/api/`, or no responder. A service other than the admin server is
+sent a token made for it alone where the admin server makes such tokens
+(`Options.Audiences`, [INSTALLATION.md](INSTALLATION.md), section 15).
+`services` lists what answers the nats
 micro `$SRV.INFO` request in the agent's account, one line per service
 with its endpoint subjects, or the raw documents with `--json`. Both read
 the configuration file and connect over its first `nats` or `websocket`

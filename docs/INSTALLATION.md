@@ -1024,6 +1024,14 @@ admin.AuthConfig{Audience: "library_service", RequireBound: false, Unbound: nil,
   which service has an audience, and a restricted agent publishes on
   `agent.ServiceTokenSubject`. Without a token for the service nothing is
   sent.
+- **What an agent gives to other programs.** `run --bearer-file NAME=FILE`
+  keeps a token for the service NAME alone in FILE; `mcp --url URL
+  --audience NAME` serves its MCP endpoint to a client on the host, which is
+  given no token; `api --service` sends one made for the service
+  (`agent.Options.Audiences` maps the names on NATS to those in tokens;
+  give `queue_server` an empty one, which is sent the agent's own).
+  [AGENT_PAIRING_AND_SECRETS.md](AGENT_PAIRING_AND_SECRETS.md), "For
+  programs beside the agent".
 
 `RequireBound` refuses a user's token that is good everywhere, with a 403
 that says what to do (`BoundRequiredBody`) and never a 401. Turn it on once
@@ -1034,7 +1042,8 @@ that somebody else controls reads what it is sent, whatever it answers.
 What stays good everywhere: an API key that names no service; a gateway
 key at the gateway; and the token of a client that does not exchange its
 own, such as an agent built on a release before v0.70.0, or a program that
-is handed an agent's JWT (`run --bearer-file`). So does the token of a
+is handed an agent's JWT (`run --bearer-file FILE`, without a service's
+name). So does the token of a
 person who talks to another process's assistant through the admin server
 (`AssistantGateway`, [AI.md](AI.md), section 17): it goes over NATS as it
 came, so the `Auth` of that `natshost` leaves `RequireBound` off.
@@ -1070,6 +1079,9 @@ service: give the endpoint of neither an `Audience`.
 | Made-up API keys keep neither a valid one nor a token waiting for good | `TestMadeUpAPIKeysKeepNoValidOneOut`, `TestMadeUpAPIKeysAreAskedAFewAtATime` |
 | An API key that names services is refused at every other, the admin server and a gateway included | `TestAKeyThatNamesServicesIsGoodAtThoseAlone`, `TestAnAPIKeyIsTakenAtTheServicesItNames`, `TestTheGatewayTakesTheAPIKeysThatNameIt` |
 | An agent sends a service with an audience the token made for it, and without one nothing | `TestAServiceWithAnAudienceIsSentATokenMadeForIt`, `TestTheAgentTakesNoAnswerThatIsNoTokenForTheService` |
+| A bearer file kept for one service holds a token good there alone, and is not there without one | `TestABearerFileForOneServiceHoldsATokenGoodThereAlone`, `TestABearerFileIsNeverTheAgentsOwnToken` |
+| `agent api` sends a service the token made for it, and the agent's own only where the admin server makes none | `TestAPISendsAServiceATokenMadeForIt` |
+| An MCP client that acts as the agent is given no token, and the endpoint one for it alone | `TestAnMCPClientActsAsTheAgentAndIsGivenNoToken` |
 | The clock of an agent's host, ahead or set back, or the host asleep, keeps no token from it and none for too long | `TestTheClockOfAnAgentsHostIsItsOwn` |
 | The keys of one address wait behind each other | `TestTheKeysOfOneAddressWaitBehindEachOther`, `TestTheAddressAQuestionCountsUnder` |
 | A process sends on nothing but what it asked for | `TestAnAnswerThatIsNoTokenForTheServiceIsNone`, `TestTheProxySendsAServiceApartATokenForIt` |

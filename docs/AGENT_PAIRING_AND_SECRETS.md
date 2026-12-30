@@ -307,9 +307,32 @@ package, reaches the host's services with the agent's identity:
   A JWT is renewed at 75% of its lifetime, so the file always holds one
   with at least a quarter of its life left. The file is removed when the
   agent stops cleanly. The program reads it at each request and sends it
-  as `Authorization: Bearer`.
+  as `Authorization: Bearer`. That JWT is good at every service, and at the
+  admin server it reads the agent's secrets.
+- `run --bearer-file NAME=PATH` (v0.71.0), once for each service, keeps in
+  PATH a token that is good at the service NAME alone, NAME being the
+  service's `Audience` ([INSTALLATION.md](INSTALLATION.md), section 15). It
+  is written the same way, about every five minutes, half way through its
+  ten. So a program that cannot read the file again at each request is not
+  one for it. The agent asks for it over the link it has, or over HTTPS when
+  its NATS permissions leave `agent.ServiceTokenSubject` out. The JWT is
+  never written there: an admin server that makes no tokens for one service
+  (`SetTokenAudiences`), or none for NAME, leaves the file unwritten, one log
+  line says so, and the agent is not ready. A token that ran out or was
+  refused leaves no file. An agent from before v0.71.0 takes the whole
+  value for a path.
+- `mcp --url URL [--audience NAME]` (v0.71.0) is an MCP server on standard
+  input and output: an MCP client on the host starts it, each message goes
+  to the streamable HTTP endpoint URL as the agent, and the answers come
+  back. With `--audience` the endpoint is sent a token made for that service
+  alone, asked for at the admin server's HTTPS address, and nothing without
+  one. The client is given no token, so none runs out under it. The command
+  reads the agent's configuration at each request, trusts what the agent
+  trusts, and follows no redirect. It keeps no stream for messages the
+  service sends unasked, and does not send the headers that a tool's schema
+  may ask for (`Mcp-Param-*`).
 - The first time after start that the agent holds a JWT, has written the
-  bearer file (when set) and every granted secret, its status file gains
+  bearer files (when set) and every granted secret, its status file gains
   `"ready": true`. `status --check` prints nothing and exits 0 when a
   running agent's status says ready, 1 otherwise: the `startupProbe` of a
   Kubernetes native sidecar, so the pod's other containers start once

@@ -39,9 +39,12 @@ type session struct {
 	signIn    string
 	adminURL  string
 	tokenFile string
-	// bearerFile is where the JWT is kept for programs beside the agent;
-	// empty for none.
-	bearerFile string
+	// bearerFlags are the --bearer-file flags as given; bearerFile is where
+	// the JWT is kept for programs beside the agent, empty for none, and
+	// serviceBearers the files of tokens that are good at one service.
+	bearerFlags    []string
+	bearerFile     string
+	serviceBearers []*serviceBearer
 
 	mu  sync.Mutex
 	cfg *host.AgentConfig
@@ -485,22 +488,30 @@ func (s *session) writeBearer() {
 	s.a.l.DebugE().Str("bearerFile", s.bearerFile).Msg("bearer file written")
 }
 
-// bearerReady reports whether the bearer file, if any, holds the JWT.
+// bearerReady reports whether each bearer file, if any, holds its token.
 func (s *session) bearerReady() bool {
-	if s.bearerFile == "" {
-		return true
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.bearerWritten
+	for _, b := range s.serviceBearers {
+		if b.written == "" {
+			return false
+		}
+	}
+	return s.bearerFile == "" || s.bearerWritten
 }
 
-// removeBearer removes the bearer file when the agent stops.
+// removeBearer removes the bearer files when the agent stops.
 func (s *session) removeBearer() {
-	if s.bearerFile == "" {
-		return
+	if s.bearerFile != "" {
+		s.removeBearerFile(s.bearerFile)
 	}
-	if err := os.Remove(s.bearerFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+	for _, b := range s.serviceBearers {
+		s.removeBearerFile(b.file)
+	}
+}
+
+func (s *session) removeBearerFile(file string) {
+	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
 		s.a.l.WarnE().Err(err).Msg("bearer file not removed")
 	}
 }
