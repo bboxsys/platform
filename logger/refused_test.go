@@ -148,6 +148,68 @@ func TestOnlyRefusalsPastTheBoundAreCounted(t *testing.T) {
 	})
 }
 
+// A fault of the service is written as a fault, whatever was said of the
+// caller before: only a 503 can be the answer to one who cannot be told.
+func TestAFaultIsNoRefusal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newRefusing(t)
+		for range refusedWritten {
+			s.ask("192.0.2.7:4000", "/401")
+		}
+		s.drop()
+		s.ask("192.0.2.7:4000", "/500/why")
+		s.ask("192.0.2.7:4000", "/502/why")
+		assert.Len(t, s.lines("http request"), 2)
+		s.ask("192.0.2.7:4000", "/503/why")
+		assert.Len(t, s.lines("http request"), 2)
+		s.drop()
+		s.l.WriteRefused()
+		counted := s.lines(countedRefusals)
+		if assert.Len(t, counted, 1) {
+			assert.EqualValues(t, http.StatusServiceUnavailable, counted[0].Fields["status"])
+		}
+	})
+}
+
+// A request served inside another one, as a tool's is through the service's
+// own handler, is refused on its own: its line is written or counted, and it
+// makes no refusal of the one around it.
+func TestARequestInsideAnotherIsRefusedOnItsOwn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newRefusing(t)
+		for range refusedWritten {
+			s.ask("192.0.2.7:4000", "/401")
+			s.ask("127.0.0.1:0", "/401")
+		}
+		s.drop()
+		around := s.l.LogRequest(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			for _, from := range []string{"ai:ACCOUNT", "127.0.0.1:0"} {
+				in := httptest.NewRequest(http.MethodGet, "/404/why", nil).WithContext(r.Context())
+				in.RemoteAddr = from
+				s.h.ServeHTTP(httptest.NewRecorder(), in)
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+		r.RemoteAddr = "192.0.2.7:4000"
+		around.ServeHTTP(httptest.NewRecorder(), r)
+
+		var written []any
+		for _, e := range s.lines("http request") {
+			written = append(written, e.Fields["status"])
+		}
+		assert.Equal(t, []any{404.0, 503.0}, written, "the tool's, which has no address, and the one around it")
+		assert.Len(t, s.lines("authorization failed: api key"), 1)
+		s.drop()
+		s.l.WriteRefused()
+		counted := s.lines(countedRefusals)
+		if assert.Len(t, counted, 1) {
+			assert.Equal(t, "127.0.0.1", counted[0].Fields["clientIP"])
+			assert.EqualValues(t, 1, counted[0].Fields["count"])
+		}
+	})
+}
+
 // The address is the trusted proxies' word, an IPv6 one counts by its /64, and
 // a request over NATS, which has none, is written always.
 func TestTheAddressARefusalCountsUnder(t *testing.T) {

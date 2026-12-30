@@ -1673,15 +1673,17 @@ generated id replaces it on the request, on the response and in the line.
 
 The lines of refused requests are bounded by client address
 (`clientip.FromRequest`, so by the trusted proxies; an IPv6 address counts
-by its /64). A request is refused when it is answered 4xx, or 5xx where the
-handler said why with `Logger.RefusedE(r)`. The first hundred of an address
+by its /64). A request is refused when it is answered 4xx, or 503 where the
+handler said why with `Logger.RefusedE(r)`; any other 5xx is a fault and is
+always written. The first hundred of an address
 in a minute have their lines at info: the access line, and the one that
 `RefusedE` starts. Those after it have them at debug and are counted, and
 once a minute a warning for each address and status says how many:
 `refused requests counted, not written one by one`, with `clientIP`,
 `status` and `count`. 256 addresses a minute are counted on their own, the
-ones after them together, as `other addresses`. A request over NATS has no
-address and is always written. Start the line that says why a request is
+ones after them together, as `other addresses`. A request over NATS, or
+of a tool in the process, has no address and is always written; one served
+inside another is refused, written and counted on its own. Start the line that says why a request is
 refused with `RefusedE(r)` in place of `InfoE()`. A server that closes writes
 what it has counted (`Logger.WriteRefused`). A handler whose requests are
 counted in a line of its own calls `logger.LogCounted(r)`, and the access line

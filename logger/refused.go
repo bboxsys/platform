@@ -98,7 +98,7 @@ func (l *Logger) WriteRefused() {
 // (LogRequest), and at debug from then on. Outside LogRequest, and for a
 // request without an address, it is always at info.
 func (l *Logger) RefusedE(r *http.Request) *Event {
-	if state, ok := r.Context().Value(requestLogKey{}).(*requestLogState); ok && !state.refuse() {
+	if f, ok := r.Context().Value(refusalKey{}).(*refusal); ok && !f.refuse() {
 		return l.DebugE()
 	}
 	return l.InfoE()
@@ -108,59 +108,63 @@ func (l *Logger) RefusedE(r *http.Request) *Event {
 // without an error: for a handler that counts its requests and writes the
 // counts. Outside LogRequest it does nothing.
 func LogCounted(r *http.Request) {
-	if state, ok := r.Context().Value(requestLogKey{}).(*requestLogState); ok {
-		state.mu.Lock()
-		state.counted = true
-		state.mu.Unlock()
+	if f, ok := r.Context().Value(refusalKey{}).(*refusal); ok {
+		f.mu.Lock()
+		f.counted = true
+		f.mu.Unlock()
 	}
 }
 
-// begin has l decide about the refusal of r and count it, and reports whether
-// it does: not where another logger does already.
-func (s *requestLogState) begin(l *Logger, r *http.Request) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.refusedBy != nil {
-		return false
-	}
-	s.refusedBy, s.address = l, refusedAddressOf(r)
-	return true
+type refusalKey struct{}
+
+// refusal is what one LogRequest knows of the refusal of its request. A
+// request served inside another one (a tool's, through the service's own
+// handler) has its own: what became of it says nothing of the other.
+type refusal struct {
+	l       *Logger
+	address string
+
+	mu sync.Mutex
+	// unwritten is the bound's answer, asked once, when it is refused.
+	refused, unwritten bool
+	// counted is set by LogCounted.
+	counted bool
 }
 
 // refuse says that the request is refused, and reports whether its lines are
 // written. All of one request's lines have the one answer.
-func (s *requestLogState) refuse() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.refused {
-		s.refused = true
-		s.unwritten = s.refusedBy != nil && s.address != "" && !s.refusedBy.refusals.write(s.address, s.refusedBy.WriteRefused)
+func (f *refusal) refuse() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.refused {
+		f.refused = true
+		f.unwritten = f.address != "" && !f.l.refusals.write(f.address, f.l.WriteRefused)
 	}
-	return !s.unwritten
+	return !f.unwritten
 }
 
-// accessLine starts the access line of a request answered with status. A 4xx
-// is a refusal, and so is a 5xx whose handler said so with RefusedE.
-func (s *requestLogState) accessLine(l *Logger, status int, counts bool) *Event {
-	s.mu.Lock()
-	refused, counted := s.refused, s.counted
-	s.mu.Unlock()
+// accessLine starts the access line of the request, answered with status. A
+// 4xx is a refusal, and so is a 503 whose handler said so with RefusedE. Any
+// other 5xx is a fault of the service, whoever asked.
+func (f *refusal) accessLine(status int) *Event {
+	f.mu.Lock()
+	refused, counted := f.refused, f.counted
+	f.mu.Unlock()
 	switch {
 	case status < 400 && counted:
-		return l.DebugE()
-	case status < 400, status >= 500 && !refused, s.refuse():
-		return l.InfoE()
+		return f.l.DebugE()
+	case status < 400, status >= 500 && !(refused && status == http.StatusServiceUnavailable), f.refuse():
+		return f.l.InfoE()
 	}
-	if counts {
-		l.refusals.count(s.address, status, l.WriteRefused)
-	}
-	return l.DebugE()
+	f.l.refusals.count(f.address, status, f.l.WriteRefused)
+	return f.l.DebugE()
 }
 
 // refusedAddressOf is the client address the refusals of r count under:
 // clientip.FromRequest's, the /64 of an IPv6 address, which one host has to
-// itself. It is "" for a request without an address, as those over NATS are:
-// their callers are identities on record, whom one count would mix.
+// itself. It is "" for a request without an address, as those over NATS and
+// those of a tool in this process are: their callers are identities on record,
+// whom one count would mix.
 func refusedAddressOf(r *http.Request) string {
 	ip := clientip.FromRequest(r)
 	switch {

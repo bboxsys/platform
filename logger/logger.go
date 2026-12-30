@@ -15,7 +15,6 @@ import (
 	"os"
 	"regexp"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -314,15 +313,6 @@ func TrackPath(r *http.Request) (*http.Request, func() string) {
 // requestLogState is what a handler tells LogRequest about its request.
 type requestLogState struct {
 	path atomic.Pointer[string]
-
-	mu sync.Mutex
-	// refusedBy is the logger that decides whether the lines of a refusal are
-	// written, for the client address; unwritten is its answer, once refused.
-	refusedBy          *Logger
-	address            string
-	refused, unwritten bool
-	// counted is set by LogCounted.
-	counted bool
 }
 
 type requestLogKey struct{}
@@ -364,7 +354,7 @@ func LogPath(r *http.Request, path string) {
 // The id is echoed back on the response so it can be correlated across
 // services and in the admin Logs UI.
 //
-// The refused requests of one client address (a 4xx, or a 5xx whose handler
+// The refused requests of one client address (a 4xx, or a 503 whose handler
 // calls RefusedE) have their lines at info up to a hundred a minute. The ones
 // after are written at debug and counted: one warning a minute for each
 // address and status says how many (WriteRefused).
@@ -379,13 +369,13 @@ func (l *Logger) LogRequest(next http.Handler) http.Handler {
 
 		sr := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		r, path := TrackPath(r)
-		state := r.Context().Value(requestLogKey{}).(*requestLogState)
-		counts := state.begin(l, r)
+		f := &refusal{l: l, address: refusedAddressOf(r)}
+		r = r.WithContext(context.WithValue(r.Context(), refusalKey{}, f))
 		start := time.Now()
 		next.ServeHTTP(sr, r)
 		latency := time.Since(start)
 
-		state.accessLine(l, sr.status, counts).
+		f.accessLine(sr.status).
 			Str("method", r.Method).
 			Str("uri", path()).
 			Int("status", sr.status).
