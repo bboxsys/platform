@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -266,4 +267,35 @@ func TestTheAgentsThatDoNotSignAreListed(t *testing.T) {
 	assert.Equal(t, "taken", f.send(t, signedBy(t, old.Seed, usage.UsageSubjectFor("worker", old.PublicKey), record("old"))))
 	assert.Empty(t, f.unsignedAgents(t))
 	assert.False(t, rows()["old"])
+}
+
+// TestAnAgentThatDoesNotSignIsOneLineOfTheLog: the first message of each
+// agent without its signature is a line that names its account and its key
+// and says whether it is counted; those after it are none.
+func TestAnAgentThatDoesNotSignIsOneLineOfTheLog(t *testing.T) {
+	const line = "ai usage: an agent reports without a signature"
+	for name, asked := range map[string]bool{"counted": false, "asked for a signature": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newUsageSenderFixture(t)
+			us := f.as.aiUsageStore
+			logs := &logCapture{}
+			f.as.Logger.AttachPublisher(logs, "test", 0)
+			us.RequireAgentSignatures(asked)
+			agent, err := f.as.Store().NewAgent(&user.UserConfig{AccountID: f.adminAccount, Name: "worker", HostID: "worker", Hostname: "worker"})
+			require.NoError(t, err)
+			for range 3 {
+				record := usageJSON(t, aiTestRecord(time.Now(), "worker", "h1", f.adminAccount, "m", 1, ""))
+				f.send(t, unsigned(usage.UsageSubjectFor("worker", agent.PublicKey), record))
+			}
+			// The logger publishes each line from a goroutine of its own.
+			require.Eventually(t, func() bool { return strings.Contains(logs.all(), line) }, 5*time.Second, 5*time.Millisecond)
+			time.Sleep(100 * time.Millisecond)
+			out := logs.all()
+			assert.Equal(t, 1, strings.Count(out, line), out)
+			assert.Contains(t, out, agent.PublicKey)
+			assert.Contains(t, out, f.adminAccount)
+			counted := map[bool]string{true: "true", false: "false"}[!asked]
+			assert.Regexp(t, `\\?"counted\\?":\s*\\?"?`+counted, out)
+		})
+	}
 }
