@@ -285,8 +285,10 @@ func TestTheCountedLinesAreWrittenAtDebug(t *testing.T) {
 	LogCounted(r)
 	pub := &fakePublisher{connected: true}
 	l := NewLogger("test", "outside").AttachPublisher(pub, "outside", 1000)
+	l.RefusedLevelE(r.Context(), zerolog.WarnLevel).Msg("refused")
+	assert.Equal(t, "warn", pub.waitForEntries(1)[0].Level)
 	for range refusedWritten + 1 {
 		l.RefusedE(r).Msg("refused")
 	}
-	assert.Len(t, pub.waitForEntries(refusedWritten+1), refusedWritten+1)
+	assert.Len(t, pub.waitForEntries(refusedWritten+2), refusedWritten+2)
 }

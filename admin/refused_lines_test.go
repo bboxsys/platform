@@ -76,6 +76,49 @@ func TestTheLinesOfRefusedPairingsAreBounded(t *testing.T) {
 	}
 }
 
+// A sign-in, a pairing or a renewal nobody can judge now is answered 503 to
+// whoever asks, and a callback with a state nobody began 400: their lines are
+// bounded as a refusal's.
+func TestTheLinesOfSignInsNobodyCanJudgeAreBounded(t *testing.T) {
+	f := newProcessFixture(t)
+	f.as.SetSignInVerifier(verifierFunc(func(string) (string, string, error) { return "", "", ErrSignInUnavailable }))
+	f.as.oauthConfig = &OAuthConfig{Enabled: true, GoogleClientID: "google-client", GoogleClientSecret: "google-secret", RedirectURI: "https://console.example.com/oauth/callback"}
+	f.asAfterAStart()
+	f.as.Logger.AttachPublisher(f.logs, "admin_server", 1_000_000)
+	routes := []struct {
+		route, line, level string
+		status             int
+		body               map[string]any
+	}{
+		{"/api/v1/agents/signin", "agent sign-in", "info", http.StatusServiceUnavailable, map[string]any{"kind": "kubernetes", "credential": "x"}},
+		{"/api/v1/services/signin", "service sign-in", "info", http.StatusServiceUnavailable, map[string]any{"kind": "kubernetes", "credential": "x"}},
+		{"/api/v1/services/pair", "service pairing", "info", http.StatusServiceUnavailable, map[string]any{"token": "x", "hostname": "h"}},
+		{"/api/v1/services/renew", "service renewal", "info", http.StatusServiceUnavailable, map[string]any{"public_key": "x"}},
+		{"/api/v1/oauth/google/callback", "oauth(google) callback", "error", http.StatusBadRequest, map[string]any{"code": "x", "state": "x"}},
+	}
+	ask := func() {
+		for _, c := range routes {
+			require.Equal(t, c.status, f.do(t, "", f.adminAccount, "POST", c.route, c.body).status, c.route)
+		}
+	}
+	ask()
+	for range 100 - len(routes) {
+		require.Equal(t, http.StatusUnauthorized, f.do(t, "", f.adminAccount, "POST", "/api/v1/agents/pair", map[string]any{"token": "x", "hostname": "h", "host_id": "h"}).status)
+	}
+	ask()
+	ask()
+	for _, c := range routes {
+		assert.Eventually(t, func() bool {
+			got := levelsOf(f.logs, c.line)
+			return got[c.level] == 1 && got["debug"] == 2
+		}, 10*time.Second, 5*time.Millisecond, c.route)
+	}
+	assert.Eventually(t, func() bool {
+		got := levelsOf(f.logs, "http request")
+		return got["info"] == 100 && got["debug"] == 2*len(routes)
+	}, 10*time.Second, 5*time.Millisecond)
+}
+
 // A process that asks who its callers are is counted once a minute
 // (identities resolved), so a question answered has its own line at debug.
 func TestAQuestionOfWhoACallerIsIsWrittenAtDebug(t *testing.T) {

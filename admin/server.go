@@ -33,6 +33,7 @@ import (
 	"github.com/bboxsys/store"
 	"github.com/gorilla/mux"
 	"github.com/nats-io/jwt/v2"
+	"github.com/rs/zerolog"
 	"golang.org/x/image/draw"
 )
 
@@ -3666,7 +3667,11 @@ func (adminServer *AdminServer) OAuthGoogleCallback(w http.ResponseWriter, r *ht
 
 	response, status, err := adminServer.runOIDCLogin(r, conn, callbackRequest.Code, callbackRequest.State, true)
 	if err != nil {
-		adminServer.Logger.ErrorE().Err(err).Msg("oauth(google) callback")
+		event := adminServer.Logger.ErrorE()
+		if status < http.StatusInternalServerError {
+			event = adminServer.Logger.RefusedLevelE(r.Context(), zerolog.ErrorLevel)
+		}
+		event.Err(err).Msg("oauth(google) callback")
 		http.Error(w, err.Error(), status)
 		return
 	}

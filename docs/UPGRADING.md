@@ -113,7 +113,10 @@ request over NATS and the check of a password.
 - Where clients come through a proxy, name it (`clientip.SetTrustedProxies`):
   otherwise all of them have one address, and one bound.
 - A product that logs why it refuses a request starts the line with
-  `Logger.RefusedE(r)` in place of `InfoE()`, and it is bounded too.
+  `Logger.RefusedE(r)` in place of `InfoE()`, and it is bounded too. A
+  `SignInVerifier` or a `ServiceSignInVerifier` that writes a line of its own
+  starts it with `Logger.RefusedLevelE(ctx, level)`: it is asked for whoever
+  sends a sign-in.
 
 The access line of `POST /api/v1/identities/resolve` is at debug when it is
 answered without an error: `identities resolved` counts the questions of each

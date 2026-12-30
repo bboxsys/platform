@@ -1684,7 +1684,9 @@ once a minute a warning for each address and status says how many:
 ones after them together, as `other addresses`. A request over NATS, or
 of a tool in the process, has no address and is always written; one served
 inside another is refused, written and counted on its own. Start the line that says why a request is
-refused with `RefusedE(r)` in place of `InfoE()`. A server that closes writes
+refused with `RefusedE(r)` in place of `InfoE()`; where the line has another
+level, or the code has the request's context alone (a `SignInVerifier`), with
+`RefusedLevelE(ctx, level)`. A server that closes writes
 what it has counted (`Logger.WriteRefused`). A handler whose requests are
 counted in a line of its own calls `logger.LogCounted(r)`, and the access line
 of an answer without an error is at debug, as the admin server's for

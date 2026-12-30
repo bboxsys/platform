@@ -237,7 +237,7 @@ func (h *handler) serveSession(w http.ResponseWriter, r *http.Request) {
 		}
 		id, err := h.opts.Validate(r, token)
 		if err != nil {
-			h.log.InfoE().Err(err).Msg("docsite: session refused")
+			h.log.RefusedE(r).Err(err).Msg("docsite: session refused")
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}

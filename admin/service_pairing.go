@@ -257,7 +257,7 @@ func (adminServer *AdminServer) PairService(w http.ResponseWriter, r *http.Reque
 	}
 	line := func(process string, services []string, outcome, reason string) {
 		e := adminServer.Logger.InfoE()
-		if outcome == "refused" {
+		if outcome == "refused" || outcome == "unavailable" {
 			e = adminServer.Logger.RefusedE(r)
 		}
 		e = e.Str("process", process).Strs("services", services).Str("hostname", logger.RedactKeys(in.Hostname)).Str("outcome", outcome)
@@ -324,7 +324,7 @@ func (adminServer *AdminServer) SignInService(w http.ResponseWriter, r *http.Req
 	}
 	line := func(process string, services []string, outcome, reason string) {
 		e := adminServer.Logger.InfoE()
-		if outcome == "refused" {
+		if outcome == "refused" || outcome == "unavailable" {
 			e = adminServer.Logger.RefusedE(r)
 		}
 		e = e.Str("process", process).Strs("services", services).Str("outcome", outcome)
@@ -415,7 +415,7 @@ func (adminServer *AdminServer) RenewService(w http.ResponseWriter, r *http.Requ
 		writeErrorJSON(w, http.StatusUnauthorized, errRenewalRefused)
 	}
 	if !adminServer.processes.ready() {
-		adminServer.Logger.InfoE().Str("outcome", "unavailable").Msg("service renewal")
+		adminServer.Logger.RefusedE(r).Str("outcome", "unavailable").Msg("service renewal")
 		answerNotNow(w, errProcessesNotNow)
 		return
 	}

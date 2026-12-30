@@ -416,7 +416,7 @@ func (adminServer *AdminServer) SignInAgent(w http.ResponseWriter, r *http.Reque
 	account, name, err := v.VerifySignIn(ctx, in.Kind, in.Credential)
 	if errors.Is(err, ErrSignInUnavailable) {
 		// Nor is this one's text, for the same reason as below.
-		adminServer.Logger.InfoE().Str("outcome", "unavailable").Msg("agent sign-in")
+		adminServer.Logger.RefusedE(r).Str("outcome", "unavailable").Msg("agent sign-in")
 		w.Header().Set("Retry-After", signInRetryAfter)
 		writeErrorJSON(w, http.StatusServiceUnavailable, errSignInNotNow)
 		return

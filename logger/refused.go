@@ -1,12 +1,15 @@
 package logger
 
 import (
+	"context"
 	"maps"
 	"net"
 	"net/http"
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/rs/zerolog"
 
 	"github.com/bboxsys/platform/clientip"
 )
@@ -98,10 +101,17 @@ func (l *Logger) WriteRefused() {
 // (LogRequest), and at debug from then on. Outside LogRequest, and for a
 // request without an address, it is always at info.
 func (l *Logger) RefusedE(r *http.Request) *Event {
-	if f, ok := r.Context().Value(refusalKey{}).(*refusal); ok && !f.refuse() {
-		return l.DebugE()
+	return l.RefusedLevelE(r.Context(), zerolog.InfoLevel)
+}
+
+// RefusedLevelE is RefusedE for a line of another level than info, and for
+// code that has the request's context and not the request: a verifier that
+// writes why a sign-in is refused.
+func (l *Logger) RefusedLevelE(ctx context.Context, level zerolog.Level) *Event {
+	if f, ok := ctx.Value(refusalKey{}).(*refusal); ok && !f.refuse() {
+		level = zerolog.DebugLevel
 	}
-	return l.InfoE()
+	return &Event{e: l.logger.Load().WithLevel(level)}
 }
 
 // LogCounted has LogRequest write the line of r at debug when it is answered
