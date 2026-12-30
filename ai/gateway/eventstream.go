@@ -61,6 +61,7 @@ func (s *Server) relayFrames(w http.ResponseWriter, r *http.Request, c *call, a 
 				break
 			}
 			m.line(event)
+			lw.past.Store(m.pastContent())
 			if m.usageLine() {
 				event = withAnswerCost(c, a, m, event)
 			}
@@ -71,7 +72,6 @@ func (s *Server) relayFrames(w http.ResponseWriter, r *http.Request, c *call, a 
 					flush()
 				}
 			}
-			lw.past.Store(m.pastContent())
 			if lw.done(m) {
 				stop = true
 			}

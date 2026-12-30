@@ -517,7 +517,10 @@ wiring a new service or changing any exported surface.
   `Alias`, `Operation`, `Usage.CostMicros` from OpenRouter's
   `usage.cost`, else the alias's prices); a priced chat or messages answer
   carries the same number to the caller as `usage.cost_micros`
-  (`withAnswerCost`), and nothing else is added to an answer. The console reaches it only through the admin's proxy
+  (`withAnswerCost`), and nothing else is added to an answer. A relayed
+  stream is metered, and `leaveWatch.past` set, before the event is
+  written: a caller may be gone before the write returns
+  (`TestACallerGoneWithTheLastContentIsDrained`). The console reaches it only through the admin's proxy
   (`/api/v1/ai/gateway/...`, endpoint kind `model_gateway`), as the Queue
   page reaches the queue. Chat, Anthropic messages, budgets and fallbacks
   are G2: do not add them without their design.

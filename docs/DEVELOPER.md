@@ -3501,7 +3501,8 @@ caller that leaves after the answer's last content (a `content_block_stop`
 with no `content_block_start` after it; a chunk with a `finish_reason`) is
 read on, written nothing, to the end marker, the upstream's end or 60 s,
 so the upstream's own usage is recorded (outcome `canceled`); this holds
-for Bedrock's event stream too. A caller that leaves at any other point,
+for Bedrock's event stream too, and for a caller gone before the write of
+that last content returns. A caller that leaves at any other point,
 or content that starts again while draining, cancels the upstream request
 at once. A call that ends without its usage is charged an estimate: output
 tokens are the most reported or the generated content relayed at 4 bytes

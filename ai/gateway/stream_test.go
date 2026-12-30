@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -260,6 +261,124 @@ func TestAChatStreamLeftAfterFinishIsDrained(t *testing.T) {
 	assert.EqualValues(t, 250000, rec.Usage.CostMicros)
 	assert.EqualValues(t, 50000, rec.Usage.OutputTokens)
 	assert.False(t, canceled.Load())
+}
+
+// leavingWriter is a caller that leaves with the write that holds marker:
+// it has the bytes, or, with broken set, the write fails.
+type leavingWriter struct {
+	*httptest.ResponseRecorder
+	marker string
+	broken bool
+	leave  func()
+}
+
+func (w *leavingWriter) Write(p []byte) (int, error) {
+	if !bytes.Contains(p, []byte(w.marker)) {
+		return w.ResponseRecorder.Write(p)
+	}
+	if w.broken {
+		go w.leave()
+		return 0, io.ErrClosedPipe
+	}
+	n, err := w.ResponseRecorder.Write(p)
+	w.leave()
+	return n, err
+}
+
+// A caller that leaves as soon as it has the answer's last content, or
+// whose connection breaks on it, has left after the last content: the
+// stream is read on to the upstream's own usage, on a server-sent stream
+// and on Bedrock's event stream. The caller here is gone before the
+// gateway's write returns.
+func TestACallerGoneWithTheLastContentIsDrained(t *testing.T) {
+	bedrock := newPassStub(t)
+	f, ant, or := passFixture(t, func(o *Options) {
+		o.Config.Upstreams["bedrock"] = Upstream{Kind: KindBedrock, Region: "us-west-2", BaseURL: bedrock.URL, Credential: "bedrock", Timeout: 2 * time.Second}
+		o.Config.Aliases["claude-bedrock"] = Alias{Type: TypeMessages, Upstream: "bedrock", Model: "anthropic.claude-opus-5-5-v1:0", Prices: Prices{Input: "4", Output: "20", CacheRead: "0.20"}}
+	})
+	f.vault.set("bedrock", bedrockAPIKey)
+
+	messages := []string{
+		`{"type":"message_start","message":{"usage":{"input_tokens":1000,"output_tokens":1}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":50000}}`,
+		`{"type":"message_stop"}`,
+	}
+	chat := []string{
+		`{"choices":[{"delta":{"content":"hello"}}]}`,
+		`{"choices":[{"delta":{},"finish_reason":"stop"}]}`,
+		`{"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":50000,"cost":0.25}}`,
+		`[DONE]`,
+	}
+	data := func(ev string) []byte { return []byte("data: " + ev + "\n\n") }
+	records := 0
+	for _, tc := range []struct {
+		name, path, model, ctype string
+		stub                     *passStub
+		events                   []string
+		encode                   func(string) []byte
+		marker                   string
+	}{
+		{"bedrock", "/v1/messages", "claude-bedrock", eventStreamType, bedrock, messages,
+			func(ev string) []byte { return chunkFrame(t, []byte(ev)) }, `"content_block_stop"`},
+		{"messages", "/v1/messages", "claude-opus-5-5", "text/event-stream", ant, messages, data, `"content_block_stop"`},
+		{"chat", "/v1/chat/completions", "fast-cheap", "text/event-stream", or, chat, data, `"finish_reason"`},
+	} {
+		for _, broken := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s broken=%t", tc.name, broken), func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				// The upstream sends its last content, and the rest once
+				// the caller has left.
+				left, canceled := make(chan struct{}), make(chan struct{})
+				tc.stub.set(func(w http.ResponseWriter, r *http.Request, n int) {
+					w.Header().Set("Content-Type", tc.ctype)
+					for _, ev := range tc.events {
+						_, _ = w.Write(tc.encode(ev))
+						w.(http.Flusher).Flush()
+						if !strings.Contains(ev, tc.marker) {
+							continue
+						}
+						select {
+						case <-left:
+						case <-r.Context().Done():
+							close(canceled)
+							return
+						}
+					}
+				})
+				w := &leavingWriter{ResponseRecorder: httptest.NewRecorder(), marker: tc.marker, broken: broken, leave: func() {
+					if !broken {
+						cancel()
+					}
+					// Time for the gateway to see it, and to cancel the
+					// upstream request if it takes the caller for one that
+					// left earlier.
+					select {
+					case <-canceled:
+					case <-time.After(500 * time.Millisecond):
+					}
+					close(left)
+				}}
+				req := httptest.NewRequestWithContext(ctx, http.MethodPost, tc.path, strings.NewReader(
+					`{"model":"`+tc.model+`","max_tokens":64000,"stream":true,"messages":[{"role":"user","content":"hello"}]}`))
+				req.Header.Set("x-api-key", f.admin.token)
+				f.gw.Srv.Handler.ServeHTTP(w, req)
+				records++
+				f.waitUsage(t, records)
+				rec := f.usage.last(t)
+				assert.Equal(t, OutcomeCanceled, rec.Error)
+				assert.False(t, rec.Estimated, "the upstream's own usage")
+				assert.EqualValues(t, 50000, rec.Usage.OutputTokens)
+				assert.EqualValues(t, 1000, rec.Usage.InputTokens)
+				if broken {
+					assert.NotContains(t, w.Body.String(), "50000", "nothing is written after a write failed")
+				}
+			})
+		}
+	}
 }
 
 // A stream left half way through, at the upstream's own pace, is charged

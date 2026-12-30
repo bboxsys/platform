@@ -534,6 +534,7 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, c *call, a 
 			if isData {
 				data := bytes.TrimSpace(rest)
 				m.line(data)
+				lw.past.Store(m.pastContent())
 				if m.usageLine() {
 					// The data is rewritten in place: the prefix and the
 					// line's end stay as they came.
@@ -547,9 +548,6 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, c *call, a 
 				} else if len(bytes.TrimSpace(line)) == 0 {
 					flush()
 				}
-			}
-			if isData {
-				lw.past.Store(m.pastContent())
 			}
 			if lw.done(m) {
 				break
@@ -590,7 +588,8 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, c *call, a 
 // caller's context (detach): when the caller leaves after the answer's
 // last content (past), the gateway reads on to the upstream's usage for
 // at most drainLimit; when it leaves at any other point, the upstream
-// request is canceled at once.
+// request is canceled at once. past is set for an event before the event
+// is written: a caller may leave as soon as it has the event.
 type leaveWatch struct {
 	st         *sendState
 	left, past atomic.Bool
