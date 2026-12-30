@@ -116,14 +116,6 @@ In the kit, `APIKeyForm` has an optional `services`, `createAPIKeysClient`
 answers `services()`, and `ApiKeysCard` asks for them when its dialog opens. A
 fake `fetch` in a test answers that request too, or with a 404.
 
-### Going back from v0.70.0
-
-An earlier version reads past the services of a key, takes it everywhere, and
-drops them from its record at the key's next use. Revoke the keys that name
-services before you go back: `GET /api/v1/accounts/me/apikeys` shows them in
-`services`. An earlier service sends or takes nothing else differently, and an
-agent goes back by itself with a section that names no audience.
-
 ### The removals of managed agents
 
 Nothing has to be done. A host that keeps the definitions of its managed
@@ -214,6 +206,16 @@ takes users and agents and is deleted when asked, until the product makes it its
 own. Look for one before you make the call part of a release, and say in your
 notes what becomes of it. Once it is deleted, nobody but the product makes
 another of the name.
+
+### Going back from v0.70.0
+
+An earlier version reads past the services of a key, takes it everywhere, and
+drops them from its record at the key's next use. Revoke the keys that name
+services before you go back: `GET /api/v1/accounts/me/apikeys` shows them in
+`services`. An earlier service sends or takes nothing else differently, and an
+agent goes back by itself with a section that names no audience. What the
+removals of managed agents, the usage summary and the signed usage mean for an
+earlier version is in their sections above.
 
 ## v0.69.0
 
