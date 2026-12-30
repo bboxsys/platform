@@ -853,13 +853,17 @@ func TestARefusedSectionReadEndsTheOfflineRunAndTheCopy(t *testing.T) {
 		t.Fatalf("status still names a section: %+v", st.Section)
 	}
 
+	// The last call, not a count of them: a link refused just before the hub
+	// is back may be given up after the first good read, and Run is then
+	// called once more on the next.
+	last := func() *Env { return rec.env(rec.calls() - 1) }
 	n.setProxy(0)
-	eventually(t, "Run called on the link", func() bool { return rec.calls() == 2 })
+	eventually(t, "Run called on the link", func() bool { return !last().Offline })
 	eventually(t, "a copy again", func() bool { return exists(n.sectionFile()) })
 	n.setProxy(http.StatusServiceUnavailable)
-	eventually(t, "Run called offline again", func() bool { return rec.calls() == 3 })
-	if env := rec.env(2); !env.Offline || string(env.Config) != `{"n":"current"}` {
-		t.Fatalf("offline %v, %s", env.Offline, env.Config)
+	eventually(t, "Run called offline again", func() bool { return last().Offline })
+	if env := last(); string(env.Config) != `{"n":"current"}` {
+		t.Fatalf("offline with %s", env.Config)
 	}
 }
 

@@ -350,6 +350,9 @@ func TestAnAgentDeletedWhileTheHubWasAwayStopsItsOfflineRun(t *testing.T) {
 	}, "--config-dir", dir, "--ca-file", h.caFile, "run")
 	section := filepath.Join(dir, SectionFileName)
 	eventually(t, "Run called on the link", func() bool { return rec.calls() == 1 })
+	if rec.env(0).Offline {
+		t.Fatal("the first call is offline, from the copy of the read that ends the wait")
+	}
 	if c := readCopyFile(section); c.PublicKey != applied.PublicKey {
 		t.Fatalf("the copy names %q", c.PublicKey)
 	}
