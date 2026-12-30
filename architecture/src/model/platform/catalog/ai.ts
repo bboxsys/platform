@@ -770,7 +770,7 @@ const USAGE: Element[] = [
       fact('Dated ahead', 'by more than a minute: dropped'),
     ],
     notes: [
-      'The sender is the public key that ends the subject, and the message is signed with that key. One that is not is dropped, but for an agent of an earlier version, which its JWT binds.',
+      'The sender is the public key that ends the subject, and the message is signed with that key. One that is not is dropped, but for an agent of an earlier version, which its JWT binds, unless the host asks every agent for a signature.',
       'Instances that report in process are reserved: their names are taken from no other process.',
       'The gateway\'s name is taken from the holder of gateway.keys alone, once the host has named one.',
       'A record counts under the account and the key it came from. Those of the installation\'s gateway, sent over HTTPS, count under the callers they name.',

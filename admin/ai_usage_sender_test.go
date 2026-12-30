@@ -79,7 +79,8 @@ func (f *usageSenderFixture) send(t *testing.T, m *nats.Msg) string {
 		return out
 	}
 	stored := func() string {
-		rows, err := us.Instances()
+		// The rows as they are stored: Instances adds what is in memory.
+		rows, err := us.instanceRows()
 		require.NoError(t, err)
 		return string(usageJSON(t, rows))
 	}
@@ -181,4 +182,88 @@ func TestAnAgentThatDoesNotSignIsCountedUntilItDoes(t *testing.T) {
 	assert.Equal(t, "taken", f.send(t, signedBy(t, agent.Seed, subject, record())))
 	assert.Equal(t, dropSender, f.send(t, unsigned(subject, record())))
 	assert.Equal(t, map[string]int{agent.PublicKey: 2}, f.senders(t))
+}
+
+// unsignedAgents are the public keys UnsignedAgents answers.
+func (f *usageSenderFixture) unsignedAgents(t *testing.T) []string {
+	t.Helper()
+	agents, err := f.as.aiUsageStore.UnsignedAgents()
+	require.NoError(t, err)
+	keys := []string{}
+	for _, a := range agents {
+		assert.Equal(t, f.adminAccount, a.AccountID)
+		assert.WithinDuration(t, time.Now(), a.LastSeen, time.Minute)
+		keys = append(keys, a.PublicKey)
+	}
+	return keys
+}
+
+// TestAHostAsksEveryAgentForASignature: with RequireAgentSignatures the
+// first message under an agent's key that the agent has not signed is
+// dropped with the reason sender too, a record and a heartbeat, and what the
+// agent signs is counted.
+func TestAHostAsksEveryAgentForASignature(t *testing.T) {
+	f := newUsageSenderFixture(t)
+	us := f.as.aiUsageStore
+	us.RequireAgentSignatures(true)
+	agent, err := f.as.Store().NewAgent(&user.UserConfig{AccountID: f.adminAccount, Name: "worker", HostID: "worker", Hostname: "worker"})
+	require.NoError(t, err)
+	subject := usage.UsageSubjectFor("worker", agent.PublicKey)
+	record := func() []byte {
+		return usageJSON(t, aiTestRecord(time.Now(), "worker", "h1", f.adminAccount, "m", 1, ""))
+	}
+	beat := usageJSON(t, usage.Heartbeat{Instance: "worker", Host: "h1", At: time.Now(), IntervalSeconds: 60})
+	assert.Equal(t, dropSender, f.send(t, unsigned(subject, record())), "the first one")
+	assert.Equal(t, dropSender, f.send(t, unsigned(usage.HeartbeatSubjectFor("worker", agent.PublicKey), beat)))
+	assert.Empty(t, f.senders(t))
+	assert.Equal(t, []string{agent.PublicKey}, f.unsignedAgents(t), "who is not counted is listed")
+	us.gate.mu.Lock()
+	assert.Empty(t, us.gate.senders, "a dropped message took of the agent's rate")
+	us.gate.mu.Unlock()
+
+	assert.Equal(t, "taken", f.send(t, signedBy(t, agent.Seed, subject, record())))
+	assert.Equal(t, map[string]int{agent.PublicKey: 1}, f.senders(t))
+	assert.Empty(t, f.unsignedAgents(t))
+}
+
+// TestTheAgentsThatDoNotSignAreListed: the host sees whose usage it would
+// lose by asking for signatures: the paired agents under whose key a message
+// came without one, until they sign. The rows of the instances say it too.
+func TestTheAgentsThatDoNotSignAreListed(t *testing.T) {
+	f := newUsageSenderFixture(t)
+	us := f.as.aiUsageStore
+	var agents []*user.Agent
+	for _, name := range []string{"quiet", "old", "current", "removed"} {
+		a, err := f.as.Store().NewAgent(&user.UserConfig{AccountID: f.adminAccount, Name: name, HostID: name, Hostname: name})
+		require.NoError(t, err)
+		agents = append(agents, a)
+	}
+	old, current, removed := agents[1], agents[2], agents[3]
+	record := func(host string) []byte {
+		return usageJSON(t, aiTestRecord(time.Now(), "worker", host, f.adminAccount, "m", 1, ""))
+	}
+	rows := func() map[string]bool {
+		instances, err := us.Instances()
+		require.NoError(t, err)
+		out := map[string]bool{}
+		for _, i := range instances {
+			out[i.Host] = i.Unsigned
+		}
+		return out
+	}
+	assert.Empty(t, f.unsignedAgents(t))
+	assert.Equal(t, "taken", f.send(t, unsigned(usage.UsageSubjectFor("worker", old.PublicKey), record("old"))))
+	assert.Equal(t, "taken", f.send(t, signedBy(t, current.Seed, usage.UsageSubjectFor("worker", current.PublicKey), record("current"))))
+	assert.Equal(t, "taken", f.send(t, unsigned(usage.UsageSubjectFor("worker", removed.PublicKey), record("removed"))))
+	assert.Equal(t, dropSender, f.send(t, unsigned(usage.UsageSubjectFor("worker", f.loose.PublicKey), record("loose"))), "a service is no agent")
+	assert.ElementsMatch(t, []string{old.PublicKey, removed.PublicKey}, f.unsignedAgents(t))
+	assert.Equal(t, map[string]bool{"old": true, "current": false, "removed": true}, rows())
+
+	require.NoError(t, f.as.Store().DeleteAgent(f.adminAccount, "removed"))
+	assert.Equal(t, []string{old.PublicKey}, f.unsignedAgents(t), "an agent no longer on record")
+
+	// Raised to a version that signs, it leaves the list.
+	assert.Equal(t, "taken", f.send(t, signedBy(t, old.Seed, usage.UsageSubjectFor("worker", old.PublicKey), record("old"))))
+	assert.Empty(t, f.unsignedAgents(t))
+	assert.False(t, rows()["old"])
 }

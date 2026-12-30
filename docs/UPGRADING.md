@@ -195,6 +195,32 @@ There is nothing to call.
 
 Nothing is stored differently.
 
+### A host can ask every agent to sign its usage
+
+Nothing changes until the host asks. As before, an agent that has not signed a
+usage message over NATS to the running admin server is counted without a
+signature, so that one on a release before v0.70.0 need not be raised with it.
+`AIUsageStore.RequireAgentSignatures(true)`, after `InitAIUsageStore` and
+before the collectors start, asks every agent for one: a record or heartbeat
+under an agent's key without that agent's signature is dropped with the reason
+`sender`, the first one too.
+
+1. See which agents do not sign yet. `AIUsageStore.UnsignedAgents()` lists
+   those whose messages have come without a signature since the admin server
+   started. Such an agent is one line of the log at its first message, `ai
+   usage: an agent reports without a signature`, and `unsigned` is true on its
+   instances in `GET /api/v1/ai/usage/instances` and on AI > Usage. An agent
+   that reports sends a heartbeat every minute; one that has been away since the
+   start is not listed, so look for agents among the senders of the offline
+   instances too.
+2. Raise them to v0.70.0 or later. Each leaves the list with its first signed
+   message.
+3. Turn it on. An agent that is missed keeps running and is not counted: the
+   list, the log line (`counted` false) and `collectors: dropped` name it.
+
+An agent that sends its usage over HTTPS, or whose calls the gateway records,
+needs nothing. Nothing is stored, so going back needs nothing either.
+
 ## v0.70.0
 
 ### The kit reads the endpoint map again

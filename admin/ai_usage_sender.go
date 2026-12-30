@@ -1,7 +1,10 @@
 package admin
 
 import (
+	"cmp"
 	"errors"
+	"slices"
+	"time"
 
 	"github.com/bboxsys/platform/ai/usage"
 	"github.com/bboxsys/platform/messenger"
@@ -64,7 +67,8 @@ func (s *AIUsageStore) collectMsg(accountID string, msg *nats.Msg) error {
 //
 // An agent of a version that does not sign is taken without, since its JWT
 // binds it and agents are raised after the hub, until the agent has signed a
-// message to this process. A service or a user always signs.
+// message to this process, and never when the host asks every agent for a
+// signature (RequireAgentSignatures). A service or a user always signs.
 //
 // A store without an admin server knows no identities and asks for nothing.
 func (s *AIUsageStore) senderProved(accountID, sender string, msg *nats.Msg) bool {
@@ -79,8 +83,12 @@ func (s *AIUsageStore) senderProved(accountID, sender string, msg *nats.Msg) boo
 		if signs {
 			return false
 		}
-		agent, err := s.senders.hasIdentity(accountID, sender, IdentityKindAgent)
-		return agent && err == nil
+		if agent, err := s.senders.hasIdentity(accountID, sender, IdentityKindAgent); !agent || err != nil {
+			return false
+		}
+		counted := !s.agentsSign.Load()
+		s.noteUnsigned(key, counted)
+		return counted
 	}
 	if !messenger.VerifySender(msg, sender) {
 		return false
@@ -97,5 +105,79 @@ func (s *AIUsageStore) senderProved(accountID, sender string, msg *nats.Msg) boo
 		s.signing = map[identityKey]struct{}{}
 	}
 	s.signing[key] = struct{}{}
+	delete(s.unsigned, key)
 	return true
+}
+
+// RequireAgentSignatures sets whether a usage record or heartbeat over NATS
+// under an agent's key is taken only with the agent's signature, the first
+// one too. Off, the default, an agent that has not signed a message to this
+// process is taken without. A host turns it on, before the collectors start,
+// once no agent that reports usage is of a version before v0.70.0:
+// UnsignedAgents names those that are. What comes over HTTPS is not signed
+// and is taken as before.
+func (s *AIUsageStore) RequireAgentSignatures(on bool) { s.agentsSign.Store(on) }
+
+// UnsignedAgent is an agent whose usage comes over NATS without its
+// signature.
+type UnsignedAgent struct {
+	AccountID string `json:"account_id"`
+	PublicKey string `json:"public_key"`
+	// LastSeen is when the last such message came.
+	LastSeen time.Time `json:"last_seen"`
+}
+
+// UnsignedAgents lists the agents on record under whose key a usage message
+// came over NATS without a signature since this process started, and which
+// have signed none, by account and key: the ones whose usage
+// RequireAgentSignatures keeps from being counted, listed whether it is on or
+// off. An agent that reports sends a heartbeat every minute; one that has
+// been away since the start, or reports no usage over NATS, is not in the
+// list.
+func (s *AIUsageStore) UnsignedAgents() ([]UnsignedAgent, error) {
+	s.signingMu.Lock()
+	heard := make([]UnsignedAgent, 0, len(s.unsigned))
+	for k, at := range s.unsigned {
+		heard = append(heard, UnsignedAgent{AccountID: k.accountID, PublicKey: k.publicKey, LastSeen: at})
+	}
+	s.signingMu.Unlock()
+	out := make([]UnsignedAgent, 0, len(heard))
+	for _, a := range heard {
+		paired, err := s.senders.hasIdentity(a.AccountID, a.PublicKey, IdentityKindAgent)
+		if err != nil {
+			return nil, err
+		}
+		if paired {
+			out = append(out, a)
+		}
+	}
+	slices.SortFunc(out, func(a, b UnsignedAgent) int {
+		return cmp.Or(cmp.Compare(a.AccountID, b.AccountID), cmp.Compare(a.PublicKey, b.PublicKey))
+	})
+	return out, nil
+}
+
+// noteUnsigned keeps that a message came under the agent's key without its
+// signature. The first of an agent is one line of the log.
+func (s *AIUsageStore) noteUnsigned(key identityKey, counted bool) {
+	s.signingMu.Lock()
+	_, known := s.unsigned[key]
+	if s.unsigned == nil {
+		s.unsigned = map[identityKey]time.Time{}
+	}
+	s.unsigned[key] = s.now()
+	s.signingMu.Unlock()
+	if !known && s.log != nil {
+		s.log.InfoE().Str("account", key.accountID).Str("sender", key.publicKey).Bool("counted", counted).
+			Msg("ai usage: an agent reports without a signature")
+	}
+}
+
+// heardUnsigned reports whether the key is of UnsignedAgents, on record or
+// not.
+func (s *AIUsageStore) heardUnsigned(key identityKey) bool {
+	s.signingMu.Lock()
+	defer s.signingMu.Unlock()
+	_, ok := s.unsigned[key]
+	return ok
 }

@@ -330,9 +330,11 @@ wiring a new service or changing any exported surface.
   signed with the key its subject names (`messenger.SenderMsg`, which
   `PublishRaw` calls for `sys.ai.>` and `sys.log.>`) and dropped with reason `sender`
   otherwise (`AIUsageStore.collectMsg`; an agent that has never signed is
-  taken without): publish usage no other way, and hand no message of NATS to
+  taken without unless the host calls `RequireAgentSignatures`): publish
+  usage no other way, and hand no message of NATS to
   `handleAIUsageMessage` past that check
-  (`TestAServiceReportsUsageUnderItsOwnKeyAlone`). A log line goes through
+  (`TestAServiceReportsUsageUnderItsOwnKeyAlone`,
+  `TestAHostAsksEveryAgentForASignature`). A log line goes through
   `LogStore.collectMsg` in the same way: one signed by another key is dropped,
   and one without a signature is taken only until the identity has signed a line
   to the running admin server, so that earlier versions are collected

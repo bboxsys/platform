@@ -1058,6 +1058,9 @@ export interface AIInstanceSummary {
   source_account?: string
   // The sender of the last message accepted for the instance.
   sender?: string
+  // The sender is an agent whose messages over NATS come without its
+  // signature.
+  unsigned?: boolean
   started_at: string
   last_seen: string
   online: boolean

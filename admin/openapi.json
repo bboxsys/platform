@@ -2089,6 +2089,10 @@
           "sender": {
             "type": "string",
             "description": "Public key named by the subject of the instance's last accepted message"
+          },
+          "unsigned": {
+            "type": "boolean",
+            "description": "Set when the sender is an agent whose usage messages over NATS come without its signature since the admin server started. A host that asks every agent for one does not count them."
           }
         }
       },

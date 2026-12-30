@@ -101,6 +101,10 @@ type AIInstanceSummary struct {
 	IntervalSeconds int          `json:"interval_seconds"`
 	Totals          usage.Totals `json:"totals"`
 	LastRunAt       time.Time    `json:"last_run_at"`
+	// Unsigned is set when the sender is an agent whose messages over NATS
+	// come to this process without its signature (UnsignedAgents). Instances
+	// sets it; it is not stored.
+	Unsigned bool `json:"unsigned,omitempty"`
 }
 
 // AIUsageGroup is the totals of the records sharing one grouping key.
@@ -171,10 +175,14 @@ type AIUsageStore struct {
 	holders capabilityHolders
 	// senders tells whose a public key is; nil without an admin server,
 	// and then a subject's key is taken as it is (senderProved). signing
-	// are the agents that have signed a message to this process.
-	senders   identityLookup
-	signingMu sync.Mutex
-	signing   map[identityKey]struct{}
+	// are the agents that have signed a message to this process, unsigned
+	// those that have not and under whose key one came without a signature,
+	// with when the last did. agentsSign is RequireAgentSignatures.
+	senders    identityLookup
+	signingMu  sync.Mutex
+	signing    map[identityKey]struct{}
+	unsigned   map[identityKey]time.Time
+	agentsSign atomic.Bool
 
 	// index is the run counts and the summary's hourly totals
 	// (ai_usage_index.go), under mu; a fill started at the open adds the
@@ -947,6 +955,7 @@ func (s *AIUsageStore) Instances() ([]AIInstanceSummary, error) {
 	for _, row := range rows {
 		sum := row.AIInstanceSummary
 		sum.Online = online(sum, now)
+		sum.Unsigned = s.heardUnsigned(identityKey{sum.SourceAccount, sum.Sender})
 		out = append(out, sum)
 	}
 	sort.Slice(out, func(i, j int) bool {

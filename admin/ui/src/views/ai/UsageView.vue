@@ -406,6 +406,7 @@ usePolling(() => { instances.run() }, 30_000, false)
           <span v-if="row.source_account || row.sender" class="text-xs text-muted-foreground" :title="[row.source_account, row.sender].filter(Boolean).join(' ')">
             <span v-if="row.source_account" class="font-mono">{{ shortKey(row.source_account) }}</span>
             <span v-if="row.sender"> from {{ names.label(row.sender) }}</span>
+            <span v-if="row.unsigned" title="This agent does not sign its usage: raise its version. A host that asks for signatures does not count it."> (unsigned)</span>
           </span>
         </div>
       </template>
