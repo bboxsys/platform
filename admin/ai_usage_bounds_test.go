@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/bboxsys/platform/ai"
+	"github.com/bboxsys/platform/ai/gateway"
 	"github.com/bboxsys/platform/ai/usage"
 	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/assert"
@@ -507,4 +508,44 @@ func TestAnIndexFullerThanSendersMayFillTakesNoNewSender(t *testing.T) {
 	count, err := us.CountRuns(AIRunQuery{Host: "somewhere"})
 	require.NoError(t, err)
 	assert.Equal(t, 1, count, "a count with a filter is exact, from the records")
+}
+
+// The records of the installation's gateway in a process of its own come
+// under one sender's key and take no sender's share, neither in the summary
+// nor in the run counts: where a sender's new combination counts as other,
+// because the senders hold all they may fill, the gateway's are counted as
+// themselves.
+func TestAGatewayApartIsCountedPastWhatTheSendersMayFill(t *testing.T) {
+	const limit, senders, each = 512 << 10, 16, 200
+	us, err := newAIUsageStore(t.TempDir()+"/ai_usage.db", 0, nil, limit)
+	require.NoError(t, err)
+	defer us.Close()
+	waitForRunCounts(t, us)
+	hour := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+	us.now = func() time.Time { return hour.Add(time.Hour) }
+	for sender := range senders {
+		key := testSenderKey(t)
+		var recs []usage.Record
+		for i := range each {
+			name := fmt.Sprintf("made-up-%d-%d", sender, i)
+			recs = append(recs, senderRecord(hour.Add(time.Duration(i)*time.Second), key, name, name))
+		}
+		putAll(t, us, recs...)
+	}
+
+	late, gw := testSenderKey(t), testSenderKey(t)
+	putAll(t, us, senderRecord(hour.Add(50*time.Minute), late, "late", "someone"))
+	r := aiTestRecord(hour.Add(51*time.Minute), gateway.UsageInstance, "gateway-host", "home", "new-model", 1, "")
+	r.UserID = "caller"
+	_, _, reason, err := us.collectFrom("home", gw, usage.UsageSubjectFor(gateway.UsageInstance, gw), usageJSON(t, r), true)
+	require.NoError(t, err)
+	require.Empty(t, reason)
+
+	groups, err := us.Summary(hour, "sender,model,identity")
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, runsByKey(groups)[gw+"|new-model|caller"], "the gateway's record in the summary")
+	inHours, inCounts, hosts := heldCombos(us)
+	assert.Zero(t, inHours[late], "a sender's new combination in the summary")
+	assert.Zero(t, inCounts[late], "and in the run counts")
+	assert.True(t, hosts["gateway-host"], "the gateway's in the run counts")
 }
