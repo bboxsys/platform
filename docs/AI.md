@@ -1094,6 +1094,14 @@ Every instance reports what it spends; nothing has to be turned on.
   below). A JWT with a publish allow list may publish only its own
   key's subjects (`user.OwnPublishSubjects`). They keep a message only
   when:
+  - it is from the identity whose key its subject names (else `sender`):
+    signed with that key (header `X-Sender-Signature`,
+    `messenger.SenderMsg`; `*messenger.Client` signs what it publishes under
+    `sys.ai.`), and the key is a service's, an agent's or a user's on record
+    in the account. An agent of a version before v0.70.0, which does not
+    sign, is taken without, since its JWT binds it, until it has signed a
+    message to the running admin server. Checked before the rate, so what is
+    dropped here costs the named identity nothing;
   - its subject is `sys.ai.{usage|heartbeat}.{instance}.{publicKey}` and
     its instance is the message's (the forms without the key are
     refused);

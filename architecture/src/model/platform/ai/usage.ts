@@ -12,7 +12,7 @@ export const usageModule: Module = {
       type: 'graph',
       id: 'structure',
       title: 'Structure',
-      summary: 'An instance keeps its own records and publishes them. The key that ends a record\'s subject names its sender: an identity with a publish list may write under its own key alone.',
+      summary: 'An instance keeps its own records and publishes them. The key that ends a record\'s subject names its sender, who signs the record with it.',
       zones: [{ id: 'z-ai-instance' }, { id: 'z-product' }],
       nodes: [
         ...inZone('z-ai-instance', 'ai-loop', 'ai-recorder', 'ai-instance-store'),
@@ -42,10 +42,10 @@ export const usageModule: Module = {
       messages: [
         call('ai-loop', 'ai-recorder', 'RecordRun', 'Returns at once. The id is a ULID.'),
         send('ai-recorder', 'ai-instance-store', 'store', 'With its hour\'s totals, up to 256 records in a commit.'),
-        send('ai-recorder', 'controller', 'publish', 'Under the publisher\'s own public key.'),
+        send('ai-recorder', 'controller', 'publish', 'Under the publisher\'s own public key, and signed with it.'),
         self('ai-recorder', 'to the outbox', 'The record could not be published or queued. Up to 500 are tried again at each heartbeat.'),
         send('controller', 'ai-collector', 'deliver', 'In the account the publisher belongs to.'),
-        self('ai-collector', 'accept or drop', 'Its size, its rate, that it decodes, that it names the instance of its subject, and its times.', [fact('Too old', 'past the store\'s retention: dropped')]),
+        self('ai-collector', 'accept or drop', 'Its sender\'s signature, its size, its rate, that it decodes, that it names the instance of its subject, and its times.', [fact('Too old', 'past the store\'s retention: dropped')]),
         call('ai-collector', 'ai-usage-store', 'PutRecord', 'Ignored when the id is there already.'),
         reply('ai-usage-store', 'ai-collector', 'refused', 'While an instance is online under one sender, a record of another sender for it is refused, but for the one the host gave the name to.'),
       ],

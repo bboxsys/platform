@@ -194,7 +194,9 @@ type Heartbeat struct {
 // answering a non-empty key (as *messenger.Client does), and publishes on
 // the per-key subjects, UsageSubjectFor and HeartbeatSubjectFor. Any other
 // is not used: the collector refuses a subject without the key, so the
-// Recorder keeps its records as it does without a Publisher.
+// Recorder keeps its records as it does without a Publisher. Over NATS the
+// message is signed with that key (messenger.SenderMsg), as *messenger.Client
+// does; the collector drops a service's that is not.
 type Publisher interface {
 	PublishRaw(subject string, data []byte) error
 }

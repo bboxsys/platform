@@ -169,6 +169,12 @@ type AIUsageStore struct {
 	reserved   map[string]string
 	// holders tells who holds a capability; nil without an admin server.
 	holders capabilityHolders
+	// senders tells whose a public key is; nil without an admin server,
+	// and then a subject's key is taken as it is (senderProved). signing
+	// are the agents that have signed a message to this process.
+	senders   usageSenders
+	signingMu sync.Mutex
+	signing   map[identityKey]struct{}
 
 	// index is the run counts and the summary's hourly totals
 	// (ai_usage_index.go), under mu; a fill started at the open adds the
@@ -1602,7 +1608,8 @@ func (s *AIUsageStore) StartGC(stop <-chan struct{}) {
 const maxCollectedUsageBytes = 8192
 
 // handleAIUsageMessage stores one message from usage.SubjectWildcard that
-// arrived in the given account, as the hub decides it:
+// arrived in the given account from the sender its subject names
+// (collectMsg), as the hub decides it:
 //
 //   - the subject is sys.ai.{usage|heartbeat}.{instance}.{publicKey},
 //     and its instance is the message's;

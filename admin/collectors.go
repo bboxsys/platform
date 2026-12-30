@@ -297,7 +297,7 @@ func subscribeLogs(nc *nats.Conn, accountID string, ls *LogStore) error {
 // never logged one by one: that would recurse into the log collector.
 func subscribeAIUsage(nc *nats.Conn, accountID string, us *AIUsageStore) error {
 	_, err := nc.Subscribe(usage.SubjectWildcard, func(msg *nats.Msg) {
-		_ = us.handleAIUsageMessage(accountID, msg.Subject, msg.Data)
+		_ = us.collectMsg(accountID, msg)
 	})
 	return err
 }

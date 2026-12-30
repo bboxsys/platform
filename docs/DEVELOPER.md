@@ -1185,7 +1185,8 @@ with JWT claims.
   credentials file (`user.ServiceFilePermissions`), so the sender of a log
   line or usage record is proved for all of them. A service session inside
   the admin's process carries the service's permissions as written, nil
-  for none.
+  for none; the sender of a usage record is proved by its signature,
+  whatever its JWT allows (`docs/AI.md` section 11).
   `UserBase.Reissue(accountKeyPair)` rebuilds the claims from the current
   `Roles` and `Permissions` for the same nkey and keeps no token.
 - Roles: `RoleAdministrator|RoleUser|RoleViewer`; `HasRole` accepts legacy
@@ -2586,6 +2587,7 @@ budget.ParseUSD(s) (int64, error); budget.FormatUSD(micros) string
 
 // ai/usage
 usage.UsageSubjectFor(instance, publicKey) // sys.ai.usage.{instance}.{publicKey}; HeartbeatSubjectFor: sys.ai.heartbeat.{instance}.{publicKey}; SubjectWildcard sys.ai.>
+messenger.SenderMsg(seed, subject, data) (*nats.Msg, error)  // data signed by the key that ends the subject (header X-Sender-Signature): how a usage record or heartbeat goes over NATS. (*messenger.Client).PublishRaw does it for sys.ai.>; a publisher of your own calls this. VerifySender(msg, publicKey) bool checks it
 usage.UsageSubject(instance)               // legacy sys.ai.usage.{instance}: refused by the collectors since v0.40.0
 usage.NewRecorder(usage.RecorderOptions{Instance, Service, Host, Version, Store, Publisher, Local,
     Retention, HeartbeatInterval, Provider, Model, Logger}) (*Recorder, error)  // implements ai.UsageSink
@@ -2648,7 +2650,8 @@ defer inst.Close()
 **Usage.** Each run is stored in the instance for 30 days and, with a
 `Publisher` (the host's `*messenger.Client`; `serverhost.New` sets it), published
 on `sys.ai.usage.{name}.{publicKey}`; a heartbeat with totals goes out
-every 60 s on `sys.ai.heartbeat.{name}.{publicKey}`. A publisher without
+every 60 s on `sys.ai.heartbeat.{name}.{publicKey}`, both signed with the
+publisher's key (`messenger.SenderMsg`). A publisher without
 a key is not used: the records stay in the outbox (or go to Local).
 Unpublished records wait in an outbox and are
 retried each heartbeat. The admin collectors subscribe to `sys.ai.>` in

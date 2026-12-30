@@ -1272,7 +1272,7 @@ func (adminServer *AdminServer) InitAIUsageStore(location string, retention time
 	if err != nil {
 		return err
 	}
-	us.holders = adminServer.st
+	us.holders, us.senders = adminServer.st, adminServer.st
 	adminServer.aiUsageStore = us
 	adminServer.aiUsageStopChan = make(chan struct{})
 	us.StartGC(adminServer.aiUsageStopChan)

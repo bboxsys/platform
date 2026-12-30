@@ -280,10 +280,19 @@ func (mc *Client) Publish(subject string, msg interface{}) {
 	return
 }
 
-// PublishRaw publishes raw bytes to a NATS subject.
+// PublishRaw publishes raw bytes to a NATS subject. An AI usage record or
+// heartbeat (a subject under sys.ai.) goes signed with the client's seed
+// (SenderMsg).
 func (mc *Client) PublishRaw(subject string, data []byte) error {
 	if mc.Client == nil || mc.Client.Conn == nil {
 		return fmt.Errorf("not connected")
+	}
+	if mc.signs(subject) {
+		msg, err := SenderMsg(mc.o.Seed, subject, data)
+		if err != nil {
+			return err
+		}
+		return mc.Client.Conn.PublishMsg(msg)
 	}
 	return mc.Client.Conn.Publish(subject, data)
 }

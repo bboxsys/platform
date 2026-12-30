@@ -176,6 +176,28 @@ at the upgrade takes no new account or user of that kind until enough of its
 hours have expired, which is after the retention at the latest. The stored form
 is the same, so an earlier version opens it.
 
+### Usage over NATS is signed by its sender
+
+A usage record or heartbeat on `sys.ai.>` is signed with the key that ends its
+subject, and the admin's collector takes a service's or a user's only so. What
+is not signed by that key, or is under a key that no identity of the account
+has, is dropped and counted in `collectors: dropped` with the reason `sender`.
+
+- A recorder (`ai/instance`, `ai/usage`, the gateway) with a
+  `*messenger.Client` as its publisher signs by itself: raise the version of
+  every service that reports over NATS, before or together with the admin
+  server. The usage of a service on an earlier version is not counted by an
+  admin server of this one. An earlier admin server takes a signed message as
+  any other.
+- Code that publishes usage on a NATS connection of its own sends
+  `messenger.SenderMsg(seed, subject, data)` with `PublishMsg`.
+- Agents need nothing: one of an earlier version is counted as before. Once an
+  agent has signed, the running admin server takes only signed messages of it,
+  so the usage of one put back to an earlier version counts again after the
+  admin server's next start.
+- `POST /api/v1/ai/usage/records` (`installation.NewUsage`) and usage in the
+  admin's process (`Local`) are as before: neither is signed.
+
 ## v0.69.0
 
 A product that runs its services in the process of the admin server, or
