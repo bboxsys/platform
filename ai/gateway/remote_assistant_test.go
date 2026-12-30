@@ -275,8 +275,9 @@ func TestRemoteGatewayEndToEnd(t *testing.T) {
 	assert.Equal(t, calls, ant.count()+chat.count())
 	require.Eventually(t, func() bool { return rg.State().Error != "" }, 5*time.Second, 10*time.Millisecond)
 	assert.Len(t, rg.Aliases(), 3)
+	// The client sets its state first and logs then.
+	require.Eventually(t, func() bool { return clientLogs.all() != "" }, 5*time.Second, 10*time.Millisecond, "the client logs that the gateway stopped answering")
 	noKeyIn(t, k, mustJSON(rg.State()), clientLogs.all(), f.logs.all())
-	assert.NotEmpty(t, clientLogs.all(), "the client logs that the gateway stopped answering")
 
 	// A new key in the same file is used without a restart.
 	k2 := f.createKey(t, id, "rotated", 0)
