@@ -140,22 +140,25 @@ export function createSessionStore(opts: SessionStoreOptions) {
 
     // take makes a map this page's, unless a later one is already. One that
     // says what is known changes nothing, so no view is drawn again for it.
-    function take(map: Record<string, ServiceEndpoint>, turn: number) {
+    // It is as old as the moment it was asked for: the machine may have slept
+    // before the answer was read.
+    function take(map: Record<string, ServiceEndpoint>, turn: number, asked: number) {
       if (turn < taken) return
       taken = turn
       if (JSON.stringify(map) !== JSON.stringify(endpoints.value)) endpoints.value = map
       confirmed = true
-      due = Date.now() + MAP_CHECK_MS
+      due = asked + MAP_CHECK_MS
     }
 
     async function readEndpoints(signal?: AbortSignal) {
       const turn = ++begun
+      const asked = Date.now()
       try {
         const map = await request<Record<string, ServiceEndpoint>>(`${adminBase?.() ?? ''}/serviceendpoints/`, { signal })
         // The admin server answers an empty map when it cannot read its
         // store: that is no news of the services this page knows.
         if (confirmed && !Object.keys(map).length && Object.keys(endpoints.value).length) throw new Error('empty')
-        take(map, turn)
+        take(map, turn, asked)
         bootstrapped.value = true
       } catch {
         // keep the endpoints there are, of this page or saved with the session
@@ -225,14 +228,16 @@ export function createSessionStore(opts: SessionStoreOptions) {
 
     // confirm waits for the map of this page, unless what is known without
     // it is enough once the first read has failed, and for one that is not
-    // old.
+    // old. A read that was on its way when the page went out of view may
+    // bring a map from before that, so what it brought is looked at again.
+    // This ends: a read begun in view leaves nothing old, and neither does one
+    // that failed.
     async function confirm(enough: () => boolean) {
-      if (confirmed) {
-        if (refreshing || old()) await refresh()
-        return
+      if (!confirmed) {
+        await (firstRead ?? bootstrapEndpoints())
+        if (!confirmed && !enough()) await readAgain()
       }
-      await (firstRead ?? bootstrapEndpoints())
-      if (!confirmed && !enough()) await readAgain()
+      while (confirmed && (refreshing || old())) await refresh()
     }
 
     const httpBase = (url: string) => url.replace(/^ws/, 'http').replace(/\/+$/, '')
@@ -390,7 +395,7 @@ export function createSessionStore(opts: SessionStoreOptions) {
     function adopt(res: LoginResponse, loginService: string = loginBase()) {
       const eps = res.service_endpoints ?? {}
       if (Object.keys(eps).length) {
-        take(eps, ++begun)
+        take(eps, ++begun, Date.now())
       }
       session.value = {
         user: withoutSecrets(res.user),

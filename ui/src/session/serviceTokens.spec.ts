@@ -400,6 +400,56 @@ describe('a page that stays open', () => {
     expect((await s.authFor('library_service')).token).toBe('library-1')
   })
 
+  it('reads the map again after a read that began before the page went away', async () => {
+    const s = await open()
+    let late: (r: Response) => void = () => {}
+    mapAnswer = () => new Promise(resolve => { late = resolve })
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(reads()).toBe(2)
+    const before = answer(map())
+    show('hidden')
+    mapAnswer = undefined
+    served = map('library')
+    show('visible')
+    const first = get(s)
+    late(before)
+    await first
+    expect(sentTo(library)).toEqual(['whole', 'library-1'])
+    expect(reads()).toBe(3)
+  })
+
+  it('does so when the machine slept during the read', async () => {
+    const s = await open()
+    let late: (r: Response) => void = () => {}
+    mapAnswer = () => new Promise(resolve => { late = resolve })
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    const before = answer(map())
+    mapAnswer = undefined
+    served = map('library')
+    vi.setSystemTime(Date.now() + 60 * 60_000)
+    late(before)
+    await vi.advanceTimersByTimeAsync(0)
+    await get(s)
+    expect(sentTo(library)).toEqual(['whole', 'library-1'])
+  })
+
+  it('does so when it comes into view while its first read is on the way', async () => {
+    visibility = 'hidden'
+    served = map()
+    const s = signedIn()
+    let late: (r: Response) => void = () => {}
+    mapAnswer = () => new Promise(resolve => { late = resolve })
+    void s.bootstrapEndpoints()
+    const before = answer(map())
+    mapAnswer = undefined
+    served = map('library')
+    visibility = 'visible'
+    const first = get(s)
+    late(before)
+    await first
+    expect(sentTo(library)).toEqual(['library-1'])
+  })
+
   it('leaves the map as it is while nothing moved, so that no view is drawn again', async () => {
     const s = await open()
     const before = s.endpoints

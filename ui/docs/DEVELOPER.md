@@ -468,9 +468,10 @@ minutes, as `VersionLabel` does for the version, and `authFor` and
 `authForURL` wait for such a read, five seconds at most: the next request
 after it carries a token made for the service. A request that comes before
 either (on the way back into view, or after the machine slept) reads the map
-itself. There is nothing to call. A read that fails, or that answers an empty
-map, leaves the map as it is, and the first request 15 seconds later or after
-asks again. `endpoints` changes only when the map does, so no view is drawn
+itself, and waits for one read more when the one on its way began before the
+page went out of view. There is nothing to call. A read that fails, or that
+answers an empty map, leaves the map as it is, and the first request 15
+seconds later or after asks again. `endpoints` changes only when the map does, so no view is drawn
 again for a read that says the same. Between two reads of a page that stays in
 view the map can be up to five minutes old; a service that refuses the
 session's own token by then is sent one made for it at once.
