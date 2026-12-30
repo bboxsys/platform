@@ -58,10 +58,10 @@ type ConsumerConfig struct {
 	// DefaultFetchWait.
 	FetchWait time.Duration
 	// OnFailed is called once an item has failed for good, before it is
-	// removed from the stream. It may run more than once for the same item
-	// if the process stops between the call and the removal: the item comes
-	// back every AckWait until it is removed. So record the failure
-	// idempotently.
+	// removed from the stream. It may take longer than AckWait, as a handler
+	// may. It may run more than once for the same item if the process stops
+	// between the call and the removal: the item comes back every AckWait
+	// until it is removed. So record the failure idempotently.
 	OnFailed func(ctx context.Context, f Failure)
 }
 
@@ -400,11 +400,11 @@ func (c *Consumer) handle(m jetstream.Msg) {
 	}
 }
 
-// run calls the handler while telling the server every AckWait/3 that the
-// work is in progress. A panic is an error like any other.
-func (c *Consumer) run(m jetstream.Msg, msg Message) (err error) {
+// working tells the server every AckWait/3 that the message is in progress,
+// until the function it answers is called.
+func (c *Consumer) working(m jetstream.Msg) (stop func()) {
 	beat := max(c.cfg.AckWait/3, 10*time.Millisecond)
-	stop := make(chan struct{})
+	ended := make(chan struct{})
 	beating := make(chan struct{})
 	go func() {
 		defer close(beating)
@@ -414,15 +414,21 @@ func (c *Consumer) run(m jetstream.Msg, msg Message) (err error) {
 			select {
 			case <-t.C:
 				_ = m.InProgress()
-			case <-stop:
+			case <-ended:
 				return
 			}
 		}
 	}()
-	defer func() {
-		close(stop)
+	return func() {
+		close(ended)
 		<-beating // no progress note after the answer
-	}()
+	}
+}
+
+// run calls the handler while telling the server that the work is in
+// progress. A panic is an error like any other.
+func (c *Consumer) run(m jetstream.Msg, msg Message) (err error) {
+	defer c.working(m)()
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("workqueue: handler panic: %v", r)
@@ -436,6 +442,9 @@ func (c *Consumer) fail(m jetstream.Msg, f Failure) {
 		Bool("permanent", f.Permanent).Err(f.Err).Msg("workqueue: failed")
 	if c.cfg.OnFailed != nil {
 		func() {
+			// With no limit at the server a report longer than AckWait would
+			// take one free slot after the other.
+			defer c.working(m)()
 			defer func() {
 				if r := recover(); r != nil {
 					c.q.log.ErrorE().Str("consumer", c.cfg.Name).Any("panic", r).Msg("workqueue: OnFailed panic")

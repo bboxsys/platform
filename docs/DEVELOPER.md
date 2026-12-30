@@ -2048,8 +2048,9 @@ r.Stop()
   work, such as a record id and a content hash, not the attempt.
 - The consumer fetches only as many messages as it has free handler slots,
   so none waits in the client while its ack timer runs. While a handler
-  runs it sends an in-progress note every `AckWait/3`, so long work does
-  not expire. A handler panic is an error like any other.
+  or `OnFailed` runs it sends an in-progress note every `AckWait/3`, so
+  long work does not expire (`TestALongReportOfAFailureRunsOnce`). A
+  handler panic is an error like any other.
 - An error is retried with `NakWithDelay` after `Backoff[attempt-1]` (the
   last value repeats). After `MaxDeliveries` attempts, or at once for an
   error wrapped with `Permanent`, the item fails: `OnFailed` runs, then the

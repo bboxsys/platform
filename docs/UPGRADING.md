@@ -134,6 +134,8 @@ Package `jobs` runs on it and does the same.
 
 - `OnFailed` could always run more than once for an item. It can now do so
   more often, with a `Failure.Attempt` past `MaxDeliveries` + 1.
+- An `OnFailed` that takes longer than `AckWait` runs once: the message
+  stays in progress meanwhile, as it does for a handler.
 - Raise every process that consumes under one durable name: each sets the
   limit as its own release does, and the last to start decides.
 - A message an earlier release had already spent every delivery of, and

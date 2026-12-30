@@ -3,6 +3,7 @@ package workqueue
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -115,4 +116,34 @@ func TestADurableWithAMaxDeliverIsTakenOver(t *testing.T) {
 	}
 	defer stopConsumer(t, c)
 	reported(t, q, &r, 3)
+}
+
+// A report that takes longer than AckWait runs once, with the handler's own
+// error: the message does not come back while it is at work, although there
+// are free slots for it.
+func TestALongReportOfAFailureRunsOnce(t *testing.T) {
+	q := newQueue(t)
+	var r recorder
+	var ended atomic.Bool
+	cfg := fast("slow")
+	cfg.MaxDeliveries = 1
+	cfg.Concurrency = 3
+	cfg.AckWait = 300 * time.Millisecond
+	cfg.OnFailed = func(ctx context.Context, f Failure) {
+		r.onFailed(ctx, f)
+		time.Sleep(4 * cfg.AckWait)
+		ended.Store(true)
+	}
+	cause := errors.New("the cause")
+	c, err := q.Consume(testContext(t), cfg, func(context.Context, Message) error { return cause })
+	if err != nil {
+		t.Fatalf("Consume: %v", err)
+	}
+	defer stopConsumer(t, c)
+	publish(t, q, "work.slow", "s-1", "x")
+	eventually(t, 10*time.Second, "an empty stream", func() bool { return ended.Load() && streamMsgs(t, q) == 0 })
+	_, failures := r.snapshot()
+	if len(failures) != 1 || !errors.Is(failures[0].Err, cause) || failures[0].Attempt != 1 {
+		t.Fatalf("failures = %+v, want one with the handler's error", failures)
+	}
 }
