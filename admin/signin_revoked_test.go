@@ -168,6 +168,37 @@ func TestNoSignInOutlivesThePasswordItWasMadeWith(t *testing.T) {
 	}
 }
 
+// TestASignInWithoutAPasswordReadsNoUser: a request to a password route that
+// brings no Basic credential names its user in a header, so nothing is read
+// for it and its words reach no error line. A Basic one signs in however its
+// header is spelled.
+func TestASignInWithoutAPasswordReadsNoUser(t *testing.T) {
+	f := newVaultFixture(t)
+	const word = "a-word-of-the-caller"
+	basic := strings.TrimPrefix(basicAuthorization(f.member.user.Email, "pw"), "Basic ")
+	for route, at := range passwordSignIns(f.member.user) {
+		for _, header := range []string{"", "Digest abc", "Basic", "Bearer abc"} {
+			r := httptest.NewRequest(at[0], at[1], nil)
+			r.Header.Set("X-Blackbox-AccountID", "no:account")
+			r.Header.Set("X-Blackbox-UserID", word)
+			if header != "" {
+				r.Header.Set("Authorization", header)
+			}
+			rr := httptest.NewRecorder()
+			f.as.Srv.Handler.ServeHTTP(rr, r)
+			assert.Equal(t, http.StatusUnauthorized, rr.Code, "%s: %q", route, header)
+		}
+		for _, header := range []string{"Basic " + basic, "BASIC  " + basic} {
+			r := httptest.NewRequest(at[0], at[1], nil)
+			r.Header.Set("Authorization", header)
+			rr := httptest.NewRecorder()
+			f.as.Srv.Handler.ServeHTTP(rr, r)
+			assert.Less(t, rr.Code, 300, "%s: %s", route, rr.Body.String())
+		}
+	}
+	assert.NotContains(t, f.logs.all(), "error reading the user before the password")
+}
+
 // TestNothingIsSignedWhileARevocationIsStored stops a revocation between the
 // moment it takes its time and the moment it is stored, past the turn of a
 // second: a credentials file and a sign-in whose check has passed meanwhile

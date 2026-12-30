@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/bboxsys/platform/server"
@@ -34,11 +35,12 @@ type passwordSignInKey struct{}
 
 // beforePassword reads the record and the password of the user a request
 // with Basic credentials names, before h checks the password. It wraps every
-// route that answers a token for a password (Login, CreateToken).
+// route that answers a token for a password (Login, CreateToken). Of any other
+// request it reads nothing: its user is a header's or the query's word.
 func (adminServer *AdminServer) beforePassword(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		accountID, userID := AccountIDFromContext(r.Context()), UserIDFromContext(r.Context())
-		if accountID != "" && userID != "" && BearerCredential(r.Header.Get("Authorization")) == "" {
+		if accountID != "" && userID != "" && isBasic(r.Header.Get("Authorization")) {
 			u, err := adminServer.st.GetUserByID(accountID, userID)
 			if err == nil {
 				var password user.UserPassword
@@ -52,6 +54,13 @@ func (adminServer *AdminServer) beforePassword(h http.HandlerFunc) http.HandlerF
 		}
 		h(w, r)
 	}
+}
+
+// isBasic reports whether an Authorization header is a Basic one, as the
+// wrappers of Auth read it: two fields, the scheme in any case.
+func isBasic(header string) bool {
+	field := strings.Fields(header)
+	return len(field) == 2 && strings.EqualFold(field[0], "Basic")
 }
 
 // passwordSignInOf is what beforePassword read, nil when it read nothing.
