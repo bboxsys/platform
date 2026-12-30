@@ -29,10 +29,11 @@ type Store struct {
 	agentNames sync.Mutex
 	// users orders every write of a user record (PutUser, UpdateUser,
 	// DeleteUser): a write never puts back what another one changed in
-	// between, TokensValidAfter above all. A token for one service is signed
-	// under its read half (AdminServer.signServiceBearer), and a revocation
-	// takes its time under the lock (revokeUserSessions): a token is either
-	// signed first, and dated no later than the revocation, or sees it.
+	// between, TokensValidAfter above all. A token that rests on a session or
+	// a sign-in is signed under its read half (AdminServer.signServiceBearer,
+	// signSession, signOwnCredentials), and a revocation takes its time under
+	// the lock (revokeUserSessions): a token is either signed first, and dated
+	// no later than the revocation, or sees it.
 	users sync.RWMutex
 	// processes are the service identities the host named, with what each
 	// may do (capabilities.go). In memory alone: nothing of it is ever

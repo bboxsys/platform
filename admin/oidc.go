@@ -47,6 +47,15 @@ type OIDCClaims struct {
 	Name          string
 	Picture       string
 	Groups        []string
+	// AskedAt is when the provider was asked: sessions revoked in a later
+	// second were revoked during the sign-in (errSignInOver).
+	AskedAt time.Time
+}
+
+// endedSince reports whether the user's sessions were revoked after the
+// provider was asked. The very second passes, as it does for a token.
+func (c *OIDCClaims) endedSince(u *user.User) bool {
+	return u.TokensValidAfter != 0 && u.TokensValidAfter > c.AskedAt.Unix()
 }
 
 // OIDCProvider builds and caches go-oidc providers and drives the
@@ -186,6 +195,7 @@ func safeReturnTo(returnTo string) string {
 // nonce against the state. On success it returns the verified claims and the
 // state record (for invite/redirect handling).
 func (p *OIDCProvider) ExchangeAndVerify(ctx context.Context, conn *user.OIDCConnection, code, state string) (*OIDCClaims, *user.OAuthState, error) {
+	askedAt := time.Now()
 	// Load and immediately delete the state so it can be used at most once,
 	// even if any later step fails.
 	stateRecord, err := p.st.GetOAuthState(state)
@@ -243,6 +253,7 @@ func (p *OIDCProvider) ExchangeAndVerify(ctx context.Context, conn *user.OIDCCon
 		claims.Subject = idToken.Subject
 	}
 
+	claims.AskedAt = askedAt
 	return claims, stateRecord, nil
 }
 

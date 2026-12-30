@@ -35,6 +35,7 @@ type signingIdP struct {
 	clientID string
 	claims   map[string]any
 	redirect string // the redirect_uri of the last code exchange
+	during   func() // runs once, while the next code is exchanged
 }
 
 // newSigningIdP serves a provider whose id_tokens name issuer and puts it
@@ -56,7 +57,12 @@ func newSigningIdP(t *testing.T, as *AdminServer, issuer string) *signingIdP {
 		case "/token":
 			p.mu.Lock()
 			p.redirect = r.PostFormValue("redirect_uri")
+			during := p.during
+			p.during = nil
 			p.mu.Unlock()
+			if during != nil {
+				during()
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "made-up-access", "token_type": "Bearer", "expires_in": 60, "id_token": p.idToken(t)})
 		default:
 			http.NotFound(w, r)
@@ -85,6 +91,13 @@ func (p *signingIdP) assert(clientID, subject, email string, verified bool, nonc
 	defer p.mu.Unlock()
 	p.clientID = clientID
 	p.claims = map[string]any{"sub": subject, "email": email, "email_verified": verified, "nonce": nonce}
+}
+
+// meanwhile has f run once, while the next code is exchanged.
+func (p *signingIdP) meanwhile(f func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.during = f
 }
 
 func (p *signingIdP) idToken(t *testing.T) string {

@@ -7319,6 +7319,9 @@
           "400": {
             "description": "Bad request (JSON-shaped body served as text/plain)"
           },
+          "401": {
+            "description": "The sessions of the user were ended while it was signed in: sign in again (served as text/plain)"
+          },
           "403": {
             "description": "Self-service account creation is not enabled (JSON-shaped body served as text/plain)"
           },
@@ -14995,6 +14998,9 @@
           },
           "400": {
             "description": "Bad request (JSON-shaped body served as text/plain)"
+          },
+          "401": {
+            "description": "The sessions of the user were ended while it was signed in: sign in again (JSON-shaped body served as text/plain)"
           },
           "404": {
             "description": "Not found (JSON-shaped body served as text/plain)"

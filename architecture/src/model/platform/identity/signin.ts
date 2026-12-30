@@ -49,7 +49,7 @@ export const signinModule: Module = {
           fact('Failures', '5 within 15 minutes lock for 15 minutes'),
         ]),
         call('id-signin-limit', 'admin', 'the password is right', 'The count of failures is cleared.'),
-        self('admin', 'mint the JWT', 'Signed with the account\'s key, with the roles and the permissions of the record now.'),
+        self('admin', 'mint the JWT', 'Signed with the account\'s key, with the roles and the permissions of the record now. When the sessions were revoked or the password was changed since the record was read, before the check, the answer is 401.'),
         call('admin', 'admin-store', 'record the activity', 'The time and the address.'),
         reply('admin', 'browser', 'the session', 'user, token, activity, service_endpoints and is_super_admin.'),
       ],

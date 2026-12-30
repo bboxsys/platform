@@ -2,6 +2,7 @@ package admin
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -29,13 +30,43 @@ func (adminServer *AdminServer) MyCredentials(w http.ResponseWriter, r *http.Req
 		writeErrorJSON(w, http.StatusForbidden, "a user is required")
 		return
 	}
-	u, err := adminServer.st.GetUserByPublicKey(c.Account, c.PublicKey)
-	if err != nil || u == nil || u.PublicKey != c.PublicKey {
+	u, file, err := adminServer.signOwnCredentials(c, ClaimsFromContext(r.Context()))
+	switch {
+	case errors.Is(err, ErrUserNotFound):
 		adminServer.logCredentials(c, c.ID, "not found")
 		writeErrorJSON(w, http.StatusNotFound, "user not found")
 		return
+	case errors.Is(err, errSessionOver):
+		// Revoked since the bearer check read the record.
+		adminServer.logCredentials(c, c.ID, "refused: the session was revoked")
+		writeErrorJSON(w, http.StatusUnauthorized, "unauthorized")
+		return
 	}
-	adminServer.writeCredentialsFile(w, c, u.ID, c.Account, &u.UserBase, u.Email, true)
+	adminServer.writeCredentialsFile(w, c, u.ID, u.Email, file, err)
+}
+
+// errSessionOver is a session that was revoked before the file it asked for
+// was signed.
+var errSessionOver = errors.New("admin: the session was revoked")
+
+// signOwnCredentials makes the caller's own file: claims are those of the
+// session that asks for it. The record is read and the JWT signed under the
+// lock every write of a user takes, as signServiceBearer does, so a file is
+// refused where the session was revoked, or ends with a revocation that
+// follows. ErrUserNotFound and errSessionOver are its refusals; with any
+// other error the user is answered too.
+func (adminServer *AdminServer) signOwnCredentials(c idCaller, claims *user.UserClaims) (*user.User, []byte, error) {
+	adminServer.st.users.RLock()
+	defer adminServer.st.users.RUnlock()
+	u, err := adminServer.st.GetUserByPublicKey(c.Account, c.PublicKey)
+	if err != nil || u == nil || u.PublicKey != c.PublicKey {
+		return nil, nil, ErrUserNotFound
+	}
+	if claims == nil || claims.IssuedAt < u.TokensValidAfter {
+		return nil, nil, errSessionOver
+	}
+	file, err := adminServer.signCredentialsFile(c.Account, &u.UserBase, u.Email, true)
+	return u, file, err
 }
 
 // ServiceCredentialsFile serves POST /api/v1/services/{id}/credentials: a
@@ -64,20 +95,23 @@ func (adminServer *AdminServer) ServiceCredentialsFile(w http.ResponseWriter, r 
 		writeErrorJSON(w, http.StatusForbidden, "a super administrator is required for the credentials of a service process")
 		return
 	}
-	adminServer.writeCredentialsFile(w, c, svc.ID, account, &svc.UserBase, svc.Name, false)
+	file, err := adminServer.signCredentialsFile(account, &svc.UserBase, svc.Name, false)
+	adminServer.writeCredentialsFile(w, c, svc.ID, svc.Name, file, err)
 }
 
-// writeCredentialsFile mints the identity's JWT and answers the file,
-// named {name}.creds.
-func (adminServer *AdminServer) writeCredentialsFile(w http.ResponseWriter, c idCaller, targetID, account string, id *user.UserBase, name string, isUser bool) {
+// signCredentialsFile is credentialsFile with the account's key and the
+// session lifetime.
+func (adminServer *AdminServer) signCredentialsFile(account string, id *user.UserBase, name string, isUser bool) ([]byte, error) {
 	kp, err := adminServer.st.GetAccountKeyPair(account)
 	if err != nil {
-		adminServer.Logger.ErrorE().Err(err).Str("target", targetID).Msg("credentials: reading the account key failed")
-		adminServer.logCredentials(c, targetID, "failed")
-		writeErrorJSON(w, http.StatusInternalServerError, "the credentials could not be made")
-		return
+		return nil, fmt.Errorf("reading the account key: %w", err)
 	}
-	file, err := credentialsFile(id, name, isUser, kp, time.Duration(adminServer.tokenMinutes)*time.Minute)
+	return credentialsFile(id, name, isUser, kp, time.Duration(adminServer.tokenMinutes)*time.Minute)
+}
+
+// writeCredentialsFile answers the file, named {name}.creds, or 500 for the
+// err it could not be made with.
+func (adminServer *AdminServer) writeCredentialsFile(w http.ResponseWriter, c idCaller, targetID, name string, file []byte, err error) {
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Str("target", targetID).Msg("credentials: minting failed")
 		adminServer.logCredentials(c, targetID, "failed")

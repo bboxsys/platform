@@ -173,7 +173,16 @@ wiring a new service or changing any exported surface.
   TokensValidAfter. No record keeps a JWT: mint with UserBase.MintToken; a
   long-lived connection or bearer of a service identity runs on
   AdminServer.NewServiceSession. Every write of a user record goes through
-  `Store.UpdateUser` (one lock; `TokensValidAfter` never moves back). New
+  `Store.UpdateUser` (one lock; `TokensValidAfter` never moves back). A
+  token that rests on a user's session or sign-in is signed under the read
+  half of that lock, after a look at the record (`signServiceBearer`,
+  `signOwnCredentials`, `signSession`). A new way to sign in reads the record
+  before it checks who somebody is and ends in `issueSession` or
+  `signSession`; a route that answers a token for a password is wrapped in
+  `beforePassword` (`TestNoSignInOutlivesThePasswordItWasMadeWith`,
+  `TestNoFederatedSignInOutlivesARevocation`,
+  `TestNoCredentialsFileOutlivesARevocation`,
+  `TestNothingIsSignedWhileARevocationIsStored`). New
   tenants created at runtime reach services via the `tenant.notify.*` NATS
   subjects + `Auth.AddTrustedAccount` / server `AddTrustedAccount`.
 - A process that hosts the controller gets its certificates from

@@ -829,7 +829,7 @@ func (adminServer *AdminServer) AddHandlers() {
 
 	adminServer.Router.HandleFunc("/api/v1/users/{userID}", adminServer.auth.RequireAdmin(adminAccountID, adminServer.GetUser)).Methods("GET")
 
-	adminServer.Router.HandleFunc("/api/v1/users/{userID}/token", adminServer.auth.BasicOrBearer(adminServer.CreateToken)).Methods("POST")
+	adminServer.Router.HandleFunc("/api/v1/users/{userID}/token", adminServer.beforePassword(adminServer.auth.BasicOrBearer(adminServer.CreateToken))).Methods("POST")
 
 	// Profile photo upload - users can upload their own photo
 	adminServer.Router.HandleFunc("/api/v1/users/me/photo", adminServer.auth.BearerSession(adminServer.UploadProfilePhoto)).Methods("POST")
@@ -852,7 +852,7 @@ func (adminServer *AdminServer) AddHandlers() {
 	// Activities - account admin or super admin
 	adminServer.Router.HandleFunc("/api/v1/activities", adminServer.auth.RequireAdmin(adminAccountID, adminServer.GetActivities)).Methods("GET")
 
-	adminServer.Router.HandleFunc("/api/v1/login", adminServer.auth.Basic(adminServer.Login)).Methods("GET")
+	adminServer.Router.HandleFunc("/api/v1/login", adminServer.beforePassword(adminServer.auth.Basic(adminServer.Login))).Methods("GET")
 	adminServer.Router.HandleFunc("/api/v1/logout", adminServer.auth.BasicOrBearer(adminServer.Logout)).Methods("GET")
 
 	/////////////////////////////////////////////////////////////////////////////////////////
@@ -1822,13 +1822,17 @@ func (adminServer *AdminServer) Login(w http.ResponseWriter, r *http.Request) {
 	userID := UserIDFromContext(r.Context())
 	if ValidBasicAuthFromContext(r.Context()) {
 		if accountID != "" {
-			uu, err := adminServer.st.GetUserByID(accountID, userID)
-			if err != nil {
-				adminServer.Logger.ErrorE().Str("userID", userID).Err(err).Msg("login: error getting user from database")
+			signIn := passwordSignInOf(r)
+			if signIn == nil {
+				adminServer.Logger.ErrorE().Str("userID", userID).Msg("login: error getting user from database")
 				http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 				return
 			}
+			uu := signIn.user
 			resp, err := adminServer.issueSession(uu, r, false, "")
+			if adminServer.refuseSignInOver(w, uu, err) {
+				return
+			}
 			if err != nil {
 				adminServer.Logger.ErrorE().Str("userID", userID).Err(err).Msg("login: error issuing session")
 				http.Error(w, server.InternalServerError, http.StatusInternalServerError)
@@ -1915,19 +1919,16 @@ func (adminServer *AdminServer) CreateToken(w http.ResponseWriter, r *http.Reque
 			http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
 			return
 		}
-		uu, err := adminServer.st.GetUserByID(accountID, id)
-		if err != nil {
-			adminServer.Logger.ErrorE().Str("userID", id).Err(err).Msg("createtoken: error getting user from database")
+		signIn := passwordSignInOf(r)
+		if signIn == nil {
+			adminServer.Logger.ErrorE().Str("userID", id).Msg("createtoken: error getting user from database")
 			http.Error(w, server.InternalServerError, http.StatusInternalServerError)
 			return
 		}
-		kp, err := adminServer.st.GetAccountKeyPair(accountID)
-		if err != nil {
-			adminServer.Logger.ErrorE().Err(err).Msg("createtoken: error getting account KeyPair")
-			http.Error(w, server.InternalServerError, http.StatusInternalServerError)
+		uu, minted, err := adminServer.signSession(signIn.user, signIn)
+		if adminServer.refuseSignInOver(w, signIn.user, err) {
 			return
 		}
-		minted, err := uu.MintToken(kp, time.Duration(adminServer.tokenMinutes)*time.Minute)
 		if err != nil {
 			adminServer.Logger.ErrorE().Str("userID", id).Err(err).Msg("createtoken: error creating token")
 			http.Error(w, server.InternalServerError, http.StatusInternalServerError)
@@ -3773,6 +3774,9 @@ func (adminServer *AdminServer) OAuthCreateAccount(w http.ResponseWriter, r *htt
 
 	// Create login response
 	response, err := adminServer.createOAuthLoginResponse(u, r, false, "")
+	if adminServer.refuseSignInOver(w, u, err) {
+		return
+	}
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("oauth create account: error creating response")
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
@@ -3803,13 +3807,11 @@ type SessionResponse struct {
 // in the user's activity (incrementing the login count -- Activity.Update
 // accumulates -- and clearing any failed-login counter), and assembles the
 // typed session response. It is the single source of truth for session issuance
-// across local and federated login.
+// across local and federated login. u is the user as the sign-in read it: one
+// whose sessions were ended since gets errSignInOver (signSession), and
+// nothing is recorded.
 func (adminServer *AdminServer) issueSession(u *user.User, r *http.Request, isNew bool, inviteToken string) (*SessionResponse, error) {
-	kp, err := adminServer.st.GetAccountKeyPair(u.AccountID)
-	if err != nil {
-		return nil, err
-	}
-	token, err := u.MintToken(kp, time.Duration(adminServer.tokenMinutes)*time.Minute)
+	u, token, err := adminServer.signSession(u, passwordSignInOf(r))
 	if err != nil {
 		return nil, err
 	}
@@ -3934,12 +3936,18 @@ func (adminServer *AdminServer) runOIDCLogin(r *http.Request, conn *user.OIDCCon
 		}
 	} else {
 		u, isNew, err = adminServer.syncFederatedUser(conn, claims, conn.AccountID, nil)
+		if errors.Is(err, errSignInOver) {
+			return nil, http.StatusUnauthorized, err
+		}
 		if err != nil {
 			return nil, http.StatusInternalServerError, err
 		}
 	}
 
 	resp, err := adminServer.issueSession(u, r, isNew, stateRecord.InviteToken)
+	if errors.Is(err, errSignInOver) {
+		return nil, http.StatusUnauthorized, err
+	}
 	if err != nil {
 		return nil, http.StatusInternalServerError, err
 	}
@@ -4039,6 +4047,9 @@ func (adminServer *AdminServer) syncFederatedUser(conn *user.OIDCConnection, cla
 	if err == nil && identity != nil && identity.UserID != "" {
 		demoted := false
 		u, err := adminServer.st.UpdateUser(provisionAccountID, identity.UserID, func(cur *user.User) error {
+			if claims.endedSince(cur) {
+				return errSignInOver
+			}
 			cur.Groups = groups
 			if idpAuthoritative {
 				demoted = setFederatedRoles(cur, roles)
@@ -4072,6 +4083,9 @@ func (adminServer *AdminServer) syncFederatedUser(conn *user.OIDCConnection, cla
 			}
 			demoted := false
 			existing, err := adminServer.st.UpdateUser(existingAccount, existing.ID, func(cur *user.User) error {
+				if claims.endedSince(cur) {
+					return errSignInOver
+				}
 				cur.Groups = groups
 				if idpAuthoritative {
 					demoted = setFederatedRoles(cur, roles)
@@ -4707,6 +4721,9 @@ func (adminServer *AdminServer) redeemInvitation(w http.ResponseWriter, r *http.
 	}
 
 	response, err := adminServer.issueSession(u, r, false, "")
+	if adminServer.refuseSignInOver(w, u, err) {
+		return
+	}
 	if err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("accept invitation: error creating response")
 		http.Error(w, server.InternalServerError, http.StatusInternalServerError)

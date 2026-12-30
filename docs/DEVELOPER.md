@@ -526,12 +526,17 @@ credentials routes and `ServiceCredentials` mint through
 `/api/v1/users/{userID}/revoke-sessions` (and a password change) set the
 user's `tokens_valid_after` to now and write the revocation at
 `tokens_valid_after-1`. That now is taken under the store's lock of the user
-records, under which a token for one service is signed too, so none made once
-the revocation has begun is good. Entries older than the longest JWT lifetime the
-account issues are dropped at the next write, except `jwt.All` and the
-keys of the account's legacy set (`Store.LegacyJWTKeys`: every identity
-whose stored token the first start of v0.39.0 cleared, since a JWT handed
-out before may carry no expiry). The clearing also revokes those keys
+records. What rests on a session or a sign-in is signed under the same lock: a
+token for one service, the caller's own credentials file and the session of
+every sign-in (`signServiceBearer`, `signOwnCredentials`, `signSession`), so
+none made once the revocation has begun is good. A sign-in reads the user's
+record before it checks who somebody is (`beforePassword`, or
+`OIDCClaims.AskedAt`) and gets 401, or `#oidc_error=sign_in_failed`, when the
+sessions were revoked or the password was changed since: it is made again.
+Entries older than the longest JWT lifetime the account issues are dropped at
+the next write, except `jwt.All` and the keys of the account's legacy set
+(`Store.LegacyJWTKeys`: every identity whose stored token the first start of
+v0.39.0 cleared, since a JWT handed out before may carry no expiry). The clearing also revokes those keys
 on NATS at the moment of the clearing less a second
 (`revokeLegacyJWTs`), so a stored token or credentials file handed out
 before v0.39.0 no longer connects while a JWT minted after does: a
