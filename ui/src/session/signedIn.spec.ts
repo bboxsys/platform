@@ -123,6 +123,18 @@ describe('several sign-ins', () => {
     expect(localStorage.getItem(KEY)).toBeNull()
   })
 
+  it('hears of what another tab adds, and is made without a window', () => {
+    const store = page()
+    localStorage.setItem(LIST, JSON.stringify([sign('admin', 'a'), sign('tenant', 'd')]))
+    window.dispatchEvent(new StorageEvent('storage', { key: LIST }))
+    expect(store.otherSignIns.map(signInOf)).toEqual(['tenant|d'])
+    store.$dispose()
+    vi.stubGlobal('window', undefined)
+    const bare = page()
+    expect(bare.otherSignIns.map(signInOf)).toEqual(['tenant|d'])
+    bare.$dispose()
+  })
+
   it('reads what is no list as none', () => {
     for (const text of ['{', 'null', '[1, {"token": "x"}]']) {
       localStorage.setItem(LIST, text)

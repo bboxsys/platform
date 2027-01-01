@@ -169,8 +169,11 @@ export function createSessionStore(opts: SessionStoreOptions) {
       const heard = (e: StorageEvent) => {
         if (e.key === signInsKey) signIns.value = readSignIns(localStorage, signInsKey)
       }
-      window.addEventListener('storage', heard)
-      onScopeDispose(() => window.removeEventListener('storage', heard))
+      // A store is also made where there is no window: an app's tests.
+      if (typeof window !== 'undefined') {
+        window.addEventListener('storage', heard)
+        onScopeDispose(() => window.removeEventListener('storage', heard))
+      }
     }
 
     function forget(who: string) {
