@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 import { useDark } from '@vueuse/core'
 import { HttpError, request, type RequestAuth } from '../lib/http'
 import { onReadOnlyRefusal } from '../lib/readOnlyRefusal'
+import { readSignIns, signInOf, signInRanOut, withSignIn, withoutSignIn, writeSignIns } from './signedIn'
 import type { LoginResponse, RevokeSessionsResponse, ServiceEndpoint, ServiceToken, User } from '../types/admin'
 
 export interface StoredSession {
@@ -28,6 +29,10 @@ export interface SessionStoreOptions {
   serverName?: string
   // Pinia store id. Defaults to 'session'.
   id?: string
+  // Keeps the sign-ins of several accounts in this browser, one of them in
+  // use: otherSignIns, switchTo, signOut and signOutOfAll, and the
+  // SignInMenuItems of an account menu over them. Off unless asked for.
+  several?: boolean
 }
 
 // How often an open page reads the endpoint map again, beside each time it
@@ -67,7 +72,8 @@ function policyOrigin(url: string): string {
 //
 //   export const useSessionStore = createSessionStore({ storageKey: 'myapp.session' })
 export function createSessionStore(opts: SessionStoreOptions) {
-  const { storageKey, adminBase, serverName = 'admin', id = 'session' } = opts
+  const { storageKey, adminBase, serverName = 'admin', id = 'session', several = false } = opts
+  const signInsKey = `${storageKey}.signedin`
 
   // load reads the stored session. One stored by an older kit can hold the
   // user's seed and stored token: both are removed and the session is
@@ -121,14 +127,86 @@ export function createSessionStore(opts: SessionStoreOptions) {
       accountId: session.value?.accountId,
     }))
 
+    // The sign-in this page last wrote, and whether the page is on its way to
+    // another: then what it still learns of its own is not written over it.
+    let written = signInOf(session.value)
+    let leaving = false
+
+    // anothers says that the sign-in on record is one another tab has changed
+    // to. This page goes on with its own, and must not take the record back
+    // because it read its user again, or was signed out.
+    function anothers(now: StoredSession | null): boolean {
+      if (!several) return false
+      const there = signInOf(load())
+      return !!there && there !== written && (!now || signInOf(now) === written)
+    }
+
     watch(session, s => {
+      if (leaving) return
       try {
-        if (s) localStorage.setItem(storageKey, JSON.stringify(s))
-        else localStorage.removeItem(storageKey)
+        if (!anothers(s)) {
+          if (s) localStorage.setItem(storageKey, JSON.stringify(s))
+          else localStorage.removeItem(storageKey)
+        }
       } catch {
         // storage unavailable; the session lives in memory only
       }
+      written = signInOf(s)
     }, { deep: true })
+
+    // The sign-ins of this browser, the one in use among them.
+    const signIns = ref<StoredSession[]>(several ? readSignIns(localStorage, signInsKey) : [])
+    const otherSignIns = computed(() => withoutSignIn(signIns.value, signInOf(session.value)))
+
+    function keep(list: StoredSession[]) {
+      signIns.value = list
+      writeSignIns(localStorage, signInsKey, list)
+    }
+    if (several) {
+      watch(session, s => {
+        if (s && !leaving) keep(withSignIn(readSignIns(localStorage, signInsKey), s))
+      }, { immediate: true, deep: true, flush: 'sync' })
+      const heard = (e: StorageEvent) => {
+        if (e.key === signInsKey) signIns.value = readSignIns(localStorage, signInsKey)
+      }
+      window.addEventListener('storage', heard)
+      onScopeDispose(() => window.removeEventListener('storage', heard))
+    }
+
+    function forget(who: string) {
+      if (several && who) keep(withoutSignIn(readSignIns(localStorage, signInsKey), who))
+    }
+
+    // switchTo puts another sign-in of this browser in use and loads the page
+    // anew at home: nothing one account has read, on the screen or on its way,
+    // is left for the next. It answers false, and forgets the sign-in, when its
+    // token has run out: the app shows its login card then.
+    function switchTo(to: StoredSession, home = '/'): boolean {
+      if (signInRanOut(to)) {
+        forget(signInOf(to))
+        return false
+      }
+      leaving = true
+      localStorage.setItem(storageKey, JSON.stringify(to))
+      window.location.assign(home)
+      return true
+    }
+
+    // signOut signs out of the account in use and goes on with another that is
+    // signed in. It answers false when there is none: nobody is signed in then,
+    // and the app shows its login card.
+    function signOut(home = '/'): boolean {
+      forget(signInOf(session.value))
+      const next = otherSignIns.value.find(s => !signInRanOut(s))
+      if (next) return switchTo(next, home)
+      logout()
+      return false
+    }
+
+    function signOutOfAll() {
+      if (several) keep([])
+      logout()
+    }
 
     function endpoint(kind: string): string {
       return endpoints.value[kind]?.url ?? ''
@@ -466,7 +544,9 @@ export function createSessionStore(opts: SessionStoreOptions) {
       applyTheme()
     }
 
+    // logout ends the session in use and no other.
     function logout() {
+      forget(signInOf(session.value))
       session.value = null
     }
 
@@ -554,7 +634,7 @@ export function createSessionStore(opts: SessionStoreOptions) {
 
     return {
       session, endpoints, user, accountId, isSuperAdmin, isTenantAdmin, canAdminister, isViewer, canWrite, isAuthenticated, auth, movedServices,
-      endpoint, authFor, authForURL, loginBase, bootstrapEndpoints, login, adopt, logout, signOutEverywhere, changePassword, patchUser, refreshUser, applyTheme,
+      endpoint, authFor, authForURL, loginBase, bootstrapEndpoints, login, adopt, logout, otherSignIns, switchTo, signOut, signOutOfAll, signOutEverywhere, changePassword, patchUser, refreshUser, applyTheme,
     }
   })
 }

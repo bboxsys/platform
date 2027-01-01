@@ -19,6 +19,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.72.0](#v0720)
 - [v0.71.0](#v0710)
 - [v0.70.0](#v0700)
 - [v0.69.0](#v0690)
@@ -50,6 +51,29 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.72.0
+
+### Several sign-ins in one browser
+
+A kit release; the server is as in v0.71.0. A console can let its user be signed
+in to more than one account and change between them. Nothing changes without the
+option:
+
+```ts
+export const useSessionStore = createSessionStore({ storageKey: 'myapp.session', several: true })
+```
+
+```vue
+<SignInMenuItems :session="session" @add="addAccount" @signed-out="router.push('/login')" />
+```
+
+inside the account menu, in place of its "Sign out". `addAccount` shows the
+login card while a session is in use, so a guard that sends a signed-in user
+away from it must let that through, and the page is loaded anew after the
+sign-in. What a console keeps in the browser for one user (`signInOf(session)`
+names one) and deletes when another signs in now belongs to everyone in
+`otherSignIns` too. See [the kit's guide](../ui/docs/DEVELOPER.md#session-store).
 
 ## v0.71.0
 

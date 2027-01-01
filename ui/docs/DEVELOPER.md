@@ -442,6 +442,38 @@ server. The theme saved on the record is applied only when it changed
 there, never over one picked on the page since. Between two refreshes, a write refused as a viewer's (403 `read
 only`) makes the session a viewer's at once.
 
+With `several: true` the store keeps the sign-ins of several accounts in this
+browser (`<storageKey>.signedin` in `localStorage`), one of them in use, for a
+user of two accounts who goes from one to the other:
+
+| Member | What it does |
+|---|---|
+| `otherSignIns` | the sessions beside the one in use, the oldest first |
+| `switchTo(session, home = '/')` | puts one in use and loads the page anew at `home`, so nothing one account has read is left for the next. False, with the sign-in forgotten, when its token has run out: show the login card |
+| `signOut(home = '/')` | signs out of the one in use and goes on with another whose token is good. False when there is none: show the login card |
+| `signOutOfAll()` | signs out of every one |
+
+`logout()` ends the session in use alone and changes to no other: it is what a
+handler of a 401 calls. Signing in while a session is there (`login`, `adopt`)
+adds one and puts it in use; load the page anew after it, as `switchTo` does. A
+tab that is open on one account leaves the record alone once another tab has
+changed to a second. `signInOf(session)` names a sign-in
+(`accountId|userId`), for what an app keeps for each.
+
+`SignInMenuItems` is the account menu of it, inside the app's own
+`DropdownMenuContent`: the other accounts, "Add another account", the app's
+items (default slot), "Sign out" and, with several, "Sign out of all accounts".
+It takes `session` and `home`, and emits `add` (show the login card, beside the
+session in use) and `signedOut` (nobody is signed in any more):
+
+```vue
+<DropdownMenuContent>
+  <SignInMenuItems :session="session" @add="addAccount" @signed-out="router.push('/login')">
+    <DropdownMenuItem as-child><a :href="profileUrl">Profile</a></DropdownMenuItem>
+  </SignInMenuItems>
+</DropdownMenuContent>
+```
+
 `authFor(kind)` answers the credentials for a request to the service of an
 endpoint kind, and every request to a service goes through it:
 

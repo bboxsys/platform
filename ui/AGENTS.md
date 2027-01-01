@@ -61,6 +61,11 @@ lib functions, consumer contract). Read it before changing exports.
 - `createSessionStore` is the one session store. Apps wrap it with their
   own `storageKey`; only the admin console passes `adminBase` (same-origin
   API), every other SPA discovers `login_service` from `/serviceendpoints/`.
+- Several sign-ins in one browser are the store's (`several`,
+  `session/signedIn.ts`) and its menu is `SignInMenuItems`; products do not
+  keep a list of their own. A change loads the page anew, and a page writes the
+  session on record only while it is its own (`anothers`): another tab may have
+  changed to a second account.
 - A product console's single sign-on is `<LoginCard sso>` and
   `<SignInCallback>`; products do not build their own button or callback
   page. The button's label is short (`SSO_BUTTON_LABEL`) and its tooltip

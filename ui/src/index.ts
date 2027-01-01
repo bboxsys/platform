@@ -55,6 +55,7 @@ export * from './theme/useTheme'
 // Admin server API types and the session store every app signs in with
 export * from './types/admin'
 export * from './session/createSessionStore'
+export { signInOf, signInRanOut } from './session/signedIn'
 
 // Components
 export { default as DataTable } from './components/DataTable.vue'
@@ -74,6 +75,8 @@ export type { PageTab } from './components/PageTabs.vue'
 export { default as StatusBadge } from './components/StatusBadge.vue'
 export { default as AccentSurface } from './components/AccentSurface.vue'
 export { default as AppNotice } from './components/AppNotice.vue'
+// The accounts this browser is signed in to, for an app's account menu.
+export { default as SignInMenuItems } from './components/SignInMenuItems.vue'
 export { default as AppNoticeBand } from './components/AppNoticeBand.vue'
 // A service moved to an address this page may not call: the offer to load it again.
 export { default as MovedServiceNotice } from './components/MovedServiceNotice.vue'
