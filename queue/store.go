@@ -141,6 +141,23 @@ func (s *Store) ListAccountRecords(accountID string) ([]*Record, error) {
 	return records, nil
 }
 
+// RemoveAccount deletes the jobs of an account with their statuses, and
+// answers how many there were. A job with no recorded account stays.
+func (s *Store) RemoveAccount(accountID string) (int, error) {
+	records, err := s.ListAccountRecords(accountID)
+	if err != nil {
+		return 0, err
+	}
+	keys := make([][]byte, 0, 2*len(records))
+	for _, r := range records {
+		keys = append(keys, []byte(jobKey(r.Job.ID)), []byte(jobStatusKey(r.Job.ID)))
+	}
+	if len(keys) == 0 {
+		return 0, nil
+	}
+	return len(records), s.DeleteKeys(keys)
+}
+
 // ownedBy reports whether the job is recorded as the account's. A job with
 // no account is nobody's, whatever accountID is.
 func ownedBy(j *job.Job, accountID string) bool {

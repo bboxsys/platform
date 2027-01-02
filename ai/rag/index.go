@@ -56,6 +56,30 @@ func (ix *Index) Close() error {
 	return nil
 }
 
+// RemoveAccount deletes every collection of an account, whatever its purpose,
+// from the disk too, and answers how many there were.
+func (ix *Index) RemoveAccount(accountID string) (int, error) {
+	if accountID == "" || strings.Contains(accountID, ":") {
+		return 0, fmt.Errorf("rag: invalid account id %q", accountID)
+	}
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+	if ix.closed || ix.db == nil {
+		return 0, ErrClosed
+	}
+	removed := 0
+	for name := range ix.db.ListCollections() {
+		if purpose, account, ok := strings.Cut(name, ":"); !ok || purpose == "" || account != accountID {
+			continue
+		}
+		if err := ix.db.DeleteCollection(name); err != nil {
+			return removed, fmt.Errorf("rag: remove a collection of account %s: %w", accountID, err)
+		}
+		removed++
+	}
+	return removed, nil
+}
+
 // CollectionName is the name Collection uses for an account and purpose.
 func CollectionName(accountID, purpose string) string {
 	return purpose + ":" + accountID

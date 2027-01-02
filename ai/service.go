@@ -171,8 +171,16 @@ type Service struct {
 	providers    map[string]Provider
 	providerKeys []string
 
+	// runs are the sessions that are locked, by runKey, and active the runs
+	// that started, each with its account (DropAccount).
 	runsMu sync.Mutex
 	runs   map[string]struct{}
+	active map[*activeRun]string
+
+	// gone are the accounts that were dropped. A session is stored under the
+	// read lock, so that none is on its way once an account is marked.
+	goneMu sync.RWMutex
+	gone   map[string]bool
 
 	// callCosts is what the last completed call of each model cost, by
 	// callCostKey; at most maxCallCosts entries, evicted in the order
@@ -206,6 +214,8 @@ func NewService(o ServiceOptions) (*Service, error) {
 		opts:      o,
 		providers: make(map[string]Provider),
 		runs:      make(map[string]struct{}),
+		active:    make(map[*activeRun]string),
+		gone:      make(map[string]bool),
 		callCosts: make(map[string]int64),
 	}, nil
 }
@@ -501,7 +511,7 @@ func (s *Service) CreateSession(w http.ResponseWriter, r *http.Request) {
 		Credential: cred.Name,
 		Messages:   []Message{},
 	}
-	if err := s.opts.Sessions.Put(ctx, session); err != nil {
+	if err := s.putSession(ctx, session); err != nil {
 		s.logErr(err, "ai: create session")
 		writeError(w, http.StatusInternalServerError, "creating the session failed")
 		return
@@ -597,7 +607,7 @@ func (s *Service) UpdateSession(w http.ResponseWriter, r *http.Request) {
 		changed = true
 	}
 	if changed {
-		if err := s.opts.Sessions.Put(r.Context(), session); err != nil {
+		if err := s.putSession(r.Context(), session); err != nil {
 			s.logErr(err, "ai: update session")
 			writeError(w, http.StatusInternalServerError, "updating the session failed")
 			return
@@ -1222,6 +1232,8 @@ type activeRun struct {
 	persist func()
 	// userIndex is the index of the run's user message in the session.
 	userIndex int
+	// ended forgets the run.
+	ended func()
 }
 
 // stop cancels the run and drains what it still emits, so that it has
@@ -1232,6 +1244,7 @@ func (r *activeRun) stop() {
 	r.cancel()
 	for range r.events {
 	}
+	r.ended()
 }
 
 // startRun runs agent on session in its own goroutine. The run outlives
@@ -1271,7 +1284,7 @@ func (s *Service) startRun(parent context.Context, caller Caller, agent *Agent, 
 			s.logRunFailure(session, err)
 		}
 	}()
-	return &activeRun{
+	run := &activeRun{
 		events: events,
 		cancel: cancel,
 		persist: func() {
@@ -1279,6 +1292,18 @@ func (s *Service) startRun(parent context.Context, caller Caller, agent *Agent, 
 		},
 		userIndex: userIndex,
 	}
+	run.ended = func() {
+		s.runsMu.Lock()
+		defer s.runsMu.Unlock()
+		delete(s.active, run)
+	}
+	s.runsMu.Lock()
+	s.active[run] = caller.AccountID
+	s.runsMu.Unlock()
+	if s.accountGone(caller.AccountID) {
+		cancel() // dropped while the run was prepared
+	}
+	return run
 }
 
 // runStats counts what one run did, from its events. It is only touched
@@ -1393,7 +1418,7 @@ func (s *Service) persist(ctx context.Context, session *Session, userIndex int, 
 	if prompt != fullPrompt && userIndex < len(session.Messages) && session.Messages[userIndex].Role == RoleUser {
 		session.Messages[userIndex].Text = prompt
 	}
-	if err := s.opts.Sessions.Put(ctx, session); err != nil {
+	if err := s.putSession(ctx, session); err != nil && !errors.Is(err, ErrAccountGone) {
 		s.logErr(err, "ai: persist session")
 	}
 }
@@ -1579,6 +1604,9 @@ func runKey(caller Caller, id string) string {
 }
 
 func (s *Service) lock(id string) bool {
+	if account, _, _ := strings.Cut(id, "\x00"); s.accountGone(account) {
+		return false // it was dropped (DropAccount): nothing of it starts
+	}
 	s.runsMu.Lock()
 	defer s.runsMu.Unlock()
 	if _, busy := s.runs[id]; busy {

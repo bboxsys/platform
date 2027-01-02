@@ -2529,6 +2529,13 @@ embedding keys are API tokens in the admin vault. The full design,
 including the walkthrough for configuring a model and the Claude Code
 MCP example, is `docs/AI.md`.
 
+Deleting an account deletes what the admin's assistant keeps of it
+(`Instance.RemoveAccount`: conversations, notes, facts, documents; never the
+usage records). `Service.DropAccount` ends the account's runs first and refuses
+every session of it from then on, so nothing a run stores as it ends comes
+back. A service that hosts an instance of its own calls `RemoveAccount` from
+`OnAccountDeleted`, in a goroutine.
+
 ```go
 // ai: the contract and the loop
 type Tool interface { Name() string; Description() string; InputSchema() json.RawMessage; ReadOnly() bool

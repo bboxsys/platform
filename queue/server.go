@@ -149,6 +149,24 @@ func (qs *QueueServer) Auth() *admin.Auth {
 	return qs.auth
 }
 
+// AccountDeleted takes an account out that was deleted: its tokens and its
+// jobs are refused from now on, and the jobs it has are removed with what
+// became of them. A host gives it to AdminServer.OnAccountDeleted. The status
+// of a job that is being worked on then is stored when it arrives, under the
+// job's ID alone: nobody is shown it.
+func (qs *QueueServer) AccountDeleted(accountID string) {
+	if accountID == "" {
+		return
+	}
+	qs.auth.RemoveTrustedAccount(accountID)
+	n, err := qs.st.RemoveAccount(accountID)
+	if err != nil {
+		qs.Logger.ErrorE().Err(err).Str("accountID", accountID).Msg("queue: the jobs of a deleted account could not be removed")
+		return
+	}
+	qs.Logger.InfoE().Str("accountID", accountID).Int("jobs", n).Msg("queue: the jobs of a deleted account are removed")
+}
+
 // Ready reports whether handlers are installed and the relay is running.
 func (qs *QueueServer) Ready() bool {
 	qs.mu.Lock()

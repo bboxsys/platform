@@ -140,7 +140,7 @@ func (s *Service) Turn(ctx context.Context, caller Caller, in TurnRequest) (Turn
 		if stop := refused(); stop != nil {
 			return TurnResult{StopReason: stop.reason}, stop.err
 		}
-		if err := s.opts.Sessions.Put(ctx, session); err != nil {
+		if err := s.putSession(ctx, session); err != nil {
 			s.logErr(err, "ai: create session")
 			return TurnResult{}, errors.New("ai: creating the session failed")
 		}

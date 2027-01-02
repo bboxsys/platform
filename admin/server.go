@@ -1435,6 +1435,13 @@ func (adminServer *AdminServer) DeleteAccount(w http.ResponseWriter, r *http.Req
 		return
 	}
 	adminServer.auth.RemoveTrustedAccount(accountID)
+	// What the assistant keeps of it. A failure leaves the account on record,
+	// so that the deletion can be asked for again.
+	if err := adminServer.removeAIAccount(r.Context(), accountID); err != nil {
+		http.Error(w, server.InternalServerError, http.StatusInternalServerError)
+		adminServer.Logger.ErrorE().Err(err).Str("accountID", accountID).Msg("error deleting what the assistant keeps of the account; delete it again")
+		return
+	}
 	adminServer.accountHooks.deleted(accountID)
 	adminServer.agentReports.dropAccount(accountID)
 	adminServer.revokeDeletedAccount(accountID)

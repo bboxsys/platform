@@ -1,7 +1,7 @@
 # Upgrading the platform
 
 This guide is for a product built on platform v0.22.x or later that moves
-to a newer release, up to v0.71.0. Read the section of every release after
+to a newer release, up to v0.73.0. Read the section of every release after
 the one the product is built on, the oldest first. One built on v0.22.x,
 with store v0.3.0 and `@bboxsys/ui` 0.22, reads
 [Before you start](#before-you-start) and [v0.39.0](#v0390) first, then
@@ -19,6 +19,7 @@ guide](DEVELOPER.md) and, for the kit, [its guide](../ui/docs/DEVELOPER.md).
 
 Contents:
 
+- [v0.73.0](#v0730)
 - [v0.72.0](#v0720)
 - [v0.71.0](#v0710)
 - [v0.70.0](#v0700)
@@ -51,6 +52,39 @@ Contents:
 - [Earlier releases](#earlier-releases)
 - [The kit](#the-kit)
 - [If something breaks](#if-something-breaks)
+
+## v0.73.0
+
+### A deleted account's conversations and jobs go with it
+
+`DELETE /api/v1/accounts/{accountID}` left what the assistant kept of the
+account in `ai/ai.db` and `ai/index`, and its jobs in `queue.db`. Now:
+
+- **The admin's own assistant.** The account's runs are cancelled, and its
+  users' conversations, notes and remembered facts and the account's documents
+  are deleted before the account's record is. A run that does not end within 20
+  seconds, or a store that fails, answers 500 and leaves the account on record:
+  delete it again. Nothing is asked of a host.
+- **An assistant a service hosts itself** (`instance.New`) is the host's to
+  clear, or its conversations stay:
+
+  ```go
+  adminServer.OnAccountDeleted(func(id string) {
+      go func() {
+          ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+          defer cancel()
+          if err := inst.RemoveAccount(ctx, id); err != nil { /* log it */ }
+      }()
+  })
+  ```
+
+  A service in another process does it on `tenant.notify.deleted`.
+- **A queue server in the admin's process**: give `qs.AccountDeleted` to
+  `OnAccountDeleted` in place of `qs.Auth().RemoveTrustedAccount`, which it
+  calls too.
+
+The usage records stay until their retention ends: they hold counts and ids,
+and no text. What accounts deleted before this release left is not removed.
 
 ## v0.72.0
 

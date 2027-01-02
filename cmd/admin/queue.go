@@ -55,7 +55,7 @@ func startQueue(c *config.Config, l *logger.Logger, adminServer *admin.AdminServ
 	// follow the accounts made and deleted after it, or a new tenant's
 	// calls answer 401 until a restart.
 	adminServer.OnAccountCreated(func(id, _ string) { qs.Auth().AddTrustedAccount(id) })
-	adminServer.OnAccountDeleted(func(id string) { qs.Auth().RemoveTrustedAccount(id) })
+	adminServer.OnAccountDeleted(qs.AccountDeleted)
 	go qs.Start()
 	deadline := time.Now().Add(10 * time.Second)
 	for !qs.Ready() {

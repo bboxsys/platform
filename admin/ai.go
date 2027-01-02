@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bboxsys/platform/ai"
 	"github.com/bboxsys/platform/ai/budget"
@@ -472,6 +473,24 @@ func (adminServer *AdminServer) closeAIBudgetStore(st *store.Store) {
 	if err := st.Close(); err != nil {
 		adminServer.Logger.ErrorE().Err(err).Msg("error closing ai budget store")
 	}
+}
+
+// aiDropTimeout is how long a deletion waits for the account's runs to end.
+const aiDropTimeout = 20 * time.Second
+
+// removeAIAccount deletes what the assistant of this process keeps of an
+// account. Without one there is nothing to delete.
+func (adminServer *AdminServer) removeAIAccount(ctx context.Context, accountID string) error {
+	adminServer.aiMu.Lock()
+	inst := adminServer.ai
+	adminServer.aiMu.Unlock()
+	if inst == nil {
+		return nil
+	}
+	// It ends whether or not who asked still waits.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), aiDropTimeout)
+	defer cancel()
+	return inst.RemoveAccount(ctx, accountID)
 }
 
 func (adminServer *AdminServer) closeAI() {

@@ -343,3 +343,34 @@ func TestASubmittedJobIsTheCallers(t *testing.T) {
 		t.Errorf("the owner's own id: %d %s", code, body)
 	}
 }
+
+// TestADeletedAccountsJobsGo: its jobs and what became of them are removed,
+// its tokens are refused and another job of it is not taken; the others keep
+// theirs.
+func TestADeletedAccountsJobsGo(t *testing.T) {
+	f := newTenancyFixture(t, hosted)
+	mine, other := f.submit(f.alice), f.submit(f.bob)
+	for _, id := range []string{mine, other} {
+		if err := f.qs.st.PutJobStatus(&job.Status{JobID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.qs.AccountDeleted("")
+	f.qs.AccountDeleted(f.a)
+	f.qs.AccountDeleted(f.a)
+	if _, err := f.qs.st.GetJob(mine); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the job of the deleted account: %v", err)
+	}
+	if st, err := f.qs.st.GetJobStatus(mine); st != nil || err != nil {
+		t.Errorf("its status: %+v %v", st, err)
+	}
+	if code, _ := f.call(f.alice, "POST", "/api/v1/queue", `{"service":"media","name":"thumbnail","payload":{}}`); code != http.StatusUnauthorized {
+		t.Errorf("another job of it: %d", code)
+	}
+	if got := f.list(f.bob, ""); len(got) != 1 || got[0] != other {
+		t.Errorf("the other account's jobs: %v", got)
+	}
+	if st, err := f.qs.st.GetJobStatus(other); st == nil || err != nil {
+		t.Errorf("the other's status: %+v %v", st, err)
+	}
+}
